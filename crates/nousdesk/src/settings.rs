@@ -1014,9 +1014,10 @@ impl Desktop {
     /// 插件页：左列表 + 右详情；窄窗退化成互斥的两屏（详情顶部「← 插件」）。
     fn about_plugins(&mut self, narrow: bool, viewport_w: f32, cx: &mut Context<Self>) -> AnyElement {
         let t = t();
-        // 关系图只拉一次；进插件页才拉（不在启动路径上白花一次往返）。
+        // 关系图 / 版本对照都只拉一次；进插件页才拉（不在启动路径上白花一次往返）。
         // 先拉再借 `caps`：`ensure` 要 `&mut self`，`caps` 一借住就没法再借。
         self.ensure_plugin_graph(cx);
+        self.ensure_updates(cx);
         let Some(caps) = self.caps.as_ref() else {
             return div()
                 .text_size(t.fs(11.5))
@@ -1038,7 +1039,13 @@ impl Desktop {
             // 窄窗详情自己带「← 插件」，列表收起。
         } else {
             for (i, module) in caps.modules.iter().enumerate() {
-                list = list.child(plugin_row(module, &caps.server.version, i == selected, cx));
+                list = list.child(plugin_row(
+                    module,
+                    &caps.server.version,
+                    i == selected,
+                    self.update_check.story(&module.name).badge(),
+                    cx,
+                ));
             }
         }
         let list = div()
@@ -1047,13 +1054,7 @@ impl Desktop {
             .gap(t.d(10.))
             .min_w(t.d(0.))
             .when(!narrow, |el| el.w(t.d(268.)))
-            .child(div().text_size(t.fs(11.5)).text_color(rgb(muted())).child(format!(
-                "{} 个模块 · {} 启用 · {} 未启用 · {} 端点",
-                caps.modules.len(),
-                caps.modules.iter().filter(|m| m.enabled).count(),
-                caps.modules.iter().filter(|m| !m.enabled).count(),
-                caps.modules.iter().map(|m| m.endpoints.len()).sum::<usize>(),
-            )))
+            .child(self.updates_head(caps, cx))
             .child(list);
 
         if !show_detail {
@@ -1085,6 +1086,207 @@ impl Desktop {
                 )
                 .into_any_element()
         }
+    }
+
+    /// 列表顶部：模块口径 + 「检查更新」+ 检查时间（demo `plugin-updates` 的左边那一块）。
+    ///
+    /// 老引擎没有 `/v1/modules/updates` → **只留原来的口径**，不加按钮、不加说明
+    /// （和关系块一样：老引擎用户不需要知道新端点）。
+    fn updates_head(
+        &self,
+        caps: &nous_engine::Capabilities,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::update_check::State;
+        // 这条函数自己不再画元素（`updates_button` / `note_band` 各自取一次快照），
+        // 所以只剩「老引擎」那条早退分支要用 `t`。
+        let t = t();
+        let base = format!(
+            "{} 个模块 · {} 启用 · {} 未启用 · {} 端点",
+            caps.modules.len(),
+            caps.modules.iter().filter(|m| m.enabled).count(),
+            caps.modules.iter().filter(|m| !m.enabled).count(),
+            caps.modules.iter().map(|m| m.endpoints.len()).sum::<usize>(),
+        );
+        if matches!(self.update_check.state(), State::NoEndpoint) {
+            return div()
+                .text_size(t.fs(11.5))
+                .text_color(rgb(muted()))
+                .child(base)
+                .into_any_element();
+        }
+
+        // 有结论才说「几 个可更新」；没有结论（在路上 / 没拿到）就不编数字。
+        // 268px 一行放得下的只有一件事：`N 可更新`（真机上多塞一句就折行，
+        // 「· 1 不在清单里」会跑到第二行）。`missing` 在详情里逐个模块说
+        // （`Story::NotInManifest`），`onlyInManifest` 是详情顶上那条 `repo_newer_banner`。
+        let summary = match self.update_check.summary() {
+            Some(summary) if summary.updatable > 0 => {
+                format!("{base} · {} 可更新", summary.updatable)
+            }
+            _ => base,
+        };
+
+        let unavailable = matches!(self.update_check.state(), State::Failed(_))
+            || matches!(self.update_check.state(), State::Ready(u) if !u.available);
+        let loading = matches!(self.update_check.state(), State::Idle | State::Loading);
+        let (label, note) = if loading {
+            ("检查中…", None)
+        } else if unavailable {
+            ("重试", Some("版本对照没拿到（不影响使用）".to_string()))
+        } else {
+            let when = self
+                .update_check
+                .checked_at()
+                .map(|ms| format!("检查于 {}", crate::resource_write::stamp_label(ms.max(0) as u64)))
+                .unwrap_or_default();
+            let stale = if self.update_check.stale() { " · 上次的数据" } else { "" };
+            ("检查更新", Some(format!("{when}{stale}")))
+        };
+
+        let button = updates_button("about-updates-refresh", label, !loading, cx);
+
+        let mut act = div().flex().items_center().gap(t.d(8.)).child(button);
+        if let Some(note) = note {
+            act = act.child(
+                div()
+                    .min_w(t.d(0.))
+                    .text_size(t.fs(10.5))
+                    .text_color(rgb(if unavailable { t.p.warn } else { t.p.faint }))
+                    .child(note),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(t.d(5.))
+            .child(div().text_size(t.fs(11.5)).text_color(rgb(muted())).child(summary))
+            .child(act)
+            .into_any_element()
+    }
+
+    /// 「仓库里有这个引擎没有的模块」那条提示。
+    ///
+    /// 它不是某个模块的属性（`missing` 是「清单里没有这个模块」，方向相反），
+    /// 所以只在详情里说一次，不进列表。
+    fn repo_newer_banner(&self) -> Option<AnyElement> {
+        let names = self.update_check.only_in_manifest();
+        if names.is_empty() {
+            return None;
+        }
+        let t = t();
+        Some(
+            note_band(false)
+                .text_size(t.fs(11.))
+                .text_color(rgb(t.p.text_2))
+                .child(format!(
+                    "仓库里还有这个引擎没有的模块：{} —— 引擎比仓库旧。",
+                    names.join(" · ")
+                ))
+                .into_any_element(),
+        )
+    }
+
+    /// 详情里那条结论（D2「更新条」）。`None` = 没什么可说（整块不出现的情形）。
+    ///
+    /// 文案只在这里拼一次 —— 列表徽标和它消费的是同一个 [`crate::update_check::Story`]。
+    fn updates_bar(
+        &self,
+        story: &crate::update_check::Story<'_>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        use crate::update_check::Story;
+        let t = t();
+        let (text, warn) = match story {
+            Story::NoEndpoint => return None,
+            Story::Loading => ("正在向仓库要版本清单…".to_string(), false),
+            Story::Unavailable => (
+                match self.update_check.error() {
+                    Some(reason) => format!("检查不可用：{reason}"),
+                    None => "检查不可用".to_string(),
+                },
+                true,
+            ),
+            Story::NotInManifest { .. } => ("仓库清单里没有这个模块，没法比较。".to_string(), false),
+            Story::NoOwnVersion { latest } => (
+                format!("清单没写自报版本，不做比较；仓库里是 v{latest}。"),
+                false,
+            ),
+            Story::Unparsable { current, latest } => (
+                format!("版本号不是 X.Y.Z，比不了（本机 {current}，仓库 {latest}）。"),
+                false,
+            ),
+            // 「已是最新」不出条：下面「当前 / 最新」两行已经说清，多一条只是噪音。
+            Story::UpToDate { .. } => return None,
+            Story::Outdated { current, latest } => (
+                format!("有新版：{current} → {latest}"),
+                false,
+            ),
+        };
+        // 「这份数据是上次的」对**任何**结论都成立，所以是后缀而不是一个变体
+        // （见 `Story` 的文档：`stale` 不是一种「怎么说」，是数据有多新）。
+        let text = if self.update_check.stale() {
+            format!("{text}（上次检查的数据，这次没拉到新的）")
+        } else {
+            text
+        };
+
+        Some(
+            note_band(warn)
+                .child(
+                    div()
+                        .min_w(t.d(0.))
+                        .flex_1()
+                        .text_size(t.fs(11.5))
+                        .text_color(rgb(if warn { t.p.warn } else { t.p.text_2 }))
+                        .child(text),
+                )
+                .when(warn, |el| {
+                    el.child(updates_button("about-updates-retry", "重试", true, cx))
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// 进插件页拉一次（`force = false`），`Async` 里带代次回来。
+    fn ensure_updates(&mut self, cx: &mut Context<Self>) {
+        self.fetch_updates(false, cx);
+    }
+
+    /// 用户点「检查更新」：`?refresh=1` 穿透引擎那 6 小时缓存。
+    pub(crate) fn refresh_updates(&mut self, cx: &mut Context<Self>) {
+        self.fetch_updates(true, cx);
+    }
+
+    fn fetch_updates(&mut self, force: bool, cx: &mut Context<Self>) {
+        let Some(epoch) = self.update_check.begin(force) else {
+            return;
+        };
+        cx.notify();
+        let Some(engine) = self.engine.clone() else {
+            self.update_check.fail(epoch, "没连上引擎".into());
+            cx.notify();
+            return;
+        };
+        let Some(handle) = crate::TOKIO.get().cloned() else {
+            self.update_check.fail(epoch, "tokio 没起".into());
+            cx.notify();
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let got = handle
+                .spawn(async move { engine.module_updates(force).await })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match got {
+                    Ok(result) => this.update_check.finish(epoch, result),
+                    Err(e) => this.update_check.fail(epoch, format!("任务挂了：{e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// 打开插件文档阅读列（demo 03）。已缓存就直接开，不重复请求。
@@ -1433,6 +1635,8 @@ impl Desktop {
                 }
             });
         let state = crate::capability::module_state_label(module.enabled);
+        // 版本对照的结论先算出来（下面的更新条与「当前 / 最新」两行都吃它，判定只有一处）。
+        let story = self.update_check.story(&module.name);
 
         // 方案 03：详情保持密度，文档走右上角这一颗 —— 点击后右栏换成阅读列。
         let readme_btn = div()
@@ -1480,11 +1684,28 @@ impl Desktop {
                             ),
                     )
                     .child(readme_btn),
-            )
-            // #19：状态 / 版本拆成两行、左对齐上下堆叠，跟下面四条 meta 同一副骨架
-            // （`标签 值`，不用 `·`）；合同版本在概览页 `kv("合同", …)` 已经有一处，这里不重复。
-            .child(plugin_meta("状态", state.to_string()))
-            .child(plugin_meta("版本", version.to_string()));
+            );
+        // 仓库里有、这个产物里没有的模块 = 引擎比仓库旧（比「某个模块落后」更严重），
+        // 单独一条说清楚；老引擎没有这条端点时这里是空的。
+        if let Some(banner) = self.repo_newer_banner() {
+            detail = detail.child(banner);
+        }
+        // 版本对照那条结论（demo `plugin-updates` 的 D2）：紧跟在标题下面，先给结论再给字段。
+        // 「已是最新」不出条 —— 下面「当前 / 最新」两行已经说清了，再挂一条只是噪音。
+        if let Some(bar) = self.updates_bar(&story, cx) {
+            detail = detail.child(bar);
+        }
+        // #19：状态 / 版本拆成两行、左对齐上下堆叠，跟下面四条 meta 同一副骨架
+        // （`标签 值`，不用 `·`）；合同版本在概览页 `kv("合同", …)` 已经有一处，这里不重复。
+        detail = detail.child(plugin_meta("状态", state.to_string()));
+        // 版本对照（demo `plugin-updates` 的 D2「更新条」）：先一条结论带，再把「版本」
+        // 拆成「当前 / 最新」两条。老引擎没有这条端点 → 一个像素都不多，退回今天的写法。
+        if matches!(story, crate::update_check::Story::NoEndpoint) {
+            detail = detail.child(plugin_meta("版本", version.to_string()));
+        } else {
+            detail = detail.child(plugin_meta("当前版本", version.to_string()));
+            detail = detail.child(plugin_meta("最新版本", latest_text(&story)));
+        }
         if let Some(reason) = reason {
             detail = detail.child(
                 div()
@@ -2011,11 +2232,26 @@ fn field(label: &'static str, input: impl IntoElement) -> AnyElement {
         .into_any_element()
 }
 
+/// 详情里「最新版本」那一格的字。**只给值** —— 结论（有新版 / 已是最新 / 比不了）
+/// 由 `updates_bar` 说；这里给 `—` 的情形一律是「没有可比的最新值」。
+fn latest_text(story: &crate::update_check::Story<'_>) -> String {
+    use crate::update_check::Story;
+    match story {
+        Story::Outdated { latest, .. } => latest.to_string(),
+        Story::UpToDate { current } => current.to_string(),
+        _ => "—".to_string(),
+    }
+}
+
 /// 插件页的一行。点击选中并进入详情（窄窗由 `about_detail_open` 控制）。
+///
+/// `badge`: 仓库里的新版本号（**只有确实比装着的新**才给 `Some`；见
+/// `update_check::Story::badge`）。没有就一个像素都不多 —— 行高与文案位置不变。
 fn plugin_row(
     module: &nous_engine::Module,
     fallback_version: &str,
     selected: bool,
+    badge: Option<&str>,
     cx: &mut Context<Desktop>,
 ) -> AnyElement {
     let t = t();
@@ -2059,13 +2295,38 @@ fn plugin_row(
                 .gap(t.d(2.))
                 .min_w(t.d(0.))
                 .flex_1()
+                // 名字行尾的新版本徽标（demo `plugin-updates` 的 M3）：实心 accent 块 +
+                // `on_accent` 字。它只回答「这行落后了、落后到哪一版」，不解释理由（详情里有）。
                 .child(
                     div()
-                        .text_size(t.fs(12.))
-                        .text_color(rgb(if selected { t.p.accent_fg } else { t.p.text }))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .child(label),
+                        .flex()
+                        .items_center()
+                        .gap(t.d(6.))
+                        .min_w(t.d(0.))
+                        .child(
+                            div()
+                                .text_size(t.fs(12.))
+                                .text_color(rgb(if selected { t.p.accent_fg } else { t.p.text }))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(label),
+                        )
+                        .when_some(badge, |el, badge| {
+                            el.child(
+                                div()
+                                    .flex_none()
+                                    .px(t.d(5.))
+                                    .h(t.d(15.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(t.r(3.))
+                                    .bg(rgb(t.p.accent))
+                                    .text_color(rgb(t.p.on_accent))
+                                    .text_size(t.fs(9.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(badge.to_string()),
+                            )
+                        }),
                 )
                 .child(
                     div().flex().child(
@@ -2490,6 +2751,56 @@ fn relation_column(
             cx,
         ))
         .into_any_element()
+}
+
+/// 版本对照那颗小按钮（「检查更新」/「重试」）。两处同一副长相、同一个动作，
+/// 只有 id 与文案不同 —— 分开写迟早一处改了另一处没改。
+///
+/// `enabled = false` 是「正在查」：灰掉、不挂点击（灰了还能点是最烦的那种 bug）。
+fn updates_button(
+    id: &'static str,
+    label: &'static str,
+    enabled: bool,
+    cx: &mut Context<Desktop>,
+) -> AnyElement {
+    let t = t();
+    div()
+        .id(ElementId::Name(id.into()))
+        .flex_none()
+        .px(t.d(8.))
+        .py(t.d(3.))
+        .rounded(t.r(4.))
+        .border(t.d(1.))
+        .border_color(rgb(if enabled { t.p.line } else { t.p.line_soft }))
+        .text_size(t.fs(11.))
+        .text_color(rgb(if enabled { t.p.text_2 } else { t.p.faint }))
+        .when(enabled, |el| {
+            el.hover(|h| h.bg(rgb(t.p.line_soft))).on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| this.refresh_updates(cx),
+            ))
+        })
+        .child(label)
+        .into_any_element()
+}
+
+/// 详情里那几条「带子」（更新条 / 仓库更新的提示）的公共壳：底、边、圆角、内边距。
+///
+/// 只在这里写一次 —— 两处带子的边框与底色必须同调（真机上一条有边一条没边，
+/// 看起来像两种情况）；`warn` 是「这一条在说坏消息」（黄底、无边框）。
+fn note_band(warn: bool) -> Div {
+    let t = t();
+    div()
+        .flex()
+        .items_center()
+        .gap(t.d(10.))
+        .p(t.d(8.))
+        .rounded(t.r(5.))
+        .when(warn, |el| el.bg(rgb(t.p.warn_soft)))
+        .when(!warn, |el| {
+            el.bg(rgb(t.p.panel_alt))
+                .border(t.d(1.))
+                .border_color(rgb(t.p.line_soft))
+        })
 }
 
 fn plugin_meta(label: &'static str, value: String) -> AnyElement {

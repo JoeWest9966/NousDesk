@@ -1300,6 +1300,77 @@ pub struct Combos {
 /// enabled, problem, version, requestId}`，`requestId` 落 `extra` 原样透传。
 pub type ComboChanged = Combo;
 
+/// `GET /v1/modules/updates`：模块「当前版本 vs 仓库最新版本」。
+///
+/// 内核 `AboutME_ModuleRelationshipNetwork` 发的一份**只读对照**（内核 0.2.0 起）。
+/// 客户端只做两件事：把 `latest` 显示出来、拿 `current`/`currentSource` 判断「能不能比」。
+/// **谁新是纯函数**（`nousdesk::version`），协议层不算状态。
+///
+/// `available:false` 不是「全都是最新」：一次都没拿到过上游。`stale:true` 表示这次没拿到
+/// 新的、回的是上次缓存。两者都由 UI 说人话，不在这里降级。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Updates {
+    /// 有一次成功的上游数据可用。
+    #[serde(default)]
+    pub available: bool,
+    /// 这份数据的拉取时刻（epoch 毫秒）。
+    #[serde(default)]
+    pub checked_at: Option<i64>,
+    /// 这次用的是哪个上游（默认仓库 `main` 上的生成物）。只用于显示与排错。
+    #[serde(default)]
+    pub source: String,
+    /// 有旧数据、但这次没拉到新的（`error` 同时给原因）。
+    #[serde(default)]
+    pub stale: bool,
+    #[serde(default)]
+    pub server: Option<UpdatesServer>,
+    /// 每个模块的对照；按 `name` 有序（内核排好，客户端不再排）。
+    #[serde(default)]
+    pub modules: Vec<UpdateModule>,
+    /// `current` 有、`latest` 没有的模块（上游清单里没有它）。**不许当「最新」**。
+    #[serde(default)]
+    pub missing: Vec<String>,
+    /// 仓库里有、这个产物里没有的模块 —— 引擎比仓库旧。
+    #[serde(default)]
+    pub only_in_manifest: Vec<String>,
+    /// 这一次失败的原因（一句人话）；成功时是 `None`。
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `Updates.server`：发行版号的两个已知值。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct UpdatesServer {
+    #[serde(default)]
+    pub current: String,
+    #[serde(default)]
+    pub latest: Option<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// 一条模块对照。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateModule {
+    pub name: String,
+    /// 这个产物里装的版本；清单没写自报版本时是 `None`（**不要**拿发行版号顶上）。
+    #[serde(default)]
+    pub current: Option<String>,
+    /// `module` = 清单自报的版本；`release` = 没有自报版本（`current` 为 `None`）。
+    /// 老引擎不给这个键 → `None`，按「不能比」处理（保守）。
+    #[serde(default)]
+    pub current_source: Option<String>,
+    /// 仓库 `main` 上的版本；上游清单里没有这个模块时是 `None`。
+    #[serde(default)]
+    pub latest: Option<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
 /// `GET /v1/plugins/{name}/readme`：插件随产物发布的那份「人话 README」。
 ///
 /// 正文在产物目录的 `docs/plugins/<module>.md`（源码在 `crates/<vendor>/<module>/README.md`），

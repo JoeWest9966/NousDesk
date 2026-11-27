@@ -14,7 +14,7 @@ use crate::elements::{
     ElementFile, ElementKind, ElementList, ElementPush, ElementReceipt, Elements,
 };
 use crate::types::{
-    ArchiveGens, CategoriesResult, ComboChanged, Combos, ConfigPatch, CreateSession, CreatedSession, Device,
+    Updates, ArchiveGens, CategoriesResult, ComboChanged, Combos, ConfigPatch, CreateSession, CreatedSession, Device,
     DefaultSet, Dirs, Entries, ExtCategories, Extensions, Forked, Machines, Models, ModelRef,
     NewPreset, PluginReadme, PresetFile, PresetValidation, Presets, Prompts, ReadReceipt, Renamed, ReorderedPreset,
     RepoArchive, RepoVariants,
@@ -162,6 +162,22 @@ impl EngineClient {
     /// "" }`），调用方据此把整块关系**不显示**，而不是画一张「谁都不依赖谁」的假图。
     pub async fn module_graph(&self) -> Result<ModuleGraph, EngineError> {
         let resp = self.http.get(self.url("v1/modules/graph")?).send().await?;
+        self.json(resp).await
+    }
+
+    /// `GET /v1/modules/updates`：模块「当前版本 vs 仓库最新版本」。
+    ///
+    /// `refresh` 走 `?refresh=1`：让引擎**穿透自己那 6 小时缓存**去拉一次上游。
+    /// 老引擎没有这条端点 → axum 的空 404，调用方据此把整块**不显示**（不写「都是最新」）。
+    /// 注意：上游拉不到时引擎回 **200 + `available:false`**，不是错误 —— 所以
+    /// `Ok` 不等于「拿到了最新版」，要看 `available` / `stale` / `error` 三个字段。
+    pub async fn module_updates(&self, refresh: bool) -> Result<Updates, EngineError> {
+        let path = if refresh {
+            "v1/modules/updates?refresh=1"
+        } else {
+            "v1/modules/updates"
+        };
+        let resp = self.http.get(self.url(path)?).send().await?;
         self.json(resp).await
     }
 
@@ -1345,6 +1361,7 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("GET", "v1/capabilities"),
     ("GET", "v1/plugins/:name/readme"),
     ("GET", "v1/modules/graph"),
+    ("GET", "v1/modules/updates"),
     ("GET", "v1/models"),
     ("PUT", "v1/default"),
     ("GET", "v1/skills"),
