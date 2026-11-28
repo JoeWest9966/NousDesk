@@ -368,12 +368,13 @@ impl Confirm {
 
 // ── 纯函数（好单测）────────────────────────────────────────────────────
 
-/// 词表写操作的那条路径。**三段各写一条字面量**（不拼模板）：路径台账扫描器
-/// 要能看见客户端真会打的每一条。
+/// 闸门要问的那条路径。**用模板而不是展开后的真路径**：`capability::feature_for_path`
+/// 只认登记过的模板（`/v1/presets/{section}/categories`），拿 `v1/presets/skills/...`
+/// 去问会落到 `Gate::Unknown` —— 于是「引擎明明有这个端点，按钮却一直是灰的」。
+/// 具体段名由 `nous-engine` 在发请求时拼（那里才是唯一拼 URL 的地方）。
 pub(crate) fn cat_write_path(section: Section) -> &'static str {
     match section {
-        Section::Skills => "/v1/presets/skills/categories",
-        Section::Prompts => "/v1/presets/prompts/categories",
+        Section::Skills | Section::Prompts => "/v1/presets/{section}/categories",
         Section::Extensions => "/v1/extensions/categories",
     }
 }
@@ -1949,10 +1950,9 @@ impl Desktop {
             Some(ConfirmAct::PublishVariant) => "/v1/repos/extend/variants/publish",
             Some(ConfirmAct::Unbind) => "/v1/repos/extend/variants/unbind",
             Some(ConfirmAct::Prune) => "/v1/repos/extend/variants/prune",
-            // 删类别：三段各走各的词表端点（技能 / 提示词在 presets 那套上）。
+            // 删类别：技能 / 提示词走 presets 那套（闸门问模板路径），扩展走自己那条。
             Some(ConfirmAct::CategoryRemove) => match kind {
-                Some(Kind::Skill) => "/v1/presets/skills/categories",
-                Some(Kind::Prompt) => "/v1/presets/prompts/categories",
+                Some(Kind::Skill) | Some(Kind::Prompt) => "/v1/presets/{section}/categories",
                 _ => "/v1/extensions/categories",
             },
             Some(ConfirmAct::TrashPurge) => "/v1/extensions/trash/purge",
