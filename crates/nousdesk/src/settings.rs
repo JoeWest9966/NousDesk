@@ -2092,7 +2092,6 @@ impl Desktop {
                     })
                 }
             });
-        let state = crate::capability::module_state_label(module.enabled);
         // 版本对照的结论先算出来（下面的更新条与「当前 / 最新」两行都吃它，判定只有一处）。
         let story = self.update_check.story(&module.name);
 
@@ -2199,10 +2198,10 @@ impl Desktop {
             );
         }
         // Desk#25 · 09 能力链路：判定仍只有 capability.rs 一份，这里只画三步。
-        if let Some(caps) = self.caps.as_ref() {
-            if let Some(feature) = crate::capability::module_feature(&module.name) {
-                detail = detail.child(self.plugin_chain_block(caps, feature));
-            }
+        if let (Some(caps), Some(feature)) =
+            (self.caps.as_ref(), crate::capability::module_feature(&module.name))
+        {
+            detail = detail.child(self.plugin_chain_block(caps, feature));
         }
         detail = detail
             .child(plugin_meta("类型", kind.to_string()))

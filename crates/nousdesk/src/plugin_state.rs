@@ -34,23 +34,6 @@ pub fn flags(module: &Module, story: &Story<'_>) -> ModuleFlags {
     }
 }
 
-/// 汇总三个数（`禁用 N · 有新版 N · 不在清单 N`）。
-pub fn summary<'a>(
-    modules: impl IntoIterator<Item = &'a Module>,
-    check: &UpdateCheck,
-) -> (usize, usize, usize) {
-    let mut disabled = 0;
-    let mut outdated = 0;
-    let mut missing = 0;
-    for module in modules {
-        let f = flags(module, &check.story(&module.name));
-        disabled += usize::from(f.disabled);
-        outdated += usize::from(f.outdated);
-        missing += usize::from(f.missing);
-    }
-    (disabled, outdated, missing)
-}
-
 /// 开关的三种可用状态。必填与老引擎都在**这里**判一次，UI 只显示文案。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToggleState {
@@ -124,7 +107,6 @@ mod tests {
         let f = flags(&m, &check.story("Demo"));
         assert_eq!(f, ModuleFlags { disabled: true, outdated: true, missing: false });
         assert!(f.problematic());
-        assert_eq!(summary([&m], &check), (1, 1, 0));
 
         let check = ready("Other", Some("0.2.0"));
         let f = flags(&m, &check.story("Demo"));
