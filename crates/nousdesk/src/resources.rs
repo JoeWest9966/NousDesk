@@ -1571,12 +1571,13 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
     );
 
     // 类别树：复用 category.rs 的纯函数，不第三次写 count + sort。
+    // 词表来源只有 `vocab()` 一处（三段各不同），这里不再按段各拼一遍。
+    let cats: Vec<String> = r.vocab();
     let (cat_nodes, special): (Vec<CatNode>, Vec<(&str, String)>) = match r.section {
         Section::Skills => {
             let skills = r.skills.as_ref().map(|s| s.skills.as_slice()).unwrap_or(&[]);
-            let cats = r.skills.as_ref().map(|s| s.categories.as_slice()).unwrap_or(&[]);
             (
-                build_tree(cats, skills.iter().map(|s| s.category.as_slice())),
+                build_tree(&cats, skills.iter().map(|s| s.category.as_slice())),
                 r.skills.as_ref().map(|s| vec![
                     ("∅", format!("未分类  {}", s.skills.iter().filter(|x| x.category.is_empty() && !x.hidden).count())),
                     ("@hidden", format!("隐藏（模型看不见）  {}", hidden_skills(s).len())),
@@ -1585,9 +1586,8 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
         }
         Section::Prompts => {
             let prompts = r.prompts.as_ref().map(|p| p.prompts.as_slice()).unwrap_or(&[]);
-            let cats = r.prompts.as_ref().map(|p| p.categories.as_slice()).unwrap_or(&[]);
             (
-                build_tree(cats, prompts.iter().map(|p| p.category.as_slice())),
+                build_tree(&cats, prompts.iter().map(|p| p.category.as_slice())),
                 r.prompts.as_ref().map(|p| vec![
                     ("∅", format!("未分类  {}", p.prompts.iter().filter(|x| x.category.is_empty()).count())),
                     ("@default", format!("默认  {}", p.default.as_deref().unwrap_or("—"))),
@@ -1595,22 +1595,10 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
             )
         }
         Section::Extensions => {
-            let exts = r.exts.as_ref();
-            // 类别树要的是「这个仓定义了哪几个类别」：优先取词表
-            // （`GET /v1/extensions/categories`，住在私库里、随发布走），没有再退回
-            // 老形状的 `Extensions.categories`。一个类别下暂时没条目也要留在树上 ——
-            // 只按条目凑，空类别会悄悄消失。
-            let cats: &[String] = r
-                .ext_cats
-                .as_ref()
-                .map(|c| c.categories.as_slice())
-                .filter(|c| !c.is_empty())
-                .or_else(|| exts.map(|e| e.categories.as_slice()))
-                .unwrap_or(&[]);
-            // 每条一个类别列表，交给 `build_tree` 去数。
-            let items: Vec<Vec<String>> = exts.map(ext_item_cats).unwrap_or_default();
+            // 每条一个类别列表，交给 `build_tree` 去数（口径在 `ext_item_cats` 一处）。
+            let items: Vec<Vec<String>> = r.exts.as_ref().map(ext_item_cats).unwrap_or_default();
             (
-                build_tree(cats, items.iter().map(|v| v.as_slice())),
+                build_tree(&cats, items.iter().map(|v| v.as_slice())),
                 vec![
                     ("@on", "启用中".into()),
                     ("@bad", "加载失败".into()),
