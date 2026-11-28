@@ -678,6 +678,10 @@ impl Desktop {
         if !force && self.resources.hydrated() {
             return;
         }
+        // 上游概览（`GET …/upstream`）：列表行的 chip、列表顶的带子、详情第五行都读它。
+        // **只读盘不联网**，所以可以跟着技能清单一起来；拉不到就是没有 chip，
+        // 不影响技能页本身（一份挂了别把整页染红）。
+        self.upstream_refresh_overview(cx);
         let Some(engine) = self.engine.clone() else {
             self.resources.error = Some("还没连上引擎 —— 去「≡ 更多」里重新连接".into());
             cx.notify();
@@ -852,6 +856,7 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) ->
         View::Category => crate::resource_write::render_category(desk, cx),
         View::Categories => crate::resource_write::render_categories(desk, cx),
         View::Trash => crate::resource_write::render_trash(desk, cx),
+        View::Upstream => crate::upstream::render(desk, cx),
         View::Browse => {
             let mut root = div().flex().flex_row().flex_1().h_full().min_w(t().d(0.));
             if !narrow {
@@ -1002,6 +1007,11 @@ fn render_tree(r: &ResourceState, cx: &mut Context<Desktop>, narrow: bool) -> An
     // 混进类别树会被当成「另一个类别」）。
     if r.section == Section::Extensions {
         tree = tree.child(trash_row(r, cx));
+    }
+    // 上游同理：它是「另一页的入口」，不属于任何一个类别。**只在技能段出现** ——
+    // 引擎那 12 条只挂 skills 私库，提示词 / 扩展点进来是空的。
+    if r.section == Section::Skills {
+        tree = tree.child(crate::upstream::entry_row(cx));
     }
 
     div()
@@ -1638,6 +1648,15 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
             ),
     );
 
+    // 上游有变更时的那条带子：**只在有变更时出现**。它不是唯一入口（详情 kv 那行常驻、
+    // 树里「上游」那行常驻），所以忽隐忽现不违反「空着也显示」—— 那条规矩针对唯一入口。
+    if r.section == Section::Skills
+        && let Some((newer, drift)) = desk.upstream.change_counts()
+        && newer + drift > 0
+    {
+        list = list.child(crate::upstream::banner(newer, drift, cx));
+    }
+
     if let Some(e) = &r.error {
         list = list.child(
             div()
@@ -1674,11 +1693,19 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                 } else {
                     for s in visible_skills(skills, cat, &q) {
                         let bad = !s.loadable();
-                        // `tracked` 三态：`None` = 引擎不查 git，不挂 chip（不撒谎）。
+                        // 一颗 chip，优先级高的赢：加载失败 > 未提交 > 上游有新版 > 本地改过。
+                        // 「导入的还没提交」时先说「未提交」—— 先解决「只在这台机器上」，
+                        // 再谈升级（decisions.md 2026-12-03）。
                         let chip = if bad {
                             "加载失败"
                         } else if s.tracked == Some(false) {
                             "未提交"
+                        } else if let Some(foot) = s.upstream.as_deref() {
+                            match desk.upstream.story_of_foot(foot) {
+                                Some(crate::upstream::Story::Newer) => "上游有新提交",
+                                Some(crate::upstream::Story::Drift) => "镜像没钉住",
+                                _ => "",
+                            }
                         } else {
                             ""
                         };
@@ -2237,6 +2264,9 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                         Some(false) => "未提交",
                         None => "未知（引擎暂不查 git）",
                     }));
+                // 第五行「上游」：和「描述 / 类别 / 状态 / 出处」同一列 ——
+                // 来源是这条技能自己的属性，不是列表头的工具。
+                body = body.child(crate::upstream::detail_row(skill, cx));
                 if skill.hidden {
                     body = body.child(note_line("隐藏：模型看不见它，勾上也不进提示词。"));
                 }

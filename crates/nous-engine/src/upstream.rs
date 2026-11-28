@@ -1,0 +1,611 @@
+//! 上游追踪的哑客户端（内核 `nous_repo` 的 `/v1/repos/skills/upstream*` + `sources`）。
+//!
+//! 两件事把它和别的仓区分开：
+//!
+//! 1. **只挂 `skills`**。内核那条 `upstream()` 对不是 skills 的仓直接 400 —— 所以这里的
+//!    `REPO` 是常量，不是参数。提示词 / 扩展没有这套，别为它们写出第二份。
+//! 2. **一次只做一件事**。`refresh`（拉镜像）/ `pin`（认这一版）/ `sync`（认最新）/
+//!    `check`（问远端）是四个端，客户端不许把任何一个悄悄合并进另一个：
+//!    「打开页面就顺手刷新」= 用户没同意就联网。
+//!
+//! 存储（`decisions.md` 2026-12-03）：全部住在技能私库 ——
+//! `sources.json` 在仓根、每条的脚标写进它自己的 `nous.json`、镜像在 `data/upstream/`。
+//! 客户端**不另存一份订阅表**；这里只做 HTTP 翻译，没有本地状态。
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use serde::Deserialize;
+use url::Url;
+
+#[derive(Debug, thiserror::Error)]
+pub enum UpstreamError {
+    #[error("网络：{0}")]
+    Http(#[from] reqwest::Error),
+    #[error("URL 拼不起来：{0}")]
+    Url(#[from] url::ParseError),
+    #[error("内核回 {status}：{message}")]
+    Engine { status: u16, message: String },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Sources {
+    /// `sources.json` 的 `v`。内核写 1；老文件缺这个键时按 1 兜底，不整份失败。
+    #[serde(default = "one")]
+    pub v: u32,
+    #[serde(default)]
+    pub sources: Vec<Source>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+fn one() -> u32 {
+    1
+}
+
+/// 一条订阅。`version` 是「认的 commit」（`sources.json` 里那一行），
+/// 它和「镜像 HEAD」「远端 HEAD」是三件事，不许合并成一个「版本」。
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+pub struct Source {
+    pub name: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<SourceVersion>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+pub struct SourceVersion {
+    pub commit: String,
+    #[serde(default)]
+    pub at: String,
+}
+
+impl Source {
+    /// 加一条订阅时用：只给引擎真正需要的三样，`version` 留空（首拉基线由引擎写）。
+    pub fn new(name: impl Into<String>, url: impl Into<String>, branch: Option<&str>, prefix: Option<&str>) -> Self {
+        Self {
+            name: name.into(),
+            url: url.into(),
+            branch: branch.filter(|s| !s.trim().is_empty()).map(str::to_string),
+            prefix: prefix.filter(|s| !s.trim().is_empty()).map(str::to_string),
+            version: None,
+            extra: HashMap::new(),
+        }
+    }
+}
+
+/// 概览的一行（`GET …/upstream` 的 `sources[]`）：三个版本 + 两个布尔 + 体积。
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpstreamStatus {
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub prefix: Option<String>,
+    #[serde(default)]
+    pub version: Option<SourceVersion>,
+    /// `ready` / `missing`。`missing` = 还没 clone 过（不是错误）。
+    #[serde(default)]
+    pub mirror: String,
+    #[serde(default)]
+    pub mirror_head: Option<String>,
+    /// 认的 commit（内核把 `version.commit` 摊平成 `pinned`）。
+    #[serde(default)]
+    pub pinned: Option<String>,
+    /// 远端 HEAD ≠ 认的。
+    #[serde(default)]
+    pub newer: bool,
+    /// 镜像 ≠ 认的（refresh 过还没 pin），或镜像工作树脏。
+    #[serde(default)]
+    pub drift: bool,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default)]
+    pub entries: usize,
+    #[serde(default)]
+    pub check: Option<CheckCache>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CheckCache {
+    pub head: String,
+    #[serde(default)]
+    pub at: String,
+}
+
+/// `GET …/upstream` 的整份回包。`errors[]` 是**逐源的**失败，不该让整页打不开。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UpstreamOverview {
+    #[serde(default)]
+    pub sources: Vec<UpstreamStatus>,
+    #[serde(default)]
+    pub errors: Vec<UpstreamErrorRow>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpstreamErrorRow {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub error: String,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TreeItem {
+    pub path: String,
+    #[serde(default)]
+    pub sha: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub size: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Tree {
+    #[serde(default)]
+    pub items: Vec<TreeItem>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `GET …/upstream/file`：单文件正文。
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpstreamFile {
+    pub path: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `GET …/upstream/files` 的一行：`state` 只有 `same` / `diff` / `missing`。
+#[derive(Debug, Clone, Deserialize)]
+pub struct ComparedFile {
+    pub path: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub size: usize,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Compared {
+    /// 内核回的是 `{files: [...]}`（`upstream/files` 的 `compare`）。名字照它，
+    /// 不在客户端把字段改叫 `items` —— 那会让 wire 和类型对不上，查起来很费劲。
+    #[serde(default, alias = "items")]
+    pub files: Vec<ComparedFile>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `POST …/upstream/{refresh,pin,sync}` 的回包都是 `{head}`（pin 还回 `commit`）。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct HeadReceipt {
+    #[serde(default)]
+    pub head: Option<String>,
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `POST …/upstream/check`：逐源的远端 HEAD。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Checks {
+    #[serde(default)]
+    pub checks: Vec<CheckCache>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `POST …/upstream/preview`：**订之前先看货**。不订阅、不写 `sources.json`、不留镜像。
+#[derive(Debug, Clone, Deserialize)]
+pub struct Preview {
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default)]
+    pub head: String,
+    #[serde(default)]
+    pub prefix: String,
+    #[serde(default)]
+    pub entries: usize,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default)]
+    pub homes: Vec<PreviewHome>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PreviewHome {
+    #[serde(default)]
+    pub home: String,
+    #[serde(default)]
+    pub files: usize,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `POST …/upstream/adopt`：导入并追踪（写 `upstream` 脚标）。
+#[derive(Debug, Clone, Deserialize)]
+pub struct AdoptResult {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub foot: Option<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// 上游只挂这一个仓。写成常量而不是参数：别的仓在引擎里就是 400。
+pub const REPO: &str = "skills";
+
+// 路径一个常量一条：字面量就是引擎的路由模板（`dead_paths` 的源码扫描靠它对账），
+// 不要把 `/v1/repos/{repo}/...` 拼成两截 —— 那种「模板套模板」扫不出真路径。
+const SOURCES_PATH: &str = "v1/repos/skills/sources";
+const OVERVIEW_PATH: &str = "v1/repos/skills/upstream";
+const UPSTREAM_ROOT: &str = "v1/repos/skills/upstream";
+const CHECK_PATH: &str = "v1/repos/skills/upstream/check";
+const TREE_PATH: &str = "v1/repos/skills/upstream/tree";
+const FILE_PATH: &str = "v1/repos/skills/upstream/file";
+const FILES_PATH: &str = "v1/repos/skills/upstream/files";
+const PREVIEW_PATH: &str = "v1/repos/skills/upstream/preview";
+
+#[derive(Debug, Clone)]
+pub struct UpstreamClient {
+    http: reqwest::Client,
+    base: Url,
+}
+
+impl UpstreamClient {
+    pub fn new(base: &str, timeout: Duration) -> Result<Self, UpstreamError> {
+        Self::with_token(base, timeout, None)
+    }
+
+    /// token 只从 `NOUS_DESK_TOKEN` / token 文件拿；配置里那颗由 `crate::auth` 传。
+    pub fn with_token(
+        base: &str,
+        timeout: Duration,
+        token: Option<&str>,
+    ) -> Result<Self, UpstreamError> {
+        let mut url = Url::parse(base)?;
+        if !url.path().ends_with('/') {
+            url.set_path(&format!("{}/", url.path()));
+        }
+        let headers = crate::auth::headers(token).map_err(|message| UpstreamError::Engine {
+            status: 400,
+            message,
+        })?;
+        let http = reqwest::Client::builder()
+            .timeout(timeout)
+            .default_headers(headers)
+            .build()?;
+        Ok(Self { http, base: url })
+    }
+
+    fn url(&self, path: &str) -> Result<Url, UpstreamError> {
+        Ok(self.base.join(path.trim_start_matches('/'))?)
+    }
+
+    async fn json<T: serde::de::DeserializeOwned>(
+        &self,
+        resp: reqwest::Response,
+    ) -> Result<T, UpstreamError> {
+        let status = resp.status();
+        let text = resp.text().await?;
+        if !status.is_success() {
+            let message = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
+                .unwrap_or_else(|| text.chars().take(200).collect());
+            return Err(UpstreamError::Engine {
+                status: status.as_u16(),
+                message,
+            });
+        }
+        serde_json::from_str(&text).map_err(|e| UpstreamError::Engine {
+            status: status.as_u16(),
+            message: format!("JSON 不像话：{e}"),
+        })
+    }
+
+    /// `GET /v1/repos/skills/sources`：订阅表原文（含 `v`）。
+    pub async fn sources(&self) -> Result<Sources, UpstreamError> {
+        let resp = self
+            .http
+            .get(self.url(SOURCES_PATH)?)
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
+    /// `POST /v1/repos/skills/sources`：**整份替换**订阅表（内核不做增量合并）。
+    ///
+    /// 所以调用方必须给全表 —— 只给一条会把其它订阅删掉。这是内核的语义，不是我们的选择。
+    pub async fn write_sources(&self, sources: &[Source]) -> Result<Sources, UpstreamError> {
+        let body = serde_json::json!({ "sources": sources });
+        let resp = self
+            .http
+            .post(self.url(SOURCES_PATH)?)
+            .json(&body)
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
+    /// `GET /v1/repos/skills/upstream`：概览。**只读盘，不联网**（远端 HEAD 靠 `check`）。
+    pub async fn overview(&self) -> Result<UpstreamOverview, UpstreamError> {
+        let resp = self
+            .http
+            .get(self.url(OVERVIEW_PATH)?)
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
+    /// `POST …/upstream/refresh`：拉镜像（`clone --depth=1` + 稀疏检出）。显式动作。
+    pub async fn refresh(&self, name: &str) -> Result<HeadReceipt, UpstreamError> {
+        self.post_head("refresh", serde_json::json!({ "name": name }))
+            .await
+    }
+
+    /// `POST …/upstream/pin`：认这一版 —— 日常唯一写 `version` 的入口。
+    /// `commit` 缺省 = 钉在当前镜像 HEAD。
+    pub async fn pin(&self, name: &str, commit: Option<&str>) -> Result<HeadReceipt, UpstreamError> {
+        let mut body = serde_json::json!({ "name": name });
+        if let Some(commit) = commit {
+            body["commit"] = serde_json::Value::String(commit.to_string());
+        }
+        self.post_head("pin", body).await
+    }
+
+    /// `POST …/upstream/check`：问远端 HEAD（只写检查缓存，不动镜像、不动 `version`）。
+    pub async fn check(&self, name: Option<&str>) -> Result<Checks, UpstreamError> {
+        let mut body = serde_json::json!({});
+        if let Some(name) = name {
+            body["name"] = serde_json::Value::String(name.to_string());
+        }
+        let resp = self
+            .http
+            .post(self.url(CHECK_PATH)?)
+            .json(&body)
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
+    /// `POST …/upstream/sync`：refresh + 认最新，一步两件事（所以要显式按钮）。
+    pub async fn sync(&self, name: &str) -> Result<HeadReceipt, UpstreamError> {
+        self.post_head("sync", serde_json::json!({ "name": name }))
+            .await
+    }
+
+    /// `GET …/upstream/tree?name=&path=`：镜像里某个子目录的清单。
+    pub async fn tree(&self, name: &str, path: &str) -> Result<Tree, UpstreamError> {
+        let resp = self
+            .http
+            .get(self.url(TREE_PATH)?)
+            .query(&[("name", name), ("path", path)])
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
+    /// `GET …/upstream/file?name=&path=`：镜像里一个文件的正文。
+    pub async fn file(&self, name: &str, path: &str) -> Result<UpstreamFile, UpstreamError> {
+        let resp = self
+            .http
+            .get(self.url(FILE_PATH)?)
+            .query(&[("name", name), ("path", path)])
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
+    /// `GET …/upstream/files?name=&path=`：本地这条 vs 上游同一个 home 的逐文件三态。
+    pub async fn files(&self, name: &str, path: &str) -> Result<Compared, UpstreamError> {
+        let resp = self
+            .http
+            .get(self.url(FILES_PATH)?)
+            .query(&[("name", name), ("path", path)])
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
+    /// `POST …/upstream/preview`：订之前先看货。**不订阅、不写仓、不留盘。**
+    pub async fn preview(
+        &self,
+        url: &str,
+        branch: Option<&str>,
+        prefix: Option<&str>,
+    ) -> Result<Preview, UpstreamError> {
+        let mut body = serde_json::json!({ "url": url });
+        if let Some(branch) = branch {
+            body["branch"] = serde_json::Value::String(branch.to_string());
+        }
+        if let Some(prefix) = prefix {
+            body["prefix"] = serde_json::Value::String(prefix.to_string());
+        }
+        let resp = self
+            .http
+            .post(self.url(PREVIEW_PATH)?)
+            .json(&body)
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
+    /// `POST …/upstream/copy`：抄一次（写 `copiedFrom`，不写 `upstream` 脚标 —— 以后不比差异）。
+    pub async fn copy(
+        &self,
+        name: &str,
+        path: &str,
+        to: Option<&str>,
+    ) -> Result<AdoptResult, UpstreamError> {
+        self.post_result("copy", name, path, to).await
+    }
+
+    /// `POST …/upstream/adopt`：导入并追踪（写 `upstream: "<源>/<路径>@<sha>"`）。
+    pub async fn adopt(
+        &self,
+        name: &str,
+        path: &str,
+        to: Option<&str>,
+    ) -> Result<AdoptResult, UpstreamError> {
+        self.post_result("adopt", name, path, to).await
+    }
+
+    async fn post_head(
+        &self,
+        op: &str,
+        body: serde_json::Value,
+    ) -> Result<HeadReceipt, UpstreamError> {
+        let resp = self
+            .http
+            .post(self.url(&format!("{UPSTREAM_ROOT}/{op}"))?)
+            .json(&body)
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
+    async fn post_result(
+        &self,
+        op: &str,
+        name: &str,
+        path: &str,
+        to: Option<&str>,
+    ) -> Result<AdoptResult, UpstreamError> {
+        let mut body = serde_json::json!({ "name": name, "path": path });
+        if let Some(to) = to {
+            body["to"] = serde_json::Value::String(to.to_string());
+        }
+        let resp = self
+            .http
+            .post(self.url(&format!("{UPSTREAM_ROOT}/{op}"))?)
+            .json(&body)
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+}
+
+/// `UpstreamClient` 会发出的路径模板。Desk 的路由自检（`dead_paths.rs`）要把它算进去。
+pub const UPSTREAM_PATHS: &[(&str, &str)] = &[
+    ("GET", "v1/repos/skills/sources"),
+    ("POST", "v1/repos/skills/sources"),
+    ("GET", "v1/repos/skills/upstream"),
+    ("POST", "v1/repos/skills/upstream/refresh"),
+    ("POST", "v1/repos/skills/upstream/pin"),
+    ("POST", "v1/repos/skills/upstream/check"),
+    ("POST", "v1/repos/skills/upstream/sync"),
+    ("GET", "v1/repos/skills/upstream/tree"),
+    ("GET", "v1/repos/skills/upstream/file"),
+    ("GET", "v1/repos/skills/upstream/files"),
+    ("POST", "v1/repos/skills/upstream/preview"),
+    ("POST", "v1/repos/skills/upstream/copy"),
+    ("POST", "v1/repos/skills/upstream/adopt"),
+];
+
+pub fn upstream_paths() -> &'static [(&'static str, &'static str)] {
+    UPSTREAM_PATHS
+}
+
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 概览缺字段也能解析_errors_是逐源的() {
+        let raw = r#"{
+            "sources":[{"name":"mattpocock","url":"https://github.com/mattpocock/skills",
+                        "branch":"main","prefixed":null,"version":{"commit":"7f3a1c2","at":"2026-11-12"},
+                        "mirror":"ready","mirror_head":"7f3a1c2","pinned":"7f3a1c2",
+                        "newer":true,"drift":false,"bytes":1200,"entries":8,
+                        "check":{"head":"9b04de1","at":"2026-11-28"}}],
+            "errors":[{"name":"superpowers","error":"拉不下来"}]
+        }"#;
+        let parsed: UpstreamOverview = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.sources.len(), 1);
+        let row = &parsed.sources[0];
+        assert_eq!(row.name, "mattpocock");
+        assert_eq!(row.pinned.as_deref(), Some("7f3a1c2"));
+        assert!(row.newer && !row.drift);
+        assert_eq!(row.entries, 8);
+        // 未知字段（`prefixed`）原样透传，不许 deny_unknown_fields。
+        assert!(row.extra.contains_key("prefixed"));
+        assert_eq!(parsed.errors.len(), 1);
+        assert_eq!(parsed.errors[0].name, "superpowers");
+    }
+
+    #[test]
+    fn 概览没有_sources_键时是空表_不是解析失败() {
+        let parsed: UpstreamOverview = serde_json::from_str("{}").unwrap();
+        assert!(parsed.sources.is_empty());
+        assert!(parsed.errors.is_empty());
+    }
+
+    #[test]
+    fn sources_json_缺_v_时按_1_兜底() {
+        let parsed: Sources = serde_json::from_str(r#"{"sources":[]}"#).unwrap();
+        assert_eq!(parsed.v, 1);
+    }
+
+    #[test]
+    fn 逐文件三态原样读出来() {
+        let raw = r#"{"files":[
+            {"path":"research/SKILL.md","state":"diff","size":2100},
+            {"path":"research/REFERENCE.md","state":"same","size":6400},
+            {"path":"research/gone.md","state":"missing","size":0}
+        ]}"#;
+        let parsed: Compared = serde_json::from_str(raw).unwrap();
+        let states: Vec<&str> = parsed.files.iter().map(|i| i.state.as_str()).collect();
+        assert_eq!(states, vec!["diff", "same", "missing"]);
+    }
+
+    #[test]
+    fn 预览回包带_homes_和体积() {
+        let raw = r#"{"url":"https://github.com/mattpocock/skills","branch":"main",
+            "head":"9b04de1","prefix":"skills","entries":2,"bytes":9000,
+            "homes":[{"home":"skills/research","files":2,"bytes":8500},
+                     {"home":"skills/tdd","files":1,"bytes":500}]}"#;
+        let parsed: Preview = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.entries, 2);
+        assert_eq!(parsed.homes[1].home, "skills/tdd");
+        assert_eq!(parsed.bytes, 9000);
+    }
+
+    /// 路径表白名单：13 条，一条不多一条不少（加端点要改这里，是刻意的摩擦）。
+    #[test]
+    fn 上游的路径表是_13_条且只挂_skills() {
+        assert_eq!(UPSTREAM_PATHS.len(), 13);
+        for (_, path) in UPSTREAM_PATHS {
+            assert!(path.starts_with("v1/repos/skills/"), "上游只挂 skills：{path}");
+        }
+    }
+}

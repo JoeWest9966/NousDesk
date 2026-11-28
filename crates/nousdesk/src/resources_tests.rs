@@ -18,7 +18,7 @@ mod tests {
             category: cats.iter().map(|c| c.to_string()).collect(),
             hidden,
             tracked: Some(true),
-            dir: None, file: None, load: None, extra: Default::default(),
+            dir: None, file: None, load: None, upstream: None, extra: Default::default(),
         };
         s.load = Some(serde_json::json!({"state": "ok"}));
         s

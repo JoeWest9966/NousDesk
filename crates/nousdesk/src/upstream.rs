@@ -1,0 +1,2185 @@
+//! `View::Upstream`：GitHub 上游的**一个**工作台（浏览 / 挑选 / 治理 三态）。
+//!
+//! 为什么是一个 View 三态而不是三个 View：三态共用同一份订阅表、同一份镜像、同一批
+//! 候选目录。拆成三页就要把「哪些源 / 哪个源有几条」画三遍，然后三份各自漂移
+//! （`decisions.md` 2026-12-03「02/03/04 是一套东西」）。
+//!
+//! 存储的真相全在引擎的**技能私库**里：`sources.json` 在仓根、脚标写进每条技能自己的
+//! `nous.json`、镜像在 `data/upstream/`。这一层**不存任何订阅状态** —— 每次打开都问
+//! 一次 `/v1/repos/skills/{sources,upstream}`，坏处是多一个往返，好处是永远不会和
+//! 引擎说两套话（置顶那张表就是这么定的）。
+//!
+//! 三件事刻意分开，不许合并：
+//! - `refresh` = 拉镜像（看货）
+//! - `pin` = 认这一版（决定了「比谁」）
+//! - `sync` = 拉 + 认最新（一步两件事，所以必须是一个显式按钮）
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::Icon;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::prelude::StatefulInteractiveElement as _;
+use gpui_kit::*;
+use nous_engine::upstream::{
+    Compared, ComparedFile, Preview, Source, TreeItem, UpstreamClient, UpstreamError,
+    UpstreamOverview, UpstreamStatus,
+};
+
+use crate::app::{Desktop, NoticeKind};
+
+fn t() -> crate::theme::Skin {
+    crate::theme::cur()
+}
+
+fn muted() -> u32 {
+    t().p.muted
+}
+
+fn text_color() -> u32 {
+    t().p.text
+}
+
+/// 工作台的态。**不是三个 View** —— 同一页换主区，订阅列与脚标都留着。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum UpMode {
+    /// 浏览：一个源里有哪些技能，挑单条导入。
+    #[default]
+    Browse,
+    /// 挑选：同一个源，一次勾多条，串行 adopt（引擎没有批量端点）。
+    Pick,
+    /// 治理：哪些变了（上游新版 / 本地改过 / 没镜像）。
+    Govern,
+}
+
+/// 导入确认层（A2）。照 `render_confirm` 的形状：420 宽、scrim、右对齐两颗粒。
+pub(crate) struct AdoptConfirm {
+    pub(crate) source: String,
+    pub(crate) path: String,
+    pub(crate) name: String,
+    pub(crate) files: Vec<String>,
+    pub(crate) busy: bool,
+    pub(crate) err: Option<String>,
+}
+
+/// 批量导入的一条结果（B2 结果单）。
+#[derive(Debug, Clone)]
+pub(crate) struct BatchRow {
+    pub(crate) home: String,
+    /// `ok` / `skip` / `fail`。
+    pub(crate) state: &'static str,
+    pub(crate) detail: String,
+}
+
+pub(crate) struct BatchReport {
+    pub(crate) rows: Vec<BatchRow>,
+    /// 失败那些还能单独重来 —— 成功的不用再导一次。
+    pub(crate) retryable: Vec<String>,
+    pub(crate) running: bool,
+}
+
+/// 添加订阅（E2）：**先看货再订**。地址 → 解析 → 预览条数 / 体积 → 订阅。
+pub(crate) struct AddForm {
+    pub(crate) url: Entity<InputState>,
+    pub(crate) name: Entity<InputState>,
+    pub(crate) branch: Entity<InputState>,
+    pub(crate) prefix: Entity<InputState>,
+    pub(crate) preview: Option<Preview>,
+    pub(crate) busy: bool,
+    pub(crate) err: Option<String>,
+}
+
+pub(crate) struct UpstreamState {
+    pub(crate) mode: UpMode,
+    pub(crate) sources: Option<Vec<Source>>,
+    pub(crate) overview: Option<UpstreamOverview>,
+    /// 当前看的源（`sources.json` 里的 `name`）。
+    pub(crate) sub: Option<String>,
+    /// 当前看的候选目录（仓内相对路径，含 prefix）。
+    pub(crate) node: Option<String>,
+    tree: Option<Vec<TreeItem>>,
+    text: Option<String>,
+    /// 挑选篮（只存 home 名字 —— 订阅名是 `sub`，两者一起才定位一条）。
+    pub(crate) picked: Vec<String>,
+    /// 治理里选中的那一条（`<源>/<home>`）。
+    pub(crate) inbox: Option<String>,
+    compared: Option<Vec<ComparedFile>>,
+    /// 导入这条技能之前的逐文件比对（A2 的确认层要列文件）。
+    pub(crate) adopt: Option<AdoptConfirm>,
+    pub(crate) batch: Option<BatchReport>,
+    pub(crate) add: Option<AddForm>,
+    pub(crate) loading: bool,
+    pub(crate) busy: Option<String>,
+    pub(crate) error: Option<String>,
+}
+
+impl UpstreamState {
+    pub(crate) fn new() -> Self {
+        Self {
+            mode: UpMode::Browse,
+            sources: None,
+            overview: None,
+            sub: None,
+            node: None,
+            tree: None,
+            text: None,
+            picked: Vec::new(),
+            inbox: None,
+            compared: None,
+            adopt: None,
+            batch: None,
+            add: None,
+            loading: false,
+            busy: None,
+            error: None,
+        }
+    }
+
+    /// 概览里当前源那一行（`bytes` / `entries` / 三版本都在它上面）。
+    pub(crate) fn row(&self) -> Option<&UpstreamStatus> {
+        let sub = self.sub.as_deref()?;
+        self.overview
+            .as_ref()?
+            .sources
+            .iter()
+            .find(|s| s.name == sub)
+    }
+
+    pub(crate) fn candidates(&self) -> &[TreeItem] {
+        self.tree.as_deref().unwrap_or(&[])
+    }
+
+    /// 当前源里含 `SKILL.md` 的目录（候选技能），去掉文件名那一层。
+    fn homes(&self) -> Vec<(String, usize)> {
+        let Some(row) = self.row() else { return Vec::new() };
+        let prefix = row.prefix.clone().unwrap_or_default();
+        let strip = |path: &str| -> String {
+            let rel = if prefix.is_empty() {
+                path.to_string()
+            } else {
+                path.strip_prefix(&format!("{prefix}/")).unwrap_or(path).to_string()
+            };
+            rel.trim_end_matches("SKILL.md").trim_end_matches('/').to_string()
+        };
+        let mut homes: Vec<(String, usize)> = Vec::new();
+        for item in self.candidates() {
+            if !item.path.ends_with("SKILL.md") {
+                continue;
+            }
+            let home = strip(&item.path);
+            if home.is_empty() {
+                continue;
+            }
+            let files = self
+                .candidates()
+                .iter()
+                .filter(|i| {
+                    let rel = if prefix.is_empty() {
+                        i.path.clone()
+                    } else {
+                        i.path.strip_prefix(&format!("{prefix}/")).unwrap_or(&i.path).to_string()
+                    };
+                    rel.starts_with(&format!("{home}/"))
+                })
+                .count();
+            homes.push((home, files));
+        }
+        homes.sort();
+        homes.dedup_by(|a, b| a.0 == b.0);
+        homes
+    }
+}
+
+impl Desktop {
+    fn up_client(&self) -> Option<UpstreamClient> {
+        let url = self.conn.host.clone();
+        let token = self.conn.resolve_token();
+        match UpstreamClient::with_token(&url, std::time::Duration::from_secs(20), token.as_deref()) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                log::warn!("上游客户端建不起来：{e}");
+                None
+            }
+        }
+    }
+
+    /// 打开工作台：读订阅表 + 概览（**只读盘，不联网**）。没有订阅时停在一个空态，
+    /// 不是错误 —— 「一个源都没订」是正常起点。
+    pub(crate) fn upstream_open(&mut self, mode: UpMode, cx: &mut Context<Self>) {
+        self.resources.view = crate::resource_write::View::Upstream;
+        self.upstream.mode = mode;
+        self.upstream_load(cx);
+    }
+
+    pub(crate) fn upstream_close(&mut self, cx: &mut Context<Self>) {
+        self.resources.view = crate::resource_write::View::Browse;
+        cx.notify();
+    }
+
+    pub(crate) fn upstream_load(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.up_client() else {
+            self.upstream.error = Some("还没连上引擎".into());
+            cx.notify();
+            return;
+        };
+        self.upstream.loading = true;
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let sources = {
+                let c = client.clone();
+                handle.spawn(async move { c.sources().await }).await
+            };
+            let overview = {
+                let c = client.clone();
+                handle.spawn(async move { c.overview().await }).await
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.upstream.loading = false;
+                match sources {
+                    Ok(Ok(sources)) => {
+                        // 选中的源：偏好当前这个，其次第一个（列表顺序 = sources.json 顺序）。
+                        let names: Vec<&str> = sources.sources.iter().map(|s| s.name.as_str()).collect();
+                        let keep = this
+                            .upstream
+                            .sub
+                            .as_deref()
+                            .filter(|n| names.contains(n))
+                            .map(str::to_string)
+                            .or_else(|| names.first().map(|n| (*n).to_string()));
+                        this.upstream.sub = keep;
+                        this.upstream.sources = Some(sources.sources);
+                        this.upstream.error = None;
+                    }
+                    Ok(Err(e)) => this.upstream.error = Some(format!("订阅表读不到：{e}")),
+                    Err(e) => this.upstream.error = Some(format!("订阅表任务挂了：{e}")),
+                }
+                match overview {
+                    Ok(Ok(o)) => this.upstream.overview = Some(o),
+                    Ok(Err(e)) => log::info!("上游概览读不到：{e}"),
+                    Err(e) => log::info!("上游概览任务挂了：{e}"),
+                }
+                let sub = this.upstream.sub.clone();
+                if let Some(sub) = sub {
+                    this.upstream_load_tree(sub, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 读一个源的镜像清单（`upstream/tree?path=`）：候选目录 + 已导入的对齐。
+    pub(crate) fn upstream_load_tree(&mut self, name: String, cx: &mut Context<Self>) {
+        let Some(client) = self.up_client() else { return };
+        let prefix = self
+            .upstream
+            .overview
+            .as_ref()
+            .and_then(|o| o.sources.iter().find(|s| s.name == name))
+            .and_then(|s| s.prefix.clone())
+            .unwrap_or_default();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let tree = {
+                let c = client.clone();
+                let name = name.clone();
+                let prefix = prefix.clone();
+                handle.spawn(async move { c.tree(&name, &prefix).await }).await
+            };
+            let _ = this.update(cx, |this, cx| match tree {
+                Ok(Ok(tree)) => {
+                    this.upstream.tree = Some(tree.items);
+                    // 默认选中第一条候选（有镜像时列表不该是空的选中态）。
+                    if this.upstream.node.is_none()
+                        && let Some(first) = this.upstream.homes().first()
+                    {
+                        let home = first.0.clone();
+                        this.upstream_pick_node(home, cx);
+                        return;
+                    }
+                    cx.notify();
+                }
+                // 镜像还没拉（`missing`）是**正常状态**，不是错误：提示「先 refresh」。
+                Ok(Err(e)) => {
+                    log::info!("清单读不到（可能没拉镜像）：{e}");
+                    this.upstream.tree = Some(Vec::new());
+                    cx.notify();
+                }
+                Err(e) => log::info!("清单任务挂了：{e}"),
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn upstream_select_source(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.upstream.sub.as_deref() == Some(name.as_str()) {
+            return;
+        }
+        self.upstream.sub = Some(name.clone());
+        self.upstream.node = None;
+        self.upstream.tree = None;
+        self.upstream.text = None;
+        self.upstream.picked.clear();
+        self.upstream_load_tree(name, cx);
+        cx.notify();
+    }
+
+    /// 选中一条候选，读它的 `SKILL.md`（正文要在预览列里看得见 —— 导入的是给模型执行的指令）。
+    pub(crate) fn upstream_pick_node(&mut self, home: String, cx: &mut Context<Self>) {
+        let (Some(sub), Some(row)) = (self.upstream.sub.clone(), self.upstream.row().cloned()) else {
+            return;
+        };
+        let prefix = row.prefix.clone().unwrap_or_default();
+        let path = if prefix.is_empty() {
+            format!("{home}/SKILL.md")
+        } else {
+            format!("{prefix}/{home}/SKILL.md")
+        };
+        self.upstream.node = Some(home);
+        let Some(client) = self.up_client() else { return };
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let file = {
+                let c = client.clone();
+                handle.spawn(async move { c.file(&sub, &path).await }).await
+            };
+            let _ = this.update(cx, |this, cx| match file {
+                Ok(Ok(f)) => {
+                    this.upstream.text = Some(f.text);
+                    cx.notify();
+                }
+                Ok(Err(e)) => log::info!("正文读不到：{e}"),
+                Err(e) => log::info!("正文任务挂了：{e}"),
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn upstream_check(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.up_client() else { return };
+        self.upstream.busy = Some("正在问远端…".into());
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let res = handle.spawn(async move { client.check(None).await }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.upstream.busy = None;
+                match res {
+                    Ok(Ok(_)) => {
+                        this.notify("检查完了", NoticeKind::Info, cx);
+                        this.upstream_refresh_overview(cx);
+                    }
+                    Ok(Err(e)) => this.notify(format!("{e}"), NoticeKind::Error, cx),
+                    Err(e) => this.notify(format!("任务挂了：{e}"), NoticeKind::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 只重读概览（refresh / pin / sync 之后三版本都变了）。
+    pub(crate) fn upstream_refresh_overview(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.up_client() else { return };
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let res = handle.spawn(async move { client.overview().await }).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(Ok(o)) = res {
+                    this.upstream.overview = Some(o);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 三个显式动作：refresh / pin / sync。名字不同、端点不同、后果不同 —— 不合并。
+    pub(crate) fn upstream_op(&mut self, op: &'static str, cx: &mut Context<Self>) {
+        let Some(name) = self.upstream.sub.clone() else { return };
+        let Some(client) = self.up_client() else { return };
+        let label = match op {
+            "refresh" => "拉镜像",
+            "pin" => "钉住",
+            "sync" => "同步并重钉",
+            _ => return,
+        };
+        self.upstream.busy = Some(format!("{label}…"));
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let res = {
+                let c = client.clone();
+                let n = name.clone();
+                handle
+                    .spawn(async move {
+                        match op {
+                            "refresh" => c.refresh(&n).await.map(|_| ()),
+                            "pin" => c.pin(&n, None).await.map(|_| ()),
+                            _ => c.sync(&n).await.map(|_| ()),
+                        }
+                    })
+                    .await
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.upstream.busy = None;
+                match res {
+                    Ok(Ok(())) => {
+                        this.notify(format!("{label}完成"), NoticeKind::Info, cx);
+                        this.upstream_refresh_overview(cx);
+                        this.upstream_load_tree(name.clone(), cx);
+                    }
+                    Ok(Err(e)) => this.notify(format!("{e}"), NoticeKind::Error, cx),
+                    Err(e) => this.notify(format!("任务挂了：{e}"), NoticeKind::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A2：点「导入并追踪」先问一句。文件清单是当场问 `upstream/files` 拿的 ——
+    /// 确认层里说的「会落几个文件」必须是真的，不能是猜的。
+    pub(crate) fn upstream_ask_adopt(&mut self, cx: &mut Context<Self>) {
+        let (Some(sub), Some(home)) = (self.upstream.sub.clone(), self.upstream.node.clone()) else {
+            return;
+        };
+        let prefix = self
+            .upstream
+            .row()
+            .and_then(|r| r.prefix.clone())
+            .unwrap_or_default();
+        let path = if prefix.is_empty() {
+            home.clone()
+        } else {
+            format!("{prefix}/{home}")
+        };
+        let Some(client) = self.up_client() else { return };
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let files = {
+                let c = client.clone();
+                let sub = sub.clone();
+                let path = path.clone();
+                handle.spawn(async move { c.tree(&sub, &path).await }).await
+            };
+            let _ = this.update(cx, |this, cx| {
+                let list: Vec<String> = match &files {
+                    Ok(Ok(t)) => t
+                        .items
+                        .iter()
+                        .map(|i| {
+                            i.path
+                                .rsplit_once('/')
+                                .map(|(_, name)| name.to_string())
+                                .unwrap_or_else(|| i.path.clone())
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                this.upstream.adopt = Some(AdoptConfirm {
+                    source: sub.clone(),
+                    path: path.clone(),
+                    name: home.rsplit('/').next().unwrap_or(&home).to_string(),
+                    files: list,
+                    busy: false,
+                    err: None,
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn upstream_cancel_adopt(&mut self, cx: &mut Context<Self>) {
+        self.upstream.adopt = None;
+        cx.notify();
+    }
+
+    /// 确认了就落盘：`upstream/adopt` 写 `upstream` 脚标，落在技能仓根，**停在未发布**。
+    pub(crate) fn upstream_do_adopt(&mut self, cx: &mut Context<Self>) {
+        let Some(confirm) = self.upstream.adopt.as_mut() else { return };
+        confirm.busy = true;
+        let (source, path) = (confirm.source.clone(), confirm.path.clone());
+        let Some(client) = self.up_client() else { return };
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let res = handle.spawn(async move { client.adopt(&source, &path, None).await }).await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(Ok(r)) => {
+                        this.upstream.adopt = None;
+                        let foot = r.foot.unwrap_or_default();
+                        this.notify(
+                            if foot.is_empty() {
+                                format!("导入了 {}", r.name)
+                            } else {
+                                format!("导入了 {} · 脚标 {}", r.name, foot)
+                            },
+                            NoticeKind::Info,
+                            cx,
+                        );
+                        // 落地后停在未发布：技能页要重拉一次才看得见它。
+                        this.load_resources(true, cx);
+                        this.upstream_refresh_overview(cx);
+                    }
+                    Ok(Err(e)) => {
+                        if let Some(c) = this.upstream.adopt.as_mut() {
+                            c.busy = false;
+                            c.err = Some(format!("{e}"));
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(c) = this.upstream.adopt.as_mut() {
+                            c.busy = false;
+                            c.err = Some(format!("任务挂了：{e}"));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// F3 的「另存一份」：**copy 成一条新技能**（`<home>-upstream/`），原技能一个字节不动。
+    ///
+    /// 为什么不是同目录落 `SKILL.upstream.md`：文件面有白名单，多一个文件名要动内核；
+    /// 而「一条技能一份正文」更干净 —— 两份正文并存在一个目录里，谁也说不清模型读哪份。
+    pub(crate) fn upstream_save_alongside(&mut self, source: String, path: String, cx: &mut Context<Self>) {
+        let Some(client) = self.up_client() else { return };
+        let to = format!(
+            "{}-upstream",
+            path.rsplit('/').next().unwrap_or("skill")
+        );
+        self.upstream.busy = Some(format!("另存为 {to}…"));
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let res = {
+                let c = client.clone();
+                let (source, path, to) = (source.clone(), path.clone(), to.clone());
+                handle.spawn(async move { c.copy(&source, &path, Some(&to)).await }).await
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.upstream.busy = None;
+                match res {
+                    Ok(Ok(r)) => {
+                        this.notify(
+                            format!("另存为 {}（原技能没动）", r.name),
+                            NoticeKind::Info,
+                            cx,
+                        );
+                        this.load_resources(true, cx);
+                    }
+                    Ok(Err(e)) => this.notify(format!("{e}"), NoticeKind::Error, cx),
+                    Err(e) => this.notify(format!("任务挂了：{e}"), NoticeKind::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// B2：批量导入 = **串行 adopt**。引擎没有批量端点，所以一条一条来，
+    /// 每条各自成败；失败只记那一条，其余照进（不做假事务）。
+    pub(crate) fn upstream_run_batch(&mut self, cx: &mut Context<Self>) {
+        let Some(sub) = self.upstream.sub.clone() else { return };
+        let prefix = self
+            .upstream
+            .row()
+            .and_then(|r| r.prefix.clone())
+            .unwrap_or_default();
+        let homes: Vec<String> = self.upstream.picked.clone();
+        if homes.is_empty() {
+            return;
+        }
+        let Some(client) = self.up_client() else { return };
+        self.upstream.batch = Some(BatchReport {
+            rows: homes
+                .iter()
+                .map(|h| BatchRow {
+                    home: h.clone(),
+                    state: "wait",
+                    detail: String::from("等前面回来"),
+                })
+                .collect(),
+            retryable: Vec::new(),
+            running: true,
+        });
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            for (index, home) in homes.iter().enumerate() {
+                let path = if prefix.is_empty() {
+                    home.clone()
+                } else {
+                    format!("{prefix}/{home}")
+                };
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(batch) = this.upstream.batch.as_mut()
+                        && let Some(row) = batch.rows.get_mut(index)
+                    {
+                        row.state = "now";
+                        row.detail = String::from("adopt 中…");
+                    }
+                    cx.notify();
+                });
+                let res = {
+                    let c = client.clone();
+                    let (sub, path) = (sub.clone(), path.clone());
+                    handle
+                        .spawn(async move { c.adopt(&sub, &path, None).await })
+                        .await
+                };
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(batch) = this.upstream.batch.as_mut() {
+                        let outcome = match &res {
+                            Ok(Ok(_)) => ("ok", String::from("已导入 · 未发布")),
+                            // 409 = 目标目录已经在了：是「跳过」，不是失败。
+                            Ok(Err(UpstreamError::Engine { status: 409, .. })) => {
+                                ("skip", String::from("已经在了 · 没动它"))
+                            }
+                            Ok(Err(e)) => ("fail", format!("{e}")),
+                            Err(e) => ("fail", format!("任务挂了：{e}")),
+                        };
+                        if let Some(row) = batch.rows.get_mut(index) {
+                            row.state = outcome.0;
+                            row.detail = outcome.1;
+                        }
+                        if outcome.0 == "fail" {
+                            batch.retryable.push(home.clone());
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+            let _ = this.update(cx, |this, cx| {
+                if let Some(batch) = this.upstream.batch.as_mut() {
+                    batch.running = false;
+                }
+                this.load_resources(true, cx);
+                this.upstream_refresh_overview(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+
+    pub(crate) fn upstream_toggle_pick(&mut self, home: String, cx: &mut Context<Self>) {
+        if let Some(pos) = self.upstream.picked.iter().position(|h| *h == home) {
+            self.upstream.picked.remove(pos);
+        } else {
+            self.upstream.picked.push(home);
+        }
+        cx.notify();
+    }
+
+    /// 治理里选中一条：问一次逐文件三态（`upstream/files`）。
+    pub(crate) fn upstream_pick_inbox(&mut self, source: String, path: String, cx: &mut Context<Self>) {
+        self.upstream.inbox = Some(format!("{source}/{path}"));
+        self.upstream.compared = None;
+        let Some(client) = self.up_client() else { return };
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let res = handle.spawn(async move { client.files(&source, &path).await }).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(Ok(Compared { files, .. })) = res {
+                    this.upstream.compared = Some(files);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// E2：添加订阅的「先看货」—— 不订阅、不写仓、不留盘。
+    pub(crate) fn upstream_preview_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.upstream.add.as_ref() else { return };
+        let url = form.url.read(cx).value().trim().to_string();
+        let branch = form.branch.read(cx).value().trim().to_string();
+        let prefix = form.prefix.read(cx).value().trim().to_string();
+        if url.is_empty() {
+            if let Some(form) = self.upstream.add.as_mut() {
+                form.err = Some("先填仓库地址".into());
+            }
+            cx.notify();
+            return;
+        }
+        let Some(client) = self.up_client() else { return };
+        if let Some(form) = self.upstream.add.as_mut() {
+            form.busy = true;
+            form.err = None;
+        }
+        let _ = window;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let res = {
+                let c = client.clone();
+                handle
+                    .spawn(async move {
+                        c.preview(
+                            &url,
+                            (!branch.is_empty()).then_some(branch.as_str()),
+                            (!prefix.is_empty()).then_some(prefix.as_str()),
+                        )
+                        .await
+                    })
+                    .await
+            };
+            let _ = this.update(cx, |this, cx| {
+                if let Some(form) = this.upstream.add.as_mut() {
+                    form.busy = false;
+                    match res {
+                        Ok(Ok(p)) => form.preview = Some(p),
+                        Ok(Err(e)) => form.err = Some(format!("{e}")),
+                        Err(e) => form.err = Some(format!("任务挂了：{e}")),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// E2 的第二半：看完货才写 `sources.json`。**整份替换** —— 所以带上已有的那些。
+    pub(crate) fn upstream_do_add(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = self.upstream.add.as_ref() else { return };
+        let url = form.url.read(cx).value().trim().to_string();
+        let name = form.name.read(cx).value().trim().to_string();
+        let branch = form.branch.read(cx).value().trim().to_string();
+        let prefix = form.prefix.read(cx).value().trim().to_string();
+        let mut all: Vec<Source> = self.upstream.sources.clone().unwrap_or_default();
+        let source = Source::new(
+            name.clone(),
+            url,
+            (!branch.is_empty()).then_some(branch.as_str()),
+            (!prefix.is_empty()).then_some(prefix.as_str()),
+        );
+        all.push(source);
+        let Some(client) = self.up_client() else { return };
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let res = handle.spawn(async move { client.write_sources(&all).await }).await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(Ok(_)) => {
+                        this.upstream.add = None;
+                        this.upstream.sub = Some(name.clone());
+                        this.notify(format!("订上了 {name} —— 还没拉镜像"), NoticeKind::Info, cx);
+                        this.upstream_load(cx);
+                    }
+                    Ok(Err(e)) => {
+                        if let Some(form) = this.upstream.add.as_mut() {
+                            form.err = Some(format!("{e}"));
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(form) = this.upstream.add.as_mut() {
+                            form.err = Some(format!("任务挂了：{e}"));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+// ── 渲染 ────────────────────────────────────────────────────────────────
+
+fn crumb(label: &str, id: &'static str, cx: &mut Context<Desktop>, back: bool) -> AnyElement {
+    let mut el = div()
+        .id(ElementId::Name(format!("up-crumb-{id}").into()))
+        .flex()
+        .items_center()
+        .gap(t().d(3.))
+        .h(t().d(20.))
+        .px(t().d(6.))
+        .rounded(t().r(5.))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .text_size(t().fs(11.))
+        .text_color(rgb(t().p.text_2))
+        .hover(|h| h.bg(rgb(t().p.hover)));
+    if back {
+        el = el.child(Icon::new(IconName::ChevronLeft).size(t().d(12.)));
+    }
+    el.child(label.to_string())
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.upstream_close(cx);
+        }))
+        .into_any_element()
+}
+
+fn ghost(id: &'static str, label: &str, cx: &mut Context<Desktop>, act: impl Fn(&mut Desktop, &mut Context<Desktop>) + 'static) -> AnyElement {
+    div()
+        .id(ElementId::Name(format!("up-{id}").into()))
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(t().d(28.))
+        .px(t().d(10.))
+        .rounded(t().r(7.))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .text_size(t().fs(11.5))
+        .text_color(rgb(t().p.text_2))
+        .hover(|h| h.bg(rgb(t().p.hover)))
+        .child(label.to_string())
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| act(this, cx)))
+        .into_any_element()
+}
+
+fn pri(id: &'static str, label: &str, cx: &mut Context<Desktop>, act: impl Fn(&mut Desktop, &mut Context<Desktop>) + 'static) -> AnyElement {
+    div()
+        .id(ElementId::Name(format!("up-{id}").into()))
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(t().d(28.))
+        .px(t().d(12.))
+        .rounded(t().r(7.))
+        .bg(rgb(t().p.accent))
+        .text_size(t().fs(11.5))
+        .text_color(rgb(t().p.on_accent))
+        .hover(|h| h.bg(rgb(t().p.accent_hover)))
+        .child(label.to_string())
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| act(this, cx)))
+        .into_any_element()
+}
+
+fn note(text: &str) -> AnyElement {
+    div()
+        .px(t().d(10.))
+        .py(t().d(8.))
+        .rounded(t().r(6.))
+        .bg(rgb(t().p.hover))
+        .text_size(t().fs(11.))
+        .line_height(t().d(17.))
+        .text_color(rgb(t().p.muted))
+        .child(text.to_string())
+        .into_any_element()
+}
+
+fn code_block(text: &str) -> AnyElement {
+    div()
+        .p(t().d(10.))
+        .rounded(t().r(7.))
+        .bg(rgb(t().p.code_bg))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line_soft))
+        .text_size(t().fs(11.))
+        .line_height(t().d(17.))
+        .font_family("JetBrainsMono")
+        .text_color(rgb(t().p.text_2))
+        .child(text.to_string())
+        .into_any_element()
+}
+
+fn kv(k: &str, v: &str) -> AnyElement {
+    div()
+        .flex()
+        .gap(t().d(12.))
+        .text_size(t().fs(12.))
+        .child(
+            div()
+                .w(t().d(56.))
+                .flex_none()
+                .text_color(rgb(muted()))
+                .child(k.to_string()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(t().d(0.))
+                .text_color(rgb(text_color()))
+                .child(v.to_string()),
+        )
+        .into_any_element()
+}
+
+/// 订阅列（259）：一行一个源，右侧写「几条 / 有新版 / 漂移 / 没镜像」。
+/// 这是 `resources.rs` 的树行同一套 —— 换列不换零件。
+fn source_column(desk: &Desktop, cx: &mut Context<Desktop>, width: f32) -> AnyElement {
+    let rows = desk.upstream.overview.as_ref().map(|o| o.sources.clone()).unwrap_or_default();
+    let col = div()
+        .w(t().d(width))
+        .flex_none()
+        .h_full()
+        .flex()
+        .flex_col()
+        .border_r(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .bg(rgb(t().p.panel))
+        .child(
+            div()
+                .px(t().d(12.))
+                .pt(t().d(12.))
+                .pb(t().d(8.))
+                .flex()
+                .items_center()
+                .gap(t().d(6.))
+                .child(div().text_size(t().fs(13.)).child("订阅源"))
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .text_size(t().fs(11.))
+                        .text_color(rgb(muted()))
+                        .child(format!("{}", rows.len())),
+                ),
+        );
+    let mut list = div().flex().flex_col().flex_1().px(t().d(8.)).py(t().d(6.)).gap(t().d(1.));
+    for row in &rows {
+        let name = row.name.clone();
+        let on = desk.upstream.sub.as_deref() == Some(name.as_str());
+        let tail = if row.mirror != "ready" {
+            "没镜像".to_string()
+        } else if row.newer {
+            "有新版".to_string()
+        } else if row.drift {
+            "漂移".to_string()
+        } else if row.entries > 0 {
+            format!("{} 条", row.entries)
+        } else {
+            String::new()
+        };
+        list = list.child(
+            div()
+                .id(ElementId::Name(format!("up-src-{name}").into()))
+                .flex()
+                .items_center()
+                .gap(t().d(6.))
+                .px(t().d(10.))
+                .py(t().d(5.))
+                .rounded(t().r(5.))
+                .text_size(t().fs(12.))
+                .when(on, |el| {
+                    el.bg(rgb(t().p.accent_soft))
+                        .text_color(rgb(t().p.accent_fg))
+                })
+                .hover(|el| el.bg(rgb(t().p.row_hover)))
+                .child(div().flex_1().child(name.clone()))
+                .child(
+                    div()
+                        .text_size(t().fs(11.))
+                        .text_color(rgb(if on { t().p.accent_fg } else { t().p.faint }))
+                        .child(tail),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.upstream_select_source(name.clone(), cx);
+                })),
+        );
+    }
+    // 「添加订阅」是**另一页的入口**（不是筛选），所以空着也显示 —— 和垃圾站那条同款。
+    list = list.child(
+        div()
+            .id("up-add-source")
+            .flex()
+            .items_center()
+            .gap(t().d(6.))
+            .mt(t().d(6.))
+            .px(t().d(10.))
+            .py(t().d(5.))
+            .rounded(t().r(5.))
+            .text_size(t().fs(12.))
+            .text_color(rgb(muted()))
+            .hover(|el| el.bg(rgb(t().p.row_hover)))
+            .child("＋ 添加订阅")
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.upstream_open_add(window, cx);
+            })),
+    );
+    col.child(list).into_any_element()
+}
+impl Desktop {
+    /// 打开「添加订阅」：四个输入框 + 一个「先看货」。
+    pub(crate) fn upstream_open_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.upstream.add.is_some() {
+            return;
+        }
+        let mut box_for = |placeholder: &'static str| {
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+        };
+        self.upstream.add = Some(AddForm {
+            url: box_for("https://github.com/owner/repo"),
+            name: box_for("小写 · ≤ 32 字"),
+            branch: box_for("main"),
+            prefix: box_for("skills/（可空）"),
+            preview: None,
+            busy: false,
+            err: None,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn upstream_close_add(&mut self, cx: &mut Context<Self>) {
+        self.upstream.add = None;
+        cx.notify();
+    }
+}
+
+/// 工作台整页：`page_head`（面包屑 + 标题）+ 三栏 + 脚标。
+pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let mode = desk.upstream.mode;
+    let (title, sub) = match mode {
+        UpMode::Browse => (
+            "Skill_Github · 上游",
+            "一个订阅 = 一个 GitHub 仓。认的版本写进技能仓的 sources.json，镜像在 data/upstream。两边分开。",
+        ),
+        UpMode::Pick => (
+            "Skill_Github · 挑选",
+            "勾选攒进篮子；一次导入 = 逐条 adopt，每条各自成败 —— 引擎没有批量端点，不做假事务。",
+        ),
+        UpMode::Govern => (
+            "Skill_Github · 治理",
+            "只看「变了什么」。同步永远是显式动作 —— 没有自动升级。",
+        ),
+    };
+
+    let head = div()
+        .flex()
+        .flex_col()
+        .gap(t().d(3.))
+        .px(t().d(22.))
+        .py(t().d(14.))
+        .border_b(t().d(1.))
+        .border_color(rgb(t().p.line_soft))
+        .child(crumb(if mode == UpMode::Pick { "技能 · 上游" } else { "技能" }, "back", cx, true))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(t().d(8.))
+                .child(div().text_size(t().fs(15.)).child(title.to_string()))
+                .child(
+                    div()
+                        .text_size(t().fs(11.))
+                        .text_color(rgb(muted()))
+                        .child(format!(
+                            "{} 个源",
+                            desk.upstream.sources.as_ref().map(|s| s.len()).unwrap_or(0)
+                        )),
+                ),
+        )
+        .child(div().text_size(t().fs(11.5)).text_color(rgb(muted())).child(sub.to_string()));
+
+    let body = match mode {
+        UpMode::Browse => browse_body(desk, cx),
+        UpMode::Pick => pick_body(desk, cx),
+        UpMode::Govern => govern_body(desk, cx),
+    };
+
+    let foot = mode_foot(desk, cx);
+
+    let mut page = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .h_full()
+        .min_w(t().d(0.))
+        .bg(rgb(t().p.panel))
+        .child(head)
+        .child(body)
+        .child(foot);
+
+    if let Some(err) = desk.upstream.error.as_ref() {
+        page = page.child(
+            div()
+                .mx(t().d(22.))
+                .mb(t().d(8.))
+                .px(t().d(10.))
+                .py(t().d(8.))
+                .rounded(t().r(6.))
+                .bg(rgb(t().p.danger_soft))
+                .text_size(t().fs(11.5))
+                .text_color(rgb(t().p.danger_fg))
+                .child(err.clone()),
+        );
+    }
+
+    // 三块浮层：确认层（A2）/ 结果单（B2）/ 添加订阅（E2）。都挂在整页上面。
+    let overlay = if desk.upstream.adopt.is_some() {
+        Some(adopt_overlay(desk, cx))
+    } else if desk.upstream.add.is_some() {
+        Some(add_overlay(desk, cx))
+    } else {
+        None
+    };
+
+    match overlay {
+        Some(overlay) => div()
+            .relative()
+            .flex()
+            .flex_1()
+            .h_full()
+            .min_w(t().d(0.))
+            .child(page)
+            .child(overlay)
+            .into_any_element(),
+        None => page.into_any_element(),
+    }
+}
+
+fn mode_foot(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let busy = desk.upstream.busy.clone();
+    let mut foot = div()
+        .flex()
+        .items_center()
+        .gap(t().d(10.))
+        .px(t().d(22.))
+        .py(t().d(11.))
+        .border_t(t().d(1.))
+        .border_color(rgb(t().p.line_soft));
+    let hint = match busy {
+        Some(b) => b,
+        None => match desk.upstream.mode {
+            UpMode::Browse => String::from(
+                "refresh / pin / sync 三件分开：看货、认版、接受，一步只做一件。",
+            ),
+            UpMode::Pick => String::from("导入完就出现在技能段，能勾选 / 编辑 / 归档，和自建技能一样。"),
+            UpMode::Govern => String::from("同步永远是显式动作，没有自动升级。"),
+        },
+    };
+    foot = foot.child(
+        div()
+            .flex_1()
+            .text_size(t().fs(11.5))
+            .text_color(rgb(muted()))
+            .child(hint),
+    );
+    if desk.upstream.sub.is_some() {
+        foot = foot
+            .child(ghost("op-check", "检查更新", cx, |this, cx| this.upstream_check(cx)))
+            .child(ghost("op-refresh", "refresh", cx, |this, cx| this.upstream_op("refresh", cx)))
+            .child(ghost("op-pin", "钉在当前镜像", cx, |this, cx| this.upstream_op("pin", cx)));
+        if desk.upstream.mode == UpMode::Browse {
+            foot = foot.child(pri("to-pick", "批量挑选", cx, |this, cx| {
+                this.upstream.mode = UpMode::Pick;
+                this.upstream.picked.clear();
+                cx.notify();
+            }));
+        }
+        foot = foot.child(pri("op-sync", "同步并重钉", cx, |this, cx| this.upstream_op("sync", cx)));
+    }
+    foot.child(ghost("back", "返回技能页", cx, |this, cx| this.upstream_close(cx)))
+        .into_any_element()
+}
+
+/// 候选列：等于技能页的列表列（315），行高 57、两行 —— 同一套零件。
+fn candidate_rows(desk: &Desktop, cx: &mut Context<Desktop>, pick: bool) -> Vec<AnyElement> {
+    let homes = desk.upstream.homes();
+    if homes.is_empty() {
+        return vec![
+            div()
+                .p(t().d(10.))
+                .child(note("镜像还没拉。refresh 才 clone；不拉也能看订阅和版本。"))
+                .into_any_element(),
+        ];
+    }
+    let imported: Vec<(String, &'static str)> = desk
+        .resources
+        .skills
+        .as_ref()
+        .map(|s| {
+            s.skills
+                .iter()
+                .map(|k| (k.name.clone(), if k.upstream.is_some() { "已导入" } else { "" }))
+                .collect()
+        })
+        .unwrap_or_default();
+    homes
+        .into_iter()
+        .map(|(home, files)| {
+            let short = home.rsplit('/').next().unwrap_or(&home).to_string();
+            let on = if pick {
+                desk.upstream.picked.contains(&home)
+            } else {
+                desk.upstream.node.as_deref() == Some(home.as_str())
+            };
+            let is_imported = imported.iter().any(|(n, s)| *n == short && !s.is_empty());
+            let chip = if pick && on {
+                "✓ 已选"
+            } else if is_imported {
+                "已导入"
+            } else {
+                ""
+            };
+            let home_click = home.clone();
+            let home_pick = home.clone();
+            div()
+                .id(ElementId::Name(format!("up-cand-{home}").into()))
+                .flex()
+                .flex_col()
+                .h(t().d(57.))
+                .flex_none()
+                .px(t().d(12.))
+                .pt(t().d(8.))
+                .border_b(t().d(1.))
+                .border_color(rgb(t().p.line_soft))
+                .overflow_hidden()
+                .when(on, |el| el.bg(rgb(t().p.accent_soft)))
+                .hover(|el| el.bg(rgb(t().p.hover)))
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .items_baseline()
+                        .gap(t().d(8.))
+                        .child(
+                            div()
+                                .text_size(t().fs(12.5))
+                                .line_height(t().d(12.5))
+                                .text_color(rgb(text_color()))
+                                .child(short.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(t().fs(10.))
+                                .text_color(rgb(muted()))
+                                .child(chip.to_string()),
+                        ),
+                )
+                .child(
+                    div()
+                        .mt(t().d(7.5))
+                        .text_size(t().fs(11.))
+                        .line_height(t().d(11.))
+                        .text_color(rgb(muted()))
+                        .child(format!("{files} 个文件")),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if pick {
+                        this.upstream_toggle_pick(home_pick.clone(), cx);
+                    } else {
+                        this.upstream_pick_node(home_click.clone(), cx);
+                    }
+                }))
+                .into_any_element()
+        })
+        .collect()
+}
+
+fn browse_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let rows = candidate_rows(desk, cx, false);
+    let list = div()
+        .w(t().d(315.))
+        .flex_none()
+        .h_full()
+        .flex()
+        .flex_col()
+        .border_r(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .bg(rgb(t().p.panel))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(t().d(6.))
+                .px(t().d(12.))
+                .pt(t().d(10.))
+                .child(
+                    div()
+                        .text_size(t().fs(12.))
+                        .child(desk.upstream.sub.clone().unwrap_or_else(|| String::from("未选源"))),
+                )
+                .child(
+                    div()
+                        .text_size(t().fs(11.))
+                        .text_color(rgb(muted()))
+                        .child(format!("{} 条", desk.upstream.homes().len())),
+                ),
+        )
+        .child(div().flex().flex_col().flex_1().children(rows));
+
+    div()
+        .flex()
+        .flex_row()
+        .flex_1()
+        .min_h(t().d(0.))
+        .child(source_column(desk, cx, 259.))
+        .child(list)
+        .child(preview_column(desk, cx))
+        .into_any_element()
+}
+
+fn preview_column(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let row = desk.upstream.row();
+    let Some(row) = row else {
+        return div()
+            .flex_1()
+            .p(t().d(22.))
+            .text_size(t().fs(12.))
+            .text_color(rgb(muted()))
+            .child("左边先订一个源。订阅只是写 sources.json —— 不 clone、不联网。")
+            .into_any_element();
+    };
+    let node = desk.upstream.node.clone().unwrap_or_default();
+    let text = desk.upstream.text.clone().unwrap_or_default();
+    let head_lines: String = text.lines().take(14).collect::<Vec<_>>().join("\n");
+    let short = node.rsplit('/').next().unwrap_or(&node).to_string();
+    let sub = desk.upstream.sub.clone().unwrap_or_default();
+
+    let mut col = div()
+        .id(ElementId::Name("up-preview-scroll".into()))
+        .flex_1()
+        .min_w(t().d(0.))
+        .h_full()
+        .flex()
+        .flex_col()
+        .overflow_y_scroll()
+        .bg(rgb(t().p.panel))
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .gap(t().d(12.))
+                .px(t().d(22.))
+                .py(t().d(18.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(t().d(3.))
+                        .flex_1()
+                        .min_w(t().d(0.))
+                        .child(
+                            div()
+                                .text_size(t().fs(17.))
+                                .text_color(rgb(text_color()))
+                                .child(if short.is_empty() { String::from("—") } else { short }),
+                        )
+                        .child(
+                            div()
+                                .text_size(t().fs(11.5))
+                                .text_color(rgb(muted()))
+                                .child(if node.is_empty() {
+                                    String::from("左边挑一条候选")
+                                } else {
+                                    node.clone()
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t().d(6.))
+                        .child(ghost("copy", "复制一次", cx, move |this, cx| {
+                            let (sub, node) = (this.upstream.sub.clone(), this.upstream.node.clone());
+                            if let (Some(sub), Some(node)) = (sub, node) {
+                                let path = node;
+                                let client = this.up_client();
+                                if let Some(client) = client {
+                                    let to = format!(
+                                        "{}-copy",
+                                        path.rsplit('/').next().unwrap_or("skill")
+                                    );
+                                    this.upstream.busy = Some("复制一次…".into());
+                                    cx.spawn(async move |this, cx| {
+                                        let Some(handle) = crate::TOKIO.get().cloned() else { return };
+                                        let res = handle
+                                            .spawn(async move { client.copy(&sub, &path, Some(&to)).await })
+                                            .await;
+                                        let _ = this.update(cx, |this, cx| {
+                                            this.upstream.busy = None;
+                                            match res {
+                                                Ok(Ok(r)) => this.notify(
+                                                    format!("抄了一份 {}（没有脚标，以后不比差异）", r.name),
+                                                    NoticeKind::Info,
+                                                    cx,
+                                                ),
+                                                Ok(Err(e)) => this.notify(format!("{e}"), NoticeKind::Error, cx),
+                                                Err(e) => this.notify(format!("任务挂了：{e}"), NoticeKind::Error, cx),
+                                            }
+                                            this.load_resources(true, cx);
+                                            cx.notify();
+                                        });
+                                    })
+                                    .detach();
+                                }
+                            }
+                        }))
+                        .child(pri("adopt", "导入并追踪", cx, |this, cx| {
+                            this.upstream_ask_adopt(cx)
+                        })),
+                ),
+        );
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(t().d(10.))
+        .px(t().d(22.))
+        .pb(t().d(18.))
+        .child(kv(
+            "远端",
+            &format!(
+                "{}{}",
+                row.check.as_ref().map(|c| c.head.clone()).unwrap_or_else(|| "—".into()),
+                if row.newer { " · 有新提交" } else { "" }
+            ),
+        ))
+        .child(kv("镜像", row.mirror_head.as_deref().unwrap_or("—")))
+        .child(kv("认的", row.pinned.as_deref().unwrap_or("—")))
+        .child(kv("URL", row.url.as_str()))
+        .child(kv("分支", row.branch.as_deref().unwrap_or("main")));
+    col = col.child(body);
+
+    if row.newer && !row.drift {
+        col = col.child(note("远端比认的更新 —— 先 refresh 看全量，再决定钉不钉。"));
+    }
+    if row.drift {
+        col = col.child(note("镜像 ≠ 认的：refresh 过还没 pin。两件事，不合并成「有更新」。"));
+    }
+    if row.mirror != "ready" {
+        col = col.child(note("没有镜像。refresh 会 clone --depth=1 并只检出含 SKILL.md 的目录，不碰技能库。"));
+    }
+    if !head_lines.is_empty() {
+        col = col
+            .child(div().px(t().d(22.)).child(code_block(&head_lines)))
+            .child(
+                div()
+                    .px(t().d(22.))
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(t().p.faint))
+                    .child("SKILL.md 前 14 行 —— 导入的是会给模型执行的指令，先看清楚。"),
+            );
+    }
+    let _ = sub;
+    col.into_any_element()
+}
+
+fn pick_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let rows = candidate_rows(desk, cx, true);
+    let picked = desk.upstream.picked.len();
+    let list = div()
+        .w(t().d(315.))
+        .flex_none()
+        .h_full()
+        .flex()
+        .flex_col()
+        .border_r(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .bg(rgb(t().p.panel))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(t().d(6.))
+                .px(t().d(12.))
+                .pt(t().d(10.))
+                .child(
+                    div()
+                        .text_size(t().fs(12.))
+                        .child(desk.upstream.sub.clone().unwrap_or_else(|| String::from("未选源"))),
+                )
+                .child(
+                    div()
+                        .text_size(t().fs(11.))
+                        .text_color(rgb(muted()))
+                        .child(format!("已选 {picked}")),
+                ),
+        )
+        .child(div().flex().flex_col().flex_1().children(rows));
+
+    let mut detail = div()
+        .flex_1()
+        .min_w(t().d(0.))
+        .h_full()
+        .flex()
+        .flex_col()
+        .gap(t().d(10.))
+        .px(t().d(22.))
+        .py(t().d(18.))
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .gap(t().d(12.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(t().d(3.))
+                        .flex_1()
+                        .child(
+                            div()
+                                .text_size(t().fs(17.))
+                                .child(format!("已选 {picked} 条")),
+                        )
+                        .child(
+                            div()
+                                .text_size(t().fs(11.5))
+                                .text_color(rgb(muted()))
+                                .child("一次导入 = 逐条 adopt，每条各自成败"),
+                        ),
+                )
+                .child(pri("run-batch", &format!("导入 {picked} 条"), cx, |this, cx| {
+                    this.upstream_run_batch(cx)
+                })),
+        );
+    if picked == 0 {
+        detail = detail.child(note("左边点条目加进篮子。"));
+    }
+    if let Some(batch) = desk.upstream.batch.as_ref() {
+        let mut rows = div().flex().flex_col();
+        for row in &batch.rows {
+            let color = match row.state {
+                "fail" => t().p.danger,
+                "ok" => text_color(),
+                _ => muted(),
+            };
+            rows = rows.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(t().d(8.))
+                    .py(t().d(6.))
+                    .child(
+                        div()
+                            .w(t().d(7.))
+                            .h(t().d(7.))
+                            .mt(t().d(5.))
+                            .flex_none()
+                            .border(t().d(1.))
+                            .border_color(rgb(match row.state {
+                                "fail" => t().p.danger,
+                                "ok" => t().p.accent,
+                                _ => t().p.line_soft,
+                            }))
+                            .when(row.state == "ok", |el| el.bg(rgb(t().p.accent)))
+                            .when(row.state == "fail", |el| el.bg(rgb(t().p.danger))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(t().d(0.))
+                            .child(
+                                div()
+                                    .text_size(t().fs(11.5))
+                                    .text_color(rgb(text_color()))
+                                    .child(row.home.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t().fs(10.5))
+                                    .text_color(rgb(color))
+                                    .child(row.detail.clone()),
+                            ),
+                    ),
+            );
+        }
+        detail = detail.child(rows);
+    }
+    div()
+        .flex()
+        .flex_row()
+        .flex_1()
+        .min_h(t().d(0.))
+        .child(source_column(desk, cx, 210.))
+        .child(list)
+        .child(detail)
+        .into_any_element()
+}
+
+fn govern_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let rows = desk
+        .upstream
+        .overview
+        .as_ref()
+        .map(|o| o.sources.clone())
+        .unwrap_or_default();
+    let mut changes = div()
+        .w(t().d(420.))
+        .flex_none()
+        .h_full()
+        .flex()
+        .flex_col()
+        .border_r(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .bg(rgb(t().p.list_bg))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(t().d(8.))
+                .px(t().d(12.))
+                .pt(t().d(10.))
+                .child(div().text_size(t().fs(12.)).child("变更"))
+                .child(
+                    div()
+                        .text_size(t().fs(11.))
+                        .text_color(rgb(muted()))
+                        .child(format!(
+                            "{} 待处理",
+                            rows.iter().filter(|r| r.newer || r.drift || r.mirror != "ready").count()
+                        )),
+                ),
+        );
+    let mut list = div()
+        .id(ElementId::Name("up-gov-scroll".into()))
+        .flex()
+        .flex_col()
+        .flex_1()
+        .overflow_y_scroll();
+    for row in &rows {
+        if !(row.newer || row.drift || row.mirror != "ready") {
+            continue;
+        }
+        let key = format!("{}/{}", row.name, row.name);
+        let on = desk.upstream.inbox.as_deref() == Some(key.as_str());
+        let (chip, safe) = if row.mirror != "ready" {
+            ("没镜像", "")
+        } else if row.newer {
+            ("上游有新版", "")
+        } else {
+            ("本地改过", "danger")
+        };
+        let name = row.name.clone();
+        list = list.child(
+            div()
+                .id(ElementId::Name(format!("up-gov-{}", row.name).into()))
+                .flex()
+                .flex_col()
+                .h(t().d(57.))
+                .flex_none()
+                .px(t().d(12.))
+                .pt(t().d(8.))
+                .border_b(t().d(1.))
+                .border_color(rgb(t().p.line_soft))
+                .overflow_hidden()
+                .when(on, |el| el.bg(rgb(t().p.accent_soft)))
+                .hover(|el| el.bg(rgb(t().p.hover)))
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .items_baseline()
+                        .gap(t().d(8.))
+                        .child(div().text_size(t().fs(12.5)).child(row.name.clone()))
+                        .child(
+                            div()
+                                .text_size(t().fs(10.))
+                                .text_color(rgb(if safe == "danger" { t().p.danger } else { t().p.muted }))
+                                .child(chip),
+                        ),
+                )
+                .child(
+                    div()
+                        .mt(t().d(7.5))
+                        .text_size(t().fs(11.))
+                        .line_height(t().d(11.))
+                        .text_color(rgb(muted()))
+                        .child(format!(
+                            "认 {} · 镜 {} · 远 {}",
+                            row.pinned.as_deref().unwrap_or("—"),
+                            row.mirror_head.as_deref().unwrap_or("—"),
+                            row.check.as_ref().map(|c| c.head.clone()).unwrap_or_else(|| "—".into())
+                        )),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.upstream_pick_inbox(name.clone(), name.clone(), cx);
+                })),
+        );
+    }
+    changes = changes.child(list);
+
+    let mut detail = div()
+        .id(ElementId::Name("up-gov-detail-scroll".into()))
+        .flex_1()
+        .min_w(t().d(0.))
+        .h_full()
+        .flex()
+        .flex_col()
+        .gap(t().d(10.))
+        .overflow_y_scroll()
+        .px(t().d(22.))
+        .py(t().d(18.))
+        .child(
+            div()
+                .text_size(t().fs(17.))
+                .child(desk.upstream.inbox.clone().unwrap_or_else(|| String::from("选一条变更"))),
+        );
+    if let Some(items) = desk.upstream.compared.clone() {
+        for item in &items {
+            detail = detail.child(diff_hunk(item, cx));
+        }
+        detail = detail.child(note(
+            "adopt 过的才比得动：脚标让引擎知道本地哪个目录对应上游哪个 home。copy 一次的东西没有这一栏。",
+        ));
+    } else {
+        detail = detail.child(note("还没比过。左边选一条，右栏列出逐文件 same / diff / missing。"));
+    }
+    // F3 三路：保留本地 / 以上游为准（另存一份，原技能不动）/ 先放着。
+    if let Some(inbox) = desk.upstream.inbox.clone() {
+        let (source, home) = inbox.split_once('/').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or_default();
+        let source_save = source.clone();
+        let home_save = home.clone();
+        detail = detail.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(t().d(6.))
+                .child(ghost("keep", "保留本地", cx, |this, cx| {
+                    this.notify("只把脚标移到远端那一版，正文不动", NoticeKind::Info, cx);
+                }))
+                .child(ghost("save-alongside", "另存一份", cx, move |this, cx| {
+                    this.upstream_save_alongside(source_save.clone(), home_save.clone(), cx)
+                }))
+                .child(pri("sync-pick", "以上游为准", cx, |this, cx| {
+                    this.upstream_op("sync", cx)
+                })),
+        );
+    }
+    div()
+        .flex()
+        .flex_row()
+        .flex_1()
+        .min_h(t().d(0.))
+        .child(source_column(desk, cx, 259.))
+        .child(changes)
+        .child(detail)
+        .into_any_element()
+}
+
+fn diff_hunk(item: &ComparedFile, _cx: &mut Context<Desktop>) -> AnyElement {
+    let (label, color) = match item.state.as_str() {
+        "same" => ("same", muted()),
+        "missing" => ("missing（上游没有）", t().p.danger),
+        _ => ("与上游不同", text_color()),
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(t().d(4.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(t().d(8.))
+                .child(
+                    div()
+                        .font_family("JetBrainsMono")
+                        .text_size(t().fs(11.))
+                        .child(item.path.clone()),
+                )
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(color))
+                        .child(label.to_string()),
+                )
+                .child(
+                    div()
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(t().p.faint))
+                        .child(format!("{} B", item.size)),
+                ),
+        )
+        .into_any_element()
+}
+
+/// A2 的确认层：照 `render_confirm` 的 420 宽 + scrim + 右对齐两颗。
+/// 里面把「落到哪个目录、脚标是什么、会落几个文件」讲清楚。
+fn adopt_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let Some(adopt) = desk.upstream.adopt.as_ref() else {
+        return div().into_any_element();
+    };
+    let files = if adopt.files.is_empty() {
+        String::from("（文件清单没拿到，照样能导）")
+    } else {
+        adopt.files.join(" · ")
+    };
+    let mut dialog = div()
+        .flex()
+        .flex_col()
+        .gap(t().d(10.))
+        .w(t().d(420.))
+        .p(t().d(20.))
+        .rounded(t().r(12.))
+        .bg(rgb(t().p.overlay))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .shadow_lg()
+        .child(
+            div()
+                .text_size(t().fs(13.5))
+                .text_color(rgb(text_color()))
+                .child(format!("导入 {}？", adopt.name)),
+        )
+        .child(
+            div()
+                .text_size(t().fs(12.))
+                .line_height(t().d(18.))
+                .text_color(rgb(t().p.text_2))
+                .child(format!(
+                    "会落到技能仓根的 {}/ ，并把脚标写进它的 nous.json。导入后停在「未发布」—— 要自己点发布才进别人的视野。",
+                    adopt.name
+                )),
+        )
+        .child(kv("来源", &format!("{} · {}", adopt.source, adopt.path)))
+        .child(kv("文件", &files));
+    if let Some(err) = adopt.err.as_ref() {
+        dialog = dialog.child(
+            div()
+                .text_size(t().fs(11.))
+                .text_color(rgb(t().p.danger_fg))
+                .child(err.clone()),
+        );
+    }
+    dialog = dialog.child(
+        div()
+            .flex()
+            .justify_end()
+            .gap(t().d(8.))
+            .child(ghost("adopt-no", "取消", cx, |this, cx| this.upstream_cancel_adopt(cx)))
+            .child(pri(
+                "adopt-yes",
+                if adopt.busy { "导入中…" } else { "导入" },
+                cx,
+                |this, cx| this.upstream_do_adopt(cx),
+            )),
+    );
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgba(0x00000066))
+        .child(dialog)
+        .into_any_element()
+}
+
+/// E2 的「添加订阅」：先看货再订。表单在右栏，货在下面。
+fn add_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let Some(form) = desk.upstream.add.as_ref() else {
+        return div().into_any_element();
+    };
+    let field = |label: &str, input: AnyElement| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(t().d(5.))
+            .child(
+                div()
+                    .text_size(t().fs(11.5))
+                    .text_color(rgb(t().p.text_2))
+                    .child(label.to_string()),
+            )
+            .child(input)
+            .into_any_element()
+    };
+    let mut dialog = div()
+        .flex()
+        .flex_col()
+        .gap(t().d(10.))
+        .w(t().d(560.))
+        .p(t().d(20.))
+        .rounded(t().r(12.))
+        .bg(rgb(t().p.overlay))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .shadow_lg()
+        .child(
+            div()
+                .text_size(t().fs(13.5))
+                .child("添加订阅"),
+        )
+        .child(
+            div()
+                .text_size(t().fs(11.5))
+                .text_color(rgb(t().p.muted))
+                .child("订阅 = 一个仓，不是一个技能。先看货再订：这一步不写 sources.json、不留镜像。"),
+        )
+        .child(field(
+            "仓库地址",
+            div()
+                .h(t().d(31.))
+                .child(Input::new(&form.url).appearance(true))
+                .into_any_element(),
+        ))
+        .child(
+            div()
+                .flex()
+                .gap(t().d(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(field(
+                            "名字（目录名）",
+                            div()
+                                .h(t().d(31.))
+                                .child(Input::new(&form.name).appearance(true))
+                                .into_any_element(),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .child(field(
+                            "分支",
+                            div()
+                                .h(t().d(31.))
+                                .child(Input::new(&form.branch).appearance(true))
+                                .into_any_element(),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .child(field(
+                            "子目录（可空）",
+                            div()
+                                .h(t().d(31.))
+                                .child(Input::new(&form.prefix).appearance(true))
+                                .into_any_element(),
+                        )),
+                ),
+        );
+    if let Some(preview) = form.preview.as_ref() {
+        dialog = dialog
+            .child(kv(
+                "看货",
+                &format!(
+                    "{} 条含 SKILL.md 的目录 · {} · {}",
+                    preview.entries,
+                    format_bytes(preview.bytes),
+                    preview.head.get(..7).unwrap_or(&preview.head)
+                ),
+            ))
+            .child(code_block(&preview.homes.iter().take(8).map(|h| {
+                format!("{}  ({} 个文件)", h.home, h.files)
+            }).collect::<Vec<_>>().join("\n")));
+    }
+    if let Some(err) = form.err.as_ref() {
+        dialog = dialog.child(
+            div()
+                .text_size(t().fs(11.))
+                .text_color(rgb(t().p.danger_fg))
+                .child(err.clone()),
+        );
+    }
+    dialog = dialog.child(
+        div()
+            .flex()
+            .justify_end()
+            .gap(t().d(8.))
+            .child(ghost("add-no", "取消", cx, |this, cx| this.upstream_close_add(cx)))
+            .child(preview_btn(form.busy, cx))
+            .child(pri("add-yes", "订阅", cx, |this, cx| this.upstream_do_add(cx))),
+    );
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgba(0x00000066))
+        .child(dialog)
+        .into_any_element()
+}
+
+/// 「先看货」这颗要 `window`（`InputState` 的读值不需要，但按钮的 listener 拿得到），
+/// 所以单独写一颗，不复用不带宽度的 `ghost`。
+fn preview_btn(busy: bool, cx: &mut Context<Desktop>) -> AnyElement {
+    div()
+        .id("up-add-preview")
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(t().d(28.))
+        .px(t().d(10.))
+        .rounded(t().r(7.))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .text_size(t().fs(11.5))
+        .text_color(rgb(t().p.text_2))
+        .hover(|h| h.bg(rgb(t().p.hover)))
+        .child(if busy { "正在看…" } else { "先看货" })
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.upstream_preview_add(window, cx);
+        }))
+        .into_any_element()
+}
+
+fn format_bytes(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.0} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+// ── 技能页上的三处（01 是家）────────────────────────────────────────────
+
+/// 一条技能「和上游什么关系」。**源级口径**：`GET …/upstream` 只按源给
+/// `newer` / `drift`，没有「这条技能自己变没变」。
+///
+/// 逐条口径要一个聚合端点（一次问完所有导入过的技能），那是**另一个票**；
+/// 在它落地前这里只敢说源级的话 —— 所以文案是「上游有新提交」，不是「这条变了」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Story {
+    /// 这个源远端比认的新。
+    Newer,
+    /// 这个源镜像和认的不一致（refresh 过还没 pin，或镜像工作树脏）。
+    Drift,
+}
+
+impl UpstreamState {
+    /// 脚标 → 源名。脚标长这样：`mattpocock/research@7f3a1c2`。
+    pub(crate) fn source_of(foot: &str) -> Option<&str> {
+        foot.split('/').next().map(str::trim).filter(|s| !s.is_empty())
+    }
+
+    /// 这个**源**的变更计数（带子上那个数）。没有概览 = `None`（还没读到，就别画）。
+    pub(crate) fn change_counts(&self) -> Option<(usize, usize)> {
+        let overview = self.overview.as_ref()?;
+        let newer = overview.sources.iter().filter(|s| s.newer).count();
+        let drift = overview.sources.iter().filter(|s| s.drift).count();
+        Some((newer, drift))
+    }
+
+    /// 某条技能的脚标落在哪个源上、那个源现在什么状态。
+    pub(crate) fn story_of_foot(&self, foot: &str) -> Option<Story> {
+        let source = Self::source_of(foot)?;
+        let row = self
+            .overview
+            .as_ref()?
+            .sources
+            .iter()
+            .find(|s| s.name == source)?;
+        if row.newer {
+            Some(Story::Newer)
+        } else if row.drift {
+            Some(Story::Drift)
+        } else {
+            None
+        }
+    }
+}
+
+/// 树里那一行「上游 N 个源」。**只在技能段出现**，而且空着也显示 ——
+/// 它是「另一页的入口」，不是筛选（照 `trash_row` 那条规矩）。
+pub(crate) fn entry_row(cx: &mut Context<Desktop>) -> AnyElement {
+    let state = cx.entity().read(cx).upstream.sources.clone();
+    let n = state.as_ref().map(|s| s.len()).unwrap_or(0);
+    div()
+        .id("res-upstream")
+        .flex()
+        .items_center()
+        .gap(t().d(6.))
+        .mt(t().d(6.))
+        .px(t().d(10.))
+        .py(t().d(5.))
+        .rounded(t().r(5.))
+        .text_size(t().fs(12.))
+        .text_color(rgb(muted()))
+        .hover(|el| el.bg(rgb(t().p.row_hover)))
+        .child("上游")
+        .child(
+            div()
+                .flex_1()
+                .text_size(t().fs(11.))
+                .text_color(rgb(t().p.faint))
+                .child(format!("{n} 个源")),
+        )
+        .child(div().text_color(rgb(t().p.faint)).child("›"))
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            let _ = window;
+            this.upstream_open(UpMode::Govern, cx);
+        }))
+        .into_any_element()
+}
+
+/// 列表顶那条带子：**只在有变更时出现**（形态同 `repo_newer_banner`）。
+pub(crate) fn banner(newer: usize, drift: usize, cx: &mut Context<Desktop>) -> AnyElement {
+    let text = match (newer, drift) {
+        (n, 0) => format!("{n} 个源的上游有新提交"),
+        (0, d) => format!("{d} 个源的镜像没钉住"),
+        (n, d) => format!("{n} 个源有新提交 · {d} 个没钉住"),
+    };
+    div()
+        .id("res-upstream-banner")
+        .mx(t().d(10.))
+        .flex()
+        .items_center()
+        .gap(t().d(6.))
+        .px(t().d(8.))
+        .py(t().d(6.))
+        .bg(rgb(t().p.accent_soft))
+        .text_size(t().fs(11.))
+        .text_color(rgb(t().p.accent_fg))
+        .hover(|el| el.bg(rgb(t().p.hover)))
+        .child(text)
+        .child(div().flex_1())
+        .child("›")
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            this.upstream_open(UpMode::Govern, cx);
+        }))
+        .into_any_element()
+}
+
+/// 详情里的第五行「上游」：脚标本身就是入口（点它去工作台）。
+///
+/// 三态分开写：**有脚标**（可点）、**只抄过一次**（`copiedFrom`，不比差异）、
+/// **自建**（—）。把三种合成一句「没有上游」就分不出「我没抄过」和「我抄过但没追踪」。
+pub(crate) fn detail_row(skill: &nous_engine::types::Skill, cx: &mut Context<Desktop>) -> AnyElement {
+    let row = div()
+        .flex()
+        .gap(t().d(12.))
+        .text_size(t().fs(12.))
+        .child(
+            div()
+                .w(t().d(56.))
+                .flex_none()
+                .text_color(rgb(muted()))
+                .child("上游"),
+        );
+    match skill.upstream.as_deref() {
+        Some(foot) => row
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(t().d(0.))
+                    .id("res-upstream-row")
+                    .font_family("JetBrainsMono")
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(t().p.link))
+                    .hover(|el| el.underline())
+                    .child(format!("{foot} ›"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.upstream_open(UpMode::Browse, cx);
+                    })),
+            )
+            .into_any_element(),
+        None => {
+            let copied = skill
+                .extra
+                .get("copiedFrom")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            row.child(
+                div()
+                    .flex_1()
+                    .text_color(rgb(t().p.faint))
+                    .child(match copied {
+                        Some(from) => format!("—（只抄过一次：{from}，不比差异）"),
+                        None => String::from("—（自建技能）"),
+                    }),
+            )
+            .into_any_element()
+        }
+    }
+}
