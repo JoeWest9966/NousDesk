@@ -1299,21 +1299,14 @@ impl Desktop {
         module: &nous_engine::Module,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        use crate::plugin_state::{ToggleState, toggle_state};
+        use crate::plugin_state::{ToggleState, module_toggle_supported, toggle_state};
         let t = t();
+        // 端点在 capabilities 里归到哪个模块不假设（真内核归 Device，老 faux 归 server）。
+        // 只看「有没有人声明」；老引擎没有 → 灰开关，不试打 404 再猜。
         let supported = self
             .caps
             .as_ref()
-            .and_then(|caps| caps.modules.iter().find(|m| m.name == "server"))
-            .map(|m| {
-                m.endpoints.iter().any(|e| {
-                    e.split_whitespace().nth(1)
-                        .is_some_and(|p| p.contains("modules/") && p.ends_with("/enabled"))
-                })
-            })
-            .unwrap_or(false);
-        // capabilities 按插件分组；启停端点由 server 声明。老引擎没有这个模块 / 这条端点
-        // 都当「不支持」——退回灰开关，而不是试打一次 404 再猜。
+            .is_some_and(module_toggle_supported);
         let state = toggle_state(module, supported);
         let flying = self.plugin_toggle_flying.as_deref() == Some(module.name.as_str());
         let (on, clickable) = match state {

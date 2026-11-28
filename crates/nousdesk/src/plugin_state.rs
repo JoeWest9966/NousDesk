@@ -68,6 +68,22 @@ pub fn toggle_state(module: &Module, endpoint_supported: bool) -> ToggleState {
     ToggleState::On(module.enabled)
 }
 
+/// 启停端点在 capabilities 里**归到哪个模块不可假设**：老 faux 产物归 `server`，
+/// Nous#95 真产物归 `Device`（实测 `POST /v1/modules/:name/enabled` 在 Device 那一行）。
+/// 只认「有没有任意模块声明了这条端点」，不写死模块名。
+pub fn module_toggle_supported(caps: &nous_engine::Capabilities) -> bool {
+    caps.modules.iter().any(|m| {
+        m.endpoints.iter().any(|e| {
+            let mut parts = e.split_whitespace();
+            parts.next() == Some("POST")
+                && parts.next().is_some_and(|path| {
+                    let p = path.trim_start_matches('/');
+                    p.starts_with("v1/modules/") && p.ends_with("/enabled")
+                })
+        })
+    })
+}
+
 /// 服务端 404 `module_disabled` 的 body 判定：空 body = 老引擎没有这个端点。
 /// 与 `EngineError::Engine { status: 404, body }` 的 `body` 原文对接，只判有无 `error` 字段。
 pub fn old_engine_404(body: Option<&str>) -> bool {
@@ -121,6 +137,25 @@ mod tests {
         assert_eq!(toggle_state(&required, true), ToggleState::Required);
         assert_eq!(toggle_state(&required, false), ToggleState::Unsupported, "老引擎优先");
         assert_eq!(toggle_state(&normal, false).reason(), Some("这版引擎不支持启停"));
+    }
+
+    #[test]
+    fn toggle_support_does_not_assume_the_owner_module() {
+        let caps: nous_engine::Capabilities = serde_json::from_value(serde_json::json!({
+            "contract": 1, "server": {"name": "nous", "version": "0.1.41"},
+            "modules": [
+                {"name": "Device", "enabled": true,
+                 "endpoints": ["POST /v1/modules/:name/enabled"]},
+            ],
+        }))
+        .unwrap();
+        assert!(module_toggle_supported(&caps), "真内核把端点归在 Device 上");
+        let old: nous_engine::Capabilities = serde_json::from_value(serde_json::json!({
+            "contract": 1, "server": {"name": "nous", "version": "0.1.41"},
+            "modules": [{"name": "Device", "enabled": true, "endpoints": []}],
+        }))
+        .unwrap();
+        assert!(!module_toggle_supported(&old), "老引擎没有这条端点");
     }
 
     #[test]
