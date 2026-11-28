@@ -694,7 +694,11 @@ mod source_literal_audit {
                     scanned += 1;
                     // 生成模板（`{repo}` / `{}`）按已知取值展开：资源仓三种 ×
                     // presets 生命周期动词；任一实际展开没进账就算漏账。
-                    let expansions: Vec<String> = if path.contains("{repo}") {
+                    let expansions: Vec<String> = if path == "v1/modules/{op}/enabled" {
+                        // Nous#95：`format!("v1/modules/{}/enabled", name)` 的 `{}` 在这里
+                        // 是**模块名**，夹具 / 客户端清单都按 `{name}` 模板登记。
+                        vec![path.replace("{op}", "{name}")]
+                    } else if path.contains("{repo}") {
                         // UI 的 `/v1/{repo}/...`：两种叫法都存在，按前缀分开取。
                         // 文件面（`/v1/{repo}/file`）是三种资源仓；私库面
                         // （`/v1/repos/{repo}/…`）是四个**仓名**，扩展在那里叫 `extend`。

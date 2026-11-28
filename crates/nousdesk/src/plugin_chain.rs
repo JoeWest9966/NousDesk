@@ -47,7 +47,7 @@ pub fn chain(caps: &Capabilities, feature: Feature) -> Chain {
     let (method, path) = feature.probe_path();
     Chain {
         declared: Step::Pass,
-        probe: if capability::endpoint_enabled(caps, method, path) {
+        probe: if capability::endpoint_declared(caps, method, path) {
             Step::Pass
         } else {
             Step::Fail
