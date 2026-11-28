@@ -314,7 +314,7 @@ async fn main() {
     // Nous#95 / Desk#25：这条端点在新内核上有、老内核上是空 404。
     // 探针只判「可辨认的老引擎」与「回执自洽」，不做真启停（那会改 faux 引擎的路由表，
     // 后面的断言就不可信了）——真开关的验法见 `验证.md`。
-    match client
+    match good
         .set_module_enabled("__desk_probe_missing__", false, "desk-probe-module-enabled")
         .await
     {
