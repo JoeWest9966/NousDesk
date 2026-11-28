@@ -6,7 +6,7 @@
 
 use nous_engine::Module;
 
-use crate::update_check::{Story, UpdateCheck};
+use crate::update_check::Story;
 
 /// 一条模块在汇总 / 筛选里的状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,8 +88,8 @@ mod tests {
         .unwrap()
     }
 
-    fn ready(name: &str, latest: Option<&str>) -> UpdateCheck {
-        let mut check = UpdateCheck::default();
+    fn ready(name: &str, latest: Option<&str>) -> crate::update_check::UpdateCheck {
+        let mut check = crate::update_check::UpdateCheck::default();
         let epoch = check.begin(false).unwrap();
         let json = serde_json::json!({
             "available": true, "modules": [
