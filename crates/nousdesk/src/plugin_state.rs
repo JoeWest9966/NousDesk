@@ -143,6 +143,7 @@ mod tests {
     fn toggle_support_does_not_assume_the_owner_module() {
         let caps: nous_engine::Capabilities = serde_json::from_value(serde_json::json!({
             "contract": 1, "server": {"name": "nous", "version": "0.1.41"},
+            "runtime": {"provider": {"kind": "real"}},
             "modules": [
                 {"name": "Device", "enabled": true,
                  "endpoints": ["POST /v1/modules/:name/enabled"]},
@@ -152,6 +153,7 @@ mod tests {
         assert!(module_toggle_supported(&caps), "真内核把端点归在 Device 上");
         let old: nous_engine::Capabilities = serde_json::from_value(serde_json::json!({
             "contract": 1, "server": {"name": "nous", "version": "0.1.41"},
+            "runtime": {"provider": {"kind": "real"}},
             "modules": [{"name": "Device", "enabled": true, "endpoints": []}],
         }))
         .unwrap();
