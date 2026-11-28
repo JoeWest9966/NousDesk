@@ -583,7 +583,6 @@ impl Desktop {
                                 .bg(rgb(t.p.code_bg))
                                 .border(t.d(1.))
                                 .border_color(rgb(t.p.line_soft))
-                                .overflow_y_scroll()
                                 .child(
                                     TextView::markdown(
                                         ElementId::Name("about-copy-text".into()),
@@ -1463,7 +1462,7 @@ impl Desktop {
         let Some(handle) = crate::TOKIO.get().cloned() else { return };
         let name_for_task = name.clone();
         let request_id = format!(
-            "desk-module-{name}-{}-",
+            "desk-module-{name}-{}-{}",
             enabled,
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
