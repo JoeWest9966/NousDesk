@@ -87,7 +87,7 @@ mod tests {
             "runtime": {"provider": {"kind": "real"}},
             "modules": [
                 {"name": "Device", "enabled": true,
-                 "endpoints": ["GET /v1/device"]},
+                 "endpoints": ["GET /v1/device", "GET /v1/selection"]},
                 {"name": "Element_Core", "enabled": true,
                  "endpoints": ["GET /v1/elements"]},
             ],
