@@ -26,7 +26,7 @@ use gpui_kit::*;
 use nous_engine::resource::{NewExtension, NewPrompt, NewSkill, Repo, ResourceFileEntry, SaveFile};
 
 use crate::app::{Desktop, NoticeKind};
-use crate::resources::Selected;
+use crate::resources::{CatMenu, CatRename, CatScope, Section, Selected};
 
 fn t() -> crate::theme::Skin {
     crate::theme::cur()
@@ -294,10 +294,12 @@ impl Confirm {
                 "删掉变体的工作树与分支。有没合的提交时引擎会拒（带 unmerged 列表），\
                  这条不替你强推。".into()
             }
-            ConfirmAct::CategoryRemove => {
-                "词表里划掉这一条，挂着它的扩展的 category 也一并清成未分类。\
-                 扩展本身不动，随时能重新挂上。".into()
-            }
+            ConfirmAct::CategoryRemove => format!(
+                "词表里划掉这一条，挂着它的{}的 category 也一并清成未分类。\
+                 {}本身不动，随时能重新挂上。",
+                self.kind.label(),
+                self.kind.label()
+            ),
             ConfirmAct::TrashPurge => {
                 "只删垃圾站里的这一份，源码根和删除名单都不动。不可逆 —— 删完只能从 HEAD 装回。".into()
             }
@@ -365,6 +367,16 @@ impl Confirm {
 }
 
 // ── 纯函数（好单测）────────────────────────────────────────────────────
+
+/// 词表写操作的那条路径。**三段各写一条字面量**（不拼模板）：路径台账扫描器
+/// 要能看见客户端真会打的每一条。
+pub(crate) fn cat_write_path(section: Section) -> &'static str {
+    match section {
+        Section::Skills => "/v1/presets/skills/categories",
+        Section::Prompts => "/v1/presets/prompts/categories",
+        Section::Extensions => "/v1/extensions/categories",
+    }
+}
 
 /// 类别输入框 → 词表。逗号（中英）+ 空白都算分隔，跟引擎 `normalizeCategories` 同口径。
 pub(crate) fn parse_categories(raw: &str) -> Vec<String> {
@@ -894,6 +906,248 @@ impl Desktop {
             batch_count: 0,
         });
         cx.notify();
+    }
+
+    // ── 类别：两档 + 就地改名 / 右键删除（三段同一套）────────────
+
+    /// 换档：系统 ↔ 类别。这是**视图过滤**，不是导航 —— 不动选中、不动窄窗层级。
+    /// 但要把这一档的临时状态收掉：菜单属于上一档的那一行，输入框同理。
+    pub(crate) fn resource_scope(&mut self, scope: CatScope, cx: &mut Context<Self>) {
+        let slot = self.resources.slot();
+        if self.resources.scope[slot] == scope {
+            return;
+        }
+        self.resources.scope[slot] = scope;
+        self.resources.cat_menu = None;
+        self.resources.cat_rename = None;
+        self.resources.cat[slot] = None;
+        cx.notify();
+    }
+
+    pub(crate) fn resource_cat_menu(&mut self, path: String, x: f32, y: f32, cx: &mut Context<Self>) {
+        self.resources.cat_menu = Some(CatMenu { path, x, y });
+        self.resources.cat_rename = None;
+        cx.notify();
+    }
+
+    pub(crate) fn resource_cat_menu_close(&mut self, cx: &mut Context<Self>) {
+        if self.resources.cat_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// 就地改名：那一行变成输入框。名字带进去、光标全选 —— 接着敲就是改。
+    pub(crate) fn resource_cat_rename_start(
+        &mut self,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let value = path.clone();
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("新名字")
+                .default_value(value)
+        });
+        self.wire_cat_input(input.clone(), window, cx);
+        input.update(cx, |st, cx| st.focus(window, cx));
+        self.resources.cat_menu = None;
+        self.resources.cat_rename = Some(CatRename {
+            from: path,
+            input,
+            err: None,
+            busy: false,
+        });
+        cx.notify();
+    }
+
+    /// 就地新增：同一行的空白版（`from` 为空 = 这次是 `add`）。
+    pub(crate) fn resource_cat_add_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.resources.cat_rename.is_some() {
+            return;
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("新类别名"));
+        self.wire_cat_input(input.clone(), window, cx);
+        input.update(cx, |st, cx| st.focus(window, cx));
+        self.resources.cat_rename = Some(CatRename {
+            from: String::new(),
+            input,
+            err: None,
+            busy: false,
+        });
+        cx.notify();
+    }
+
+    /// 输入框的订阅：改字重画；回车提交。**回车必须订阅在输入框自己的事件上** ——
+    /// 挂在祖先的 `on_key_down` 会被输入框的 key binding 先吃掉（`坑.md` 72 同一族）。
+    fn wire_cat_input(
+        &mut self,
+        input: Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Change => cx.notify(),
+            InputEvent::PressEnter { .. } => this.resource_cat_rename_submit(window, cx),
+            _ => {}
+        });
+        self.resources.write_subs.push(sub);
+    }
+
+    pub(crate) fn resource_cat_rename_cancel(&mut self, cx: &mut Context<Self>) {
+        if self.resources.cat_rename.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn resource_cat_rename_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rn) = self.resources.cat_rename.as_ref() else { return };
+        if rn.busy {
+            return;
+        }
+        let from = rn.from.clone();
+        let to = rn.input.read(cx).value().trim().to_string();
+        if to.is_empty() {
+            if let Some(rn) = self.resources.cat_rename.as_mut() {
+                rn.err = Some("名字不能空".into());
+            }
+            cx.notify();
+            return;
+        }
+        // 没改就当取消：别发一条「把 A 改成 A」的请求去撞引擎的幂等。
+        if !from.is_empty() && to == from {
+            self.resource_cat_rename_cancel(cx);
+            return;
+        }
+        let _ = window;
+        self.cat_write(
+            if from.is_empty() { "add" } else { "rename" },
+            from,
+            Some(to),
+            cx,
+        );
+    }
+
+    /// 删类别不可逆（挂着它的条目会被清成未分类），先过确认层 —— 跟归档 / 真删同一层，
+    /// 全仓只有一套确认框（用户 2026-11-28 选的 B：改名就地、删除过层）。
+    pub(crate) fn resource_ask_cat_remove(&mut self, path: String, cx: &mut Context<Self>) {
+        let kind = self.section_kind();
+        self.resources.cat_menu = None;
+        self.resources.confirm = Some(Confirm {
+            kind,
+            name: path,
+            entry: None,
+            act: ConfirmAct::CategoryRemove,
+            busy: false,
+            err: None,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn section_kind(&self) -> Kind {
+        match self.resources.section {
+            Section::Skills => Kind::Skill,
+            Section::Prompts => Kind::Prompt,
+            Section::Extensions => Kind::Ext,
+        }
+    }
+
+    /// 词表写操作（`add` / `rename` / `remove`）的唯一出口。三段各走各的端点：
+    /// 技能 / 提示词是 `POST /v1/presets/{section}/categories`，扩展是
+    /// `POST /v1/extensions/categories` —— 两边回包形状不同，但**词表语义相同**
+    /// （改名 / 删会连带改写挂着它的条目），所以 UI 一套、请求分派在这里。
+    fn cat_write(
+        &mut self,
+        op: &'static str,
+        from: String,
+        to: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(engine) = self.engine.clone() else {
+            if let Some(rn) = self.resources.cat_rename.as_mut() {
+                rn.err = Some("还没连上引擎".into());
+                rn.busy = false;
+            }
+            self.notify("还没连上引擎", NoticeKind::Error, cx);
+            cx.notify();
+            return;
+        };
+        let section = self.resources.section;
+        if let Some(reason) = self.resource_write_gate("POST", cat_write_path(section)) {
+            if let Some(rn) = self.resources.cat_rename.as_mut() {
+                rn.err = Some(reason.clone());
+            }
+            self.notify(reason, NoticeKind::Error, cx);
+            cx.notify();
+            return;
+        }
+        if let Some(rn) = self.resources.cat_rename.as_mut() {
+            rn.busy = true;
+            rn.err = None;
+        }
+        cx.notify();
+
+        let (n, shown) = (from.clone(), to.clone());
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let res = handle
+                .spawn(async move {
+                    match section.preset_id() {
+                        Some(id) => match engine.preset_categories_op(id, op, &n, shown.as_deref()).await {
+                            Ok(_) => Ok(None),
+                            Err(e) => Err(e),
+                        },
+                        None => match engine.ext_categories_op(op, &n, shown.as_deref()).await {
+                            Ok(v) => Ok(Some(v)),
+                            Err(e) => Err(e),
+                        },
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(rn) = this.resources.cat_rename.as_mut() {
+                    rn.busy = false;
+                }
+                match res {
+                    Ok(Ok(ext)) => {
+                        let affected = ext
+                            .as_ref()
+                            .and_then(|v| v.get("affected"))
+                            .and_then(|a| a.as_array())
+                            .map(|a| a.len())
+                            .unwrap_or(0);
+                        this.resources.cat_rename = None;
+                        let label = this.resources.section.label();
+                        let msg = match (op, shown.as_deref()) {
+                            ("add", _) => format!("{label}段加了类别 {}", shown.clone().unwrap_or_default()),
+                            ("rename", Some(to)) => {
+                                if affected > 0 {
+                                    format!("类别 {n} 改成 {to}，{affected} 条跟着改")
+                                } else {
+                                    format!("类别 {n} 改成 {to}")
+                                }
+                            }
+                            _ => format!("词表更新了（{op}）"),
+                        };
+                        // 改名 / 删除会连带改写条目的 category —— 本地那份缓存已经过时。
+                        this.load_resources(true, cx);
+                        this.notify(msg, NoticeKind::Info, cx);
+                    }
+                    Ok(Err(e)) => {
+                        if let Some(rn) = this.resources.cat_rename.as_mut() {
+                            rn.err = Some(format!("{e}"));
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(rn) = this.resources.cat_rename.as_mut() {
+                            rn.err = Some(format!("任务挂了：{e}"));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     // ── 垃圾站 ────────────────────────────────────────────────────
@@ -1693,7 +1947,12 @@ impl Desktop {
             Some(ConfirmAct::PublishVariant) => "/v1/repos/extend/variants/publish",
             Some(ConfirmAct::Unbind) => "/v1/repos/extend/variants/unbind",
             Some(ConfirmAct::Prune) => "/v1/repos/extend/variants/prune",
-            Some(ConfirmAct::CategoryRemove) => "/v1/extensions/categories",
+            // 删类别：三段各走各的词表端点（技能 / 提示词在 presets 那套上）。
+            Some(ConfirmAct::CategoryRemove) => match kind {
+                Some(Kind::Skill) => "/v1/presets/skills/categories",
+                Some(Kind::Prompt) => "/v1/presets/prompts/categories",
+                _ => "/v1/extensions/categories",
+            },
             Some(ConfirmAct::TrashPurge) => "/v1/extensions/trash/purge",
             _ => match kind {
                 Some(Kind::Skill) => "/v1/repos/skills/archive",
@@ -1765,7 +2024,23 @@ impl Desktop {
                 ConfirmAct::CategoryRemove => {
                     let word = n.clone();
                     handle
-                        .spawn(async move { engine.ext_categories_op("remove", &word, None).await })
+                        .spawn(async move {
+                            match kind {
+                                Kind::Skill => {
+                                    engine
+                                        .preset_categories_op("skills", "remove", &word, None)
+                                        .await
+                                        .map(|_| serde_json::Value::Null)
+                                }
+                                Kind::Prompt => {
+                                    engine
+                                        .preset_categories_op("prompts", "remove", &word, None)
+                                        .await
+                                        .map(|_| serde_json::Value::Null)
+                                }
+                                Kind::Ext => engine.ext_categories_op("remove", &word, None).await,
+                            }
+                        })
                         .await
                 }
                 ConfirmAct::TrashPurge => {
@@ -1798,7 +2073,7 @@ impl Desktop {
                             ConfirmAct::PublishVariant => "变体分支推出去了",
                             ConfirmAct::Unbind => "解绑了（工作树还在，重新绑才回来）",
                             ConfirmAct::Prune => "清理了（工作树与分支都删了）",
-                            ConfirmAct::CategoryRemove => "类别删了（挂着它的扩展清成未分类）",
+                            ConfirmAct::CategoryRemove => "类别删了（挂着它的条目清成未分类）",
                             ConfirmAct::TrashPurge => "垃圾站那份真删了",
                             ConfirmAct::DiscardEdit | ConfirmAct::Rollback => unreachable!(),
                             ConfirmAct::BatchArchive

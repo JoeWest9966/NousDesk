@@ -8045,6 +8045,11 @@ impl Render for Desktop {
                 (self.tab == Tab::Triggers && self.triggers.cat_menu.is_some())
                     .then(|| self.cat_menu_overlay(cx)),
             )
+            // 资源页的类别行右键菜单：同样挂在整窗（坐标才是窗口坐标）。
+            .children(
+                (self.tab == Tab::Resources && self.resources.cat_menu.is_some())
+                    .then(|| crate::resources::cat_menu_overlay(self, cx)),
+            )
             .children(
                 (self.tab == Tab::Triggers && self.triggers.cat_form.is_some())
                     .then(|| self.cat_form_overlay(cx)),
