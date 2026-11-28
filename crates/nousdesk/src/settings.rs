@@ -583,7 +583,7 @@ impl Desktop {
                                 .bg(rgb(t.p.code_bg))
                                 .border(t.d(1.))
                                 .border_color(rgb(t.p.line_soft))
-                                .overflow_y_scrollbar()
+                                .overflow_y_scroll()
                                 .child(
                                     TextView::markdown(
                                         ElementId::Name("about-copy-text".into()),
@@ -1461,8 +1461,9 @@ impl Desktop {
         }
         let Some(engine) = self.engine.clone() else { return };
         let Some(handle) = crate::TOKIO.get().cloned() else { return };
+        let name_for_task = name.clone();
         let request_id = format!(
-            "desk-module-{name}-{}-{}",
+            "desk-module-{name}-{}-",
             enabled,
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1473,7 +1474,7 @@ impl Desktop {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let got = handle
-                .spawn(async move { engine.set_module_enabled(&name, enabled, &request_id).await })
+                .spawn(async move { engine.set_module_enabled(&name_for_task, enabled, &request_id).await })
                 .await;
             let old_engine = match &got {
                 Ok(Err(nous_engine::EngineError::Engine { status: 404, body, .. })) => {
@@ -1492,7 +1493,7 @@ impl Desktop {
                 if old_engine {
                     // 老引擎：不弹横幅、不改 capabilities；下一帧开关自己变灰。
                     log::info!("插件启停：{name} 端点不存在（老引擎），退回灰开关");
-                } else if let Some(e) = failed {
+                } else if let Some(e) = failed.as_ref() {
                     this.settings_msg = Some((format!("启停没写进去：{name} —— {e}"), true));
                 }
                 cx.notify();
