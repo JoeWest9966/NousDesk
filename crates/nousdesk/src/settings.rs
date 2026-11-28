@@ -1379,17 +1379,13 @@ impl Desktop {
     }
 
     /// Desk#25 · 09：`Feature 声明 → probe 端点 → gate 结论`。
-    /// demo 的三条例子（设备全绿 / 元素库断③ / 选择断③）只是示例；真页面给选中模块
-    /// 自己对应的那条链。三步状态全部来自 `plugin_chain::chain`（判定只有 capability.rs）。
-    fn plugin_chain_block(
-        &self,
-        caps: &nous_engine::Capabilities,
-        feature: crate::capability::Feature,
-    ) -> AnyElement {
+    /// 照 demo 定稿画**三条固定示例**：设备一路绿；元素库断在③；选择断在③。
+    /// 三步状态全部来自 `plugin_chain::chain`（判定只有 capability.rs 一份），
+    /// 这里只把它们画成带箭头的行，断在哪步哪步红。
+    fn plugin_chain_block(&self, caps: &nous_engine::Capabilities) -> AnyElement {
+        use crate::capability::Feature;
         use crate::plugin_chain::{Step, chain, gate_detail, probe_label};
         let t = t();
-        let c = chain(caps, feature);
-        let probe = probe_label(feature);
         let colored = |step: Step, text: String| {
             div()
                 .px(t.d(4.))
@@ -1404,39 +1400,41 @@ impl Desktop {
                 .child(text)
         };
         let arrow = || div().text_size(t.fs(10.)).text_color(rgb(faint())).child("→");
-        let mut row = div()
-            .flex()
-            .items_center()
-            .gap(t.d(4.))
-            .flex_wrap()
-            .child(colored(
-                c.declared,
-                format!("① Feature::{}", feature.label()),
-            ))
-            .child(arrow())
-            .child(colored(c.probe, format!("② probe {probe}")))
-            .child(arrow())
-            .child(colored(
-                c.gate,
-                match crate::capability::gate(caps, feature) {
-                    crate::capability::Gate::Enabled => "③ Enabled".to_string(),
-                    crate::capability::Gate::Disabled { .. } => "③ Disabled".to_string(),
-                    crate::capability::Gate::Unknown => "③ Unknown".to_string(),
-                },
-            ));
-        if let Some(at) = c.broken_at() {
-            let why = match at {
-                3 => gate_detail(caps, feature),
-                _ => String::new(),
-            };
-            if !why.is_empty() {
-                row = row.child(
-                    div()
-                        .text_size(t.fs(9.5))
-                        .text_color(rgb(faint()))
-                        .child(format!("断在③：{why}")),
-                );
+        let mut rows = div().flex().flex_col().gap(t.d(4.));
+        for feature in [Feature::Device, Feature::Elements, Feature::Selection] {
+            let c = chain(caps, feature);
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap(t.d(4.))
+                .flex_wrap()
+                .child(colored(
+                    c.declared,
+                    format!("① Feature::{}", feature.label()),
+                ))
+                .child(arrow())
+                .child(colored(c.probe, format!("② probe {}", probe_label(feature))))
+                .child(arrow())
+                .child(colored(
+                    c.gate,
+                    match crate::capability::gate(caps, feature) {
+                        crate::capability::Gate::Enabled => "③ Enabled".to_string(),
+                        crate::capability::Gate::Disabled { .. } => "③ Disabled".to_string(),
+                        crate::capability::Gate::Unknown => "③ Unknown（16 行里没有）".to_string(),
+                    },
+                ));
+            if c.broken_at() == Some(3) {
+                let why = gate_detail(caps, feature);
+                if !why.is_empty() {
+                    row = row.child(
+                        div()
+                            .text_size(t.fs(9.5))
+                            .text_color(rgb(faint()))
+                            .child(format!("断在③：{why}")),
+                    );
+                }
             }
+            rows = rows.child(row);
         }
         div()
             .flex()
@@ -1448,7 +1446,7 @@ impl Desktop {
                     .text_color(rgb(faint()))
                     .child("能力链路 · Feature 声明 → probe 端点 → gate 结论 · 断在哪一步哪一步变红"),
             )
-            .child(row)
+            .child(rows)
             .into_any_element()
     }
 
@@ -2197,11 +2195,9 @@ impl Desktop {
                     .child(reason),
             );
         }
-        // Desk#25 · 09 能力链路：判定仍只有 capability.rs 一份，这里只画三步。
-        if let (Some(caps), Some(feature)) =
-            (self.caps.as_ref(), crate::capability::module_feature(&module.name))
-        {
-            detail = detail.child(self.plugin_chain_block(caps, feature));
+        // Desk#25 · 09 能力链路：判定仍只有 capability.rs 一份，这里只画三条固定链。
+        if let Some(caps) = self.caps.as_ref() {
+            detail = detail.child(self.plugin_chain_block(caps));
         }
         detail = detail
             .child(plugin_meta("类型", kind.to_string()))
