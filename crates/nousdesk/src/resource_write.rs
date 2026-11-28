@@ -1087,17 +1087,19 @@ impl Desktop {
         }
         cx.notify();
 
-        let (n, shown) = (from.clone(), to.clone());
+        let (n, shown, echo) = (from.clone(), to.clone(), to.clone());
         cx.spawn(async move |this, cx| {
             let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let (call_from, call_to) = (from.clone(), to.clone());
             let res = handle
                 .spawn(async move {
+                    let to = call_to.as_deref();
                     match section.preset_id() {
-                        Some(id) => match engine.preset_categories_op(id, op, &n, shown.as_deref()).await {
+                        Some(id) => match engine.preset_categories_op(id, op, &call_from, to).await {
                             Ok(_) => Ok(None),
                             Err(e) => Err(e),
                         },
-                        None => match engine.ext_categories_op(op, &n, shown.as_deref()).await {
+                        None => match engine.ext_categories_op(op, &call_from, to).await {
                             Ok(v) => Ok(Some(v)),
                             Err(e) => Err(e),
                         },
@@ -1119,7 +1121,7 @@ impl Desktop {
                         this.resources.cat_rename = None;
                         let label = this.resources.section.label();
                         let msg = match (op, shown.as_deref()) {
-                            ("add", _) => format!("{label}段加了类别 {}", shown.clone().unwrap_or_default()),
+                            ("add", _) => format!("{label}段加了类别 {}", echo.clone().unwrap_or_default()),
                             ("rename", Some(to)) => {
                                 if affected > 0 {
                                     format!("类别 {n} 改成 {to}，{affected} 条跟着改")

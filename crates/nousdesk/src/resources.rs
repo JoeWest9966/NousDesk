@@ -2200,7 +2200,7 @@ fn cat_editor_row(from: &str, depth: usize, rn: &CatRename, cx: &mut Context<Des
     }
     // Esc 取消。挂在整行上：输入框自己不吃 Esc（它只吃字符键与回车）。
     row.on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-        if ev.key == gpui::Key::Escape {
+        if ev.keystroke.key == "escape" {
             this.resource_cat_rename_cancel(cx);
         }
     }))
