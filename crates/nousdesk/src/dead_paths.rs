@@ -399,7 +399,7 @@ mod tests {
              2026-11-27 并入 AboutME 关系网的 GET /v1/modules/graph（手加，部署后复核）；\
              2026-11-24 并入触发器排序面 2 条（GET/PUT /v1/trigger-projects/order，内核 feat/trigger-order，手加待重抓）；\
              2026-12-02 并入同插件的 GET /v1/modules/updates（Nous#94，手加，合并部署后复核）；\
-             2026-12-02 并入 Nous#95 的 POST /v1/modules/{name}/enabled（Desk#25，手加，合并部署后复核）"
+             2026-12-02 并入 Nous#95 的 POST /v1/modules/{{name}}/enabled（Desk#25，手加，合并部署后复核）"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }

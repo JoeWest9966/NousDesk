@@ -523,6 +523,7 @@ impl Desktop {
             self.caps.as_ref()?.contract,
         );
         let scrim = div()
+            .id(ElementId::Name("about-copy-scrim".into()))
             .absolute()
             .inset_0()
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_plugin_copy(cx)));
@@ -534,6 +535,7 @@ impl Desktop {
                 .child(scrim)
                 .child(
                     div()
+                        .id(ElementId::Name("about-copy-modal".into()))
                         .absolute()
                         .left(t.d(50.))
                         .top(t.d(50.))
@@ -581,7 +583,7 @@ impl Desktop {
                                 .bg(rgb(t.p.code_bg))
                                 .border(t.d(1.))
                                 .border_color(rgb(t.p.line_soft))
-                                .overflow_y_scroll()
+                                .overflow_y_scrollbar()
                                 .child(
                                     TextView::markdown(
                                         ElementId::Name("about-copy-text".into()),
@@ -1413,10 +1415,7 @@ impl Desktop {
                 format!("① Feature::{}", feature.label()),
             ))
             .child(arrow())
-            .child(colored(
-                c.probe,
-                format!("② probe {method} {probe}"),
-            ))
+            .child(colored(c.probe, format!("② probe {probe}")))
             .child(arrow())
             .child(colored(
                 c.gate,
@@ -1477,23 +1476,29 @@ impl Desktop {
                 .spawn(async move { engine.set_module_enabled(&name, enabled, &request_id).await })
                 .await;
             let old_engine = match &got {
-                Ok(Err(nous_engine::EngineError::Engine { status: 404, body })) => {
+                Ok(Err(nous_engine::EngineError::Engine { status: 404, body, .. })) => {
                     crate::plugin_state::old_engine_404(body.as_deref())
                 }
                 _ => false,
+            };
+            let failed = match &got {
+                Ok(Err(nous_engine::EngineError::Engine { status: 404, .. })) if old_engine => None,
+                Ok(Err(e)) => Some(e.to_string()),
+                Err(e) => Some(format!("任务挂了：{e}")),
+                Ok(Ok(_)) => None,
             };
             let _ = this.update(cx, |this, cx| {
                 this.plugin_toggle_flying = None;
                 if old_engine {
                     // 老引擎：不弹横幅、不改 capabilities；下一帧开关自己变灰。
                     log::info!("插件启停：{name} 端点不存在（老引擎），退回灰开关");
-                } else if let Err(e) = got.as_ref().and_then(|r| r.as_ref()) {
+                } else if let Some(e) = failed {
                     this.settings_msg = Some((format!("启停没写进去：{name} —— {e}"), true));
                 }
                 cx.notify();
             });
             // 写穿后重拉 capabilities：状态、圆点、汇总、筛选都从这一份对齐。
-            if !old_engine {
+            if !old_engine && failed.is_none() {
                 let _ = this.update(cx, |this, cx| this.connect(cx));
             }
         })
@@ -2173,7 +2178,7 @@ impl Desktop {
         // （`标签 值`，不用 `·`）；合同版本在概览页 `kv("合同", …)` 已经有一处，这里不重复。
         // Desk#25 · 14：状态那一行是真开关（老引擎 / 必需模块退回灰开关 + 一句理由）。
         let toggle = self.plugin_toggle_row(module, cx);
-        detail = detail.child(plugin_meta("状态", toggle));
+        detail = detail.child(plugin_meta_el("状态", toggle));
         // 版本对照（demo `plugin-updates` 的 D2「更新条」）：先一条结论带，再把「版本」
         // 拆成「当前 / 最新」两条。老引擎没有这条端点 → 一个像素都不多，退回今天的写法。
         if matches!(story, crate::update_check::Story::NoEndpoint) {
@@ -3299,6 +3304,25 @@ fn plugin_meta(label: &'static str, value: String) -> AnyElement {
                 .child(label),
         )
         .child(div().min_w(t.d(0.)).text_color(rgb(t.p.text_2)).child(value))
+        .into_any_element()
+}
+
+/// 同 `plugin_meta`，但值本身是元素（启停开关那一行）。
+fn plugin_meta_el(label: &'static str, value: AnyElement) -> AnyElement {
+    let t = t();
+    div()
+        .flex()
+        .items_center()
+        .gap(t.d(10.))
+        .text_size(t.fs(11.5))
+        .child(
+            div()
+                .w(t.d(72.))
+                .flex_none()
+                .text_color(rgb(muted()))
+                .child(label),
+        )
+        .child(div().min_w(t.d(0.)).child(value))
         .into_any_element()
 }
 
