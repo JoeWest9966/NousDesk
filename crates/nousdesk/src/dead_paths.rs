@@ -104,6 +104,8 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     // 同一个插件的第二条端点：模块「当前版本 vs 仓库最新版本」（Nous#94，Desk#22）。
     // 内核那条分支还没合并 → 夹具这条是**手加**，合并部署后复核（与 graph 当初一样）。
     ("GET", "v1/modules/updates"),
+    // Nous#95 / Desk#25：真启停开关。内核分支未并 main 时夹具是手加的，部署后复核。
+    ("POST", "v1/modules/{name}/enabled"),
     ("GET", "v1/sessions"),
     ("GET", "v1/unread"),
     ("POST", "v1/read/{id}"),
@@ -391,12 +393,13 @@ mod tests {
         // 数字改一次就要问一次「为什么」：这条断言是防「夹具被悄悄裁掉一半」的。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            167,
+            168,
             "0.1.21 真路由器整份重抓：0.1.15 的 139 + 触发器工程面 13 + 垃圾站 2 + 元素库 7 + 锁 1；\
              2026-11-24 并入插件 README 端点 1 条（内核 docs/plugin-readme 分支，手加，部署后复核）；\
              2026-11-27 并入 AboutME 关系网的 GET /v1/modules/graph（手加，部署后复核）；\
              2026-11-24 并入触发器排序面 2 条（GET/PUT /v1/trigger-projects/order，内核 feat/trigger-order，手加待重抓）；\
-             2026-12-02 并入同插件的 GET /v1/modules/updates（Nous#94，手加，合并部署后复核）"
+             2026-12-02 并入同插件的 GET /v1/modules/updates（Nous#94，手加，合并部署后复核）；\
+             2026-12-02 并入 Nous#95 的 POST /v1/modules/{name}/enabled（Desk#25，手加，合并部署后复核）"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }

@@ -311,6 +311,29 @@ async fn main() {
         "presets.enabled",
         format!("{presets:?}"),
     );
+    // Nous#95 / Desk#25：这条端点在新内核上有、老内核上是空 404。
+    // 探针只判「可辨认的老引擎」与「回执自洽」，不做真启停（那会改 faux 引擎的路由表，
+    // 后面的断言就不可信了）——真开关的验法见 `验证.md`。
+    match client
+        .set_module_enabled("__desk_probe_missing__", false, "desk-probe-module-enabled")
+        .await
+    {
+        Err(EngineError::Engine { status: 404, .. }) => {
+            assert_line(true, "module_enabled.404-shape", "未知模块 404（老引擎也是 404）");
+        }
+        Err(other) => {
+            println!("ASSERT FAIL module_enabled.404-shape | {other:?}");
+            std::process::exit(1);
+        }
+        Ok(receipt) => {
+            // 真内核上假模块不该成功；真成功就只能验回执形状。
+            assert_line(
+                receipt.name == "__desk_probe_missing__",
+                "module_enabled.receipt-shape",
+                format!("{receipt:?}"),
+            );
+        }
+    }
     if presets_enabled {
         let presets_endpoint = reqwest::Client::new()
             .get(format!("{host}/v1/presets"))

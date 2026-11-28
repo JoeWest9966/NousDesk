@@ -1352,6 +1352,45 @@ pub struct UpdatesServer {
     pub extra: HashMap<String, serde_json::Value>,
 }
 
+/// `POST /v1/modules/{name}/enabled` 的回执（Nous#95）。
+///
+/// `version` 是提交版本（幂等重放不涨），`changed` 是**这一次**有没有真翻转 ——
+/// 重放同一 `requestId` 时 `changed` 仍是第一次的值，证据看 `version`。
+/// 被关模块随后回 404 `module_disabled`；老引擎的 404 是**空 body**，调用方据此分。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModuleEnabled {
+    pub name: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub changed: bool,
+    #[serde(default)]
+    pub version: i64,
+    /// ISO-8601 时刻；只透传展示，不做判定。
+    #[serde(default)]
+    pub applied_at: String,
+    /// 实际生效的路由条数 / 清单总条数。
+    #[serde(default)]
+    pub routes: ModuleRoutes,
+    /// 幂等锚回执。老引擎可能不给，空串即可。
+    #[serde(default)]
+    pub request_id: String,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `ModuleEnabled.routes`。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModuleRoutes {
+    #[serde(default)]
+    pub enabled: usize,
+    #[serde(default)]
+    pub total: usize,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
 /// 一条模块对照。
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]

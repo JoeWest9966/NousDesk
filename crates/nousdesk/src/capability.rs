@@ -28,7 +28,7 @@ pub enum Feature {
 impl Feature {
     /// 这个功能的代表路径：UI 入口守卫走 [`gate_for_path`]，
     /// 于是 41 条路径映射表不是死代码，而是每次灰入口都过一遍。
-    fn probe_path(self) -> (&'static str, &'static str) {
+    pub(crate) fn probe_path(self) -> (&'static str, &'static str) {
         match self {
             Self::Sessions => ("GET", "v1/sessions"),
             Self::Presets => ("GET", "v1/presets/{section}"),

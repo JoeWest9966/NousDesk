@@ -16,7 +16,7 @@ use crate::elements::{
 use crate::types::{
     Updates, ArchiveGens, CategoriesResult, ComboChanged, Combos, ConfigPatch, CreateSession, CreatedSession, Device,
     DefaultSet, Dirs, Entries, ExtCategories, Extensions, Forked, Machines, Models, ModelRef,
-    NewPreset, PluginReadme, PresetFile, PresetValidation, Presets, Prompts, ReadReceipt, Renamed, ReorderedPreset,
+    ModuleEnabled, NewPreset, PluginReadme, PresetFile, PresetValidation, Presets, Prompts, ReadReceipt, Renamed, ReorderedPreset,
     RepoArchive, RepoVariants,
     SessionConfig, Sessions, Skills, Submission, Triggers, Unread,
 };
@@ -183,6 +183,34 @@ impl EngineClient {
 
     // ── 建会话那一页要的几份清单 ────────────────────────────────────────
     // 一个端点一个小方法，不聚合：哪一份挂了不该把其它几份一起拖下水。
+
+    /// `POST /v1/modules/{name}/enabled`：模块启停（Nous#95）。
+    ///
+    /// `request_id` 是幂等锚，必填：重放同一串拿回第一次的回执（`version` 不涨）。
+    /// 三种错误要分开：404 且 body 没有 `error` = **端点不存在**（老引擎，UI 退回灰开关）；
+    /// 404 `unknown_module` / 422 `module_required` / 400 `missing_request_id` 都是真错误。
+    /// 客户端不在这里判语义，只把 `EngineError` 原样交上去（`body` 字段保留原文）。
+    pub async fn set_module_enabled(
+        &self,
+        name: &str,
+        enabled: bool,
+        request_id: &str,
+    ) -> Result<ModuleEnabled, EngineError> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Body<'a> {
+            enabled: bool,
+            request_id: &'a str,
+        }
+        let path = format!("v1/modules/{}/enabled", urlencoding(name));
+        let resp = self
+            .http
+            .post(self.url(&path)?)
+            .json(&Body { enabled, request_id })
+            .send()
+            .await?;
+        self.json(resp).await
+    }
 
     /// 模型清单 + 盘上"那只眼"当前指着哪个（`default`）。
     pub async fn models(&self) -> Result<Models, EngineError> {
@@ -1362,6 +1390,7 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("GET", "v1/plugins/:name/readme"),
     ("GET", "v1/modules/graph"),
     ("GET", "v1/modules/updates"),
+    ("POST", "v1/modules/{name}/enabled"),
     ("GET", "v1/models"),
     ("PUT", "v1/default"),
     ("GET", "v1/skills"),

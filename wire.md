@@ -459,6 +459,10 @@ body `{"gen":"YYYYMMDD"}`（哪一份复印件，取自 `GET /v1/archive`）。
 | `modules[].latest` 改成 `outdated` 之类的状态位 | 客户端不读状态位，徽标全灭 —— 对照要的是两列事实，不是结论 |
 | `currentSource` 丢了 / 恒为 `module` | 没有自报版本的模块会被拿来比，挂**假**的「有新版」 |
 | `checkedAt` 单位从毫秒改成秒 | 「检查于 X」全变成 1970 / 一天量数字 |
+| `/v1/modules/{name}/enabled` 404 开始带 `error` 字段（不再是空 404） | 老引擎被误判成「新引擎但写失败」，弹错误横幅而不是退回灰开关 |
+| `enabledSource` 改名 / 去掉 | 只读展示少一项，`enabled` 仍照 capabilities 显示（不拿它做判定） |
+| `POST .../enabled` 不再重拉 capabilities 生效 | 界面会停在写之前那一版：圆点 / 汇总 / 筛选都错，直到下次重连 |
+| 404 `unknown_module` 改成 200 | 假模块也「写成功」—— 写穿的回执不可信，整条链要重验 |
 
 所以：启动时打 `GET /v1/device` 记引擎版本，About 里显示，出问题先对版本。
 
@@ -603,6 +607,31 @@ body `{"gen":"YYYYMMDD"}`（哪一份复印件，取自 `GET /v1/archive`）。
 **反悔点**：如果以后要「一键升级」，那是另一条链（写盘 / 重启），这条端点不承担；
 如果内核把 `latest` 的定义从「仓库 `main`」改成「最新 release tag」，客户端不用改（只显示），
 但文案里的「仓库」要跟着改。
+
+## 模块启停（`/v1/modules/{name}/enabled`，内核 Nous#95 / Desk 0.9.x）
+
+设置 → 关于 → 插件详情「状态」那颗开关写穿这里。客户端**不在本地存第二份启停表**：
+写成功就重拉 `GET /v1/capabilities`，列表圆点、汇总「禁用 N」、筛选都从这一份对齐。
+
+- **成功 200**：
+  `{"name":"Device","enabled":false,"changed":true,"version":7,
+  "appliedAt":"2026-12-02T…Z","routes":{"enabled":164,"total":168},"requestId":"…"}`。
+  `requestId` 必填（uuid 或等价的一次动作一个的锚）：重放回第一次回执，`version` 不涨、
+  `changed` 仍是第一次的值（和置顶同一套幂等语义）；`routes` 是这次覆写后真生效的路由计数。
+- **错误**：404 `{"error":"unknown_module"}` / 422 `{"error":"module_required"}` /
+  400 `{"error":"missing_request_id"}`。关掉的模块自己的端点随后回 404
+  `{"error":"module_disabled","module":"…"}`。
+- **老引擎兼容**：404 且回包**没有 `error` 字段**（axum 的空 404）= 没这条端点。
+  客户端**不弹错误横幅**，把开关退回灰的 + 一句「这版引擎不支持启停」。
+  这个判断只认 body 有没有 `error`，不靠试打猜。
+- `capabilities.modules[].enabledSource`：`manifest` = 发行清单原值，`override` = 运行时覆写。
+  客户端只透传收着（`Module.enabled_source`），不拿它另算一份状态。
+- `required:true` 的模块开关直接灰 + 「必需模块，不能停」—— 这个约束由引擎 422 兜底，
+  客户端先拦住是为了不让人白跑一趟。
+
+**反悔点**：如果内核把覆写存进客户端本地（而不是引擎侧），那就不是写穿 —— 两台机器、
+重连、重装全都会分叉，和置顶那次是同一个错误。要支持「按设备不同启停」也得在引擎侧加
+作用域，不在 Desk 存。
 
 ## 合同外调用（客户端在用，本文件没写）
 
