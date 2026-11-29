@@ -2081,6 +2081,7 @@ fn cat_live_row(
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                log::info!("DBG 类别右键：{} @ {},{}", menu_key, ev.position.x, ev.position.y);
                 this.resource_cat_menu(
                     menu_key.clone(),
                     ev.position.x.into(),
