@@ -520,8 +520,6 @@ pub(crate) struct ResourceState {
     pub(crate) variant: Option<crate::resource_write::VariantForm>,
     /// 改类别表单。
     pub(crate) category: Option<crate::resource_write::CategoryForm>,
-    /// 类别词表管理（增 / 改名 / 删）。
-    pub(crate) cats: Option<crate::resource_write::CategoriesForm>,
     /// 三段各自的档位（系统 / 类别）。**各存一份**：在扩展段点到「类别」再切去技能，
     /// 回来还是原来的档 —— 跟 `cat` 筛选同款语义。
     pub(crate) scope: [CatScope; 3],
@@ -584,7 +582,6 @@ impl ResourceState {
             form: None,
             variant: None,
             category: None,
-            cats: None,
             edit: None,
             publish: Default::default(),
             confirm: None,
@@ -1529,7 +1526,6 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) ->
         View::Publish => crate::resource_write::render_publish(desk, cx),
         View::Variant => crate::resource_write::render_variant(desk, cx),
         View::Category => crate::resource_write::render_category(desk, cx),
-        View::Categories => crate::resource_write::render_categories(desk, cx),
         View::Trash => crate::resource_write::render_trash(desk, cx),
         View::Upstream => crate::upstream::render(desk, cx),
         // Desk#67：发布历史整页 —— 列表 + 详情那一块整块让位（左树留着，
@@ -1887,8 +1883,6 @@ fn filter_pill(
 pub(crate) enum ExtMenu {
     /// 重扫扩展目录。技能 / 提示词没有进程，改完文件即生效，所以只有这一段有。
     Reload,
-    /// 类别词表：改的是「有哪些类别」，不是某条扩展挂哪个。
-    Categories,
     /// 垃圾站里有几份。
     Trash(usize),
 }
@@ -1899,7 +1893,9 @@ pub(crate) enum ExtMenu {
 /// 空着再给一个菜单项就是同一页两个入口。菜单这一项只在「刚卸载完、想回去看」
 /// 时有用 —— 那时它必然非空。
 pub(crate) fn ext_menu_items(trash_len: usize) -> Vec<ExtMenu> {
-    let mut items = vec![ExtMenu::Reload, ExtMenu::Categories];
+    // 类别不再进 `⋯`：三段统一的入口是「类别档里右键那一行」（改名 / 新建 / 删除），
+    // 同一个动作只留一个入口，别在这儿再开一个（用户 2026-11-28 定的 B 方案）。
+    let mut items = vec![ExtMenu::Reload];
     if trash_len > 0 {
         items.push(ExtMenu::Trash(trash_len));
     }
@@ -1936,16 +1932,6 @@ fn more_btn(r: &ResourceState, cx: &mut Context<Desktop>) -> AnyElement {
                             move |_: &ClickEvent, window, cx: &mut App| {
                                 let _ = this
                                     .update(cx, |this, cx| this.resource_ext_reload(window, cx));
-                            },
-                        ))
-                    }
-                    ExtMenu::Categories => {
-                        let this = this.clone();
-                        menu.item(PopupMenuItem::new("类别词表…").on_click(
-                            move |_: &ClickEvent, window, cx: &mut App| {
-                                let _ = this.update(cx, |this, cx| {
-                                    this.resource_open_categories(window, cx)
-                                });
                             },
                         ))
                     }
