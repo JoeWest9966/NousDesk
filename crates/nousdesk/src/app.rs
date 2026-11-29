@@ -434,6 +434,9 @@ pub struct Desktop {
     pub(crate) editor: crate::editor::EditorState,
     /// 启动时（`NOUS_DESKTOP_OPEN=editor`）等列表回来就自动开编辑器，只为验界面。
     pub(crate) auto_editor: bool,
+    /// 启动时（`NOUS_DESKTOP_OPEN=upstream`）直接开在上游工作台：验死链红标 / 确认层用，
+    /// 省得在 headless 里点两层。只为验界面，不是功能。
+    pub(crate) auto_upstream: bool,
     /// 启动时（`NOUS_DESKTOP_OPEN=newcat` / `=newcat2`）把「新建类别」两步弹层直接拉起来：
     /// 1 / 2 是要停在哪一步，0 = 不拉。只为验界面（headless 点不动鼠标）。
     pub(crate) auto_newcat: u8,
@@ -1190,6 +1193,7 @@ impl Desktop {
             settings_open: matches!(open_at_start.as_str(), "settings" | "plugins"),
             // `NOUS_DESKTOP_OPEN=editor`：列表一拉回来就打开第一条的编辑器（验编辑器用）。
             auto_editor: open_at_start == "editor",
+            auto_upstream: open_at_start == "upstream",
             auto_newcat: match open_at_start.as_str() {
                 "newcat" => 1,
                 "newcat2" => 2,
@@ -1275,7 +1279,7 @@ impl Desktop {
                 Tab::Triggers
             } else if open_at_start == "data" {
                 Tab::Data
-            } else if open_at_start == "resources" {
+            } else if matches!(open_at_start.as_str(), "resources" | "upstream") {
                 Tab::Resources
             } else if open_at_start == "elements" {
                 Tab::Elements
@@ -1428,6 +1432,10 @@ impl Desktop {
                         }
                         if this.tab == Tab::Resources {
                             this.load_resources(false, cx);
+                        }
+                        if this.auto_upstream {
+                            this.auto_upstream = false;
+                            this.upstream_open(crate::upstream::UpMode::Browse, cx);
                         }
                         if this.tab == Tab::Elements {
                             this.load_elements(false, cx);

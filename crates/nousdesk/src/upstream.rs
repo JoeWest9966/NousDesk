@@ -22,6 +22,8 @@ use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::StatefulInteractiveElement as _;
 use gpui_kit::*;
+use nous_engine::resource::SaveFile;
+use nous_engine::{EngineClient, EngineError};
 use nous_engine::upstream::{
     Compared, ComparedFile, Preview, Source, TreeItem, UpstreamClient, UpstreamError,
     UpstreamOverview, UpstreamStatus,
@@ -108,6 +110,37 @@ pub(crate) struct ImportView {
     pub(crate) confirming: bool,
 }
 
+/// 换地址（Desk#31）：只改 `sources.json` 那一行的 `url`。
+///
+/// 名字 / 分支 / 子目录 / 认的版本（`version`）**都不动** —— 它们是「这条订阅是什么」，
+/// 不是「它在哪」。所以这里只有一格输入，不复制「添加订阅」那四个框。
+/// 换完要**真出一次网**（`check`）才算数：不出网就宣布「修好了」是在猜。
+pub(crate) struct UrlForm {
+    pub(crate) name: String,
+    pub(crate) url: Entity<InputState>,
+    /// 原来的地址（没改就提示「地址没变」，不发第二次写）。
+    pub(crate) old: String,
+    pub(crate) busy: bool,
+    pub(crate) err: Option<String>,
+}
+
+/// 删除订阅的确认层。形状就是 Desk#29 那个 `delOne`（420 宽 / 写影响不写「确定吗」）。
+///
+/// #29 的 `⋯` 菜单与多选批量也走这一个 —— **删除 UI 只有一份**，
+/// 这里只负责「选中这条死链」的那一次调用。
+pub(crate) struct DeleteConfirm {
+    pub(crate) name: String,
+    pub(crate) url: String,
+    pub(crate) bytes: u64,
+    pub(crate) mirror_ready: bool,
+    /// 默认勾「连镜像一起删」（可取消；勾上才调 `purge`）。
+    pub(crate) purge_mirror: bool,
+    /// 脚标指向这个源的技能（`states` 里现成的那份；不另查一遍）。
+    pub(crate) skills: Vec<String>,
+    pub(crate) busy: bool,
+    pub(crate) err: Option<String>,
+}
+
 pub(crate) struct UpstreamState {
     pub(crate) mode: UpMode,
     pub(crate) sources: Option<Vec<Source>>,
@@ -129,6 +162,10 @@ pub(crate) struct UpstreamState {
     pub(crate) add: Option<AddForm>,
     pub(crate) export: Option<ExportView>,
     pub(crate) import: Option<ImportView>,
+    /// 换地址（#31）：只改 url 一格。
+    pub(crate) change_url: Option<UrlForm>,
+    /// 删除确认层（#29 那个；#31 的死链详情先用）。
+    pub(crate) delete: Option<DeleteConfirm>,
     /// 逐条状态（`upstream/states`）：列表行 chip 的唯一依据。
     pub(crate) states: Option<Vec<nous_engine::upstream::SkillState>>,
     pub(crate) loading: bool,
@@ -154,6 +191,8 @@ impl UpstreamState {
             add: None,
             export: None,
             import: None,
+            change_url: None,
+            delete: None,
             states: None,
             loading: false,
             busy: None,
@@ -169,6 +208,30 @@ impl UpstreamState {
             .sources
             .iter()
             .find(|s| s.name == sub)
+    }
+
+    /// 概览里某个源那一行（不限当前选中的）。
+    pub(crate) fn row_of(&self, name: &str) -> Option<&UpstreamStatus> {
+        self.overview.as_ref()?.sources.iter().find(|s| s.name == name)
+    }
+
+    /// 这个源判死了没。**只读内核给的 `dead`**：老内核没有这个键就是没死，
+    /// 客户端不从 `errors[]` 的文本里认字（那就是猜）。
+    pub(crate) fn is_dead(&self, source: &str) -> bool {
+        self.row_of(source).is_some_and(|r| r.dead)
+    }
+
+    /// 脚标指向这个源的、已导入的技能名（`states` 现成那份；删除确认层要用）。
+    pub(crate) fn skills_of(&self, source: &str) -> Vec<String> {
+        self.states
+            .as_ref()
+            .map(|v| {
+                v.iter()
+                    .filter(|s| s.source == source)
+                    .map(|s| s.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// 订阅了几个源（树上那行「上游 N 个源」用）。
@@ -466,6 +529,11 @@ impl Desktop {
             _ => return,
         };
         self.upstream.busy = Some(format!("{label}…"));
+        // 死链但镜像还在：refresh 注定失败，但本地库存还能用 —— 失败时的 toast 要说清。
+        let soft_dead = self
+            .upstream
+            .row_of(&name)
+            .is_some_and(|r| r.dead && r.mirror == "ready");
         cx.spawn(async move |this, cx| {
             let Some(handle) = crate::TOKIO.get().cloned() else { return };
             let res = {
@@ -490,7 +558,17 @@ impl Desktop {
                         this.upstream_refresh_states(cx);
                         this.upstream_load_tree(name.clone(), cx);
                     }
-                    Ok(Err(e)) => this.notify(format!("{e}"), NoticeKind::Error, cx),
+                    Ok(Err(e)) => {
+                        let msg = if op == "refresh" && soft_dead {
+                            format!("{e}（上游失联，本地镜像还能用）")
+                        } else {
+                            format!("{e}")
+                        };
+                        this.notify(msg, NoticeKind::Error, cx);
+                        // 失败本身也是证据：重读概览，让左栏红字当场出现，不必再手动刷。
+                        this.upstream_refresh_overview(cx);
+                        this.upstream_refresh_states(cx);
+                    }
                     Err(e) => this.notify(format!("任务挂了：{e}"), NoticeKind::Error, cx),
                 }
                 cx.notify();
@@ -1153,6 +1231,31 @@ fn pri_off(id: &'static str, label: &str) -> AnyElement {
         .into_any_element()
 }
 
+/// 危险动作的幽灵按钮（红字红框）：确认层的「删除这份订阅」用。
+fn danger_ghost(
+    id: &'static str,
+    label: &str,
+    cx: &mut Context<Desktop>,
+    act: impl Fn(&mut Desktop, &mut Context<Desktop>) + 'static,
+) -> AnyElement {
+    div()
+        .id(ElementId::Name(format!("up-{id}").into()))
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(t().d(28.))
+        .px(t().d(10.))
+        .rounded(t().r(7.))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.danger))
+        .text_size(t().fs(11.5))
+        .text_color(rgb(t().p.danger_fg))
+        .hover(|h| h.bg(rgb(t().p.danger_soft)))
+        .child(label.to_string())
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| act(this, cx)))
+        .into_any_element()
+}
+
 fn note(text: &str) -> AnyElement {
     div()
         .px(t().d(10.))
@@ -1233,6 +1336,57 @@ fn source_more_btn(cx: &mut Context<Desktop>) -> AnyElement {
         .into_any_element()
 }
 
+/// 左栏行尾那一格。死链的文案压过「有新版 / 漂移 / 没镜像 / N 条」—— 常驻红标，
+/// 不是一闪而过的 toast（Desk#31）。镜像还在只说「远端失联」：死的是远端更新，
+/// 本地库存和导入不受影响。
+fn source_tail(row: &UpstreamStatus) -> String {
+    if row.dead {
+        return if row.mirror == "ready" { "远端失联" } else { "上游失联" }.to_string();
+    }
+    if row.mirror != "ready" {
+        "没镜像".to_string()
+    } else if row.newer {
+        "有新版".to_string()
+    } else if row.drift {
+        "漂移".to_string()
+    } else if row.entries > 0 {
+        format!("{} 条", row.entries)
+    } else {
+        String::new()
+    }
+}
+
+/// 行尾颜色：死链一律红（`danger_fg` 同 chip；镜像还在的降一档用 `danger`），
+/// 其余按选中 / 灰。
+fn source_tail_color(row: &UpstreamStatus, on: bool) -> u32 {
+    if row.dead {
+        if row.mirror == "ready" { t().p.danger } else { t().p.danger_fg }
+    } else if on {
+        t().p.accent_fg
+    } else {
+        t().p.faint
+    }
+}
+
+/// 悬停 / 常驻红标那一句：`dead_reason` 是内核的封闭枚举，翻译成人话；不认识的按「失联」告，
+/// 不猜具体原因。镜像还在时补一句「本地还能用什么」。
+fn dead_copy(reason: Option<&str>, mirror_ready: bool) -> (String, String) {
+    let why = match reason {
+        Some("repo-gone") => "仓库没了或改私有",
+        Some("auth-failed") => "这个仓要凭证",
+        Some("unreachable") => "连不上远端（连续 3 次才判死）",
+        Some("moved") => "仓库搬走了，或变成了空仓",
+        Some(_) => "上游失联（内核给了个新原因）",
+        None => "上游失联",
+    };
+    let what = if mirror_ready {
+        "本地镜像还能用：候选列表和导入照常；红的只是「远端更新」。"
+    } else {
+        "镜像也没了：换一个地址，或直接删掉这份订阅。"
+    };
+    (why.to_string(), what.to_string())
+}
+
 /// 订阅列（259）：一行一个源，右侧写「几条 / 有新版 / 漂移 / 没镜像」。
 /// 这是 `resources.rs` 的树行同一套 —— 换列不换零件。
 fn source_column(desk: &Desktop, cx: &mut Context<Desktop>, width: f32) -> AnyElement {
@@ -1268,17 +1422,8 @@ fn source_column(desk: &Desktop, cx: &mut Context<Desktop>, width: f32) -> AnyEl
     for row in &rows {
         let name = row.name.clone();
         let on = desk.upstream.sub.as_deref() == Some(name.as_str());
-        let tail = if row.mirror != "ready" {
-            "没镜像".to_string()
-        } else if row.newer {
-            "有新版".to_string()
-        } else if row.drift {
-            "漂移".to_string()
-        } else if row.entries > 0 {
-            format!("{} 条", row.entries)
-        } else {
-            String::new()
-        };
+        let tail = source_tail(row);
+        let tail_color = source_tail_color(row, on);
         list = list.child(
             div()
                 .id(ElementId::Name(format!("up-src-{name}").into()))
@@ -1298,7 +1443,7 @@ fn source_column(desk: &Desktop, cx: &mut Context<Desktop>, width: f32) -> AnyEl
                 .child(
                     div()
                         .text_size(t().fs(11.))
-                        .text_color(rgb(if on { t().p.accent_fg } else { t().p.faint }))
+                        .text_color(rgb(tail_color))
                         .child(tail),
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1352,6 +1497,309 @@ impl Desktop {
         self.upstream.add = None;
         cx.notify();
     }
+
+    // ── 死链的两个出路（Desk#31）：换地址 / 删除 ──────────────────
+
+    /// 打开「换地址」：只有一格输入，名字 / 分支 / 子目录 / 认的版本都不动。
+    pub(crate) fn upstream_open_change_url(
+        &mut self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.upstream.change_url.is_some() {
+            return;
+        }
+        let Some(row) = self.upstream.row_of(&name) else { return };
+        let old = row.url.clone();
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("https://github.com/owner/repo")
+        });
+        input.update(cx, |state, cx| state.set_value(old.clone(), window, cx));
+        self.upstream.change_url = Some(UrlForm {
+            name,
+            url: input,
+            old,
+            busy: false,
+            err: None,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn upstream_close_change_url(&mut self, cx: &mut Context<Self>) {
+        self.upstream.change_url = None;
+        cx.notify();
+    }
+
+    /// 存新地址：**整份替换** `sources.json`（内核不做增量合并），只改这一行的 url。
+    ///
+    /// 存完必须 `check` 一次：不出网就宣布「修好了」是在猜。通了再 `purge` 旧镜像
+    /// （镜像是 `clone` 时记住地址的，不重置就会继续 fetch 旧地址）。
+    /// `check` 还没通时**不 purge** —— 地址打错时本地镜像还是唯一能用的那份。
+    pub(crate) fn upstream_save_url(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = self.upstream.change_url.as_ref() else { return };
+        let name = form.name.clone();
+        let new_url = form.url.read(cx).value().trim().to_string();
+        let old = form.old.clone();
+        let fail = |this: &mut Self, why: String| {
+            if let Some(form) = this.upstream.change_url.as_mut() {
+                form.busy = false;
+                form.err = Some(why);
+            }
+        };
+        if new_url.is_empty() {
+            fail(self, "先填仓库地址".into());
+            cx.notify();
+            return;
+        }
+        if new_url == old {
+            fail(self, "地址没变 —— 改完再存".into());
+            cx.notify();
+            return;
+        }
+        let mut all: Vec<Source> = self.upstream.sources.clone().unwrap_or_default();
+        let Some(pos) = all.iter().position(|s| s.name == name) else {
+            fail(self, "订阅表里没这个源了 —— 关掉重开".into());
+            cx.notify();
+            return;
+        };
+        all[pos].url = new_url.clone();
+        let mirror_ready = self
+            .upstream
+            .row_of(&name)
+            .is_some_and(|r| r.mirror == "ready");
+        let Some(client) = self.up_client() else { return };
+        if let Some(form) = self.upstream.change_url.as_mut() {
+            form.busy = true;
+            form.err = None;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let n = name.clone();
+            let res = handle
+                .spawn(async move {
+                    // 两段失败要分开说：写表没成 = 什么都没变；写成了但 check 不通 = 地址已落盘。
+                    client.write_sources(&all).await.map_err(|e| (true, e))?;
+                    client.check(Some(&n)).await.map_err(|e| (false, e))?;
+                    // 新地址通了才动旧镜像：打错地址时别把还能看的那份删掉。
+                    let note = if mirror_ready {
+                        match client.purge(&n).await {
+                            Ok(_) => "旧镜像已重置 —— 点「拉镜像」按新地址重拉".to_string(),
+                            // 老内核没有 purge：镜像还指着旧地址，refresh 会继续 fetch 旧仓。
+                            Err(UpstreamError::Engine { status: 404, .. }) => format!(
+                                "地址通了；旧镜像没重置（内核没有 purge 端点，要手删 data/upstream/{n} 或升级内核）"
+                            ),
+                            Err(e) => format!("地址通了；旧镜像没重置：{e}"),
+                        }
+                    } else {
+                        String::from("新地址通了")
+                    };
+                    Ok::<String, (bool, UpstreamError)>(note)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(Ok(note)) => {
+                        this.upstream.change_url = None;
+                        this.notify(format!("换地址完成 —— {note}"), NoticeKind::Info, cx);
+                        // 订阅表整份变了（url 那一格），本地那份副本也要重读。
+                        this.upstream_load(cx);
+                        this.upstream_refresh_states(cx);
+                    }
+                    Ok(Err((wrote, e))) => {
+                        if let Some(form) = this.upstream.change_url.as_mut() {
+                            form.busy = false;
+                            form.err = Some(if wrote {
+                                format!("写订阅表失败（地址没变）：{e}")
+                            } else {
+                                // 地址已经落盘：新地址还是不通就如实说，别装作没存。
+                                format!("地址已保存，但新地址没验通：{e}")
+                            });
+                        }
+                        if !wrote {
+                            // 地址落了盘、只是还没验通：订阅表副本得跟上，红字也会按新证据重算。
+                            this.upstream_load(cx);
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(form) = this.upstream.change_url.as_mut() {
+                            form.busy = false;
+                            form.err = Some(format!("任务挂了：{e}"));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 打开删除确认层（#29 那个 `delOne`）。入口不同，确认层只有一个。
+    pub(crate) fn upstream_ask_delete(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.upstream.sub.clone() else { return };
+        let Some(row) = self.upstream.row_of(&name) else { return };
+        let (url, bytes, mirror_ready) = (row.url.clone(), row.bytes, row.mirror == "ready");
+        let skills = self.upstream.skills_of(&name);
+        self.upstream.delete = Some(DeleteConfirm {
+            name,
+            url,
+            bytes,
+            mirror_ready,
+            // 镜像默认跟着删 —— 它本来就能重建；「没有镜像」时这颗勾不上。
+            purge_mirror: mirror_ready,
+            skills,
+            busy: false,
+            err: None,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn upstream_cancel_delete(&mut self, cx: &mut Context<Self>) {
+        self.upstream.delete = None;
+        cx.notify();
+    }
+
+    pub(crate) fn upstream_toggle_purge(&mut self, cx: &mut Context<Self>) {
+        if let Some(d) = self.upstream.delete.as_mut() {
+            d.purge_mirror = !d.purge_mirror && d.mirror_ready;
+            cx.notify();
+        }
+    }
+
+    /// 删订阅（#29 的执行口径）：**先 purge（源还在表里才删得掉）→ 一次写表 → 逐条摘脚标**。
+    /// 逐条成败、不回滚已成的 —— 不造假事务。
+    pub(crate) fn upstream_do_delete(&mut self, cx: &mut Context<Self>) {
+        let Some(confirm) = self.upstream.delete.as_ref() else { return };
+        if confirm.busy {
+            return;
+        }
+        let name = confirm.name.clone();
+        let purge_mirror = confirm.purge_mirror && confirm.mirror_ready;
+        let skills = confirm.skills.clone();
+        // 订阅表没读到就**不许**写（空表会把其它订阅一起抹掉）——宁可不出手。
+        let Some(existing) = self.upstream.sources.clone() else {
+            if let Some(d) = self.upstream.delete.as_mut() {
+                d.err = Some("订阅表还没读到 —— 关掉重开再删".into());
+            }
+            cx.notify();
+            return;
+        };
+        let all: Vec<Source> = existing.into_iter().filter(|s| s.name != name).collect();
+        let next = all.first().map(|s| s.name.clone());
+        let Some(client) = self.up_client() else { return };
+        let engine = self.engine.clone();
+        if let Some(d) = self.upstream.delete.as_mut() {
+            d.busy = true;
+            d.err = None;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let n = name.clone();
+            let res = handle
+                .spawn(async move {
+                    let mut notes: Vec<String> = Vec::new();
+                    if purge_mirror {
+                        match client.purge(&n).await {
+                            Ok(_) => {}
+                            Err(UpstreamError::Engine { status: 404, .. }) => {
+                                notes.push(format!(
+                                    "镜像没删（内核没有 purge 端点，要手删 data/upstream/{n}）"
+                                ));
+                            }
+                            Err(e) => notes.push(format!("镜像没删：{e}")),
+                        }
+                    }
+                    client
+                        .write_sources(&all)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    if let Some(engine) = engine {
+                        for skill in &skills {
+                            if let Err(e) = strip_footer(engine.clone(), skill).await {
+                                notes.push(format!("{skill} 的脚标没摘：{e}"));
+                            }
+                        }
+                    }
+                    Ok::<Vec<String>, String>(notes)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(Ok(notes)) => {
+                        this.upstream.delete = None;
+                        this.upstream.sub = next.clone();
+                        this.upstream.node = None;
+                        this.upstream.tree = None;
+                        this.upstream.text = None;
+                        this.upstream.picked.clear();
+                        let tail = if notes.is_empty() {
+                            String::new()
+                        } else {
+                            format!("（{}）", notes.join("；"))
+                        };
+                        this.notify(format!("删掉了订阅 {name}{tail}"), NoticeKind::Info, cx);
+                        this.upstream_load(cx);
+                        this.upstream_refresh_states(cx);
+                        if let Some(next) = next.clone() {
+                            this.upstream_load_tree(next, cx);
+                        }
+                    }
+                    Ok(Err(e)) => {
+                        if let Some(d) = this.upstream.delete.as_mut() {
+                            d.busy = false;
+                            d.err = Some(format!("写订阅表失败：{e}"));
+                        }
+                        this.upstream_refresh_overview(cx);
+                    }
+                    Err(e) => {
+                        if let Some(d) = this.upstream.delete.as_mut() {
+                            d.busy = false;
+                            d.err = Some(format!("任务挂了：{e}"));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+/// 把一条技能 `nous.json` 里的 `upstream` 脚标摘掉（#29 乙：删源 → 它变自建技能）。
+///
+/// 用**已有的**文件读写端点，不新开写面。404（没有 `nous.json`）与「本来就没这个键」
+/// 都不算失败 —— 目标状态已经是了。
+async fn strip_footer(engine: std::sync::Arc<EngineClient>, name: &str) -> Result<bool, String> {
+    let file = match engine.resource_file_read("skills", name, "nous.json").await {
+        Ok(f) => f,
+        Err(EngineError::Engine { status: 404, .. }) => return Ok(false),
+        Err(e) => return Err(format!("{e}")),
+    };
+    let mut value: serde_json::Value = serde_json::from_str(&file.text)
+        .map_err(|e| format!("nous.json 读不懂：{e}"))?;
+    let Some(map) = value.as_object_mut() else {
+        return Ok(false);
+    };
+    if map.remove("upstream").is_none() {
+        return Ok(false);
+    }
+    let text = serde_json::to_string_pretty(&value)
+        .map_err(|e| format!("nous.json 写不出：{e}"))?;
+    engine
+        .resource_save(
+            "skills",
+            &SaveFile {
+                name,
+                path: "nous.json",
+                text: &text,
+                base: Some(&file.etag),
+            },
+        )
+        .await
+        .map_err(|e| format!("{e}"))?;
+    Ok(true)
 }
 
 /// 工作台整页：`page_head`（面包屑 + 标题）+ 三栏 + 脚标。
@@ -1433,11 +1881,16 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         );
     }
 
-    // 四块浮层：确认层（A2）/ 添加订阅（E2）/ 导出（F1）/ 导入（F2）。都挂在整页上面。
+    // 六块浮层：确认层（A2）/ 添加订阅（E2）/ 换地址（#31）/ 删除（#29）/
+    // 导出（F1）/ 导入（F2）。都挂在整页上面。
     let overlay = if desk.upstream.adopt.is_some() {
         Some(adopt_overlay(desk, cx))
     } else if desk.upstream.add.is_some() {
         Some(add_overlay(desk, cx))
+    } else if desk.upstream.change_url.is_some() {
+        Some(change_url_overlay(desk, cx))
+    } else if desk.upstream.delete.is_some() {
+        Some(delete_overlay(desk, cx))
     } else if desk.upstream.export.is_some() {
         Some(export_overlay(desk, cx))
     } else if desk.upstream.import.is_some() {
@@ -1668,6 +2121,96 @@ fn browse_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         .into_any_element()
 }
 
+/// 选中这条死链时右栏顶那条红框（同删除确认层那个 `warnbox`）。
+///
+/// 一句话说清死因，底下两颗：**换地址**（只改 `sources.json` 那行的 url）和
+/// **删除这份订阅…**（进 #29 那个确认层）。不弹窗、不发系统通知 —— 常驻红标就是全部。
+fn dead_box(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let Some(row) = desk.upstream.row() else {
+        return div().into_any_element();
+    };
+    let name = row.name.clone();
+    let url = row.url.clone();
+    let mirror_ready = row.mirror == "ready";
+    let (why, what) = dead_copy(row.dead_reason.as_deref(), mirror_ready);
+    // 标题与左栏行尾同一个口径：镜像还在只说「远端失联」。
+    let label = if mirror_ready { "远端失联" } else { "上游失联" };
+    let open = name.clone();
+    div()
+        .mx(t().d(22.))
+        .mt(t().d(16.))
+        .px(t().d(12.))
+        .py(t().d(10.))
+        .rounded(t().r(8.))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.danger))
+        .bg(rgb(t().p.danger_soft))
+        .flex()
+        .flex_col()
+        .gap(t().d(4.))
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(t().d(8.))
+                .child(
+                    div()
+                        .text_size(t().fs(12.5))
+                        .text_color(rgb(t().p.danger_fg))
+                        .child(format!("{label} · {why}")),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(t().fs(10.5))
+                        .font_family("JetBrainsMono")
+                        .text_color(rgb(t().p.danger_fg))
+                        .child(url),
+                ),
+        )
+        .child(
+            div()
+                .text_size(t().fs(11.5))
+                .text_color(rgb(t().p.danger_fg))
+                .child(what),
+        )
+        .child(
+            div()
+                .mt(t().d(4.))
+                .flex()
+                .items_center()
+                .gap(t().d(8.))
+                .child(div().flex_1())
+                .child(change_url_btn(open, cx))
+                .child(danger_ghost("ask-delete", "删除这份订阅…", cx, |this, cx| {
+                    this.upstream_ask_delete(cx)
+                })),
+        )
+        .into_any_element()
+}
+
+/// 「换地址」要 `window`（`InputState::new`），所以单独一颗，不复用不带宽度的 `ghost`。
+fn change_url_btn(name: String, cx: &mut Context<Desktop>) -> AnyElement {
+    div()
+        .id("up-change-url")
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(t().d(28.))
+        .px(t().d(10.))
+        .rounded(t().r(7.))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .text_size(t().fs(11.5))
+        .text_color(rgb(t().p.text_2))
+        .hover(|h| h.bg(rgb(t().p.hover)))
+        .child("换地址")
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.upstream_open_change_url(name.clone(), window, cx);
+        }))
+        .into_any_element()
+}
+
 fn preview_column(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     let row = desk.upstream.row();
     let Some(row) = row else {
@@ -1694,6 +2237,7 @@ fn preview_column(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         .flex_col()
         .overflow_y_scroll()
         .bg(rgb(t().p.panel))
+        .when(row.dead, |el| el.child(dead_box(desk, cx)))
         .child(
             div()
                 .flex()
@@ -2906,6 +3450,252 @@ fn import_confirm_dialog(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElemen
     scrim(dialog)
 }
 
+/// 换地址（#31）：一格输入 + 两颗按钮。存完会真的 `check` 一次、通了再重置旧镜像。
+fn change_url_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let Some(form) = desk.upstream.change_url.as_ref() else {
+        return div().into_any_element();
+    };
+    let mut dialog = div()
+        .flex()
+        .flex_col()
+        .gap(t().d(10.))
+        .w(t().d(420.))
+        .p(t().d(20.))
+        .rounded(t().r(12.))
+        .bg(rgb(t().p.overlay))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .shadow_lg()
+        .child(div().text_size(t().fs(13.5)).child(format!("换地址 · {}", form.name)))
+        .child(
+            div()
+                .text_size(t().fs(11.5))
+                .line_height(t().d(18.))
+                .text_color(rgb(t().p.muted))
+                .child(
+                    "只改 sources.json 这行的 url：名字 / 分支 / 子目录 / 认的版本都不动。\
+                     存完立刻问一次新地址；通了才重置旧镜像（镜像是 clone 时记住地址的）。",
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(t().d(5.))
+                .child(
+                    div()
+                        .text_size(t().fs(11.5))
+                        .text_color(rgb(t().p.text_2))
+                        .child("仓库地址"),
+                )
+                .child(
+                    div()
+                        .h(t().d(31.))
+                        .child(Input::new(&form.url).appearance(true)),
+                ),
+        );
+    if let Some(err) = form.err.as_ref() {
+        dialog = dialog.child(
+            div()
+                .text_size(t().fs(11.))
+                .text_color(rgb(t().p.danger_fg))
+                .child(err.clone()),
+        );
+    }
+    dialog = dialog.child(
+        div()
+            .flex()
+            .items_center()
+            .gap(t().d(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(t().d(0.))
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(t().p.muted))
+                    .child(if form.busy { "正在验新地址…" } else { "" }),
+            )
+            .child(ghost("url-no", "取消", cx, |this, cx| {
+                this.upstream_close_change_url(cx)
+            }))
+            .child(pri("url-yes", "保存并检查", cx, |this, cx| {
+                this.upstream_save_url(cx)
+            })),
+    );
+    scrim(dialog)
+}
+
+/// 删除确认层（#29 的 `delOne`）：写**影响**不写「确定吗」。
+/// 勾「连镜像一起删」默认跟着走；正文不删 —— 删的是订阅，不是人家的技能。
+fn delete_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let Some(confirm) = desk.upstream.delete.as_ref() else {
+        return div().into_any_element();
+    };
+    let name = confirm.name.clone();
+    let mut dialog = div()
+        .flex()
+        .flex_col()
+        .gap(t().d(10.))
+        .w(t().d(420.))
+        .p(t().d(20.))
+        .rounded(t().r(12.))
+        .bg(rgb(t().p.overlay))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .shadow_lg()
+        .child(div().text_size(t().fs(13.5)).child(format!("删除订阅 {name}？")))
+        .child(
+            div()
+                .text_size(t().fs(11.5))
+                .font_family("JetBrainsMono")
+                .text_color(rgb(t().p.muted))
+                .child(confirm.url.clone()),
+        );
+    if confirm.mirror_ready {
+        dialog = dialog.child(
+            div()
+                .id("up-del-purge")
+                .flex()
+                .items_center()
+                .gap(t().d(8.))
+                .px(t().d(8.))
+                .py(t().d(6.))
+                .rounded(t().r(6.))
+                .hover(|h| h.bg(rgb(t().p.hover)))
+                .child(
+                    div()
+                        .w(t().d(13.))
+                        .h(t().d(13.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(t().r(3.))
+                        .border(t().d(1.))
+                        .border_color(rgb(t().p.danger))
+                        .text_size(t().fs(10.))
+                        .text_color(rgb(t().p.on_accent))
+                        .when(confirm.purge_mirror, |el| el.bg(rgb(t().p.danger)))
+                        .child(if confirm.purge_mirror { "✓" } else { "" }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(t().fs(11.5))
+                        .child("连镜像一起删"),
+                )
+                .child(
+                    div()
+                        .text_size(t().fs(10.5))
+                        .font_family("JetBrainsMono")
+                        .text_color(rgb(t().p.muted))
+                        .child(format!("data/upstream/{name} · {}", format_bytes(confirm.bytes))),
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.upstream_toggle_purge(cx);
+                })),
+        );
+    }
+    dialog = dialog.child(
+        div()
+            .text_size(t().fs(11.5))
+            .line_height(t().d(18.))
+            .text_color(rgb(t().p.text_2))
+            .child(if confirm.skills.is_empty() {
+                String::from("技能库里没有技能追踪这个源 —— 删完不影响任何技能。")
+            } else {
+                format!(
+                    "技能库里这 {} 条不再追踪它：{}",
+                    confirm.skills.len(),
+                    confirm.skills.join(" · ")
+                )
+            }),
+    )
+    .child(
+        div()
+            .text_size(t().fs(11.5))
+            .line_height(t().d(18.))
+            .text_color(rgb(t().p.muted))
+            .child("已经导进技能库的正文不删 —— 删的是订阅，不是人家的技能。"),
+    )
+    .child(
+        div()
+            .px(t().d(10.))
+            .py(t().d(8.))
+            .rounded(t().r(6.))
+            .border(t().d(1.))
+            .border_color(rgb(t().p.danger))
+            .bg(rgb(t().p.danger_soft))
+            .flex()
+            .flex_col()
+            .gap(t().d(2.))
+            .child(
+                div()
+                    .text_size(t().fs(11.5))
+                    .text_color(rgb(t().p.danger_fg))
+                    .child(if confirm.skills.is_empty() {
+                        String::from("这份订阅要删掉了")
+                    } else {
+                        format!("这 {} 条技能以后就是自建技能了", confirm.skills.len())
+                    }),
+            )
+            .child(
+                div()
+                    .text_size(t().fs(11.))
+                    .line_height(t().d(17.))
+                    .text_color(rgb(t().p.danger_fg))
+                    .child("脚标一起摘掉。重订同名源、同名路径也接不回这一版 —— 不存历史。"),
+            ),
+    );
+    if let Some(err) = confirm.err.as_ref() {
+        dialog = dialog.child(
+            div()
+                .text_size(t().fs(11.))
+                .text_color(rgb(t().p.danger_fg))
+                .child(err.clone()),
+        );
+    }
+    dialog = dialog.child(
+        div()
+            .flex()
+            .justify_end()
+            .gap(t().d(8.))
+            .child(ghost("del-no", "取消", cx, |this, cx| {
+                this.upstream_cancel_delete(cx)
+            }))
+            .child(danger_pri(
+                "del-yes",
+                if confirm.busy { "删除中…" } else { "删除这份订阅" },
+                cx,
+                |this, cx| this.upstream_do_delete(cx),
+            )),
+    );
+    scrim(dialog)
+}
+
+/// 危险动作的实心按钮（红底白字）。
+fn danger_pri(
+    id: &'static str,
+    label: &str,
+    cx: &mut Context<Desktop>,
+    act: impl Fn(&mut Desktop, &mut Context<Desktop>) + 'static,
+) -> AnyElement {
+    div()
+        .id(ElementId::Name(format!("up-{id}").into()))
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(t().d(28.))
+        .px(t().d(12.))
+        .rounded(t().r(7.))
+        .bg(rgb(t().p.danger))
+        .text_size(t().fs(11.5))
+        .text_color(rgb(0xffffff))
+        .hover(|h| h.bg(rgb(t().p.danger_fg)))
+        .child(label.to_string())
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| act(this, cx)))
+        .into_any_element()
+}
+
 /// 浮层的共用外壳：铺满整块、灰色遮罩、居中放对话。
 fn scrim(dialog: impl IntoElement) -> AnyElement {
     div()
@@ -2941,6 +3731,9 @@ fn format_bytes(bytes: u64) -> String {
 /// 在它落地前这里只敢说源级的话 —— 所以文案是「上游有新提交」，不是「这条变了」。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Story {
+    /// 这个源的远端已经死了（仓库没了 / 要凭证 / 连不上）。**优先级最高**：
+    /// 远端都问不着了，说「上游有新提交」是假情报。
+    Dead,
     /// 这个源远端比认的新。
     Newer,
     /// 这个源镜像和认的不一致（refresh 过还没 pin，或镜像工作树脏）。
@@ -2970,6 +3763,12 @@ impl UpstreamState {
     /// 脚标 `mattpocock/research@7f3a1c2` 的 `source` + `path` 正好对上 `states` 里那两列。
     pub(crate) fn story_of_foot(&self, foot: &str) -> Option<Story> {
         let source = Self::source_of(foot)?;
+        // 死链优先于「有新提交」：远端都没了，上游状态说什么都不算数。
+        // 先查这个（而不是只靠 `remote: unknown`）—— 老内核的 `states` 对死链
+        // 还没改口径时也得显示「上游失联」。
+        if self.is_dead(source) {
+            return Some(Story::Dead);
+        }
         let rest = foot.split_once('/')?.1;
         let path = rest.split('@').next().unwrap_or(rest);
         let row = self
@@ -2998,6 +3797,13 @@ impl UpstreamState {
     /// 三个状态分开写：远端变了 / 本地改过 / 还没检查过。说「没变」不如不说 ——
     /// 天天写「和上游一致」的地方，人就不看了。
     pub(crate) fn detail_hint(&self, name: &str) -> &'static str {
+        // 死链先说：技能正文还在，但「比谁」已经没意义了。
+        if self
+            .state_of(name)
+            .is_some_and(|s| self.is_dead(&s.source))
+        {
+            return "这个源的上游失联了 —— 点「上游 ›」进去换地址或删订阅";
+        }
         match self.state_of(name) {
             Some(s) if s.remote == "changed" && s.local == "drift" => {
                 "上游有新提交，本地也改过 —— 两边都动过，别整条覆盖"
@@ -3125,9 +3931,105 @@ pub(crate) fn detail_row(skill: &nous_engine::types::Skill, cx: &mut Context<Des
 #[cfg(test)]
 mod tests {
     use super::{
-        derive_name, export_text, name_problem, parse_import, plan_import, MergeVerdict,
+        dead_copy, derive_name, export_text, name_problem, parse_import, plan_import, source_tail,
+        Story, UpstreamState, MergeVerdict,
     };
-    use nous_engine::upstream::{Source, SourceVersion};
+    use nous_engine::upstream::{SkillState, Source, SourceVersion, UpstreamOverview, UpstreamStatus};
+
+    /// 概览的一行（只摆测试要看的那几格）。
+    fn row(name: &str, mirror: &str, newer: bool, dead: bool, reason: Option<&str>) -> UpstreamStatus {
+        UpstreamStatus {
+            name: name.into(),
+            url: format!("https://github.com/x/{name}"),
+            branch: None,
+            prefix: None,
+            version: None,
+            mirror: mirror.into(),
+            mirror_head: None,
+            pinned: None,
+            newer,
+            drift: false,
+            bytes: 0,
+            entries: 0,
+            check: None,
+            dead,
+            dead_reason: reason.map(str::to_string),
+            extra: Default::default(),
+        }
+    }
+
+    /// 一条已导入技能的逐条状态。
+    fn skill(name: &str, source: &str, path: &str, remote: &str) -> SkillState {
+        SkillState {
+            name: name.into(),
+            source: source.into(),
+            path: path.into(),
+            local: String::from("same"),
+            remote: remote.into(),
+            extra: Default::default(),
+        }
+    }
+
+    fn state(rows: Vec<UpstreamStatus>, skills: Vec<SkillState>) -> UpstreamState {
+        let mut s = UpstreamState::new();
+        s.overview = Some(UpstreamOverview {
+            sources: rows,
+            errors: Vec::new(),
+            extra: Default::default(),
+        });
+        s.states = Some(skills);
+        s
+    }
+
+    /// 死链的文案压过「有新版 / 没镜像」：常驻红标，不是一闪而过的 toast。
+    #[test]
+    fn 死链行尾文案压过有新版_镜像还在降一档() {
+        assert_eq!(source_tail(&row("a", "ready", true, true, Some("repo-gone"))), "远端失联");
+        assert_eq!(source_tail(&row("a", "missing", false, true, Some("auth-failed"))), "上游失联");
+        // 没死时一切照旧。
+        assert_eq!(source_tail(&row("a", "ready", true, false, None)), "有新版");
+        assert_eq!(source_tail(&row("a", "missing", false, false, None)), "没镜像");
+    }
+
+    /// 死因翻成人话；不认识的 enum 值不编具体原因。
+    #[test]
+    fn 死因翻成人话_认不出的不猜() {
+        assert_eq!(dead_copy(Some("repo-gone"), false).0, "仓库没了或改私有");
+        assert_eq!(dead_copy(Some("auth-failed"), false).0, "这个仓要凭证");
+        assert!(dead_copy(Some("unreachable"), true).0.contains("连不上"));
+        assert_eq!(dead_copy(Some("future-kind"), false).0, "上游失联（内核给了个新原因）");
+        assert_eq!(dead_copy(None, false).0, "上游失联");
+        assert!(dead_copy(Some("repo-gone"), true).1.contains("本地镜像还能用"));
+        assert!(dead_copy(Some("repo-gone"), false).1.contains("镜像也没了"));
+    }
+
+    /// 死链优先于「上游有新提交」：远端都没了，再说有新提交是假情报。
+    #[test]
+    fn 死链的_chip_优先于有新提交() {
+        let dead = state(
+            vec![row("gone", "ready", true, true, Some("repo-gone"))],
+            vec![skill("research", "gone", "research", "changed")],
+        );
+        assert_eq!(dead.story_of_foot("gone/research@7f3a1c2"), Some(Story::Dead));
+
+        // 没死时还是按行内口径说「有新提交」。
+        let alive = state(
+            vec![row("ok", "ready", true, false, None)],
+            vec![skill("research", "ok", "research", "changed")],
+        );
+        assert_eq!(alive.story_of_foot("ok/research@7f3a1c2"), Some(Story::Newer));
+    }
+
+    /// 老内核没有 `dead` 键 → 一切照旧，不凭空标红。
+    #[test]
+    fn 老内核没_dead_字段时不标死() {
+        let old = state(
+            vec![row("ok", "ready", true, false, None)],
+            vec![skill("research", "ok", "research", "changed")],
+        );
+        assert!(!old.is_dead("ok"));
+        assert_eq!(old.story_of_foot("ok/research@7f3a1c2"), Some(Story::Newer));
+    }
 
     fn src(name: &str, url: &str, commit: Option<&str>) -> Source {
         Source {

@@ -1698,12 +1698,17 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                         // 一颗 chip，优先级高的赢：加载失败 > 未提交 > 上游有新版 > 本地改过。
                         // 「导入的还没提交」时先说「未提交」—— 先解决「只在这台机器上」，
                         // 再谈升级（decisions.md 2026-12-03）。
+                        // 一颗 chip，优先级高的赢：加载失败 > 未提交 > 上游失联 > 上游有新版 > 本地改过。
+                        // 「导入的还没提交」时先说「未提交」—— 先解决「只在这台机器上」，
+                        // 再谈升级（decisions.md 2026-12-03）。死链排在「有新提交」前：
+                        // 远端都没了，再说「上游有新提交」是假情报（Desk#31）。
                         let chip = if bad {
                             "加载失败"
                         } else if s.tracked == Some(false) {
                             "未提交"
                         } else if let Some(foot) = s.upstream.as_deref() {
                             match desk.upstream.story_of_foot(foot) {
+                                Some(crate::upstream::Story::Dead) => "上游失联",
                                 Some(crate::upstream::Story::Newer) => "上游有新提交",
                                 Some(crate::upstream::Story::Drift) => "本地改过",
                                 _ => "",
@@ -1711,12 +1716,19 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                         } else {
                             ""
                         };
+                        let chip_color = if bad {
+                            t().p.danger
+                        } else if chip == "上游失联" {
+                            t().p.danger_fg
+                        } else {
+                            muted()
+                        };
                         body = body.child(row_btn(
                             &s.name,
                             s.description.as_deref().unwrap_or(""),
                             chip,
                             bad,
-                            if bad { t().p.danger } else { muted() },
+                            chip_color,
                             Selected::Skill(s.name.clone()),
                             &r.selected,
                             cx,
