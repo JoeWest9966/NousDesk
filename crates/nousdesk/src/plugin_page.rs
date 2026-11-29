@@ -525,8 +525,9 @@ mod tests {
     fn 库的册页从_node_info_来() {
         let rel = relations_with_node_info();
         let index = Index::build(&[], Some(&rel));
+        let caps = caps();
         let view = index
-            .view("durable", &caps())
+            .view("durable", &caps)
             .expect("durable 在图里，应当给得出详情原料");
         assert_eq!(view.kind, Kind::Lib);
         assert_eq!(view.vendor, Some("Nous"));
@@ -541,7 +542,8 @@ mod tests {
     fn 册页的空版本是_None_不是引擎版本() {
         let rel = relations_with_node_info();
         let index = Index::build(&[], Some(&rel));
-        let view = index.view("wire", &caps()).expect("wire 在图里");
+        let caps = caps();
+        let view = index.view("wire", &caps).expect("wire 在图里");
         assert_eq!(view.version, None, "空串只能当「没有」，不能回落");
         assert_eq!(view.layer, Some("kernel"), "其它格照常给");
     }
@@ -552,7 +554,8 @@ mod tests {
     fn 老引擎没有册页时库照旧只有名字和反推的包名() {
         let rel = relations();
         let index = Index::build(&[], Some(&rel));
-        let view = index.view("durable", &caps()).expect("durable 在图里");
+        let caps = caps();
+        let view = index.view("durable", &caps).expect("durable 在图里");
         assert_eq!(view.version, None);
         assert_eq!(view.layer, None);
         assert_eq!(view.vendor, None);
