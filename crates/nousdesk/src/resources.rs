@@ -1969,6 +1969,8 @@ pub(crate) fn cat_menu_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> Any
     };
     let (x, y) = (menu.x, menu.y);
     log::info!("DBG 画菜单：{x},{y}");
+    // 临时探针：不定位、不吃满，就是一条红带 —— 只看「插进去了没有」。
+    let probe = div().h(t().d(60.)).w_full().bg(rgb(0xff0000));
     let path = menu.path.clone();
     let ren = path.clone();
     let del = path.clone();
@@ -1991,6 +1993,7 @@ pub(crate) fn cat_menu_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> Any
     div()
         .absolute()
         .size_full()
+        .child(probe)
         // 点空白 / 点菜单外面收起（罩子不抢滚动：只在菜单活着的时候存在）。
         .child(
             div()
