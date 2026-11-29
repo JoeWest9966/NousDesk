@@ -2022,14 +2022,16 @@ pub(crate) fn cat_menu_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> Any
     };
 
     div()
+        // **必须 `inset_0`，不能只写 `absolute + size_full`**：绝对定位元素没给
+        // left/top 时停在「前一个兄弟之后」的静态位置 —— body 的头一个孩子是满高的
+        // 壳子，于是这层浮层被摆到 y=820 之下，画得出来、看不见（2026-11-28 踩的坑）。
         .absolute()
-        .size_full()
+        .inset_0()
         .child(probe)
-        // 点空白 / 点菜单外面收起（罩子不抢滚动：只在菜单活着的时候存在）。
         .child(
             div()
                 .absolute()
-                .size_full()
+                .inset_0()
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _: &MouseDownEvent, _, cx| {
