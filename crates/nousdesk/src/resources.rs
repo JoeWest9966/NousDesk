@@ -521,6 +521,9 @@ pub(crate) struct ResourceState {
     pub(crate) cat_menu: Option<CatMenu>,
     /// 正在就地改名 / 新增的那一行。
     pub(crate) cat_rename: Option<CatRename>,
+    /// 验界面用（`NOUS_AUTO_CAT_MENU=Basics`）：数据回来就把这个类别的右键菜单摆出来。
+    /// headless 里点不动鼠标，跟 `auto_newcat` 同一族 —— 只为准，不是功能。
+    pub(crate) auto_cat_menu: Option<String>,
     pub(crate) edit: Option<crate::resource_write::EditSession>,
     pub(crate) publish: crate::resource_write::PublishState,
     /// 归档 / 真删 / 丢掉改动 的确认层。不可逆的动作必须先过这一步。
@@ -581,6 +584,7 @@ impl ResourceState {
             scope: [CatScope::System; 3],
             cat_menu: None,
             cat_rename: None,
+            auto_cat_menu: None,
             write_subs: Vec::new(),
         }
     }
@@ -1050,6 +1054,23 @@ impl Desktop {
                 }
                 // 清单到之前就打过字的话，这一刻才有「可见条目」可拉 —— 接上，别等下一次按键。
                 this.resource_search_typed(cx);
+                // 验界面钩子：数据到位之后把那个类别的菜单摆出来（只做一次）。
+                if let Some(word) = this.resources.auto_cat_menu.take() {
+                    let slot = this.resources.section.slot();
+                    let has = this.resources.vocab().iter().any(|c| c == &word);
+                    if has {
+                        this.resources.scope[slot] = CatScope::Category;
+                        this.resources.cat_menu = Some(CatMenu {
+                            path: word,
+                            x: 120.,
+                            y: 200.,
+                        });
+                        log::info!("NOUS_AUTO_CAT_MENU：菜单摆在 {word} 上（验界面用）");
+                    } else {
+                        log::warn!("NOUS_AUTO_CAT_MENU：词表里没有 {word}");
+                    }
+                }
+                cx.notify();
             });
         })
         .detach();

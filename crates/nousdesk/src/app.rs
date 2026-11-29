@@ -1811,6 +1811,11 @@ impl Desktop {
                         }
                         if this.tab == Tab::Resources {
                             this.load_resources(false, cx);
+                            // 验界面用：`NOUS_AUTO_CAT_MENU=Basics` 直接把类别右键菜单摆出来
+                            // （headless / 截图时点不动鼠标，跟 `=newcat` 是同一族钩子）。
+                            if let Ok(word) = std::env::var("NOUS_AUTO_CAT_MENU") {
+                                this.resources.auto_cat_menu = Some(word);
+                            }
                         }
                         if this.auto_upstream {
                             this.auto_upstream = false;
