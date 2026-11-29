@@ -1663,17 +1663,10 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
 
     match r.scope() {
         CatScope::System => {
+            // 只看系统档：这里**不画类别**。以前两样混在一列，谁能不能改看不出 ——
+            // 分档的全部意义就是把这一列切开。
             for (key, label) in &special {
                 tree = tree.child(cat_row(label, active == Some(*key), 0, *key, cx));
-            }
-            for node in &cat_nodes {
-                tree = tree.child(cat_row(
-                    &format!("{}  {}", node.label, node.count),
-                    active == Some(node.path.as_str()),
-                    node.depth,
-                    &node.path,
-                    cx,
-                ));
             }
         }
         CatScope::Category => {
