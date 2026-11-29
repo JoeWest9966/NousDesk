@@ -1706,6 +1706,7 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                             match desk.upstream.story_of_foot(foot) {
                                 Some(crate::upstream::Story::Newer) => "上游有新提交",
                                 Some(crate::upstream::Story::Drift) => "本地改过",
+                                Some(crate::upstream::Story::Orphan) => "源已删除",
                                 _ => "",
                             }
                         } else {

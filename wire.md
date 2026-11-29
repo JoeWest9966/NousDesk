@@ -377,7 +377,7 @@ body `{"gen":"YYYYMMDD"}`（哪一份复印件，取自 `GET /v1/archive`）。
 
 ### 上游追踪（只挂 `skills`）
 
-12 条既有 + 1 条本票加的，全在 `/v1/repos/skills/`：
+15 条，全在 `/v1/repos/skills/`：
 
 ```
 GET  /sources                      订阅表 { v, sources[] }
@@ -397,7 +397,12 @@ POST /upstream/preview             **订之前先看货** { url, branch?, prefix
                                    不订阅、不写 sources.json、不留镜像
 GET  /upstream/states              **逐条**状态 { skills: [{ name, source, path, local, remote }] }
                                    local  = same|drift|unknown（本地 vs 镜像）
-                                   remote = same|changed|unknown（本地 vs 远端最新，读 check 缓存）
+                                   remote = same|changed|unknown|orphan（本地 vs 远端最新，读 check 缓存）
+                                   orphan = 脚标指向的源已不在 sources.json（Nous#100）；
+                                            这条技能照常出现在 skills[] 里，不静默蒸发
+POST /upstream/purge               删镜像目录 { name } → { ok, name, removed, bytes }
+                                   sources.json 不动、已导入技能不动（摘脚标是 Desk 的事）；
+                                   重复 purge 幂等（removed:false），源不在订阅表 → 404
 ```
 
 `preview` 只认 `http(s)://` / `ssh://` / `git://` / `git@host:` 的地址 —— 它会真的执行

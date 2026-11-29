@@ -290,6 +290,21 @@ pub struct AdoptResult {
     pub extra: HashMap<String, serde_json::Value>,
 }
 
+/// `POST …/upstream/purge` 的回执：`removed=false` = 本来就没镜像（也是成功）。
+#[derive(Debug, Clone, Deserialize)]
+pub struct PurgeReceipt {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub removed: bool,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
 /// 上游只挂这一个仓。写成常量而不是参数：别的仓在引擎里就是 400。
 pub const REPO: &str = "skills";
 
@@ -303,6 +318,7 @@ const TREE_PATH: &str = "v1/repos/skills/upstream/tree";
 const FILE_PATH: &str = "v1/repos/skills/upstream/file";
 const FILES_PATH: &str = "v1/repos/skills/upstream/files";
 const PREVIEW_PATH: &str = "v1/repos/skills/upstream/preview";
+const PURGE_PATH: &str = "v1/repos/skills/upstream/purge";
 const STATES_PATH: &str = "v1/repos/skills/upstream/states";
 
 #[derive(Debug, Clone)]
@@ -517,6 +533,20 @@ impl UpstreamClient {
         self.post_result("adopt", name, path, to).await
     }
 
+    /// `POST …/upstream/purge`：删镜像目录（`data/upstream/<name>`）。
+    ///
+    /// 只删镜像 —— `sources.json` 和已导入技能都不动（摘脚标是 Desk 的事）。
+    /// 源不在订阅表里 → 404（宁可响得明显）；重复 purge → `removed:false`、不写任何东西。
+    pub async fn purge(&self, name: &str) -> Result<PurgeReceipt, UpstreamError> {
+        let resp = self
+            .http
+            .post(self.url(PURGE_PATH)?)
+            .json(&serde_json::json!({ "name": name }))
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
     async fn post_head(
         &self,
         op: &str,
@@ -568,6 +598,7 @@ pub const UPSTREAM_PATHS: &[(&str, &str)] = &[
     ("GET", "v1/repos/skills/upstream/states"),
     ("POST", "v1/repos/skills/upstream/copy"),
     ("POST", "v1/repos/skills/upstream/adopt"),
+    ("POST", "v1/repos/skills/upstream/purge"),
 ];
 
 pub fn upstream_paths() -> &'static [(&'static str, &'static str)] {
@@ -639,10 +670,10 @@ mod tests {
         assert_eq!(parsed.bytes, 9000);
     }
 
-    /// 路径表白名单：14 条，一条不多一条不少（加端点要改这里，是刻意的摩擦）。
+    /// 路径表白名单：15 条，一条不多一条不少（加端点要改这里，是刻意的摩擦）。
     #[test]
-    fn 上游的路径表是_14_条且只挂_skills() {
-        assert_eq!(UPSTREAM_PATHS.len(), 14);
+    fn 上游的路径表是_15_条且只挂_skills() {
+        assert_eq!(UPSTREAM_PATHS.len(), 15);
         for (_, path) in UPSTREAM_PATHS {
             assert!(path.starts_with("v1/repos/skills/"), "上游只挂 skills：{path}");
         }
