@@ -1712,9 +1712,6 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
             // 类别档：只有词表里的类别（含零计数的）+「未分类」+ 就地新增那一行。
             // 系统行（启用中 / 内置…）在这一档**不画** —— 这就是分档的意义。
             let renaming = r.cat_rename.as_ref();
-            if let Some(rn) = renaming.filter(|rn| rn.from.is_empty()) {
-                tree = tree.child(cat_editor_row("", 0, rn, cx));
-            }
             for node in &cat_nodes {
                 let rn = renaming.filter(|rn| !rn.from.is_empty() && rn.from == node.path);
                 tree = tree.child(match rn {
@@ -1738,9 +1735,11 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                 "∅",
                 cx,
             ));
-            // 底下一行「+ 加类别」：就地变输入框，跟改名共用一条提交路。
-            if r.cat_rename.as_ref().is_none_or(|rn| !rn.from.is_empty()) {
-                tree = tree.child(
+            // 底下一行「+ 加类别」：就地变输入框，**就在这一行变**（跳去顶上变
+            // 是让人重新找位置，还是「点了就往下长」符合直觉）。跟改名共用一条提交路。
+            match r.cat_rename.as_ref().filter(|rn| rn.from.is_empty()) {
+                Some(rn) => tree = tree.child(cat_editor_row("", 0, rn, cx)),
+                None => tree = tree.child(
                     div()
                         .id("res-cat-add")
                         .mt(t().d(8.))
@@ -1753,7 +1752,7 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.resource_cat_add_start(window, cx);
                         })),
-                );
+                ),
             }
         }
     }
