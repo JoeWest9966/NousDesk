@@ -147,6 +147,11 @@ impl UpstreamState {
             .find(|s| s.name == sub)
     }
 
+    /// 订阅了几个源（树上那行「上游 N 个源」用）。
+    pub(crate) fn sources_len(&self) -> usize {
+        self.sources.as_ref().map(|s| s.len()).unwrap_or(0)
+    }
+
     pub(crate) fn candidates(&self) -> &[TreeItem] {
         self.tree.as_deref().unwrap_or(&[])
     }
@@ -399,17 +404,28 @@ impl Desktop {
         .detach();
     }
 
-    /// 只重读概览（refresh / pin / sync 之后三版本都变了）。
+    /// 只重读概览（refresh / pin / sync 之后三版本都变了），顺手把订阅表补齐
+    /// —— 技能页树上那行「上游 N 个源」读的是 `sources`，它不该等到打开工作台才有数。
     pub(crate) fn upstream_refresh_overview(&mut self, cx: &mut Context<Self>) {
         let Some(client) = self.up_client() else { return };
+        let need_sources = self.upstream.sources.is_none();
         cx.spawn(async move |this, cx| {
             let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let sources = if need_sources {
+                let c = client.clone();
+                handle.spawn(async move { c.sources().await }).await.ok().and_then(|r| r.ok())
+            } else {
+                None
+            };
             let res = handle.spawn(async move { client.overview().await }).await;
             let _ = this.update(cx, |this, cx| {
+                if let Some(sources) = sources {
+                    this.upstream.sources = Some(sources.sources);
+                }
                 if let Ok(Ok(o)) = res {
                     this.upstream.overview = Some(o);
-                    cx.notify();
                 }
+                cx.notify();
             });
         })
         .detach();
@@ -1662,10 +1678,11 @@ fn govern_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     for row in &rows {
         let key = format!("{}/{}", row.source, row.path);
         let on = desk.upstream.inbox.as_deref() == Some(key.as_str());
-        let (chip, danger) = if row.remote == "changed" {
-            ("上游有新提交", false)
-        } else {
-            ("本地改过", true)
+        // 两个维度都是真的时候说两句：远端动了、本地也动过 —— 那是最需要人看一眼的一档。
+        let (chip, danger) = match (row.remote == "changed", row.local == "drift") {
+            (true, true) => ("上游有新提交 · 本地也改过", true),
+            (true, false) => ("上游有新提交", false),
+            _ => ("本地改过", true),
         };
         let (source, path, name) = (row.source.clone(), row.path.clone(), row.name.clone());
         list = list.child(
@@ -2127,9 +2144,7 @@ impl UpstreamState {
 
 /// 树里那一行「上游 N 个源」。**只在技能段出现**，而且空着也显示 ——
 /// 它是「另一页的入口」，不是筛选（照 `trash_row` 那条规矩）。
-pub(crate) fn entry_row(cx: &mut Context<Desktop>) -> AnyElement {
-    let state = cx.entity().read(cx).upstream.sources.clone();
-    let n = state.as_ref().map(|s| s.len()).unwrap_or(0);
+pub(crate) fn entry_row(n: usize, cx: &mut Context<Desktop>) -> AnyElement {
     div()
         .id("res-upstream")
         .flex()
@@ -2161,9 +2176,9 @@ pub(crate) fn entry_row(cx: &mut Context<Desktop>) -> AnyElement {
 /// 列表顶那条带子：**只在有变更时出现**（形态同 `repo_newer_banner`）。
 pub(crate) fn banner(newer: usize, drift: usize, cx: &mut Context<Desktop>) -> AnyElement {
     let text = match (newer, drift) {
-        (n, 0) => format!("{n} 个源的上游有新提交"),
-        (0, d) => format!("{d} 个源的镜像没钉住"),
-        (n, d) => format!("{n} 个源有新提交 · {d} 个没钉住"),
+        (n, 0) => format!("{n} 条技能的上游有新提交"),
+        (0, d) => format!("{d} 条技能本地改过"),
+        (n, d) => format!("{n} 条上游有新提交 · {d} 条本地改过"),
     };
     div()
         .id("res-upstream-banner")

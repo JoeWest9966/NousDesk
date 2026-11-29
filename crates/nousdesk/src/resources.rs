@@ -861,12 +861,12 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) ->
         View::Browse => {
             let mut root = div().flex().flex_row().flex_1().h_full().min_w(t().d(0.));
             if !narrow {
-                root = root.child(render_tree(&desk.resources, cx, false));
+                root = root.child(render_tree(desk, cx, false));
             }
             // 窄窗的第二层：树**只换掉中间那一列**（列表的位置），右边的详情列照旧 ——
             // 树铺满整块的话详情列会被吃掉，看类别时反而没法对照条目（2026-11-23 反馈）。
             root = if narrow && desk.resources.narrow_col == ResCol::Tree {
-                root.child(render_tree(&desk.resources, cx, true))
+                root.child(render_tree(desk, cx, true))
             } else {
                 root.child(render_list(desk, cx, narrow))
             };
@@ -892,7 +892,8 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) ->
     body
 }
 
-fn render_tree(r: &ResourceState, cx: &mut Context<Desktop>, narrow: bool) -> AnyElement {
+fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyElement {
+    let r = &desk.resources;
     let (n_skills, n_prompts, n_ext) = counts(
         r.skills.as_ref(),
         r.prompts.as_ref(),
@@ -1012,7 +1013,7 @@ fn render_tree(r: &ResourceState, cx: &mut Context<Desktop>, narrow: bool) -> An
     // 上游同理：它是「另一页的入口」，不属于任何一个类别。**只在技能段出现** ——
     // 引擎那 12 条只挂 skills 私库，提示词 / 扩展点进来是空的。
     if r.section == Section::Skills {
-        tree = tree.child(crate::upstream::entry_row(cx));
+        tree = tree.child(crate::upstream::entry_row(desk.upstream.sources_len(), cx));
     }
 
     div()
@@ -1704,7 +1705,7 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                         } else if let Some(foot) = s.upstream.as_deref() {
                             match desk.upstream.story_of_foot(foot) {
                                 Some(crate::upstream::Story::Newer) => "上游有新提交",
-                                Some(crate::upstream::Story::Drift) => "镜像没钉住",
+                                Some(crate::upstream::Story::Drift) => "本地改过",
                                 _ => "",
                             }
                         } else {
