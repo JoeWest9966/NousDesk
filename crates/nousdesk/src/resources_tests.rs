@@ -620,11 +620,11 @@ fn 扩展段菜单空垃圾站只有两项() {
     use crate::resources::{ExtMenu, ext_menu_items};
     assert_eq!(
         ext_menu_items(0),
-        vec![ExtMenu::Reload, ExtMenu::Categories]
+        vec![ExtMenu::Reload]
     );
     assert_eq!(
         ext_menu_items(3),
-        vec![ExtMenu::Reload, ExtMenu::Categories, ExtMenu::Trash(3)],
+        vec![ExtMenu::Reload, ExtMenu::Trash(3)],
         "有东西才出垃圾站，且带份数"
     );
 }
