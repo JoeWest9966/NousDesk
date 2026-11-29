@@ -732,7 +732,10 @@ impl Desktop {
     }
 
     /// E2：添加订阅的「先看货」—— 不订阅、不写仓、不留盘。
-    pub(crate) fn upstream_preview_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    ///
+    /// 顺带把「名字」从地址里取出来填进框里：名字是订阅的主键（`sources.json` 里那一列），
+    /// 人不该为了填它先被内核骂一次「名字不合法」。
+    pub(crate) fn upstream_preview_add(&mut self, cx: &mut Context<Self>) {
         let Some(form) = self.upstream.add.as_ref() else { return };
         let url = form.url.read(cx).value().trim().to_string();
         let branch = form.branch.read(cx).value().trim().to_string();
@@ -744,36 +747,55 @@ impl Desktop {
             cx.notify();
             return;
         }
+        let taken: Vec<String> = self
+            .upstream
+            .sources
+            .as_ref()
+            .map(|v| v.iter().map(|s| s.name.clone()).collect())
+            .unwrap_or_default();
         let Some(client) = self.up_client() else { return };
         if let Some(form) = self.upstream.add.as_mut() {
             form.busy = true;
             form.err = None;
         }
-        let _ = window;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let Some(handle) = crate::TOKIO.get().cloned() else { return };
             let res = {
                 let c = client.clone();
+                let url = url.clone();
+                let branch2 = branch.clone();
+                let prefix2 = prefix.clone();
                 handle
                     .spawn(async move {
                         c.preview(
                             &url,
-                            (!branch.is_empty()).then_some(branch.as_str()),
-                            (!prefix.is_empty()).then_some(prefix.as_str()),
+                            (!branch2.is_empty()).then_some(branch2.as_str()),
+                            (!prefix2.is_empty()).then_some(prefix2.as_str()),
                         )
                         .await
                     })
                     .await
             };
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
+                let mut fill: Option<String> = None;
                 if let Some(form) = this.upstream.add.as_mut() {
                     form.busy = false;
                     match res {
-                        Ok(Ok(p)) => form.preview = Some(p),
+                        Ok(Ok(p)) => {
+                            // 名字空着才填 —— 已经填了的（哪怕是手写的）不覆盖。
+                            let cur = form.name.read(cx).value().trim().to_string();
+                            if cur.is_empty() {
+                                fill = Some(derive_name(&form.url.read(cx).value(), &taken));
+                            }
+                            form.preview = Some(p);
+                        }
                         Ok(Err(e)) => form.err = Some(format!("{e}")),
                         Err(e) => form.err = Some(format!("任务挂了：{e}")),
                     }
+                }
+                if let (Some(name), Some(form)) = (fill, this.upstream.add.as_ref()) {
+                    form.name.update(cx, |input, cx| input.set_value(name, window, cx));
                 }
                 cx.notify();
             });
@@ -788,6 +810,39 @@ impl Desktop {
         let name = form.name.read(cx).value().trim().to_string();
         let branch = form.branch.read(cx).value().trim().to_string();
         let prefix = form.prefix.read(cx).value().trim().to_string();
+        if url.is_empty() {
+            if let Some(form) = self.upstream.add.as_mut() {
+                form.err = Some("先填仓库地址".into());
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(why) = name_problem(&name) {
+            if let Some(form) = self.upstream.add.as_mut() {
+                form.err = Some(why);
+            }
+            cx.notify();
+            return;
+        }
+        if self.upstream.add.as_ref().is_some_and(|f| f.preview.is_none()) {
+            if let Some(form) = self.upstream.add.as_mut() {
+                form.err = Some("先点「先看货」——确认条数、名字对不对，再订".into());
+            }
+            cx.notify();
+            return;
+        }
+        if self
+            .upstream
+            .sources
+            .as_ref()
+            .is_some_and(|v| v.iter().any(|s| s.name == name))
+        {
+            if let Some(form) = self.upstream.add.as_mut() {
+                form.err = Some(format!("已经有叫「{name}」的源了 —— 换个名字"));
+            }
+            cx.notify();
+            return;
+        }
         let mut all: Vec<Source> = self.upstream.sources.clone().unwrap_or_default();
         let source = Source::new(
             name.clone(),
@@ -886,6 +941,23 @@ fn pri(id: &'static str, label: &str, cx: &mut Context<Desktop>, act: impl Fn(&m
         .hover(|h| h.bg(rgb(t().p.accent_hover)))
         .child(label.to_string())
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| act(this, cx)))
+        .into_any_element()
+}
+
+/// 灰掉的主按钮：**不挂点击**（照「灰掉 = 不挂点击」那条规矩），形状和 `pri` 一样。
+fn pri_off(id: &'static str, label: &str) -> AnyElement {
+    div()
+        .id(ElementId::Name(format!("up-{id}").into()))
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(t().d(28.))
+        .px(t().d(12.))
+        .rounded(t().r(7.))
+        .bg(rgb(t().p.hover))
+        .text_size(t().fs(11.5))
+        .text_color(rgb(t().p.faint))
+        .child(label.to_string())
         .into_any_element()
 }
 
@@ -1899,6 +1971,82 @@ fn adopt_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         .into_any_element()
 }
 
+/// 名字的规矩和内核 `clean_name` 一条不差（小写字母开头、≤32、只认小写/数字/`.`/`_`/`-`）。
+/// 在这里先拦一次，比让人等一次 400 好 —— 但**内核仍然说了算**，这只是一份镜像。
+fn name_problem(name: &str) -> Option<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Some("名字还空着 —— 或者留空点「先看货」，我按地址给你取一个".into());
+    }
+    let ok = name.len() <= 32
+        && name.as_bytes()[0].is_ascii_lowercase()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'));
+    (!ok).then(|| {
+        format!(
+            "名字只认小写字母、数字、点、下划线、连字符（≤32 字，首字得是小写字母）：{name}"
+        )
+    })
+}
+
+/// 从地址推一个能用的源名：`https://github.com/owner/repo` → `repo`；
+/// 撞了已有的源就退成 `owner-repo`，还撞就 `repo-2`、`repo-3`……
+fn derive_name(url: &str, taken: &[String]) -> String {
+    let clean = url.trim().trim_end_matches('/');
+    let clean = clean.strip_suffix(".git").unwrap_or(clean);
+    // `git@host:owner/repo` 里冒号也是分隔；统一成 `/` 再取尾两段。
+    let flat = clean.replace(':', "/");
+    let mut seg: Vec<&str> = flat
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != "https" && *s != "http" && *s != "ssh" && *s != "git")
+        .collect();
+    let repo = seg.pop().unwrap_or("");
+    let owner = seg.pop().unwrap_or("");
+    let tidy = |s: &str| -> String {
+        let t: String = s
+            .chars()
+            .map(|c| {
+                let c = c.to_ascii_lowercase();
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let t = t.trim_matches('-').to_string();
+        if t.is_empty() {
+            return t;
+        }
+        // 首字必须是小写字母（内核 `clean_name` 卡的就是这一条），数字开头也得补个前缀。
+        match t.chars().next() {
+            Some(c) if c.is_ascii_lowercase() => {}
+            _ => return format!("s-{t}"),
+        }
+        t
+    };
+    let mut base = tidy(repo);
+    if base.is_empty() {
+        base = String::from("source");
+    }
+    let free = |n: &str| !taken.iter().any(|t| t == n);
+    if free(&base) {
+        return base;
+    }
+    let with_owner = tidy(&format!("{owner}-{repo}"));
+    if !with_owner.is_empty() && free(&with_owner) {
+        return with_owner;
+    }
+    for i in 2..100 {
+        let cand = format!("{base}-{i}");
+        if free(&cand) {
+            return cand;
+        }
+    }
+    base
+}
+
 /// E2 的「添加订阅」：先看货再订。表单在右栏，货在下面。
 fn add_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     let Some(form) = desk.upstream.add.as_ref() else {
@@ -1955,7 +2103,7 @@ fn add_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                     div()
                         .flex_1()
                         .child(field(
-                            "名字（目录名）",
+                            "名字（留空按地址取）",
                             div()
                                 .h(t().d(31.))
                                 .child(Input::new(&form.name).appearance(true))
@@ -2008,14 +2156,47 @@ fn add_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                 .child(err.clone()),
         );
     }
+    // 底下那行先说「还差什么」，再摆按钮：红了才知道下一步点哪儿。
+    let name_now = form.name.read(cx).value().trim().to_string();
+    let problem = name_problem(&name_now);
+    let seen = form.preview.is_some();
+    let hint: Option<String> = if form.busy {
+        Some("正在问仓库……".into())
+    } else if let Some(p) = problem {
+        Some(p)
+    } else if !seen {
+        Some("还没看货 —— 点「先看货」，确认条数和名字对不对，再订".into())
+    } else if desk
+        .upstream
+        .sources
+        .as_ref()
+        .is_some_and(|v| v.iter().any(|s| s.name == name_now))
+    {
+        Some(format!("已经有叫「{name_now}」的源了 —— 换个名字"))
+    } else {
+        None
+    };
+    let ready = hint.is_none();
     dialog = dialog.child(
         div()
             .flex()
-            .justify_end()
+            .items_center()
             .gap(t().d(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(t().d(0.))
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(if ready { t().p.muted } else { t().p.danger_fg }))
+                    .child(hint.unwrap_or_default()),
+            )
             .child(ghost("add-no", "取消", cx, |this, cx| this.upstream_close_add(cx)))
             .child(preview_btn(form.busy, cx))
-            .child(pri("add-yes", "订阅", cx, |this, cx| this.upstream_do_add(cx))),
+            .child(if ready {
+                pri("add-yes", "订阅", cx, |this, cx| this.upstream_do_add(cx))
+            } else {
+                pri_off("add-yes", "订阅")
+            }),
     );
     div()
         .absolute()
@@ -2048,8 +2229,8 @@ fn preview_btn(busy: bool, cx: &mut Context<Desktop>) -> AnyElement {
         .text_color(rgb(t().p.text_2))
         .hover(|h| h.bg(rgb(t().p.hover)))
         .child(if busy { "正在看…" } else { "先看货" })
-        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-            this.upstream_preview_add(window, cx);
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.upstream_preview_add(cx);
         }))
         .into_any_element()
 }
@@ -2251,5 +2432,48 @@ pub(crate) fn detail_row(skill: &nous_engine::types::Skill, cx: &mut Context<Des
             )
             .into_any_element()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{derive_name, name_problem};
+
+    fn taken(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// 地址 → 名字：拿仓名；撞了退成 `owner-repo`；还撞就编号。
+    #[test]
+    fn derive_name_from_url() {
+        assert_eq!(derive_name("https://github.com/mattpocock/skills", &[]), "skills");
+        assert_eq!(derive_name("https://github.com/mattpocock/skills.git", &[]), "skills");
+        assert_eq!(derive_name("https://github.com/mattpocock/skills/", &[]), "skills");
+        assert_eq!(derive_name("git@github.com:owner/repo.git", &[]), "repo");
+        assert_eq!(derive_name("ssh://git@host:2222/owner/repo", &[]), "repo");
+        assert_eq!(derive_name("https://github.com/mattpocock/skills", &taken(&["skills"])), "mattpocock-skills");
+        assert_eq!(
+            derive_name("https://github.com/mattpocock/skills", &taken(&["skills", "mattpocock-skills"])),
+            "skills-2"
+        );
+        // 大写、怪字符都得收拾成内核认的那套（首字必须是小写字母）。
+        assert_eq!(derive_name("https://github.com/Foo/Skill_Kit", &[]), "skill_kit");
+        // 数字开头内核不收（首字必须小写字母），补 `s-`。
+        assert_eq!(derive_name("https://github.com/foo/9lives", &[]), "s-9lives");
+        assert_eq!(derive_name("", &[]), "source");
+        assert_eq!(derive_name("https://github.com/foo/", &[]), "foo");
+    }
+
+    /// 名字校验和内核 `clean_name` 一条不差 —— 这份是镜像，改了要跟。
+    #[test]
+    fn name_rule_matches_core() {
+        assert!(name_problem("mattpocock").is_none());
+        assert!(name_problem("a.b_c-d1").is_none());
+        assert!(name_problem("").is_some());
+        assert!(name_problem("Upper").is_some(), "首字必须小写");
+        assert!(name_problem("9lives").is_some(), "首字是数字内核不收");
+        assert!(name_problem("有中文").is_some());
+        assert!(name_problem(&"a".repeat(32)).is_none());
+        assert!(name_problem(&"a".repeat(33)).is_some());
     }
 }
