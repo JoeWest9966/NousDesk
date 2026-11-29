@@ -1233,6 +1233,17 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     }
 }
 
+/// 选中的这个源，镜像拉下来了没。`overview` 还没读到时按「好了」算 ——
+/// 不能因为一次网络慢就把按钮全收起来。
+fn mirror_ready(desk: &Desktop) -> bool {
+    let Some(sub) = desk.upstream.sub.as_deref() else { return false };
+    let Some(o) = desk.upstream.overview.as_ref() else { return true };
+    match o.sources.iter().find(|s| s.name == sub) {
+        Some(row) => row.mirror == "ready",
+        None => true,
+    }
+}
+
 fn mode_foot(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     let busy = desk.upstream.busy.clone();
     let mut foot = div()
@@ -1261,6 +1272,17 @@ fn mode_foot(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
             .child(hint),
     );
     if desk.upstream.sub.is_some() {
+        // 没镜像的时候只有一件事值得做：拉。所以那一刻「refresh」变成主按钮，
+        // 钉住 / 同步 / 批量挑选全收起来 —— 它们要么现在做不了，要么就是错的下一步。
+        if !mirror_ready(desk) {
+            foot = foot
+                .child(ghost("op-check", "检查更新", cx, |this, cx| this.upstream_check(cx)))
+                .child(pri("op-refresh", "拉镜像（clone）", cx, |this, cx| {
+                    this.upstream_op("refresh", cx)
+                }))
+                .child(ghost("back", "返回技能页", cx, |this, cx| this.upstream_close(cx)));
+            return foot.into_any_element();
+        }
         foot = foot
             .child(ghost("op-check", "检查更新", cx, |this, cx| this.upstream_check(cx)))
             .child(ghost("op-refresh", "refresh", cx, |this, cx| this.upstream_op("refresh", cx)))
@@ -1285,7 +1307,10 @@ fn candidate_rows(desk: &Desktop, cx: &mut Context<Desktop>, pick: bool) -> Vec<
         return vec![
             div()
                 .p(t().d(10.))
-                .child(note("镜像还没拉。refresh 才 clone；不拉也能看订阅和版本。"))
+                .child(note(
+                    "订阅只写了 sources.json，镜像还没拉 —— 点右下角「拉镜像（clone）」。\
+                     只检出含 SKILL.md 的目录，不碰技能库；不拉也能看订阅和版本。",
+                ))
                 .into_any_element(),
         ];
     }
@@ -1424,7 +1449,7 @@ fn preview_column(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
             .p(t().d(22.))
             .text_size(t().fs(12.))
             .text_color(rgb(muted()))
-            .child("左边先订一个源。订阅只是写 sources.json —— 不 clone、不联网。")
+            .child("左边先订一个源。订阅只是写 sources.json —— 不 clone、不联网；拉镜像要点右下角那颗。")
             .into_any_element();
     };
     let node = desk.upstream.node.clone().unwrap_or_default();
