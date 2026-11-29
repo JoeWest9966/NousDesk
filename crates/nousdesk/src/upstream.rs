@@ -15,8 +15,10 @@
 //! - `sync` = 拉 + 认最新（一步两件事，所以必须是一个显式按钮）
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::Icon;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::StatefulInteractiveElement as _;
 use gpui_kit::*;
@@ -88,6 +90,24 @@ pub(crate) struct AddForm {
     pub(crate) err: Option<String>,
 }
 
+/// 导出（F1）：把订阅表变成一段可复制的文本，格式**就是** sources.json。
+pub(crate) struct ExportView {
+    pub(crate) text: String,
+    /// 只读文本框（选中 / 复制交给它，不靠 div 里的字选）。
+    pub(crate) boxed: Entity<TextareaState>,
+}
+
+/// 导入（F2）：粘贴 → 解析 → 预览 → 确认。只加不改。
+pub(crate) struct ImportView {
+    pub(crate) text: Entity<TextareaState>,
+    /// 解析出来的预览计划（None = 还没解析）。
+    pub(crate) plan: Option<MergePlan>,
+    pub(crate) err: Option<String>,
+    pub(crate) busy: bool,
+    /// 预览之后的第二道确认（整份 write_sources 是替换写，不可逆 —— 多走一步）。
+    pub(crate) confirming: bool,
+}
+
 pub(crate) struct UpstreamState {
     pub(crate) mode: UpMode,
     pub(crate) sources: Option<Vec<Source>>,
@@ -107,6 +127,8 @@ pub(crate) struct UpstreamState {
     pub(crate) adopt: Option<AdoptConfirm>,
     pub(crate) batch: Option<BatchReport>,
     pub(crate) add: Option<AddForm>,
+    pub(crate) export: Option<ExportView>,
+    pub(crate) import: Option<ImportView>,
     /// 逐条状态（`upstream/states`）：列表行 chip 的唯一依据。
     pub(crate) states: Option<Vec<nous_engine::upstream::SkillState>>,
     pub(crate) loading: bool,
@@ -130,6 +152,8 @@ impl UpstreamState {
             adopt: None,
             batch: None,
             add: None,
+            export: None,
+            import: None,
             states: None,
             loading: false,
             busy: None,
@@ -879,6 +903,174 @@ impl Desktop {
         })
         .detach();
     }
+
+    // ── 导入 / 导出（F1 / F2）：一段文本同步全部订阅（含 pin 版本）──
+
+    /// F1：导出 = 把当前订阅表变成一段可复制的文本（格式就是 sources.json）。
+    /// 直接写进剪贴板（菜单点击是真实输入事件，Wayland 上拿得到 serial），
+    /// 同时开一个只读文本框让人看见、也能再点「复制」。
+    pub(crate) fn upstream_open_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sources = self.upstream.sources.clone().unwrap_or_default();
+        let text = export_text(&sources);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+        let boxed = cx.new(|cx| TextareaState::new(window, cx));
+        boxed.update(cx, |state, cx| state.set_value(&text, window, cx));
+        self.upstream.export = Some(ExportView { text, boxed });
+        cx.notify();
+    }
+
+    pub(crate) fn upstream_close_export(&mut self, cx: &mut Context<Self>) {
+        self.upstream.export = None;
+        cx.notify();
+    }
+
+    pub(crate) fn upstream_copy_export(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.upstream.export.as_ref() else { return };
+        let text = view.text.clone();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        self.notify("已复制到剪贴板", NoticeKind::Info, cx);
+        cx.notify();
+    }
+
+    /// F2：导入 = 粘贴 → 解析 → 预览 → 确认。开一个空的多行粘贴框。
+    pub(crate) fn upstream_open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.upstream.import.is_some() {
+            return;
+        }
+        let text = cx.new(|cx| TextareaState::new(window, cx));
+        self.upstream.import = Some(ImportView {
+            text,
+            plan: None,
+            err: None,
+            busy: false,
+            confirming: false,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn upstream_close_import(&mut self, cx: &mut Context<Self>) {
+        self.upstream.import = None;
+        cx.notify();
+    }
+
+    /// 解析粘贴的文本：成功出预览（不写盘），失败说清哪一条 / 哪一行。
+    pub(crate) fn upstream_parse_import(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.upstream.import.as_ref() else { return };
+        let text = view.text.read(cx).value().to_string();
+        let existing = self.upstream.sources.clone().unwrap_or_default();
+        match parse_import(&text) {
+            Ok(list) => {
+                let plan = plan_import(&existing, list);
+                if let Some(v) = self.upstream.import.as_mut() {
+                    v.plan = Some(plan);
+                    v.err = None;
+                }
+            }
+            Err(e) => {
+                if let Some(v) = self.upstream.import.as_mut() {
+                    v.err = Some(e);
+                    v.plan = None;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// 预览后点「导入」：先多走一步确认（整份 write_sources 是替换写，不可逆）。
+    pub(crate) fn upstream_ask_import(&mut self, cx: &mut Context<Self>) {
+        if let Some(v) = self.upstream.import.as_mut()
+            && v.plan.as_ref().is_some_and(|p| p.add > 0)
+        {
+            v.confirming = true;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn upstream_cancel_import_confirm(&mut self, cx: &mut Context<Self>) {
+        if let Some(v) = self.upstream.import.as_mut() {
+            v.confirming = false;
+        }
+        cx.notify();
+    }
+
+    /// 确认导入：读当前 sources（这期间可能有人改过）→ 合并去重 → 一次整份写回。
+    pub(crate) fn upstream_do_import(&mut self, cx: &mut Context<Self>) {
+        let Some(plan) = self.upstream.import.as_ref().and_then(|v| v.plan.clone()) else {
+            return;
+        };
+        if plan.add == 0 {
+            return;
+        }
+        let Some(client) = self.up_client() else { return };
+        if let Some(v) = self.upstream.import.as_mut() {
+            v.busy = true;
+            v.err = None;
+            v.confirming = false;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            // 读当前表（拿最新基线，免得拿过期快照把别人刚加的整份覆盖掉）。
+            let current = {
+                let c = client.clone();
+                handle.spawn(async move { c.sources().await }).await
+            };
+            let current = match current {
+                Ok(Ok(s)) => s.sources,
+                Ok(Err(e)) => {
+                    let _ = this.update(cx, |this, cx| this.import_fail(format!("{e}"), cx));
+                    return;
+                }
+                Err(e) => {
+                    let _ = this.update(cx, |this, cx| this.import_fail(format!("任务挂了：{e}"), cx));
+                    return;
+                }
+            };
+            let before = current.len();
+            let all = merge_sources(&current, &plan);
+            let added = all.len() - before;
+            if added == 0 {
+                let _ = this.update(cx, |this, cx| {
+                    this.upstream.import = None;
+                    this.notify("没有可导入的源（名字都已被占用）", NoticeKind::Info, cx);
+                    cx.notify();
+                });
+                return;
+            }
+            let res = {
+                let c = client.clone();
+                handle.spawn(async move { c.write_sources(&all).await }).await
+            };
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(Ok(_)) => {
+                    this.upstream.import = None;
+                    let skipped = plan.skip;
+                    this.notify(
+                        if skipped > 0 {
+                            format!("导入了 {added} 个订阅 · 跳过 {skipped} 个 —— 还没拉镜像")
+                        } else {
+                            format!("导入了 {added} 个订阅 —— 还没拉镜像")
+                        },
+                        NoticeKind::Info,
+                        cx,
+                    );
+                    // 不自动拉镜像：新源是「没镜像」状态，主按钮仍是「拉镜像」。
+                    this.upstream_load(cx);
+                }
+                Ok(Err(e)) => this.import_fail(format!("{e}"), cx),
+                Err(e) => this.import_fail(format!("任务挂了：{e}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    fn import_fail(&mut self, msg: String, cx: &mut Context<Self>) {
+        if let Some(v) = self.upstream.import.as_mut() {
+            v.busy = false;
+            v.err = Some(msg);
+        }
+        cx.notify();
+    }
 }
 
 // ── 渲染 ────────────────────────────────────────────────────────────────
@@ -1011,6 +1203,36 @@ fn kv(k: &str, v: &str) -> AnyElement {
         .into_any_element()
 }
 
+/// 订阅列头的 `⋯`：导出 / 导入全部订阅（同一段文本的两个方向）。
+/// Esc / 点外面 / 翻边都交给 gpui-kit 的 DropdownMenu，本文件不另造浮层。
+fn source_more_btn(cx: &mut Context<Desktop>) -> AnyElement {
+    let this = cx.entity().downgrade();
+    Button::new("up-src-more")
+        .ghost()
+        .small()
+        .compact()
+        .icon(Icon::new(IconName::Ellipsis).size(t().d(15.)))
+        .tooltip("订阅的更多动作")
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
+            let to_export = this.clone();
+            let to_import = this.clone();
+            menu.min_w(t().d(158.))
+                .item(PopupMenuItem::new("导出订阅").on_click(
+                    move |_: &ClickEvent, window, cx: &mut App| {
+                        let _ = to_export
+                            .update(cx, |this, cx| this.upstream_open_export(window, cx));
+                    },
+                ))
+                .item(PopupMenuItem::new("导入订阅").on_click(
+                    move |_: &ClickEvent, window, cx: &mut App| {
+                        let _ = to_import
+                            .update(cx, |this, cx| this.upstream_open_import(window, cx));
+                    },
+                ))
+        })
+        .into_any_element()
+}
+
 /// 订阅列（259）：一行一个源，右侧写「几条 / 有新版 / 漂移 / 没镜像」。
 /// 这是 `resources.rs` 的树行同一套 —— 换列不换零件。
 fn source_column(desk: &Desktop, cx: &mut Context<Desktop>, width: f32) -> AnyElement {
@@ -1034,6 +1256,7 @@ fn source_column(desk: &Desktop, cx: &mut Context<Desktop>, width: f32) -> AnyEl
                 .gap(t().d(6.))
                 .child(div().text_size(t().fs(13.)).child("订阅源"))
                 .child(div().flex_1())
+                .child(source_more_btn(cx))
                 .child(
                     div()
                         .text_size(t().fs(11.))
@@ -1210,11 +1433,15 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         );
     }
 
-    // 三块浮层：确认层（A2）/ 结果单（B2）/ 添加订阅（E2）。都挂在整页上面。
+    // 四块浮层：确认层（A2）/ 添加订阅（E2）/ 导出（F1）/ 导入（F2）。都挂在整页上面。
     let overlay = if desk.upstream.adopt.is_some() {
         Some(adopt_overlay(desk, cx))
     } else if desk.upstream.add.is_some() {
         Some(add_overlay(desk, cx))
+    } else if desk.upstream.export.is_some() {
+        Some(export_overlay(desk, cx))
+    } else if desk.upstream.import.is_some() {
+        Some(import_overlay(desk, cx))
     } else {
         None
     };
@@ -2072,6 +2299,164 @@ fn derive_name(url: &str, taken: &[String]) -> String {
     base
 }
 
+// ── 订阅导入 / 导出：纯逻辑（好测，不碰网络、不碰 gpui）────────────────────
+
+/// 导出一段文本：格式**就是** sources.json（`{v, sources:[...]}`），不发明第二种。
+/// 每条只带 name / url / branch / prefix / version —— token、头像本来就不在 sources.json 里。
+pub(crate) fn export_text(sources: &[Source]) -> String {
+    #[derive(serde::Serialize)]
+    struct Doc<'a> {
+        v: u32,
+        sources: &'a [Source],
+    }
+    serde_json::to_string_pretty(&Doc { v: 1, sources })
+        .unwrap_or_else(|_| String::from("{\n  \"v\": 1,\n  \"sources\": []\n}"))
+}
+
+/// 把一段文本解析成订阅列表。格式 = sources.json；也认裸数组和单条对象（手写 / 从别处贴）。
+/// 空文本 → 空表（不是错误）。解析失败尽量指到「哪一条」；不认识的字段走 `extra` 原样收着。
+pub(crate) fn parse_import(text: &str) -> Result<Vec<Source>, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let value: serde_json::Value = serde_json::from_str(trimmed)
+        .map_err(|e| format!("JSON 解析失败：{e}"))?;
+    let array = match value {
+        serde_json::Value::Array(a) => a,
+        serde_json::Value::Object(map) => {
+            if let Some(serde_json::Value::Array(a)) = map.get("sources") {
+                a.clone()
+            } else if map.contains_key("name") && map.contains_key("url") {
+                // 单条源对象，也认。
+                vec![serde_json::Value::Object(map)]
+            } else {
+                return Err(String::from("这段不像 sources.json：缺 `sources` 数组"));
+            }
+        }
+        _ => return Err(String::from("这段不像 sources.json：顶层应是数组或对象")),
+    };
+    let mut out = Vec::with_capacity(array.len());
+    for (i, item) in array.into_iter().enumerate() {
+        let n = i + 1;
+        let source: Source = serde_json::from_value(item)
+            .map_err(|e| format!("第 {n} 个源不对：{e}"))?;
+        if source.name.trim().is_empty() {
+            return Err(format!("第 {n} 个源缺名字（name）"));
+        }
+        if source.url.trim().is_empty() {
+            return Err(format!("第 {n} 个源缺地址（url）"));
+        }
+        out.push(source);
+    }
+    Ok(out)
+}
+
+/// 一条导入候选和现有表比对出来的四态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MergeVerdict {
+    /// `+` 新名字，可导入。
+    New,
+    /// `=` 已在、url + pin 都一致，跳过。
+    Same,
+    /// `≠` 已在、url 一样但 pin 不同，跳过（先删再导才覆盖）。
+    Differs,
+    /// `!` 名字被占但 url 不同，跳过。
+    NameTaken,
+}
+
+impl MergeVerdict {
+    pub(crate) fn mark(self) -> &'static str {
+        match self {
+            MergeVerdict::New => "+",
+            MergeVerdict::Same => "=",
+            MergeVerdict::Differs => "≠",
+            MergeVerdict::NameTaken => "!",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct MergeItem {
+    pub(crate) name: String,
+    pub(crate) verdict: MergeVerdict,
+    pub(crate) note: String,
+    pub(crate) source: Source,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MergePlan {
+    pub(crate) items: Vec<MergeItem>,
+    pub(crate) add: usize,
+    pub(crate) skip: usize,
+}
+
+/// 合并计划：**只加不改** —— 同名的一律跳过，不管 pin 一不一样（预览里标出来，
+/// 让用户自己决定要不要先删再导）。纯函数：现有表 + 导入表 → 逐条判断 + 新增/跳过计数。
+pub(crate) fn plan_import(existing: &[Source], incoming: Vec<Source>) -> MergePlan {
+    let mut plan = MergePlan::default();
+    let mut seen: Vec<String> = Vec::new();
+    for source in incoming {
+        // 导入文本内部就重名：名字是主键，只认第一条。
+        if seen.contains(&source.name) {
+            plan.items.push(MergeItem {
+                note: String::from("导入文本里重名，跳过"),
+                name: source.name.clone(),
+                verdict: MergeVerdict::NameTaken,
+                source,
+            });
+            plan.skip += 1;
+            continue;
+        }
+        seen.push(source.name.clone());
+        let verdict = match existing.iter().find(|s| s.name == source.name) {
+            None => MergeVerdict::New,
+            Some(cur) => {
+                if cur.url.trim() != source.url.trim() {
+                    MergeVerdict::NameTaken
+                } else if commit_of(cur) == commit_of(&source) {
+                    MergeVerdict::Same
+                } else {
+                    MergeVerdict::Differs
+                }
+            }
+        };
+        let note = match verdict {
+            MergeVerdict::New => String::from("可导入"),
+            MergeVerdict::Same => String::from("已存在且一致，跳过"),
+            MergeVerdict::Differs => String::from("已存在但版本不同，跳过（要覆盖先删再导）"),
+            MergeVerdict::NameTaken => String::from("名字被占用（地址不同），跳过"),
+        };
+        match verdict {
+            MergeVerdict::New => plan.add += 1,
+            _ => plan.skip += 1,
+        }
+        plan.items.push(MergeItem {
+            name: source.name.clone(),
+            verdict,
+            note,
+            source,
+        });
+    }
+    plan
+}
+
+/// 一条源「认的 commit」（没 pin 就是 None）。比较用。
+fn commit_of(s: &Source) -> Option<&str> {
+    s.version.as_ref().map(|v| v.commit.trim())
+}
+
+/// 把计划里 `New` 的那些并进现有表（同名已在的再挡一道，防并发下重名）。
+fn merge_sources(existing: &[Source], plan: &MergePlan) -> Vec<Source> {
+    let mut all: Vec<Source> = existing.to_vec();
+    for item in &plan.items {
+        if item.verdict == MergeVerdict::New && !all.iter().any(|s| s.name == item.source.name) {
+            all.push(item.source.clone());
+        }
+    }
+    all
+}
+
 /// E2 的「添加订阅」：先看货再订。表单在右栏，货在下面。
 fn add_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     let Some(form) = desk.upstream.add.as_ref() else {
@@ -2257,6 +2642,283 @@ fn preview_btn(busy: bool, cx: &mut Context<Desktop>) -> AnyElement {
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
             this.upstream_preview_add(cx);
         }))
+        .into_any_element()
+}
+
+// ── F1 / F2 的两块浮层 ────────────────────────────────────────
+
+/// 导出层：只读文本框 + 复制 / 关闭。
+fn export_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let Some(view) = desk.upstream.export.as_ref() else {
+        return div().into_any_element();
+    };
+    let count = desk.upstream.sources.as_ref().map(|s| s.len()).unwrap_or(0);
+    let dialog = div()
+        .flex()
+        .flex_col()
+        .gap(t().d(10.))
+        .w(t().d(560.))
+        .p(t().d(20.))
+        .rounded(t().r(12.))
+        .bg(rgb(t().p.overlay))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .shadow_lg()
+        .child(div().text_size(t().fs(13.5)).child("导出订阅"))
+        .child(
+            div()
+                .text_size(t().fs(11.5))
+                .line_height(t().d(18.))
+                .text_color(rgb(t().p.muted))
+                .child(format!(
+                    "这是 {count} 个源的订阅表，格式就是 sources.json：name + url + 各自钉的 commit（pin 了才有）+ 子目录。不含 token、不含头像。已自动复制到剪贴板。"
+                )),
+        )
+        .child(
+            div()
+                .h(t().d(220.))
+                .rounded(t().r(7.))
+                .border(t().d(1.))
+                .border_color(rgb(t().p.line_soft))
+                .child(
+                    Textarea::new(&view.boxed)
+                        .readonly(true)
+                        .size_full()
+                        .font_family("JetBrainsMono"),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap(t().d(8.))
+                .child(ghost("export-close", "关闭", cx, |this, cx| {
+                    this.upstream_close_export(cx)
+                }))
+                .child(pri("export-copy", "复制", cx, |this, cx| {
+                    this.upstream_copy_export(cx)
+                })),
+        );
+    scrim(dialog)
+}
+
+/// 导入层：粘贴 → 解析 → 预览。点「导入」再开一道确认浮层。
+fn import_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let Some(view) = desk.upstream.import.as_ref() else {
+        return div().into_any_element();
+    };
+    if view.confirming {
+        return import_confirm_dialog(desk, cx);
+    }
+    let mut dialog = div()
+        .flex()
+        .flex_col()
+        .gap(t().d(10.))
+        .w(t().d(600.))
+        .p(t().d(20.))
+        .rounded(t().r(12.))
+        .bg(rgb(t().p.overlay))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .shadow_lg()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(t().d(8.))
+                .child(div().text_size(t().fs(13.5)).child("导入订阅"))
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .text_size(t().fs(11.))
+                        .text_color(rgb(t().p.muted))
+                        .child("只加不改：同名的一律跳过"),
+                ),
+        )
+        .child(
+            div()
+                .text_size(t().fs(11.5))
+                .line_height(t().d(18.))
+                .text_color(rgb(t().p.muted))
+                .child("把同事给的文本粘进来（就是 sources.json 那段），点「解析」。解析出的是预览，确认了才写盘。"),
+        )
+        .child(
+            div()
+                .h(t().d(160.))
+                .rounded(t().r(7.))
+                .border(t().d(1.))
+                .border_color(rgb(t().p.line_soft))
+                .child(Textarea::new(&view.text).size_full().font_family("JetBrainsMono")),
+        );
+    if let Some(err) = view.err.as_ref() {
+        dialog = dialog.child(
+            div()
+                .text_size(t().fs(11.))
+                .text_color(rgb(t().p.danger_fg))
+                .child(err.clone()),
+        );
+    }
+    if let Some(plan) = view.plan.as_ref() {
+        dialog = dialog.child(import_preview(plan));
+    }
+    let (add, skip) = view.plan.as_ref().map(|p| (p.add, p.skip)).unwrap_or((0, 0));
+    let summary = match view.plan.as_ref() {
+        None => String::from("还没解析"),
+        Some(_) if add == 0 => String::from("没有可导入的源"),
+        Some(_) => format!("将新增 {add} 个 · 跳过 {skip} 个"),
+    };
+    let ready = add > 0 && !view.busy;
+    dialog = dialog.child(
+        div()
+            .flex()
+            .items_center()
+            .gap(t().d(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(t().d(0.))
+                    .text_size(t().fs(11.5))
+                    .text_color(rgb(t().p.text_2))
+                    .child(summary),
+            )
+            .child(ghost("import-no", "取消", cx, |this, cx| {
+                this.upstream_close_import(cx)
+            }))
+            .child(pri("import-parse", "解析", cx, |this, cx| {
+                this.upstream_parse_import(cx)
+            }))
+            .child(if ready {
+                pri("import-yes", "导入", cx, |this, cx| {
+                    this.upstream_ask_import(cx)
+                })
+            } else {
+                pri_off("import-yes", "导入")
+            }),
+    );
+    scrim(dialog)
+}
+
+fn import_preview(plan: &MergePlan) -> AnyElement {
+    let mut list = div()
+        .id(ElementId::Name("up-import-preview".into()))
+        .flex()
+        .flex_col()
+        .gap(t().d(3.))
+        .max_h(t().d(180.))
+        .overflow_y_scroll()
+        .child(
+            div()
+                .text_size(t().fs(11.))
+                .text_color(rgb(muted()))
+                .child("逐条预览：+ 新增 / = 一致跳过 / ≠ 版本不同跳过 / ! 名字被占用"),
+        );
+    for item in &plan.items {
+        let highlight = item.verdict == MergeVerdict::New;
+        list = list.child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(t().d(8.))
+                .px(t().d(8.))
+                .py(t().d(4.))
+                .rounded(t().r(5.))
+                .when(highlight, |el| el.bg(rgb(t().p.accent_soft)))
+                .child(
+                    div()
+                        .w(t().d(12.))
+                        .flex_none()
+                        .text_size(t().fs(12.))
+                        .text_color(rgb(if highlight {
+                            t().p.accent_fg
+                        } else {
+                            t().p.muted
+                        }))
+                        .child(item.verdict.mark().to_string()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(t().d(0.))
+                        .text_size(t().fs(12.))
+                        .text_color(rgb(text_color()))
+                        .child(item.name.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(t().fs(11.))
+                        .text_color(rgb(muted()))
+                        .child(item.note.clone()),
+                ),
+        );
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap(t().d(4.))
+        .p(t().d(8.))
+        .rounded(t().r(7.))
+        .bg(rgb(t().p.hover))
+        .child(list)
+        .into_any_element()
+}
+
+fn import_confirm_dialog(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let Some(view) = desk.upstream.import.as_ref() else {
+        return div().into_any_element();
+    };
+    let (add, skip) = view.plan.as_ref().map(|p| (p.add, p.skip)).unwrap_or((0, 0));
+    let dialog = div()
+        .flex()
+        .flex_col()
+        .gap(t().d(10.))
+        .w(t().d(420.))
+        .p(t().d(20.))
+        .rounded(t().r(12.))
+        .bg(rgb(t().p.overlay))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .shadow_lg()
+        .child(div().text_size(t().fs(13.5)).child(format!("导入 {add} 个订阅？")))
+        .child(
+            div()
+                .text_size(t().fs(12.))
+                .line_height(t().d(18.))
+                .text_color(rgb(t().p.text_2))
+                .child(format!(
+                    "会整份替换 sources.json（现有 + 新增，跳过 {skip} 个）。这一步不可逆 —— 想反悔只能手动删。导入后新源是「没镜像」，要自己点「拉镜像」。"
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap(t().d(8.))
+                .child(ghost("import-confirm-no", "再想想", cx, |this, cx| {
+                    this.upstream_cancel_import_confirm(cx)
+                }))
+                .child(pri(
+                    "import-confirm-yes",
+                    if view.busy { "导入中…" } else { "确认导入" },
+                    cx,
+                    |this, cx| this.upstream_do_import(cx),
+                )),
+        );
+    scrim(dialog)
+}
+
+/// 浮层的共用外壳：铺满整块、灰色遮罩、居中放对话。
+fn scrim(dialog: impl IntoElement) -> AnyElement {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgba(0x00000066))
+        .child(dialog)
         .into_any_element()
 }
 
@@ -2462,7 +3124,24 @@ pub(crate) fn detail_row(skill: &nous_engine::types::Skill, cx: &mut Context<Des
 
 #[cfg(test)]
 mod tests {
-    use super::{derive_name, name_problem};
+    use super::{
+        derive_name, export_text, name_problem, parse_import, plan_import, MergeVerdict,
+    };
+    use nous_engine::upstream::{Source, SourceVersion};
+
+    fn src(name: &str, url: &str, commit: Option<&str>) -> Source {
+        Source {
+            name: name.into(),
+            url: url.into(),
+            branch: None,
+            prefix: None,
+            version: commit.map(|c| SourceVersion {
+                commit: c.into(),
+                at: String::new(),
+            }),
+            extra: Default::default(),
+        }
+    }
 
     fn taken(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
@@ -2500,5 +3179,90 @@ mod tests {
         assert!(name_problem("有中文").is_some());
         assert!(name_problem(&"a".repeat(32)).is_none());
         assert!(name_problem(&"a".repeat(33)).is_some());
+    }
+
+    /// 导出一段文本 → 再解析回来：名字 / url / pin 都在。
+    #[test]
+    fn 导出再导入_名字_url_pin_都在() {
+        let existing = vec![src(
+            "mattpocock",
+            "https://github.com/mattpocock/skills",
+            Some("7f3a1c2"),
+        )];
+        let text = export_text(&existing);
+        let parsed = parse_import(&text).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].name, "mattpocock");
+        assert_eq!(
+            parsed[0].version.as_ref().unwrap().commit,
+            "7f3a1c2"
+        );
+    }
+
+    /// 空订阅也能导出（空数组）—— 给导入方一个「格式长这样」的样例。
+    #[test]
+    fn 空订阅导出空数组原样读回() {
+        let text = export_text(&[]);
+        assert!(text.contains("\"sources\": []"));
+        assert!(parse_import(&text).unwrap().is_empty());
+    }
+
+    /// 垃圾文本报错、空文本是空表、顶层不是对象/数组也报错。
+    #[test]
+    fn 垃圾文本解析报错_空文本是空表() {
+        assert!(parse_import("这不是 json {{{").is_err());
+        assert!(parse_import("   ").unwrap().is_empty());
+        assert!(parse_import("42").is_err());
+    }
+
+    /// 裸数组 / 单条对象都认；不认识的字段进 extra，不拒（透传规矩）。
+    #[test]
+    fn 裸数组和单条对象都认_未知字段忽略() {
+        let arr = r#"[{"name":"a","url":"https://x/a","weird":123}]"#;
+        let parsed = parse_import(arr).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].name, "a");
+        assert!(parsed[0].extra.contains_key("weird"));
+
+        let one = r#"{"name":"b","url":"https://x/b"}"#;
+        assert_eq!(parse_import(one).unwrap()[0].name, "b");
+    }
+
+    /// 合并只加不改：新增 / 一致跳过 / pin 不同跳过 / 名字被占（url 不同）跳过，各归位。
+    #[test]
+    fn 合并只加不改_四态各归位() {
+        let existing = vec![
+            src("same", "https://x/same", Some("aaa")),
+            src("moved", "https://x/moved", Some("bbb")),
+            src("occupied", "https://x/occupied", Some("ccc")),
+        ];
+        let incoming = vec![
+            src("fresh", "https://x/fresh", Some("111")), // New
+            src("same", "https://x/same", Some("aaa")),    // Same
+            src("moved", "https://x/moved", Some("zzz")),  // Differs（pin 不同）
+            src("occupied", "https://x/elsewhere", Some("ccc")), // NameTaken（url 不同）
+        ];
+        let plan = plan_import(&existing, incoming);
+        assert_eq!(plan.add, 1);
+        assert_eq!(plan.skip, 3);
+        let verdicts: Vec<MergeVerdict> = plan.items.iter().map(|i| i.verdict).collect();
+        assert_eq!(
+            verdicts,
+            vec![
+                MergeVerdict::New,
+                MergeVerdict::Same,
+                MergeVerdict::Differs,
+                MergeVerdict::NameTaken,
+            ]
+        );
+    }
+
+    /// 空导入：什么都不加，也不报错。
+    #[test]
+    fn 空导入什么都不加() {
+        let plan = plan_import(&[], Vec::new());
+        assert_eq!(plan.add, 0);
+        assert_eq!(plan.skip, 0);
+        assert!(plan.items.is_empty());
     }
 }
