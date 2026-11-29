@@ -42,7 +42,25 @@ pub struct Relations {
     /// 节点 → 提供它的包名。**不是新数据**：`via` 本来就是「被用到的那一端是哪个包」，
     /// 所以任何一条入边都能反推出目标节点的包名。库的「来源 crate」靠它，
     /// 因为 `capabilities` 里没有库的条目。没人依赖的节点没有入边 → 这里没有它。
+    ///
+    /// 引擎 0.1.43 起有了 `nodeInfo`（`info`），这一份只在**没有**册页的老引擎上兜底：
+    /// 册页是清单原文，反推是推理，有原文就不该用推理。
     packages: BTreeMap<String, String>,
+    /// 节点 → 册页（`layer` / `version` / `crate` / `vendor`），照引擎 `nodeInfo` 收。
+    ///
+    /// 老引擎没有这个键 → 空表，调用方按「没有册页」显示 `—`。空串照样收进来，
+    /// 判空是取用方的事（空串的含义是「清单里没写」，不是「不知道」）。
+    info: BTreeMap<String, NodeInfo>,
+}
+
+/// 一个节点的册页（引擎 `nodeInfo` 的一项）。字段是 `String` 而不是 `Option`：
+/// 引擎给的空串就是「清单里没有这一格」，这里不替它编。
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct NodeInfo {
+    pub layer: String,
+    pub version: String,
+    pub crate_name: String,
+    pub vendor: String,
 }
 
 impl Relations {
@@ -91,6 +109,22 @@ impl Relations {
             list.sort();
             list.dedup();
         }
+        // 册页：只收图里真有的节点（引擎发多了不算数，也不静默扩节点集合）。
+        let mut info: BTreeMap<String, NodeInfo> = BTreeMap::new();
+        for item in &graph.node_info {
+            if !nodes.contains(&item.name) {
+                continue;
+            }
+            info.insert(
+                item.name.clone(),
+                NodeInfo {
+                    layer: item.layer.clone(),
+                    version: item.version.clone(),
+                    crate_name: item.crate_name.clone(),
+                    vendor: item.vendor.clone(),
+                },
+            );
+        }
 
         let mut unmapped = graph.unmapped.clone();
         unmapped.sort();
@@ -105,6 +139,7 @@ impl Relations {
             out,
             inn,
             packages,
+            info,
         }
     }
 
@@ -123,10 +158,20 @@ impl Relations {
         self.inn.get(name).map(Vec::as_slice).unwrap_or(&[])
     }
 
-    /// 这个节点是哪个包提供的（从入边的 `via` 反推）。
-    /// 只对「被至少一个模块依赖」的节点有值 —— 没人依赖的库拿不到，UI 显示 `—`。
+    /// 这个节点是哪个包提供的。**先看册页**（引擎 0.1.43 起的清单原文），
+    /// 没有册页才用入边的 `via` 反推 —— 反推只对「被至少一个模块依赖」的节点有效，
+    /// 没人依赖的库两样都没有，UI 显示 `—`。
     pub fn package_of(&self, name: &str) -> Option<&str> {
-        self.packages.get(name).map(String::as_str)
+        self.info
+            .get(name)
+            .map(|info| info.crate_name.as_str())
+            .filter(|name| !name.is_empty())
+            .or_else(|| self.packages.get(name).map(String::as_str))
+    }
+
+    /// 这个节点的册页。老引擎没有 `nodeInfo` → `None`（UI 一律 `—`，不拿别处凑）。
+    pub fn node_info(&self, name: &str) -> Option<&NodeInfo> {
+        self.info.get(name)
     }
 }
 

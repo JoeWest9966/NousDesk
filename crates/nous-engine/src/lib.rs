@@ -29,7 +29,8 @@ pub mod types;
 pub mod upstream;
 
 pub use capabilities::{
-    Capabilities, GraphEdge, Module, ModuleGraph, Provider, Reason, ReasonCode, Runtime, Server,
+    Capabilities, GraphEdge, GraphNodeInfo, Module, ModuleGraph, Provider, Reason, ReasonCode, Runtime,
+    Server,
 };
 
 /// `GET /v1/_routes` 的回包。未知字段原样收在 `extra`；死路径不靠它做功能判定。

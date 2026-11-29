@@ -83,8 +83,37 @@ pub struct ModuleGraph {
     pub nodes: Vec<String>,
     #[serde(default)]
     pub edges: Vec<GraphEdge>,
+    /// 节点的册页（引擎 0.1.43 起）。**老引擎没有这个键** → 空表，调用方按「没有册页」
+    /// 降级成 `—`，不报错、也不拿 `capabilities` 里的东西硬凑。
+    #[serde(default)]
+    pub node_info: Vec<GraphNodeInfo>,
     #[serde(default)]
     pub unmapped: Vec<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// 一个节点的册页（`ModuleGraph::node_info` 的一项）。
+///
+/// 它存在的理由：`/v1/capabilities` 只收录**自带端点**的模块，图里的依赖层库在那里
+/// 没有条目。这几格引擎从各自 `plugin.toml` 原样抄出来 —— 缺清单的字段是**空串**，
+/// 而空串只有一个含义「清单里确实没写」。所以取用方判空：空串一律当没有（`—`），
+/// 不许用引擎版本或别的什么顶上。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct GraphNodeInfo {
+    pub name: String,
+    /// 层（`kernel` / `platform` / `app` / `dev`）。
+    #[serde(default)]
+    pub layer: String,
+    /// 插件自己的版本（规则 8）。可能是空串：清单没写版本。
+    #[serde(default)]
+    pub version: String,
+    /// 提供它的包名（`plugin.toml` 的 `crate`）。字段名转写：`crate` 是 Rust 关键字。
+    #[serde(default, rename = "crate")]
+    pub crate_name: String,
+    /// 出品方（规则 10）。
+    #[serde(default)]
+    pub vendor: String,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
