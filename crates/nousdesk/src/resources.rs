@@ -182,6 +182,14 @@ pub(crate) enum CatScope {
     Category,
 }
 
+/// 自绘标题栏吃掉的高度。鼠标给的是**窗口坐标**，浮层挂在标题栏下面那一层 ——
+/// 不减掉这一截，菜单会比光标低 34px（2026-11-28 在真机上量出来的）。
+/// 非 Linux 没有这条自绘标题栏（Windows 冻结、macOS 用系统那套），所以是 0。
+#[cfg(target_os = "linux")]
+const MENU_TOPBAR: f32 = crate::chrome::TITLE_BAR_H;
+#[cfg(not(target_os = "linux"))]
+const MENU_TOPBAR: f32 = 0.;
+
 /// 类别行右键菜单。坐标是**窗口坐标**（`MouseDownEvent::position`），所以浮层挂在
 /// app 那一层画 —— 挂进这一栏的话坐标会差一个左栏宽度。
 pub(crate) struct CatMenu {
@@ -2115,10 +2123,13 @@ fn cat_live_row(
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                // `ev.position` 是**窗口坐标**，而浮层挂在标题栏下面那一层：Linux 自绘
+                // 标题栏占掉顶部 34px（`chrome::TITLE_BAR_H`），不减掉的话菜单会比光标
+                // 低 34px —— 看着像「没对准」，点起来还会点空。
                 this.resource_cat_menu(
                     menu_key.clone(),
                     ev.position.x.into(),
-                    ev.position.y.into(),
+                    ev.position.y - MENU_TOPBAR,
                     cx,
                 );
             }),
