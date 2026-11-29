@@ -1056,6 +1056,16 @@ impl Desktop {
                 this.resource_search_typed(cx);
                 // 验界面钩子：数据到位之后把那个类别的菜单摆出来（只做一次）。
                 if let Some(word) = this.resources.auto_cat_menu.take() {
+                    // 先看哪一段有这个类别（技能仓词表常为空，默认段多半没有）。
+                    let has_here = this.resources.vocab().iter().any(|c| c == &word);
+                    if !has_here {
+                        for sec in [Section::Prompts, Section::Extensions, Section::Skills] {
+                            this.resources.section = sec;
+                            if this.resources.vocab().iter().any(|c| c == &word) {
+                                break;
+                            }
+                        }
+                    }
                     let slot = this.resources.section.slot();
                     let has = this.resources.vocab().iter().any(|c| c == &word);
                     if has {
