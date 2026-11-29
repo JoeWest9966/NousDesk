@@ -395,6 +395,9 @@ POST /upstream/adopt               导入并追踪（写 nous.json 的 upstream 
 POST /upstream/preview             **订之前先看货** { url, branch?, prefix? }
                                    → { url, branch, head, prefix, entries, bytes, homes[] }
                                    不订阅、不写 sources.json、不留镜像
+GET  /upstream/states              **逐条**状态 { skills: [{ name, source, path, local, remote }] }
+                                   local  = same|drift|unknown（本地 vs 镜像）
+                                   remote = same|changed|unknown（本地 vs 远端最新，读 check 缓存）
 ```
 
 `preview` 只认 `http(s)://` / `ssh://` / `git://` / `git@host:` 的地址 —— 它会真的执行

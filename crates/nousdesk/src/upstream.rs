@@ -107,6 +107,8 @@ pub(crate) struct UpstreamState {
     pub(crate) adopt: Option<AdoptConfirm>,
     pub(crate) batch: Option<BatchReport>,
     pub(crate) add: Option<AddForm>,
+    /// 逐条状态（`upstream/states`）：列表行 chip 的唯一依据。
+    pub(crate) states: Option<Vec<nous_engine::upstream::SkillState>>,
     pub(crate) loading: bool,
     pub(crate) busy: Option<String>,
     pub(crate) error: Option<String>,
@@ -128,6 +130,7 @@ impl UpstreamState {
             adopt: None,
             batch: None,
             add: None,
+            states: None,
             loading: false,
             busy: None,
             error: None,
@@ -366,11 +369,31 @@ impl Desktop {
                     Ok(Ok(_)) => {
                         this.notify("检查完了", NoticeKind::Info, cx);
                         this.upstream_refresh_overview(cx);
+                        this.upstream_refresh_states(cx);
                     }
                     Ok(Err(e)) => this.notify(format!("{e}"), NoticeKind::Error, cx),
                     Err(e) => this.notify(format!("任务挂了：{e}"), NoticeKind::Error, cx),
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 只重读逐条状态（`upstream/states`）。技能页的 chip、banner 的「几条变了」都读它。
+    pub(crate) fn upstream_refresh_states(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.up_client() else { return };
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let res = handle.spawn(async move { client.states().await }).await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(Ok(states)) => {
+                    this.upstream.states = Some(states.skills);
+                    cx.notify();
+                }
+                // 没订阅 / 没导入过 → 空表就是正确答案；读不到也别把技能页染红。
+                Ok(Err(e)) => log::info!("逐条状态读不到：{e}"),
+                Err(e) => log::info!("逐条状态任务挂了：{e}"),
             });
         })
         .detach();
@@ -424,6 +447,7 @@ impl Desktop {
                     Ok(Ok(())) => {
                         this.notify(format!("{label}完成"), NoticeKind::Info, cx);
                         this.upstream_refresh_overview(cx);
+                        this.upstream_refresh_states(cx);
                         this.upstream_load_tree(name.clone(), cx);
                     }
                     Ok(Err(e)) => this.notify(format!("{e}"), NoticeKind::Error, cx),
@@ -519,6 +543,7 @@ impl Desktop {
                         // 落地后停在未发布：技能页要重拉一次才看得见它。
                         this.load_resources(true, cx);
                         this.upstream_refresh_overview(cx);
+                        this.upstream_refresh_states(cx);
                     }
                     Ok(Err(e)) => {
                         if let Some(c) = this.upstream.adopt.as_mut() {
@@ -655,6 +680,7 @@ impl Desktop {
                 }
                 this.load_resources(true, cx);
                 this.upstream_refresh_overview(cx);
+                this.upstream_refresh_states(cx);
                 cx.notify();
             });
         })
@@ -1584,11 +1610,18 @@ fn pick_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
 }
 
 fn govern_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
-    let rows = desk
+    // 逐条（`states`）：一个源里 8 条只有 1 条变了，这里就只列 1 条。
+    // 源级那几行（有新提交但没导入任何一条 / 没镜像）不在这里 —— 它们在左边订阅列上。
+    let rows: Vec<nous_engine::upstream::SkillState> = desk
         .upstream
-        .overview
+        .states
         .as_ref()
-        .map(|o| o.sources.clone())
+        .map(|s| {
+            s.iter()
+                .filter(|r| r.remote == "changed" || r.local == "drift")
+                .cloned()
+                .collect()
+        })
         .unwrap_or_default();
     let mut changes = div()
         .w(t().d(420.))
@@ -1612,10 +1645,7 @@ fn govern_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                     div()
                         .text_size(t().fs(11.))
                         .text_color(rgb(muted()))
-                        .child(format!(
-                            "{} 待处理",
-                            rows.iter().filter(|r| r.newer || r.drift || r.mirror != "ready").count()
-                        )),
+                        .child(format!("{} 条待处理", rows.len())),
                 ),
         );
     let mut list = div()
@@ -1624,20 +1654,20 @@ fn govern_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         .flex_col()
         .flex_1()
         .overflow_y_scroll();
+    if rows.is_empty() {
+        list = list.child(div().p(t().d(10.)).child(note(
+            "没有待处理的。这里只列「上游有新提交」或「本地改过」的**那几条技能** —— 按条算，不按源。",
+        )));
+    }
     for row in &rows {
-        if !(row.newer || row.drift || row.mirror != "ready") {
-            continue;
-        }
-        let key = format!("{}/{}", row.name, row.name);
+        let key = format!("{}/{}", row.source, row.path);
         let on = desk.upstream.inbox.as_deref() == Some(key.as_str());
-        let (chip, safe) = if row.mirror != "ready" {
-            ("没镜像", "")
-        } else if row.newer {
-            ("上游有新版", "")
+        let (chip, danger) = if row.remote == "changed" {
+            ("上游有新提交", false)
         } else {
-            ("本地改过", "danger")
+            ("本地改过", true)
         };
-        let name = row.name.clone();
+        let (source, path, name) = (row.source.clone(), row.path.clone(), row.name.clone());
         list = list.child(
             div()
                 .id(ElementId::Name(format!("up-gov-{}", row.name).into()))
@@ -1658,11 +1688,11 @@ fn govern_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                         .justify_between()
                         .items_baseline()
                         .gap(t().d(8.))
-                        .child(div().text_size(t().fs(12.5)).child(row.name.clone()))
+                        .child(div().text_size(t().fs(12.5)).child(name.clone()))
                         .child(
                             div()
                                 .text_size(t().fs(10.))
-                                .text_color(rgb(if safe == "danger" { t().p.danger } else { t().p.muted }))
+                                .text_color(rgb(if danger { t().p.danger } else { t().p.muted }))
                                 .child(chip),
                         ),
                 )
@@ -1672,15 +1702,10 @@ fn govern_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                         .text_size(t().fs(11.))
                         .line_height(t().d(11.))
                         .text_color(rgb(muted()))
-                        .child(format!(
-                            "认 {} · 镜 {} · 远 {}",
-                            row.pinned.as_deref().unwrap_or("—"),
-                            row.mirror_head.as_deref().unwrap_or("—"),
-                            row.check.as_ref().map(|c| c.head.clone()).unwrap_or_else(|| "—".into())
-                        )),
+                        .child(format!("{source} · {path}")),
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.upstream_pick_inbox(name.clone(), name.clone(), cx);
+                    this.upstream_pick_inbox(source.clone(), path.clone(), cx);
                 })),
         );
     }
@@ -2043,29 +2068,59 @@ impl UpstreamState {
         foot.split('/').next().map(str::trim).filter(|s| !s.is_empty())
     }
 
-    /// 这个**源**的变更计数（带子上那个数）。没有概览 = `None`（还没读到，就别画）。
+    /// 带子上那两个数：**逐条**有多少技能「上游有新提交」/「本地改过」。
+    ///
+    /// 没有 `states`（没订阅 / 还没读到）就返回 `None` —— 那时不画带子，
+    /// 别拿源级计数冒充（那正是会误报的来源）。
     pub(crate) fn change_counts(&self) -> Option<(usize, usize)> {
-        let overview = self.overview.as_ref()?;
-        let newer = overview.sources.iter().filter(|s| s.newer).count();
-        let drift = overview.sources.iter().filter(|s| s.drift).count();
+        let states = self.states.as_ref()?;
+        let newer = states.iter().filter(|s| s.remote == "changed").count();
+        let drift = states.iter().filter(|s| s.local == "drift").count();
         Some((newer, drift))
     }
 
-    /// 某条技能的脚标落在哪个源上、那个源现在什么状态。
+    /// 某条技能的脚标 → 逐条状态（`states`）。**逐条口径**，不是按源：
+    /// 同一个源里 8 条，只有 1 条变了时，别给另外 7 条也挂 chip。
+    ///
+    /// 脚标 `mattpocock/research@7f3a1c2` 的 `source` + `path` 正好对上 `states` 里那两列。
     pub(crate) fn story_of_foot(&self, foot: &str) -> Option<Story> {
         let source = Self::source_of(foot)?;
+        let rest = foot.split_once('/')?.1;
+        let path = rest.split('@').next().unwrap_or(rest);
         let row = self
-            .overview
+            .states
             .as_ref()?
-            .sources
             .iter()
-            .find(|s| s.name == source)?;
-        if row.newer {
+            .find(|s| s.source == source && s.path == path)?;
+        // 两个维度分开：远端变了 = 有新提交；本地和镜像不一致 = 本地改过。
+        // 都成立时先说「上游有新提交」（那边有活要干），但保留 local 供详情用。
+        if row.remote == "changed" {
             Some(Story::Newer)
-        } else if row.drift {
+        } else if row.local == "drift" {
             Some(Story::Drift)
         } else {
             None
+        }
+    }
+
+    /// 单条技能的逐条状态（详情里那行备注用）。
+    pub(crate) fn state_of(&self, name: &str) -> Option<&nous_engine::upstream::SkillState> {
+        self.states.as_ref()?.iter().find(|s| s.name == name)
+    }
+
+    /// 详情里给这行的**一句话**：只在这一条技能真有情况时才说，否则空串。
+    ///
+    /// 三个状态分开写：远端变了 / 本地改过 / 还没检查过。说「没变」不如不说 ——
+    /// 天天写「和上游一致」的地方，人就不看了。
+    pub(crate) fn detail_hint(&self, name: &str) -> &'static str {
+        match self.state_of(name) {
+            Some(s) if s.remote == "changed" && s.local == "drift" => {
+                "上游有新提交，本地也改过 —— 两边都动过，别整条覆盖"
+            }
+            Some(s) if s.remote == "changed" => "上游有新提交（这条真的变了，不是整个源）",
+            Some(s) if s.local == "drift" => "本地改过 —— 和镜像里那一版不一样",
+            Some(s) if s.remote == "unknown" => "还没检查过远端；点「上游 ›」进去点一次「检查更新」",
+            _ => "",
         }
     }
 }

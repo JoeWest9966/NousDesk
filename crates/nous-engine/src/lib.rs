@@ -75,6 +75,6 @@ pub use sse::{Change, SseError, SseEvent};
 pub use triggers::TriggerClient;
 pub use upstream::{
     AdoptResult, CheckCache, Compared, ComparedFile, Preview, PreviewHome, Source, SourceVersion,
-    Sources, Tree, TreeItem, UpstreamClient, UpstreamError, UpstreamFile, UpstreamOverview,
+    Sources, States, SkillState, Tree, TreeItem, UpstreamClient, UpstreamError, UpstreamFile, UpstreamOverview,
     UpstreamStatus, upstream_paths, UPSTREAM_PATHS, REPO as UPSTREAM_REPO,
 };

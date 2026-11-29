@@ -247,6 +247,36 @@ pub struct PreviewHome {
     pub extra: HashMap<String, serde_json::Value>,
 }
 
+/// `GET …/upstream/states` 的一行：**逐条**技能的上游状态。
+///
+/// 这是列表行挂 chip 的唯一依据。「源有新提交」不等于「这条变了」——
+/// 用户看到 3 个 chip 里 2 个是误报，就不再信任何 chip。
+#[derive(Debug, Clone, Deserialize)]
+pub struct SkillState {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub path: String,
+    /// 本地 vs 镜像里那一版：`same` / `drift` / `unknown`。
+    #[serde(default)]
+    pub local: String,
+    /// 本地 vs 远端最新：`changed` / `same` / `unknown`。
+    #[serde(default)]
+    pub remote: String,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct States {
+    #[serde(default)]
+    pub skills: Vec<SkillState>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
 /// `POST …/upstream/adopt`：导入并追踪（写 `upstream` 脚标）。
 #[derive(Debug, Clone, Deserialize)]
 pub struct AdoptResult {
@@ -273,6 +303,7 @@ const TREE_PATH: &str = "v1/repos/skills/upstream/tree";
 const FILE_PATH: &str = "v1/repos/skills/upstream/file";
 const FILES_PATH: &str = "v1/repos/skills/upstream/files";
 const PREVIEW_PATH: &str = "v1/repos/skills/upstream/preview";
+const STATES_PATH: &str = "v1/repos/skills/upstream/states";
 
 #[derive(Debug, Clone)]
 pub struct UpstreamClient {
@@ -425,6 +456,13 @@ impl UpstreamClient {
         self.json(resp).await
     }
 
+    /// `GET …/upstream/states`：**一次问完所有导入过的技能**。
+    /// 列表行的 chip 读它 —— 一条一条打 `files` 的话，39 条技能就是 39 个请求。
+    pub async fn states(&self) -> Result<States, UpstreamError> {
+        let resp = self.http.get(self.url(STATES_PATH)?).send().await?;
+        self.json(resp).await
+    }
+
     /// `GET …/upstream/files?name=&path=`：本地这条 vs 上游同一个 home 的逐文件三态。
     pub async fn files(&self, name: &str, path: &str) -> Result<Compared, UpstreamError> {
         let resp = self
@@ -527,6 +565,7 @@ pub const UPSTREAM_PATHS: &[(&str, &str)] = &[
     ("GET", "v1/repos/skills/upstream/file"),
     ("GET", "v1/repos/skills/upstream/files"),
     ("POST", "v1/repos/skills/upstream/preview"),
+    ("GET", "v1/repos/skills/upstream/states"),
     ("POST", "v1/repos/skills/upstream/copy"),
     ("POST", "v1/repos/skills/upstream/adopt"),
 ];
@@ -600,10 +639,10 @@ mod tests {
         assert_eq!(parsed.bytes, 9000);
     }
 
-    /// 路径表白名单：13 条，一条不多一条不少（加端点要改这里，是刻意的摩擦）。
+    /// 路径表白名单：14 条，一条不多一条不少（加端点要改这里，是刻意的摩擦）。
     #[test]
-    fn 上游的路径表是_13_条且只挂_skills() {
-        assert_eq!(UPSTREAM_PATHS.len(), 13);
+    fn 上游的路径表是_14_条且只挂_skills() {
+        assert_eq!(UPSTREAM_PATHS.len(), 14);
         for (_, path) in UPSTREAM_PATHS {
             assert!(path.starts_with("v1/repos/skills/"), "上游只挂 skills：{path}");
         }

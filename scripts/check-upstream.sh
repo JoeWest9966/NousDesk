@@ -10,6 +10,8 @@
 #   6. GET /v1/skills 的 skills[] 带 upstream 字段（列表行不为一颗 chip 再打一次盘）
 #   7. files 给出逐文件 same/diff/missing
 #   8. sync 把认的版本推到远端 HEAD，newer 归零
+#   9. states 是**逐条**口径：导 1 条就只有 1 行（不是按源算 39 条）
+#  10. 本地改一个字 → 那条的 local 变 drift
 #
 # 用法： scripts/check-upstream.sh [repo-url]
 #   默认 https://github.com/mattpocock/skills
@@ -151,5 +153,25 @@ OV2=$(api GET /v1/repos/skills/upstream)
 NEWER=$(printf '%s' "$OV2" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["sources"][0]["newer"])')
 [[ "$NEWER" == "False" ]] || bad "sync.newer" "sync 后 newer=$NEWER"
 ok "sync.newer" "sync 后 newer=false"
+
+# 9) 逐条口径（states）：39 条里只导了一条，那条之外不该出现在「变了」
+STATES=$(api GET /v1/repos/skills/upstream/states)
+NSTATES=$(printf '%s' "$STATES" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(len(d["skills"]))')
+[[ "$NSTATES" == "1" ]] || bad "states.only_imported" "导入 1 条，states 应该只有 1 行，实际 $NSTATES：$STATES"
+REMOTE_ST=$(printf '%s' "$STATES" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["skills"][0]["remote"])')
+LOCAL_ST=$(printf '%s' "$STATES" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["skills"][0]["local"])')
+[[ "$REMOTE_ST" == "same" ]] || bad "states.remote_same" "sync 过、远端没再动，remote 应该是 same，实际 $REMOTE_ST"
+[[ "$LOCAL_ST" == "same" ]] || bad "states.local_same" "刚 adopt 完、本地没改，local 应该是 same，实际 $LOCAL_ST"
+ok "states.only_imported" "1 行（不按源算 39 条）"
+ok "states.remote_same" "remote=same"
+ok "states.local_same" "local=same"
+
+# 10) 本地改一个字 → local 变 drift（逐条，不是按源）
+SKDIR="$WORK/skills/$ANAME"
+printf '\n本地补一句：这一条我要改。\n' >> "$SKDIR/SKILL.md"
+STATES2=$(api GET /v1/repos/skills/upstream/states)
+LOCAL2=$(printf '%s' "$STATES2" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d["skills"][0]["local"])')
+[[ "$LOCAL2" == "drift" ]] || bad "states.local_drift" "本地改过之后 local 应该是 drift，实际 $LOCAL2"
+ok "states.local_drift" "本地改一个字 → drift"
 
 echo "DONE: 上游真仓验收通过（$URL）"

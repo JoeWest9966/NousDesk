@@ -682,6 +682,7 @@ impl Desktop {
         // **只读盘不联网**，所以可以跟着技能清单一起来；拉不到就是没有 chip，
         // 不影响技能页本身（一份挂了别把整页染红）。
         self.upstream_refresh_overview(cx);
+        self.upstream_refresh_states(cx);
         let Some(engine) = self.engine.clone() else {
             self.resources.error = Some("还没连上引擎 —— 去「≡ 更多」里重新连接".into());
             cx.notify();
@@ -2267,6 +2268,10 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                 // 第五行「上游」：和「描述 / 类别 / 状态 / 出处」同一列 ——
                 // 来源是这条技能自己的属性，不是列表头的工具。
                 body = body.child(crate::upstream::detail_row(skill, cx));
+                let hint = desk.upstream.detail_hint(&skill.name);
+                if !hint.is_empty() {
+                    body = body.child(note_line(hint));
+                }
                 if skill.hidden {
                     body = body.child(note_line("隐藏：模型看不见它，勾上也不进提示词。"));
                 }

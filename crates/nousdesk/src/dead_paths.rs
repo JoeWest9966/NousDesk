@@ -172,6 +172,7 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("GET", "v1/repos/skills/upstream/file"),
     ("GET", "v1/repos/skills/upstream/files"),
     ("POST", "v1/repos/skills/upstream/preview"),
+    ("GET", "v1/repos/skills/upstream/states"),
     ("POST", "v1/repos/skills/upstream/copy"),
     ("POST", "v1/repos/skills/upstream/adopt"),
     ("GET", "v1/repos/skills/status"),
@@ -412,10 +413,10 @@ mod tests {
         assert!(!version.is_empty(), "夹具缺 _engine_version");
         // 数字改一次就要问一次「为什么」：这条断言是防「夹具被悄悄裁掉一半」的。
         // 2026-11-28：并入 /v1/{skills,prompts}/duplicate 2 条（内核 feat/skill-prompt-duplicate）。
-        // 2026-12-03：并入 POST /v1/repos/{repo}/upstream/preview（订前看货，168 → 169）。
+        // 2026-12-03：并入 POST …/upstream/preview 与 GET …/upstream/states（168 → 170）。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            169,
+            170,
             "0.1.21 真路由器整份重抓：0.1.15 的 139 + 触发器工程面 13 + 垃圾站 2 + 元素库 7 + 锁 1；\
              2026-11-24 并入插件 README 端点 1 条（内核 docs/plugin-readme 分支，手加，部署后复核）；\
              2026-11-27 并入 AboutME 关系网的 GET /v1/modules/graph（手加，部署后复核）；\
