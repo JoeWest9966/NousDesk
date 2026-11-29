@@ -73,6 +73,10 @@ impl Feature {
             // 老内核还报 `skills` 时不能把技能页灰掉。
             Self::Skills => &["skills"],
             // 引擎 0.1.35 之前（`Nous_Extend` 之前）报的是 `ext`。
+            // 注意**别**把同 vendor 的 `Extend-Probe` / `Extend-SDK` 加进来：那两件是
+            // 依赖层的库（`capability = extend-probe` / `extend-sdk`），不声明一条
+            // `/v1/extensions*`。把库认成「扩展」会让 gate 拿着 Extend 的状态去替它
+            // 回答「能不能用」—— 一句凭空的可用性。
             Self::Ext => &["ext"],
             // 引擎 0.1.40 之前（`Trigger_Core` 之前）报的是 `triggers`；
             // 更早的 Desk 只登记过短名 `core`，一并留着当历史名。
@@ -641,6 +645,11 @@ mod tests {
     fn vendor_label_is_verbatim_or_dash() {
         assert_eq!(vendor_label(Some("data")), "data");
         assert_eq!(vendor_label(Some("nous")), "nous");
+        // 内核 #97 重划后的真实值：`Pi`（出身标签，不是「无端点」）、`Library`、`Trigger`。
+        // 胶囊原样显示，不降小写、不翻译 —— 它们是厂商名，不是 Desk 的枚举。
+        for vendor in ["Pi", "Library", "Trigger", "Nous", "Element", "AboutME", "Data"] {
+            assert_eq!(vendor_label(Some(vendor)), vendor);
+        }
         assert_eq!(vendor_label(Some("")), "—");
         assert_eq!(vendor_label(None), "—");
     }
@@ -711,7 +720,8 @@ mod tests {
     /// 门是能力判定，不是命名口味。
     #[test]
     fn renaming_the_engine_module_does_not_grey_the_feature_out() {
-        for reported in ["Nous_Extend", "ext"] {
+        // 0.1.35 起 `ext` → `Nous_Extend`；#97 起换 Library 供应商、名字回到 `Extend`。
+        for reported in ["Nous_Extend", "Extend", "ext"] {
             assert!(
                 module_matches(reported, Feature::Ext),
                 "引擎报 {reported} 时「扩展」要认得出来"
@@ -721,6 +731,69 @@ mod tests {
         // 改名窗口期不扩散：别的功能面没有别名，`extend` 也不能被认成技能之类。
         assert!(!module_matches("Nous_Extend", Feature::Skills));
         assert!(!module_matches("extend", Feature::Elements));
+        // 同 vendor 的两个库（#97 起带连字符）不是「扩展」这一页：它们不声明任何
+        // `/v1/extensions*` 端点，没有 Desk 入口 → 未登记（`Index` 按依赖层列出）。
+        for lib in ["Extend-Probe", "Extend-SDK", "ext-probe", "ext-sdk"] {
+            assert_eq!(module_feature(lib), None, "{lib} 是库，不该映射到任何 Feature");
+            assert!(!module_matches(lib, Feature::Ext));
+        }
+    }
+
+    /// 内核 #97（`Nous` 仓 `b6c3afe`）之后的真名表：16 个端点模块（= `GET /v1/capabilities`
+    /// 的 `modules[]`）+ 16 个依赖层的库（不进 `capabilities`，只在 `GET /v1/modules/graph`
+    /// 的 `nodes` 里；图共 31 个节点，有一个端点模块没有独立节点）。
+    ///
+    /// 这条测试的用法：内核再改名时，**先**在这里看到哪一行对不上，而不是真机上某颗图标
+    /// 静默灰掉。端点模块必须落到唯一一个 Feature；库必须落在 `None`（`Index::build`
+    /// 靠 `capabilities` 里有没有来决定段位，不靠 `module_feature`）。
+    #[test]
+    fn kernel97_module_table_maps_exactly_as_designed() {
+        // 16 个端点模块 → Feature。`env` / `repo` / `presets-admin` / `Models` /
+        // `AboutME_ModuleRelationshipNetwork` 是引擎侧模块，Desk 没有对应入口 → None。
+        for (name, expected) in [
+            ("sessions", Some(Feature::Sessions)),
+            ("presets", Some(Feature::Presets)),
+            ("Skill", Some(Feature::Skills)),
+            ("Data_Archive", Some(Feature::Archive)),
+            ("combos", Some(Feature::Combos)),
+            ("Trigger_Core", Some(Feature::Triggers)),
+            ("Data_DataManager", Some(Feature::Stats)),
+            ("Device", Some(Feature::Device)),
+            ("Nous_Prompts", Some(Feature::Prompts)),
+            ("Extend", Some(Feature::Ext)),
+            ("Element_Core", Some(Feature::Elements)),
+            // 以下五个没有 Desk 入口，插件页照实列出并标「未登记」。
+            ("env", None),
+            ("repo", None),
+            ("presets-admin", None),
+            ("Models", None),
+            ("AboutME_ModuleRelationshipNetwork", None),
+        ] {
+            assert_eq!(module_feature(name), expected, "内核 #97 的 `{name}` 映射变了");
+        }
+
+        // 16 个库（#97 改名后的新名）→ None。它们只提供 crate，不声明端点、
+        // 没有 Desk 入口；`flatten()` 剥连字符之后也**不许**撞上任何短名。
+        for lib in [
+            "ai",
+            "ai-types",
+            "chord",
+            "durable",
+            "env-ssh",
+            "Fixture",
+            "Routes",
+            "Runtime",
+            "Server",
+            "Store",
+            "Telemetry",
+            "Tools",
+            "Wire",
+            "Dispatcher",
+            "Extend-Probe",
+            "Extend-SDK",
+        ] {
+            assert_eq!(module_feature(lib), None, "库 `{lib}` 没有 Desk 入口，不该被认成功能面");
+        }
     }
 
     /// 引擎把 `triggers` 改名 `Trigger_Core`（换供应商 Trigger，规则 12）之后，

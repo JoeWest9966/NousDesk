@@ -10,6 +10,12 @@ if [[ ! -x "$NOUS_BIN" ]]; then
   exit 77
 fi
 
+# 库文档（内核 #97 任务 A）：`GET /v1/plugins/{name}/readme` 读 `<产物目录>/docs/plugins`
+# （或 `NOUS_DOCS_DIR`）。本地 `cargo build` 的产物不带这一份 —— 找得到就验，找不到就
+# 打印 SKIP（不算通过），别把「没装文档」误读成「适配没做」。
+DOCS_DIR="${NOUS_DOCS_DIR:-$(dirname "$NOUS_BIN")/docs/plugins}"
+[[ -d "$DOCS_DIR" ]] || DOCS_DIR=""
+
 WORK="$(mktemp -d /tmp/desk-check.XXXXXX)"
 SERVER_PID=""
 cleanup() {
@@ -81,7 +87,8 @@ git -C "$WORK/elements" commit -qm seed
 # 端口 0 由内核选；绑定行是 stdout 唯一一行，脚本靠它拿真实地址。
 HOME="$WORK/home" NOUS_PROVIDER=faux NOUS_LISTEN=127.0.0.1:0 \
   NOUS_PRESETS="$WORK/presets" NOUS_DB="$WORK/nous.db" NOUS_PLUGINS_DB="$WORK/nous-plugins.db" \
-  NOUS_EXTEND="$WORK/extend" NOUS_ELEMENTS="$WORK/elements" "$NOUS_BIN" > "$WORK/server.out" 2> "$WORK/server.err" &
+  NOUS_EXTEND="$WORK/extend" NOUS_ELEMENTS="$WORK/elements" NOUS_DOCS_DIR="$DOCS_DIR" \
+  "$NOUS_BIN" > "$WORK/server.out" 2> "$WORK/server.err" &
 SERVER_PID=$!
 
 ADDR=""
@@ -117,7 +124,8 @@ run_probe() {
   return "${PIPESTATUS[0]}"
 }
 
-run_probe positive --elements "$WORK/elements"
+# `--docs` 只声明「服务端拿到了 docs/plugins」；目录本身由上面那条 env 交给引擎。
+run_probe positive --elements "$WORK/elements" ${DOCS_DIR:+--docs}
 grep -E '^ASSERT OK' "$WORK/positive.log"
 grep -q '^DONE$' "$WORK/positive.log" || { echo "FAIL: positive 没有 DONE"; exit 1; }
 
@@ -141,6 +149,25 @@ for assert_name in ext.items.kind.native ext.items.kind.legacy_js \
   grep -q "^ASSERT OK $assert_name" "$WORK/positive.log" \
     || { echo "FAIL: 扩展段少了一条断言：$assert_name"; exit 1; }
 done
+
+# 内核 #97（模块改名 / vendor 重划）：探针无条件钉名字与胶囊值，少一条就是适配断了。
+for assert_name in kernel97.vendor.Trigger_Core kernel97.vendor.Skill \
+                  kernel97.graph.vendor.durable kernel97.graph.node.Dispatcher \
+                  kernel97.graph.edges.dangling; do
+  grep -q "^ASSERT OK $assert_name" "$WORK/positive.log" \
+    || { echo "FAIL: 内核 #97 适配少了一条断言：$assert_name"; exit 1; }
+done
+
+# 库文档：目录在就必须真读到（不能只看目录存在）；不在就照实 SKIP。
+if [[ -n "$DOCS_DIR" ]]; then
+  for assert_name in kernel97.readme.lib.chord kernel97.readme.module.sessions \
+                    kernel97.readme.unknown.404; do
+    grep -q "^ASSERT OK $assert_name" "$WORK/positive.log" \
+      || { echo "FAIL: 库文档断言少了一条：$assert_name（NOUS_DOCS_DIR=$DOCS_DIR）"; exit 1; }
+  done
+else
+  echo "SKIP: 没有 docs/plugins（设 NOUS_DOCS_DIR 指到产物里的文档目录）—— 库文档断言没跑，不算通过"
+fi
 
 for assert_name in stats.usage.200.totals archive.200.gens presets.enabled presets.roster.200 presets.roster.items.nonempty \
                   capabilities.elements.enabled; do

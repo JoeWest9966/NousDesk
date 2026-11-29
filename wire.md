@@ -573,7 +573,11 @@ GET  /upstream/states              **逐条**状态 { skills: [{ name, source, p
 
 - **成功 200**：`{module, version, markdown, bytes}`。`module` 是引擎模块名，`version` 是文档
   所属的引擎版本，`bytes` 是正文字节数（客户端只拿它显示大小，不参与判定）。
-- **404 `unknown_module`**：名字不在内核 `meta::MANIFEST`（拼错 / 不是插件）。
+- **404 `unknown_module`**：名字不在引擎的插件名单里（拼错 / 不是插件）。
+  名单口径随内核 #97 变过一次：以前是 `meta::MANIFEST` 那 16 个端点模块，
+  现在是盘上 `plugin.toml` 全集 —— **依赖层的库（`durable` / `wire` / `routes` …）也能读**。
+  老引擎仍然只认端点模块：对库的请求回 `unknown_module`，客户端照实说「引擎不认识这个模块名」，
+  不假装文档不存在。
 - **404 `readme_not_installed`**：名单里有，但产物目录没带这份文档 —— 部署漏同步。
   客户端把这两种**分开说**：前者提示「引擎版本旧」，后者提示跑
   `scripts/deploy.sh --docs-only` 同步（不重编译、不重启）。
@@ -590,7 +594,7 @@ GET  /upstream/states              **逐条**状态 { skills: [{ name, source, p
 `[requires]`（crate 边）拼成图，构建期内嵌在产物里，启动零 IO。
 
 - **成功 200**：
-  `{"generatedFor":"0.1.41","nodes":["Device",…],  "edges":[{"from":"Device","to":"routes","via":"nous-routes"}],"unmapped":["nous-fixture"]}`
+  `{"generatedFor":"0.1.41","nodes":["Device",…],  "edges":[{"from":"Device","to":"Routes","via":"nous-routes"}],"unmapped":["nous-fixture"]}`
   - `nodes` 是**模块全名**，与 `/v1/capabilities` 的 `modules[].name` 同一套字面量 ——
     客户端只做字符串相等，不存「名字 → 中文」的对照表（规则 9）。
   - `edges` 是 `from → to`（依赖方 → 被依赖方）单向边；`via` 是被用到的**包名**。
@@ -607,8 +611,25 @@ GET  /upstream/states              **逐条**状态 { skills: [{ name, source, p
   列表里各出现一次。
 - **缓存**：`plugin_graph.rs` 一次会话拉一次，关设置页 / 重连清空 —— 图属于某个 release。
 
+**`nodeInfo`（内核 0.1.43 起）**：`{"name":"durable","layer":"kernel","version":"0.3.0",
+"crate":"pi-durable","vendor":"Pi"}` —— 每个节点一份册页，字段是**清单原文**（`plugin.toml`），
+缺的写空串。依赖层的库不在 `capabilities` 里，这是它们的版本 / 层 / 来源 crate / 供应商
+唯一来源。空串一律显示 `—`（含义是「清单里没写」），不许拿引擎版本顶上。
+
+**内核 #97 的 vendor 口径（2026-11-29）**：供应商重划成 `Pi` / `Nous` / `Trigger` /
+`Library` / `Element` / `Data` / `AboutME`，胶囊**原样显示**（不降小写、不翻译）。
+`vendor = "Pi"` 是**出身标签**（上游提货台账 `rpi` / `pi` 那两行），**不是**「无端点」的分类 ——
+`ai` / `chord` / `durable` 三个 Pi 模块都不声明端点，所以只在图里、不在 `capabilities` 里。
+模块名同时改了一批（`Fixture` `Routes` `Runtime` `Server` `Store` `Telemetry` `Tools` `Wire`
+`Dispatcher` `Extend-Probe` `Extend-SDK`）：图节点名跟着变，客户端不解析名字
+（`plugin_graph.rs` 只按字符串建索引），但 `capability.rs` 的短名匹配表要先核对一遍 ——
+库**不该**落到任何 `Feature` 上（`Extend-Probe` / `Extend-SDK` 是库，不是「扩展」页）。
+
 **图比 `capabilities` 宽**（`Desk#21`）：真机 0.1.41 上 `nodes` 31 个、`capabilities.modules`
 15 个（同 crate 的 `presets` / `presets-admin` 在图上只有一个节点，所以是 14 对 15）。
+内核 #97 之后是 **31 对 16**（盘上 `plugin.toml` 全集 31 份；改名后 `Tools` / `Telemetry` /
+`Wire` / `Store` / `Server` / `Runtime` / `Routes` / `Fixture` / `Dispatcher` /
+`Extend-Probe` / `Extend-SDK` 都还在图上，没有新增 / 删除模块）。
 多出来的那些 **`capabilities` 里没有版本 / 层 / 端点**，客户端只拿得到两个东西：名字，
 和从入边的 `via` 反推的包名。于是：
 

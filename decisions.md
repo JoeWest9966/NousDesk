@@ -2081,3 +2081,32 @@ HEAD —— demo 里那几行是从源码树抄的，不是 `/v1/*` 回包，贴
 **为什么值得**：真仓 `mattpocock/skills` 有 39 条目录，只导入 1 条时，源级口径会给那 1 条挂 chip
 （碰巧对）；导入 8 条而只有 1 条变了时就是 7 个误报。误报几次之后 chip 就没人看了 ——
 那等于没有这个功能。
+
+## 2026-12-04 · 内核 #97 之后，库的名字**不该**映射到任何 Feature
+
+内核把 16 个库改名（`Fixture` `Routes` `Runtime` `Server` `Store` `Telemetry` `Tools` `Wire`
+`Dispatcher` `Extend-Probe` `Extend-SDK` …）并把供应商重划成 `Pi` / `Nous` / `Trigger` / `Library`。
+
+**决定**：`capability.rs` 只补「同一个功能面的历史名」的别名，**不给库补别名**。
+`Extend-Probe` / `Extend-SDK` 与 `Extend` 同 vendor 就不等于同一件事 —— 那两个库一条
+`/v1/extensions*` 都不声明。把它们映射到 `Feature::Ext` 会让 `gate()` 拿 `Extend` 的
+`enabled` 替库回答「能用吗」，还会让插件页把库标成「已登记 capability.rs」（假话）。
+
+**怎么发现这一条**：内核 #97 的连带清单写着「对不上的按别名表补（先例 `skills` → `Skill`）」，
+第一版照做了（`Extend-Probe` → `Feature::Ext`）。核对真实清单后判定错：`Feature::Ext` 的
+门是 `/v1/extensions*`，库不提供端点；库里只有 `Extend`（端点模块）该落到它。
+`kernel97_module_table_maps_exactly_as_designed` 把 16 个端点模块 + 16 个库的名字一次性钉住 ——
+内核再改名时，先在单测里看到哪一行对不上，而不是真机上某颗图标静默灰掉。
+
+**静态表旧名扫过一遍**：`plugin_title()` 是原样透传（没有映射表）；`Feature::module_aliases()` 里只留
+`skills` / `ext` / `triggers` / `core` / `elements` 这几个**历史名**（当前引擎都不再报，纯改名窗口期兜底）；
+`plugin_page.rs` 的 `UNREGISTERED` 只剩 `AboutME_ModuleRelationshipNetwork`（老引擎兜底，新引擎走 caps）；
+`plugin_graph.rs` 不解析节点名。没有其它地方写死 `dispatcher` / `extend-probe` 之类的旧名。
+
+**反悔点**：如果某天库也开始声明端点、成为 `capabilities.modules` 的一行，那时它就不再是库
+（段位由「在不在 capabilities 里」决定），要重新登记一个 `Feature` 或把它归到某一页 ——
+那时补别名是对的，现在不是。
+
+**顺手做的**（同票）：`View::has_readme()` 放开到 `Kind::Lib`（#97 任务 A 把
+`/v1/plugins/{name}/readme` 白名单扩到盘上 `plugin.toml` 全集）；`check-desk.sh` 的探针加了
+内核 #97 三组断言（模块名 / vendor 胶囊 / 库文档），库文档那组要 `NOUS_DOCS_DIR` 才跑，否则 SKIP。
