@@ -1999,9 +1999,7 @@ pub(crate) fn cat_menu_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> Any
         return div().into_any_element();
     };
     let (x, y) = (menu.x, menu.y);
-    log::info!("DBG 画菜单：{x},{y}");
-    // 临时探针：不定位、不吃满，就是一条红带 —— 只看「插进去了没有」。
-    let probe = div().h(t().d(60.)).w_full().bg(rgb(0xff0000));
+
     let path = menu.path.clone();
     let ren = path.clone();
     let del = path.clone();
@@ -2027,7 +2025,6 @@ pub(crate) fn cat_menu_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> Any
         // 壳子，于是这层浮层被摆到 y=820 之下，画得出来、看不见（2026-11-28 踩的坑）。
         .absolute()
         .inset_0()
-        .child(probe)
         .child(
             div()
                 .absolute()
@@ -2049,7 +2046,7 @@ pub(crate) fn cat_menu_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> Any
                 .flex_col()
                 .p(t().d(4.))
                 .rounded(t().r(7.))
-                .bg(rgb(t().p.accent))
+                .bg(rgb(t().p.overlay))
                 .border(t().d(1.))
                 .border_color(rgb(t().p.line))
                 .child(row("res-cat-rename", "改名…".into(), false).on_click(
@@ -2118,7 +2115,6 @@ fn cat_live_row(
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                log::info!("DBG 类别右键：{} @ {},{}", menu_key, ev.position.x, ev.position.y);
                 this.resource_cat_menu(
                     menu_key.clone(),
                     ev.position.x.into(),
