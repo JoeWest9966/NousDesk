@@ -218,15 +218,18 @@ impl<'a> View<'a> {
         }
     }
 
+    /// 「读文档」这一颗挂不挂。模块与依赖层的库都挂 —— #97（内核）把
+    /// `GET /v1/plugins/{name}/readme` 的白名单从 `meta::MANIFEST` 扩到盘上
+    /// `plugin.toml` 全集，库的 README 本来就已经随产物发布到 `docs/plugins/<name>.md`
+    /// （#21 当时把「给库出文档」挂起来，就是等这一步）。未登记的模块引擎不认识
+    /// （点了只会得到「引擎不认识这个模块名」）—— 所以不给。
+    pub(crate) fn has_readme(&self) -> bool {
+        matches!(self.kind, Kind::Module | Kind::Lib)
+    }
+
     /// 图里有、capabilities 里没有的条目：名字 + 种类，外加从边的 `via` 反推的包名
     /// （`Extend → durable via nous-durable`，所以 durable 的包名就是 `nous-durable`）。
     /// 其余字段一律 `None` —— 客户端没有它们，就不编。
-    /// 「读文档」这一颗挂不挂。库的 README 不进 `docs/plugins/`（#21「不做」），
-    /// 未登记的模块引擎不认识（点了只会得到「引擎不认识这个模块名」）——所以只给模块。
-    pub(crate) fn has_readme(&self) -> bool {
-        self.kind == Kind::Module
-    }
-
     /// `info` 是引擎 0.1.43 起图里带的册页（`nodeInfo`）。老引擎没有 → `None`，
     /// 那几格照旧 `—`。**册页里的空串也算没有**：引擎空串的含义是「清单里没写」，
     /// 显示成空白会让人以为是客户端没渲染。包名优先用册页（清单原文），
@@ -498,12 +501,15 @@ mod tests {
         assert!(index.view("不存在", &caps).is_none());
     }
 
-    /// 「读文档」只给模块：库不发布 README，未登记的模块引擎不认识。
+    /// 「读文档」给模块和库；未登记的模块引擎不认识，不给。
     #[test]
-    fn 读文档只给模块() {
+    fn 读文档给模块和库() {
         let caps = caps();
         assert!(View::module(&caps.modules[0], "0.1.41").has_readme());
-        assert!(!View::graph_only("durable", Kind::Lib, None, None).has_readme());
+        assert!(
+            View::graph_only("durable", Kind::Lib, None, None).has_readme(),
+            "#97 起库的文档也能读（白名单来自盘上 plugin.toml 全集）"
+        );
         assert!(!View::graph_only("AboutME_ModuleRelationshipNetwork", Kind::Unregistered, None, None).has_readme());
     }
 

@@ -34,6 +34,184 @@ async fn session_order(client: &EngineClient) -> Vec<i64> {
         .collect()
 }
 
+/// 内核 #97（`Nous` 仓 `b6c3afe`）的三件事实，按 Desk 消费它们的方式验一遍：
+///
+/// 1. **改名**：`capabilities.modules` 的模块名与 `modules/graph` 的节点名（Desk 靠
+///    `capability::module_feature()` 对短名；图节点只做分类，不解析名字）。
+/// 2. **vendor 重划**：`Pi` / `Library` / `Trigger` 原样透传。`Pi` 三个（`ai` / `chord` /
+///    `durable`）只在图里 —— 它们不声明端点，不进 `capabilities.modules`，所以从
+///    `nodeInfo.vendor` 验。
+/// 3. **库文档**：`GET /v1/plugins/{name}/readme` 的白名单从 16 个端点模块扩到盘上
+///    `plugin.toml` 全集。库（`chord`）必须 200 且有正文；模块（`sessions`）照旧 200；
+///    不存在的名字必须 404 `unknown_module` —— 白名单没失效。
+async fn plugin_surface_checks(
+    client: &EngineClient,
+    caps: &nous_engine::Capabilities,
+    docs_ready: bool,
+) {
+    // 1a. 端点模块：内核 #97 改名后的 16 行（`env` / `repo` / `presets-admin` / `Models` /
+    // `AboutME_ModuleRelationshipNetwork` 是引擎侧模块，Desk 没入口，也一并钉住名字）。
+    for name in [
+        "sessions",
+        "env",
+        "repo",
+        "presets",
+        "presets-admin",
+        "Skill",
+        "Data_Archive",
+        "combos",
+        "Trigger_Core",
+        "Data_DataManager",
+        "AboutME_ModuleRelationshipNetwork",
+        "Device",
+        "Nous_Prompts",
+        "Extend",
+        "Models",
+        "Element_Core",
+    ] {
+        assert_line(
+            caps.modules.iter().any(|m| m.name == name),
+            &format!("kernel97.capabilities.{name}"),
+            format!("capabilities.modules 共 {} 行", caps.modules.len()),
+        );
+    }
+
+    // 1b. vendor 重划：胶囊只认引擎报的值（`capability::vendor_label` 原样透传）。
+    for (name, vendor) in [
+        ("sessions", "Nous"),
+        ("Data_Archive", "Data"),
+        ("Data_DataManager", "Data"),
+        ("Trigger_Core", "Trigger"),
+        ("Device", "Nous"),
+        ("Nous_Prompts", "Nous"),
+        ("Skill", "Library"),
+        ("Extend", "Library"),
+        ("Models", "Element"),
+        ("Element_Core", "Element"),
+        ("AboutME_ModuleRelationshipNetwork", "AboutME"),
+    ] {
+        let got = caps
+            .modules
+            .iter()
+            .find(|m| m.name == name)
+            .and_then(|m| m.vendor.as_deref());
+        assert_line(
+            got == Some(vendor),
+            &format!("kernel97.vendor.{name}"),
+            format!("期望 {vendor}，引擎报 {got:?}"),
+        );
+    }
+
+    // 2. 模块图：节点新名、册页里的 vendor、没有悬空边。
+    // 图是 0.1.41 之后才有的端点；没有它就没有关系块（整块不显示，不是空白图）。
+    let graph = client.module_graph().await.expect("modules/graph 可读");
+    let nodes: std::collections::BTreeSet<&str> =
+        graph.nodes.iter().map(String::as_str).collect();
+    for node in [
+        "ai",
+        "chord",
+        "durable",
+        "ai-types",
+        "env-ssh",
+        "Fixture",
+        "Routes",
+        "Runtime",
+        "Server",
+        "Store",
+        "Telemetry",
+        "Tools",
+        "Wire",
+        "Dispatcher",
+        "Extend-Probe",
+        "Extend-SDK",
+    ] {
+        assert_line(
+            nodes.contains(node),
+            &format!("kernel97.graph.node.{node}"),
+            format!("graph.nodes 共 {} 个", nodes.len()),
+        );
+    }
+    let dangling = graph
+        .edges
+        .iter()
+        .filter(|e| !nodes.contains(e.from.as_str()) || !nodes.contains(e.to.as_str()))
+        .count();
+    assert_line(
+        dangling == 0,
+        "kernel97.graph.edges.dangling",
+        format!("{dangling} 条边的一端不在 nodes 里（{} 节点 / {} 边）", nodes.len(), graph.edges.len()),
+    );
+    // `Pi` 是出身标签（#97 的 vendor 口径），不是「无端点」：三个库都不进 capabilities，
+    // 只能在图的册页里读到，正是 Desk 详情页那一行 vendor 胶囊的原料。
+    for (node, vendor) in [
+        ("ai", "Pi"),
+        ("chord", "Pi"),
+        ("durable", "Pi"),
+        ("Dispatcher", "Trigger"),
+        ("Extend-Probe", "Library"),
+        ("Extend-SDK", "Library"),
+        ("Store", "Nous"),
+    ] {
+        let got = graph
+            .node_info
+            .iter()
+            .find(|info| info.name == node)
+            .map(|info| info.vendor.as_str());
+        assert_line(
+            got == Some(vendor),
+            &format!("kernel97.graph.vendor.{node}"),
+            format!("期望 {vendor}，nodeInfo 报 {got:?}"),
+        );
+    }
+
+    // 3. 库文档（#97 任务 A）：库名 200 且有正文，模块名照旧 200，陌生名 404。
+    if !docs_ready {
+        println!(
+            "SKIP kernel97.readme.* | 没有 docs/plugins（NOUS_DOCS_DIR 未设）：库文档断言跳过（不算通过）"
+        );
+        return;
+    }
+    match client.plugin_readme("chord").await {
+        Ok(doc) => assert_line(
+            doc.module == "chord" && !doc.markdown.trim().is_empty() && doc.bytes > 0,
+            "kernel97.readme.lib.chord",
+            format!("{} 字节，version={}", doc.bytes, doc.version),
+        ),
+        Err(other) => assert_line(
+            false,
+            "kernel97.readme.lib.chord",
+            format!("库文档读不到（#97 任务 A 没落地 / docs/plugins 没同步）：{other:?}"),
+        ),
+    }
+    match client.plugin_readme("sessions").await {
+        Ok(doc) => assert_line(
+            doc.module == "sessions" && !doc.markdown.trim().is_empty(),
+            "kernel97.readme.module.sessions",
+            format!("{} 字节", doc.bytes),
+        ),
+        Err(other) => assert_line(
+            false,
+            "kernel97.readme.module.sessions",
+            format!("端点模块的文档也读不到：{other:?}"),
+        ),
+    }
+    match client.plugin_readme("__desk_probe_missing__").await {
+        Err(EngineError::Engine { status: 404, .. }) => {
+            assert_line(true, "kernel97.readme.unknown.404", "陌生名字 404");
+        }
+        Err(other) => assert_line(
+            false,
+            "kernel97.readme.unknown.404",
+            format!("该 404，实际 {other:?}"),
+        ),
+        Ok(doc) => assert_line(
+            false,
+            "kernel97.readme.unknown.404",
+            format!("不存在的模块居然有文档：{} 字节", doc.bytes),
+        ),
+    }
+}
+
 /// `GET /v1/modules/updates`（Nous#94 / Desk#22）：**要么 404，要么自洽**。
 ///
 /// 这里**不判「谁新」**（那是 `nousdesk::version` 的纯函数，`version.rs` 里穷举过）；
@@ -92,7 +270,7 @@ async fn updates_checks(client: &EngineClient) {
 }
 
 fn usage() -> ! {
-    eprintln!("用法: desk_probe <host> <token> [--negative] [--elements <私库根>]");
+    eprintln!("用法: desk_probe <host> <token> [--negative] [--elements <私库根>] [--docs]");
     std::process::exit(2);
 }
 
@@ -218,10 +396,15 @@ async fn main() {
     let mut negative = false;
     // 私库根：给了就把「删除要真从盘上消失」也钉上（要读盘，所以得知道在哪）。
     let mut elements_repo: Option<String> = None;
+    // `--docs`：服务端起了 `NOUS_DOCS_DIR`（产物里的 `docs/plugins`）。
+    // 没给就跳过库文档那三条 —— 本地 `cargo build` 的产物不带文档，
+    // 那不是「适配没做」，但也不能当通过（SKIP 不是绿）。
+    let mut docs_ready = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--negative" => negative = true,
             "--elements" => elements_repo = args.next(),
+            "--docs" => docs_ready = true,
             _ => usage(),
         }
     }
@@ -412,6 +595,8 @@ async fn main() {
         "capabilities.provider.faux",
         &caps.runtime.provider.kind,
     );
+
+    plugin_surface_checks(&good, &caps, docs_ready).await;
 
     // ── 建会话 → 列表里至少一条 ────────────────────────────────────
     let before = good.sessions().await.expect("会话列表可读").items.len();

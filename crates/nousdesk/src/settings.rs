@@ -1309,13 +1309,11 @@ impl Desktop {
         else {
             return list.into_any_element();
         };
-        // 阅读列只给模块：库不发布 README（#21「不做」）。
+        // 阅读列给模块和库（#97：引擎的 readme 白名单扩到盘上 plugin.toml 全集）；
+        // 未登记的模块引擎不认识，不挂这一列。
         let reading = view.has_readme() && self.plugin_doc.opened() == Some(view.name);
         let pane = if reading {
-            match caps.modules.iter().find(|m| m.name == view.name) {
-                Some(module) => self.plugin_reader(module, cx),
-                None => return list.into_any_element(),
-            }
+            self.plugin_reader(view.name, cx)
         } else {
             let pane_w = plugin_pane_width(viewport_w, narrow);
             self.about_plugin_detail(&view, &index, narrow, pane_w, cx)
@@ -1968,10 +1966,10 @@ impl Desktop {
     /// 不做滑入动画：GPUI 里这块没有现成的 60fps 过渡，而且设置页整页在滚动容器里 ——
     /// 绝对定位的「滑出层」拿不到视口高度，只会变成一条半截浮条。原地替换与 demo 的
     /// 差别只在过渡那一百来毫秒，信息结构一模一样。
-    fn plugin_reader(&self, module: &nous_engine::Module, cx: &mut Context<Self>) -> AnyElement {
+    fn plugin_reader(&self, name: &str, cx: &mut Context<Self>) -> AnyElement {
         use crate::plugin_doc::Doc;
         let t = t();
-        let name = module.name.clone();
+        let name = name.to_string();
         let head = div()
             .flex()
             .items_center()
@@ -2042,7 +2040,7 @@ impl Desktop {
                 doc_notice(
                     t,
                     "引擎不认识这个模块名",
-                    "模块名单由引擎的 /v1/capabilities 给。这个引擎版本比客户端旧，或者名字对不上。",
+                    "模块名单由引擎给。名字对不上，或者引擎比客户端旧 —— 库的文档要内核 #97 及以后（名单从 16 个端点模块扩到盘上 plugin.toml 全集）。",
                     None,
                 ),
                 None,
@@ -2148,7 +2146,7 @@ impl Desktop {
             .and_then(|c| c.modules.iter().find(|m| m.name == view.name));
 
         // 方案 03：详情保持密度，文档走右上角这一颗 —— 点击后右栏换成阅读列。
-        // 库不发布 README（#21「不做」），未登记的模块引擎也不认识：只给模块这一颗。
+        // 模块和依赖层的库都挂这一颗（#97 起库的 README 也能读）；未登记的模块引擎不认识，不挂。
         let readme_btn = view.has_readme().then(|| {
             let name = view.name.to_string();
             div()
