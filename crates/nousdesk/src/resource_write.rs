@@ -104,10 +104,6 @@ pub(crate) enum View {
     Variant,
     /// 改一条扩展的类别（`POST /v1/extensions/category`）。
     Category,
-    /// 类别**词表**管理（`POST /v1/extensions/categories` 的 add / rename / remove）。
-    /// 与 `Category` 分开：那个改一条扩展挂哪个类别，这个改词表本身（且改名 / 删会
-    /// 连带改写所有挂着它的清单）。
-    Categories,
     /// 垃圾站：卸载过、还没真删的源码目录（`GET /v1/extensions/trash`）。
     Trash,
     /// 上游工作台（GitHub 订阅 / 导入 / 治理）。**一个视图三态**（浏览 / 挑选 / 治理）：
