@@ -1060,12 +1060,12 @@ impl Desktop {
                     let has = this.resources.vocab().iter().any(|c| c == &word);
                     if has {
                         this.resources.scope[slot] = CatScope::Category;
+                        log::info!("NOUS_AUTO_CAT_MENU：菜单摆在 {word} 上（验界面用）");
                         this.resources.cat_menu = Some(CatMenu {
                             path: word,
                             x: 120.,
                             y: 200.,
                         });
-                        log::info!("NOUS_AUTO_CAT_MENU：菜单摆在 {word} 上（验界面用）");
                     } else {
                         log::warn!("NOUS_AUTO_CAT_MENU：词表里没有 {word}");
                     }
