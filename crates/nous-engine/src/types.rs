@@ -1309,7 +1309,8 @@ pub type ComboChanged = Combo;
 
 /// `GET /v1/modules/updates`：模块「当前版本 vs 仓库最新版本」。
 ///
-/// 内核 `AboutME_ModuleRelationshipNetwork` 发的一份**只读对照**（内核 0.2.0 起）。
+/// 内核 `About_Modules` 发的一份**只读对照**（内核 0.2.0 起；模块原名
+/// `AboutME_ModuleRelationshipNetwork`，Nous#99 改名）。
 /// 客户端只做两件事：把 `latest` 显示出来、拿 `current`/`currentSource` 判断「能不能比」。
 /// **谁新是纯函数**（`nousdesk::version`），协议层不算状态。
 ///

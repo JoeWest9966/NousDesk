@@ -1,7 +1,9 @@
 //! 插件页的「关系」：模块依赖图的正反索引 + 一次拉取的状态机。
 //!
-//! 原料是内核 `GET /v1/modules/graph`（`AboutME_ModuleRelationshipNetwork` 插件把各
-//! `plugin.toml [requires]` 投影成图）。这一层只做三件事，**不碰 UI、不碰 HTTP**
+//! 原料是内核 `GET /v1/modules/graph`（`About_Modules` 插件把各
+//! `plugin.toml [requires]` 投影成图；内核 #99 改名前它叫
+//! `AboutME_ModuleRelationshipNetwork`，vendor 叫 `AboutME`，现在 vendor 是 `Settings`）。
+//! 这一层只做三件事，**不碰 UI、不碰 HTTP**
 //! （HTTP 在 `EngineClient::module_graph`）：
 //!
 //! 1. **索引**：引擎只发一次 `from → to` 的边，正查（它依赖谁）反查（谁依赖它）都在这里建；

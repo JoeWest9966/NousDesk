@@ -90,6 +90,16 @@ mod tests {
         assert!(idx.matches(""), "空词全命中");
     }
 
+    /// 内核 #99 把四个模块改成首字母大写（`Sessions` …）。搜的时候用户不会记得大小写：
+    /// `fields` 两边都小写，所以 `sessions` 照样命中 `Sessions`。
+    #[test]
+    fn lowercase_query_hits_capitalised_module_name() {
+        let idx = SearchIndex::new("Sessions", Some("Nous"), Some("nous-sessions"), None, &[]);
+        for q in ["sessions", "Sessions", "SESSIONS"] {
+            assert!(idx.matches(q), "{q} 没命中 `Sessions`");
+        }
+    }
+
     #[test]
     fn bare_slash_does_not_match_every_module() {
         let idx = SearchIndex::new("Device", None, None, None, &["GET /v1/device".into()]);

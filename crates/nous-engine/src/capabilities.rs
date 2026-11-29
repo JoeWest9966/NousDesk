@@ -64,7 +64,8 @@ pub struct Module {
 }
 
 /// `GET /v1/modules/graph` 的回包：模块级的 crate 依赖图（内核
-/// `AboutME_ModuleRelationshipNetwork` 插件把它当**只读投影**发出来）。
+/// `About_Modules` 插件把它当**只读投影**发出来；内核 #99 之前叫
+/// `AboutME_ModuleRelationshipNetwork`）。
 ///
 /// 三条边界，别在这里越过去：
 /// 1. **只表达 crate 边**（`plugin.toml [requires]`）。语义依赖（「Extend 要靠 env 给

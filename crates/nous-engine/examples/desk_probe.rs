@@ -34,61 +34,86 @@ async fn session_order(client: &EngineClient) -> Vec<i64> {
         .collect()
 }
 
-/// 内核 #97（`Nous` 仓 `b6c3afe`）的三件事实，按 Desk 消费它们的方式验一遍：
+/// 内核 #99（`Nous` 仓 `800fd37`）的三件事实，按 Desk 消费它们的方式验一遍：
 ///
 /// 1. **改名**：`capabilities.modules` 的模块名与 `modules/graph` 的节点名（Desk 靠
 ///    `capability::module_feature()` 对短名；图节点只做分类，不解析名字）。
-/// 2. **vendor 重划**：`Pi` / `Library` / `Trigger` 原样透传。`Pi` 三个（`ai` / `chord` /
-///    `durable`）只在图里 —— 它们不声明端点，不进 `capabilities.modules`，所以从
-///    `nodeInfo.vendor` 验。
+/// 2. **vendor 重划**：`Settings` / `Template` / `Library` 这一档原样透传。`Pi` 三个
+///    （`ai` / `chord` / `durable`）只在图里 —— 它们不声明端点，不进
+///    `capabilities.modules`，所以从 `nodeInfo.vendor` 验。
 /// 3. **库文档**：`GET /v1/plugins/{name}/readme` 的白名单从 16 个端点模块扩到盘上
-///    `plugin.toml` 全集。库（`chord`）必须 200 且有正文；模块（`sessions`）照旧 200；
-///    不存在的名字必须 404 `unknown_module` —— 白名单没失效。
+///    `plugin.toml` 全集。库（`chord`）必须 200 且有正文；改名后的模块（`Sessions` /
+///    `About_Modules`）照新名 200；旧名（`sessions`）与新旧都不存在的名字必须 404
+///    `unknown_module` —— 白名单跟着改名走，不是两张表。
 async fn plugin_surface_checks(
     client: &EngineClient,
     caps: &nous_engine::Capabilities,
     docs_ready: bool,
 ) {
-    // 1a. 端点模块：内核 #97 改名后的 16 行（`env` / `repo` / `presets-admin` / `Models` /
-    // `AboutME_ModuleRelationshipNetwork` 是引擎侧模块，Desk 没入口，也一并钉住名字）。
+    // 1a. 端点模块：内核 #99 改名后的 16 行。`Repo` / `Presets-Admin` / `About_Modules` /
+    // `Models` / `env` 是引擎侧模块，Desk 没入口，也一并钉住名字。
     for name in [
-        "sessions",
+        "Sessions",
         "env",
-        "repo",
-        "presets",
-        "presets-admin",
+        "Repo",
+        "Presets",
+        "Presets-Admin",
         "Skill",
         "Data_Archive",
-        "combos",
+        "Combos",
         "Trigger_Core",
         "Data_DataManager",
-        "AboutME_ModuleRelationshipNetwork",
+        "About_Modules",
         "Device",
-        "Nous_Prompts",
+        "Prompts",
         "Extend",
         "Models",
         "Element_Core",
     ] {
         assert_line(
             caps.modules.iter().any(|m| m.name == name),
-            &format!("kernel97.capabilities.{name}"),
+            &format!("kernel99.capabilities.{name}"),
             format!("capabilities.modules 共 {} 行", caps.modules.len()),
         );
     }
 
-    // 1b. vendor 重划：胶囊只认引擎报的值（`capability::vendor_label` 原样透传）。
+    // 1b. 负向哨兵：#99 之前的七个旧名不许再出现在清单里。改名只改一边（引擎改了、
+    // Desk 还在等旧名）时这条先红，而不是真机上某颗图标静默灰掉。
+    for gone in [
+        "sessions",
+        "repo",
+        "presets",
+        "presets-admin",
+        "combos",
+        "Nous_Prompts",
+        "AboutME_ModuleRelationshipNetwork",
+    ] {
+        assert_line(
+            !caps.modules.iter().any(|m| m.name == gone),
+            &format!("kernel99.capabilities.old-name-gone.{gone}"),
+            format!("引擎还在报旧名 `{gone}`"),
+        );
+    }
+
+    // 1c. vendor 重划：胶囊只认引擎报的值（`capability::vendor_label` 原样透传）。
+    // 票面第 4 点：vendor 胶囊必须出 `Settings` / `Template` / `Library`。
     for (name, vendor) in [
-        ("sessions", "Nous"),
+        ("Sessions", "Nous"),
+        ("Repo", "Nous"),
+        ("Device", "Nous"),
+        ("env", "Nous"),
+        ("Presets", "Template"),
+        ("Presets-Admin", "Template"),
+        ("Combos", "Template"),
+        ("Prompts", "Library"),
+        ("Skill", "Library"),
+        ("Extend", "Library"),
+        ("About_Modules", "Settings"),
         ("Data_Archive", "Data"),
         ("Data_DataManager", "Data"),
         ("Trigger_Core", "Trigger"),
-        ("Device", "Nous"),
-        ("Nous_Prompts", "Nous"),
-        ("Skill", "Library"),
-        ("Extend", "Library"),
         ("Models", "Element"),
         ("Element_Core", "Element"),
-        ("AboutME_ModuleRelationshipNetwork", "AboutME"),
     ] {
         let got = caps
             .modules
@@ -97,8 +122,21 @@ async fn plugin_surface_checks(
             .and_then(|m| m.vendor.as_deref());
         assert_line(
             got == Some(vendor),
-            &format!("kernel97.vendor.{name}"),
+            &format!("kernel99.vendor.{name}"),
             format!("期望 {vendor}，引擎报 {got:?}"),
+        );
+    }
+    // 「胶囊不翻译」：Desk 侧只有原样透传 + 「—」两个分支，没有 vendor 白名单。
+    let vendors: std::collections::BTreeSet<&str> = caps
+        .modules
+        .iter()
+        .filter_map(|m| m.vendor.as_deref())
+        .collect();
+    for wanted in ["Settings", "Template", "Library"] {
+        assert_line(
+            vendors.contains(wanted),
+            &format!("kernel99.vendor.capsule.{wanted}"),
+            format!("{vendors:?}"),
         );
     }
 
@@ -108,6 +146,11 @@ async fn plugin_surface_checks(
     let nodes: std::collections::BTreeSet<&str> =
         graph.nodes.iter().map(String::as_str).collect();
     for node in [
+        "About_Modules",
+        "Presets",
+        "Presets-Admin",
+        "Prompts",
+        "Sessions",
         "ai",
         "chord",
         "durable",
@@ -127,7 +170,7 @@ async fn plugin_surface_checks(
     ] {
         assert_line(
             nodes.contains(node),
-            &format!("kernel97.graph.node.{node}"),
+            &format!("kernel99.graph.node.{node}"),
             format!("graph.nodes 共 {} 个", nodes.len()),
         );
     }
@@ -138,11 +181,12 @@ async fn plugin_surface_checks(
         .count();
     assert_line(
         dangling == 0,
-        "kernel97.graph.edges.dangling",
+        "kernel99.graph.edges.dangling",
         format!("{dangling} 条边的一端不在 nodes 里（{} 节点 / {} 边）", nodes.len(), graph.edges.len()),
     );
     // `Pi` 是出身标签（#97 的 vendor 口径），不是「无端点」：三个库都不进 capabilities，
     // 只能在图的册页里读到，正是 Desk 详情页那一行 vendor 胶囊的原料。
+    // #99 之后 `About_Modules` 换到 `Settings` 门下，`Presets` / `Combos` 进 `Template`。
     for (node, vendor) in [
         ("ai", "Pi"),
         ("chord", "Pi"),
@@ -151,6 +195,11 @@ async fn plugin_surface_checks(
         ("Extend-Probe", "Library"),
         ("Extend-SDK", "Library"),
         ("Store", "Nous"),
+        ("About_Modules", "Settings"),
+        ("Presets", "Template"),
+        ("Combos", "Template"),
+        ("Prompts", "Library"),
+        ("Skill", "Library"),
     ] {
         let got = graph
             .node_info
@@ -159,56 +208,67 @@ async fn plugin_surface_checks(
             .map(|info| info.vendor.as_str());
         assert_line(
             got == Some(vendor),
-            &format!("kernel97.graph.vendor.{node}"),
+            &format!("kernel99.graph.vendor.{node}"),
             format!("期望 {vendor}，nodeInfo 报 {got:?}"),
         );
     }
 
-    // 3. 库文档（#97 任务 A）：库名 200 且有正文，模块名照旧 200，陌生名 404。
+    // 3. 库文档（#97 任务 A + #99 改名）：库名 200 且有正文，改名后的模块名照新名 200，
+    // 旧名与陌生名 404。票面判据「点 About_Modules 读文档出正文」就是中间那一条。
     if !docs_ready {
         println!(
-            "SKIP kernel97.readme.* | 没有 docs/plugins（NOUS_DOCS_DIR 未设）：库文档断言跳过（不算通过）"
+            "SKIP kernel99.readme.* | 没有 docs/plugins（NOUS_DOCS_DIR 未设）：库文档断言跳过（不算通过）"
         );
         return;
     }
-    match client.plugin_readme("chord").await {
-        Ok(doc) => assert_line(
-            doc.module == "chord" && !doc.markdown.trim().is_empty() && doc.bytes > 0,
-            "kernel97.readme.lib.chord",
-            format!("{} 字节，version={}", doc.bytes, doc.version),
-        ),
-        Err(other) => assert_line(
-            false,
-            "kernel97.readme.lib.chord",
-            format!("库文档读不到（#97 任务 A 没落地 / docs/plugins 没同步）：{other:?}"),
-        ),
+    for (name, label) in [("chord", "lib.chord"), ("About_Modules", "module.About_Modules")] {
+        match client.plugin_readme(name).await {
+            Ok(doc) => assert_line(
+                doc.module == name && !doc.markdown.trim().is_empty() && doc.bytes > 0,
+                &format!("kernel99.readme.{label}"),
+                format!("{} 字节，version={}", doc.bytes, doc.version),
+            ),
+            Err(other) => assert_line(
+                false,
+                &format!("kernel99.readme.{label}"),
+                format!("`{name}` 的文档读不到（docs/plugins 没同步 / 白名单没跟上改名）：{other:?}"),
+            ),
+        }
     }
-    match client.plugin_readme("sessions").await {
+    match client.plugin_readme("Sessions").await {
         Ok(doc) => assert_line(
-            doc.module == "sessions" && !doc.markdown.trim().is_empty(),
-            "kernel97.readme.module.sessions",
+            doc.module == "Sessions" && !doc.markdown.trim().is_empty(),
+            "kernel99.readme.module.Sessions",
             format!("{} 字节", doc.bytes),
         ),
         Err(other) => assert_line(
             false,
-            "kernel97.readme.module.sessions",
+            "kernel99.readme.module.Sessions",
             format!("端点模块的文档也读不到：{other:?}"),
         ),
     }
-    match client.plugin_readme("__desk_probe_missing__").await {
-        Err(EngineError::Engine { status: 404, .. }) => {
-            assert_line(true, "kernel97.readme.unknown.404", "陌生名字 404");
+    // 旧名解析不到：改名是**一处真相**，引擎不会同时认两个名字（Desk 只在
+    // `module_aliases()` 里留历史名，那是客户端侧的事）。
+    for gone in ["sessions", "__desk_probe_missing__"] {
+        match client.plugin_readme(gone).await {
+            Err(EngineError::Engine { status: 404, .. }) => {
+                assert_line(
+                    true,
+                    &format!("kernel99.readme.unknown.404.{gone}"),
+                    "404",
+                );
+            }
+            Err(other) => assert_line(
+                false,
+                &format!("kernel99.readme.unknown.404.{gone}"),
+                format!("该 404，实际 {other:?}"),
+            ),
+            Ok(doc) => assert_line(
+                false,
+                &format!("kernel99.readme.unknown.404.{gone}"),
+                format!("不存在的模块居然有文档：{} 字节", doc.bytes),
+            ),
         }
-        Err(other) => assert_line(
-            false,
-            "kernel97.readme.unknown.404",
-            format!("该 404，实际 {other:?}"),
-        ),
-        Ok(doc) => assert_line(
-            false,
-            "kernel97.readme.unknown.404",
-            format!("不存在的模块居然有文档：{} 字节", doc.bytes),
-        ),
     }
 }
 
@@ -468,8 +528,10 @@ async fn main() {
 
     // ── capabilities：功能面的唯一真相 ───────────────────────────────
     let caps = good.capabilities().await.expect("capabilities 可读");
-    let sessions = caps.modules.iter().find(|m| m.name == "sessions");
-    let presets = caps.modules.iter().find(|m| m.name == "presets");
+    // 内核 #99 起这两个模块首字母大写；Desk 的 `module_feature()` 归一后两边都认，
+    // 探针这里用引擎真名（清单里报什么就找什么）。
+    let sessions = caps.modules.iter().find(|m| m.name == "Sessions");
+    let presets = caps.modules.iter().find(|m| m.name == "Presets");
     assert_line(
         sessions.is_some_and(|m| m.enabled),
         "capabilities.sessions.enabled",

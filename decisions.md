@@ -2110,3 +2110,23 @@ HEAD —— demo 里那几行是从源码树抄的，不是 `/v1/*` 回包，贴
 **顺手做的**（同票）：`View::has_readme()` 放开到 `Kind::Lib`（#97 任务 A 把
 `/v1/plugins/{name}/readme` 白名单扩到盘上 `plugin.toml` 全集）；`check-desk.sh` 的探针加了
 内核 #97 三组断言（模块名 / vendor 胶囊 / 库文档），库文档那组要 `NOUS_DOCS_DIR` 才跑，否则 SKIP。
+
+## 2026-12-04 · 内核 #99 之后，`UNREGISTERED` 补新名而**不**整条删掉
+
+内核 #99 把 `AboutME_ModuleRelationshipNetwork` 改名 `About_Modules`（vendor `AboutME` → `Settings`）。
+票面写「新引擎已在 MANIFEST，此表可考虑整条删掉」。
+
+**决定**：**不删**，也**不把新名写进表** —— 表里只留历史名 `AboutME_ModuleRelationshipNetwork`
+（当前名 `About_Modules` 在 `plugin.toml` 里，新引擎走「在 caps 里就是模块」；表里再写一遍就是
+第二份模块名单，同 `module_aliases()` 只收历史名的规矩）。理由是这张表本来就不是补数据、是向后兼容：Desk 只按 `contract` 认引擎（客户端 `contract = 1`，
+没有最低版本），连 `0.1.41` 及更早的引擎时 `About` 面板那颗模块**不在** `capabilities.modules` 里，
+只靠这张表才不会掉进「库 · 零端点」。删了它，老引擎上界面会开始说谎。
+
+**反悔点**（什么时候可以整条删）：确定最低支持的引擎版本 ≥ `0.1.44`（改名之后）那天 ——
+连同 `Kind::Unregistered`、`View::graph_only` 的未登记分支、`settings.rs` 的「未登记」段一起删。
+在那之前保留这张表只花一次 `contains` 的开销，连新引擎时它永远不触发。
+
+**顺手做的**（同票）：`capability.rs` 的登记名不动（短名），只补
+`kernel99_module_table_maps_exactly_as_designed` 把新 16 名 / 7 个旧名 / 4 个「不该撞上」的名字一次钉住；
+`check-desk.sh` 的 `kernel97.*` 断言整组换成 `kernel99.*`（含「旧名必须消失」的负向三条），
+探针再加一条 `kernel99.readme.module.About_Modules`（票面判据「点 About_Modules 读文档出正文」）。

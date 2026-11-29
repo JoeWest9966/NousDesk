@@ -99,7 +99,8 @@ pub const DEAD_PATHS: &[DeadPath] = &[
 /// 路由模板统一写 `{id}` / `{section}` 形态，与 capabilities 的 endpoints 一致。
 pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("GET", "v1/plugins/{name}/readme"),
-    // 内核 `AboutME_ModuleRelationshipNetwork`：模块级依赖图（Desk 插件页「关系」）。
+    // 内核 `About_Modules`（旧名 `AboutME_ModuleRelationshipNetwork`，Nous#99 改名）：
+    // 模块级依赖图（Desk 插件页「关系」）。
     ("GET", "v1/modules/graph"),
     // 同一个插件的第二条端点：模块「当前版本 vs 仓库最新版本」（Nous#94，Desk#22）。
     // 内核那条分支还没合并 → 夹具这条是**手加**，合并部署后复核（与 graph 当初一样）。
