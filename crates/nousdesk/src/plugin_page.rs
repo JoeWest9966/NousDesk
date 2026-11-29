@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 
 use nous_engine::{Capabilities, Module};
 
-use crate::plugin_graph::Relations;
+use crate::plugin_graph::{NodeInfo, Relations};
 
 /// 自带端点、却没进 `capabilities.modules` 的插件名 —— **老引擎的兜底**，不是第二份模块名单。
 ///
@@ -78,8 +78,11 @@ pub(crate) struct Index {
     libs: Vec<String>,
     unregistered: Vec<String>,
     /// 图里节点的包名（从入边的 `via` 反推）。模块不用它 —— `capabilities` 自己有
-    /// `crate`；这是库唯一拿得到的「来源 crate」。
+    /// `crate`。引擎 0.1.43 起册页（`info`）给的是清单原文，这一份只是老引擎的兜底。
     packages: BTreeMap<String, String>,
+    /// 图里节点的册页（`nodeInfo`）：`layer` / `version` / `crate` / `vendor`。
+    /// 老引擎没有这个键 → 空表，那几格照旧 `—`。
+    info: BTreeMap<String, NodeInfo>,
 }
 
 impl Index {
@@ -94,6 +97,7 @@ impl Index {
         let mut unregistered: Vec<String> = Vec::new();
         let mut dependents: BTreeMap<String, usize> = BTreeMap::new();
         let mut packages: BTreeMap<String, String> = BTreeMap::new();
+        let mut info: BTreeMap<String, NodeInfo> = BTreeMap::new();
 
         if let Some(rel) = rel {
             for name in &rel.nodes {
@@ -106,6 +110,9 @@ impl Index {
                 dependents.insert(name.clone(), rel.dependents(name).len());
                 if let Some(pkg) = rel.package_of(name) {
                     packages.insert(name.clone(), pkg.to_string());
+                }
+                if let Some(page) = rel.node_info(name) {
+                    info.insert(name.clone(), page.clone());
                 }
                 if unlisted {
                     unregistered.push(name.clone());
@@ -128,6 +135,7 @@ impl Index {
             libs,
             unregistered,
             packages,
+            info,
         }
     }
 
@@ -144,6 +152,7 @@ impl Index {
                 name,
                 other,
                 self.packages.get(name).map(String::as_str),
+                self.info.get(name),
             )),
         }
     }
@@ -218,16 +227,26 @@ impl<'a> View<'a> {
         self.kind == Kind::Module
     }
 
-    pub(crate) fn graph_only(name: &'a str, kind: Kind, package: Option<&'a str>) -> Self {
+    /// `info` 是引擎 0.1.43 起图里带的册页（`nodeInfo`）。老引擎没有 → `None`，
+    /// 那几格照旧 `—`。**册页里的空串也算没有**：引擎空串的含义是「清单里没写」，
+    /// 显示成空白会让人以为是客户端没渲染。包名优先用册页（清单原文），
+    /// 没有才用入边 `via` 反推（`package`）。
+    pub(crate) fn graph_only(
+        name: &'a str,
+        kind: Kind,
+        package: Option<&'a str>,
+        info: Option<&'a NodeInfo>,
+    ) -> Self {
+        let cell = |value: &'a str| (!value.is_empty()).then_some(value);
         View {
             name,
             kind: if kind == Kind::Module { Kind::Lib } else { kind },
-            vendor: None,
-            version: None,
+            vendor: info.and_then(|info| cell(&info.vendor)),
+            version: info.and_then(|info| cell(&info.version)),
             type_field: Some(kind.type_text()),
-            layer: None,
+            layer: info.and_then(|info| cell(&info.layer)),
             required: None,
-            crate_name: package,
+            crate_name: package.or_else(|| info.and_then(|info| cell(&info.crate_name))),
             description: None,
             reason: None,
             enabled: None,
@@ -274,7 +293,7 @@ pub(crate) fn row_meta(view: &View<'_>) -> RowMeta {
 #[cfg(test)]
 mod tests {
     use super::{Index, Kind, RowMeta, View, row_meta};
-    use crate::plugin_graph::Relations;
+    use crate::plugin_graph::{NodeInfo, Relations};
 
     fn module(name: &str, version: Option<&str>, enabled: bool, endpoints: &[&str]) -> nous_engine::Module {
         serde_json::from_value(serde_json::json!({
@@ -289,6 +308,30 @@ mod tests {
             "endpoints": endpoints,
         }))
         .unwrap()
+    }
+
+    /// 0.1.43 起引擎在图里带册页：同样的图加 `nodeInfo`。
+    /// `wire` 那一格故意给空版本 —— 清单里没写版本，客户端必须显示 `—` 而不是空白。
+    fn relations_with_node_info() -> Relations {
+        let graph: nous_engine::ModuleGraph = serde_json::from_value(serde_json::json!({
+            "generatedFor": "0.1.43",
+            "nodes": ["sessions", "durable", "wire"],
+            "edges": [
+                { "from": "sessions", "to": "durable", "via": "nous-durable" },
+                { "from": "durable", "to": "wire", "via": "nous-wire" }
+            ],
+            "nodeInfo": [
+                { "name": "sessions", "layer": "app", "version": "0.8.0",
+                  "crate": "nous-sessions", "vendor": "Nous" },
+                { "name": "durable", "layer": "platform", "version": "0.6.0",
+                  "crate": "nous-durable", "vendor": "Nous" },
+                { "name": "wire", "layer": "kernel", "version": "",
+                  "crate": "nous-wire", "vendor": "Nous" }
+            ],
+            "unmapped": []
+        }))
+        .unwrap();
+        Relations::build(&graph)
     }
 
     /// 0.1.41 真机形状的缩小版：caps 有 sessions / env；图里多出 durable / ai / wire /
@@ -394,7 +437,7 @@ mod tests {
         assert_eq!(meta.top_label, "v0.1.41 状态");
         assert_eq!(meta.top_value.as_deref(), Some("未启用"));
 
-        let lib = View::graph_only("durable", Kind::Lib, Some("nous-durable"));
+        let lib = View::graph_only("durable", Kind::Lib, Some("nous-durable"), None);
         let meta = row_meta(&lib);
         assert_eq!(meta.top_label, "库");
         assert_eq!(meta.top_value, None, "库没有状态，不许显示「未启用」");
@@ -405,7 +448,7 @@ mod tests {
     /// 库的详情不许借用引擎版本冒充版本，也不许把 caps 的 crate 贴上去。
     #[test]
     fn 库的详情字段缺就是缺() {
-        let lib = View::graph_only("durable", Kind::Lib, Some("nous-durable"));
+        let lib = View::graph_only("durable", Kind::Lib, Some("nous-durable"), None);
         assert_eq!(lib.kind, Kind::Lib);
         assert_eq!(lib.version, None);
         assert_eq!(lib.enabled, None, "不在 capabilities 里就没有运行时状态");
@@ -416,7 +459,7 @@ mod tests {
         assert!(lib.endpoints.is_empty());
 
         // 没有入边的库（没人依赖它）连包名都没有：给 None，不猜。
-        let orphan = View::graph_only("fixture", Kind::Lib, None);
+        let orphan = View::graph_only("fixture", Kind::Lib, None, None);
         assert_eq!(orphan.crate_name, None);
     }
 
@@ -460,20 +503,79 @@ mod tests {
     fn 读文档只给模块() {
         let caps = caps();
         assert!(View::module(&caps.modules[0], "0.1.41").has_readme());
-        assert!(!View::graph_only("durable", Kind::Lib, None).has_readme());
-        assert!(!View::graph_only("AboutME_ModuleRelationshipNetwork", Kind::Unregistered, None).has_readme());
+        assert!(!View::graph_only("durable", Kind::Lib, None, None).has_readme());
+        assert!(!View::graph_only("AboutME_ModuleRelationshipNetwork", Kind::Unregistered, None, None).has_readme());
     }
 
     /// `graph_only` 拿到 Module 也只会画成库：调用方别指望这里能把库升格成模块。
     #[test]
     fn graph_only_不会冒充模块() {
         assert_eq!(
-            View::graph_only("durable", Kind::Module, None).kind,
+            View::graph_only("durable", Kind::Module, None, None).kind,
             Kind::Lib
         );
         assert_eq!(
-            View::graph_only("AboutME_ModuleRelationshipNetwork", Kind::Unregistered, None).kind,
+            View::graph_only("AboutME_ModuleRelationshipNetwork", Kind::Unregistered, None, None).kind,
             Kind::Unregistered
         );
+    }
+
+    /// 有册页时：库的 vendor / 版本 / 层 / 来源 crate 全部来自 `nodeInfo`（清单原文）。
+    #[test]
+    fn 库的册页从_node_info_来() {
+        let rel = relations_with_node_info();
+        let index = Index::build(&[], Some(&rel));
+        let view = index
+            .view("durable", &caps())
+            .expect("durable 在图里，应当给得出详情原料");
+        assert_eq!(view.kind, Kind::Lib);
+        assert_eq!(view.vendor, Some("Nous"));
+        assert_eq!(view.version, Some("0.6.0"), "版本是册页给的，不是引擎版本");
+        assert_eq!(view.layer, Some("platform"));
+        assert_eq!(view.crate_name, Some("nous-durable"));
+    }
+
+    /// 册页里的空串 = 清单没写版本。必须显示成「没有」（`None` → UI 的 `—`），
+    /// 不许变成空白，也不许拿引擎版本顶上。
+    #[test]
+    fn 册页的空版本是_None_不是引擎版本() {
+        let rel = relations_with_node_info();
+        let index = Index::build(&[], Some(&rel));
+        let view = index.view("wire", &caps()).expect("wire 在图里");
+        assert_eq!(view.version, None, "空串只能当「没有」，不能回落");
+        assert_eq!(view.layer, Some("kernel"), "其它格照常给");
+    }
+
+    /// 老引擎没有 `nodeInfo`：那几格照旧 `—`，包名退回入边反推。
+    /// 这条锁住「向后兼容不是新行为」—— 连 0.1.41 的界面应当和今天一模一样。
+    #[test]
+    fn 老引擎没有册页时库照旧只有名字和反推的包名() {
+        let rel = relations();
+        let index = Index::build(&[], Some(&rel));
+        let view = index.view("durable", &caps()).expect("durable 在图里");
+        assert_eq!(view.version, None);
+        assert_eq!(view.layer, None);
+        assert_eq!(view.vendor, None);
+        assert_eq!(view.crate_name, Some("nous-durable"), "退回 via 反推");
+    }
+
+    /// 册页比图多出来的名字不算数：节点集合只由图里的 `nodes` 定。
+    #[test]
+    fn 册页不会凭空造节点() {
+        let graph: nous_engine::ModuleGraph = serde_json::from_value(serde_json::json!({
+            "nodes": ["durable"],
+            "edges": [],
+            "nodeInfo": [
+                { "name": "durable", "layer": "platform", "version": "0.6.0",
+                  "crate": "nous-durable", "vendor": "Nous" },
+                { "name": "幽灵", "layer": "app", "version": "9.9.9",
+                  "crate": "ghost", "vendor": "Nobody" }
+            ],
+            "unmapped": []
+        }))
+        .unwrap();
+        let rel = Relations::build(&graph);
+        assert!(rel.contains("durable"));
+        assert!(!rel.contains("幽灵"), "册页不能扩节点集合");
     }
 }
