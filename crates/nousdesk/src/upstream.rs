@@ -1356,11 +1356,12 @@ fn source_tail(row: &UpstreamStatus) -> String {
     }
 }
 
-/// 行尾颜色：死链一律红（`danger_fg` 同 chip；镜像还在的降一档用 `danger`），
+/// 行尾颜色：死链一律用 `danger_fg`（同技能 chip 那套文字红）。镜像还在只把**文案**
+/// 降一档（「远端失联」），颜色不跟着变浅 —— 常驻红标就是常驻，别让人以为没红。
 /// 其余按选中 / 灰。
 fn source_tail_color(row: &UpstreamStatus, on: bool) -> u32 {
     if row.dead {
-        if row.mirror == "ready" { t().p.danger } else { t().p.danger_fg }
+        t().p.danger_fg
     } else if on {
         t().p.accent_fg
     } else {
