@@ -2129,7 +2129,7 @@ fn cat_live_row(
                 this.resource_cat_menu(
                     menu_key.clone(),
                     ev.position.x.into(),
-                    ev.position.y - MENU_TOPBAR,
+                    (ev.position.y - px(MENU_TOPBAR)).into(),
                     cx,
                 );
             }),
