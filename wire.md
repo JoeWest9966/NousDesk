@@ -360,7 +360,8 @@ body `{"gen":"YYYYMMDD"}`（哪一份复印件，取自 `GET /v1/archive`）。
 `{ root, categories: string[], repo, skills: [...] }`。技能那条：
 
 ```
-{ name, path, description, dir, file, hidden, category: string[], tracked, load: { state } }
+{ name, path, description, dir, file, hidden, category: string[], tracked, load: { state },
+  upstream: string | null }
 ```
 
 - **只列 `load.state == "ok" && !hidden`**。`hidden` 是 `disable-model-invocation`，
@@ -369,6 +370,38 @@ body `{"gen":"YYYYMMDD"}`（哪一份复印件，取自 `GET /v1/archive`）。
   Nous 自己的 `wire.md` 写的是「可空，当前不提供」）。`null` ≠ `false`，别拿它数「待发布」。
   客户端的 `Skill.tracked` 因此是 `Option<bool>`；写成 `bool` 会让一个 `null` 把整份清单打回 200 报错。
 - `categories` 只是词表，和技能身上挂的 `category` 取并集才是栏里该有的那些。
+- `upstream`（内核 0.1.44 起）= 这条技能从上游导进来时写下的脚标
+  `"<源>/<仓内路径>@<sha>"`，来自它自己的 `nous.json`。`null` = 自建 / 老内核不发这个字段 /
+  清单读坏了 —— 三种在界面上要做的事一样（不挂 chip、kv 写「—」），所以合成一个 `null`。
+  列表行靠它挂 chip，**不必**为每一行再打一次 `nous.json`。
+
+### 上游追踪（只挂 `skills`）
+
+12 条既有 + 1 条本票加的，全在 `/v1/repos/skills/`：
+
+```
+GET  /sources                      订阅表 { v, sources[] }
+POST /sources                      整份替换（不是增量合并 —— 客户端必须给全表）
+GET  /upstream                     概览：每源三版本 + newer/drift + bytes/entries（只读盘，不联网）
+POST /upstream/refresh             拉镜像（clone --depth=1 + 只检出含 SKILL.md 的目录）
+POST /upstream/pin                 认这一版（日常唯一写 version 的入口）
+POST /upstream/check               问远端 HEAD（只写检查缓存）
+POST /upstream/sync                refresh + pin（一步两件事，所以要显式按钮）
+GET  /upstream/tree?name=&path=    镜像里的清单 { items: [{ path, sha, mode, size }] }
+GET  /upstream/file?name=&path=    单文件正文 { path, text }
+GET  /upstream/files?name=&path=   逐文件三态 { files: [{ path, state, size }] }   ← 注意是 files
+POST /upstream/copy                抄一次（写 copiedFrom，不写脚标）
+POST /upstream/adopt               导入并追踪（写 nous.json 的 upstream 脚标）
+POST /upstream/preview             **订之前先看货** { url, branch?, prefix? }
+                                   → { url, branch, head, prefix, entries, bytes, homes[] }
+                                   不订阅、不写 sources.json、不留镜像
+GET  /upstream/states              **逐条**状态 { skills: [{ name, source, path, local, remote }] }
+                                   local  = same|drift|unknown（本地 vs 镜像）
+                                   remote = same|changed|unknown（本地 vs 远端最新，读 check 缓存）
+```
+
+`preview` 只认 `http(s)://` / `ssh://` / `git://` / `git@host:` 的地址 —— 它会真的执行
+`git clone`，放开本地路径等于开一个任意目录读取口子（内核里就是这条判断）。
 
 ### GET /v1/prompts
 

@@ -165,6 +165,21 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("GET", "v1/repos/extend/archive"),
     // 底部仓片（Desk#23）：每段的 git 状态 / 待提交单元。内核路由是 `{repo}` 模板，
     // 这里按客户端真会打的字面量逐仓登记（skills / prompts / extend）。
+    // 上游追踪（内核 #77 的 12 条 + 本票补的 preview）：只挂 skills。
+    ("GET", "v1/repos/skills/sources"),
+    ("POST", "v1/repos/skills/sources"),
+    ("GET", "v1/repos/skills/upstream"),
+    ("POST", "v1/repos/skills/upstream/refresh"),
+    ("POST", "v1/repos/skills/upstream/pin"),
+    ("POST", "v1/repos/skills/upstream/check"),
+    ("POST", "v1/repos/skills/upstream/sync"),
+    ("GET", "v1/repos/skills/upstream/tree"),
+    ("GET", "v1/repos/skills/upstream/file"),
+    ("GET", "v1/repos/skills/upstream/files"),
+    ("POST", "v1/repos/skills/upstream/preview"),
+    ("GET", "v1/repos/skills/upstream/states"),
+    ("POST", "v1/repos/skills/upstream/copy"),
+    ("POST", "v1/repos/skills/upstream/adopt"),
     ("GET", "v1/repos/skills/status"),
     ("GET", "v1/repos/prompts/status"),
     ("GET", "v1/repos/extend/status"),
@@ -403,12 +418,14 @@ mod tests {
         assert!(!version.is_empty(), "夹具缺 _engine_version");
         // 数字改一次就要问一次「为什么」：这条断言是防「夹具被悄悄裁掉一半」的。
         // 2026-11-28：并入 /v1/{skills,prompts}/duplicate 2 条（内核 feat/skill-prompt-duplicate）。
+        // 2026-12-03：并入 POST …/upstream/preview 与 GET …/upstream/states（170 → 172）。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            170,
+            172,
             "0.1.21 真路由器整份重抓 167 条；\
              2026-12-02 并入 Nous#95 的 POST /v1/modules/{{name}}/enabled（Desk#25，手加，合并部署后复核，168）；\
-             main 并入 skills/prompts 的 duplicate 2 条（169/170）"
+             main 并入 skills/prompts 的 duplicate 2 条（169/170）；\
+             2026-12-03 并入上游 POST …/upstream/preview 与 GET …/upstream/states（170 → 172），手加"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }
@@ -444,6 +461,7 @@ mod tests {
             .iter()
             .chain(nous_engine::stats_paths())
             .chain(nous_engine::pin_paths())
+            .chain(nous_engine::upstream_paths())
         {
             let key = format!("{} {}", method, crate::capability::normalize_path(path));
             let is_dead = DEAD_PATHS.iter().any(|e| {
@@ -465,6 +483,7 @@ mod tests {
             .iter()
             .chain(nous_engine::stats_paths())
             .chain(nous_engine::pin_paths())
+            .chain(nous_engine::upstream_paths())
         {
             let key = format!("{} {}", method, crate::capability::normalize_path(path));
             if engine.contains(&key) {
@@ -490,6 +509,7 @@ mod tests {
             .iter()
             .chain(nous_engine::stats_paths())
             .chain(nous_engine::pin_paths())
+            .chain(nous_engine::upstream_paths())
         {
             known.insert(format!(
                 "{} {}",
@@ -666,6 +686,7 @@ mod source_literal_audit {
         let client_paths: Vec<String> = nous_engine::client_paths().iter()
             .chain(nous_engine::stats_paths().iter())
             .chain(nous_engine::pin_paths().iter())
+            .chain(nous_engine::upstream_paths().iter())
             .map(|(_, p)| crate::capability::normalize_path(p))
             .collect();
         let dead_paths: Vec<String> = super::DEAD_PATHS.iter()

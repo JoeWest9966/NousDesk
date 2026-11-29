@@ -26,6 +26,7 @@ pub mod resource;
 pub mod sse;
 pub mod triggers;
 pub mod types;
+pub mod upstream;
 
 pub use capabilities::{
     Capabilities, GraphEdge, Module, ModuleGraph, Provider, Reason, ReasonCode, Runtime, Server,
@@ -72,3 +73,8 @@ pub use resource::{
 };
 pub use sse::{Change, SseError, SseEvent};
 pub use triggers::TriggerClient;
+pub use upstream::{
+    AdoptResult, CheckCache, Compared, ComparedFile, Preview, PreviewHome, Source, SourceVersion,
+    Sources, States, SkillState, Tree, TreeItem, UpstreamClient, UpstreamError, UpstreamFile, UpstreamOverview,
+    UpstreamStatus, upstream_paths, UPSTREAM_PATHS, REPO as UPSTREAM_REPO,
+};

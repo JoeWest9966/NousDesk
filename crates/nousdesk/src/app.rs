@@ -283,6 +283,9 @@ impl ListIndex {
 
 pub struct Desktop {
     pub(crate) engine: Option<Arc<EngineClient>>,
+    /// 上游工作台的状态（订阅 / 概览 / 挑选篮 / 结果单）。**不存订阅真相** ——
+    /// 真相在技能私库的 `sources.json`，这里只是最近一次读回来的投影。
+    pub(crate) upstream: crate::upstream::UpstreamState,
     pub(crate) sessions: Vec<Session>,
     pub(crate) selected: Option<i64>,
     entries: Vec<Entry>,
@@ -1170,6 +1173,7 @@ impl Desktop {
 
         let mut this = Self {
             engine: None,
+            upstream: crate::upstream::UpstreamState::new(),
             sessions: vec![],
             selected: None,
             entries: vec![],

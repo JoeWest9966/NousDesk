@@ -71,6 +71,7 @@ mod templates;
 mod templates_graph;
 mod theme;
 mod triggers;
+mod upstream;
 mod window_state;
 
 use std::io::Write as _;

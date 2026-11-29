@@ -1086,6 +1086,13 @@ pub struct Skill {
     pub file: Option<String>,
     /// `{ state: "ok" | ... }`。不是 `ok` 的技能加载不出来，别让人勾。
     pub load: Option<serde_json::Value>,
+    /// 上游脚标 `<源>/<路径>@<sha>`（内核 0.1.44 起由 `nous.json` 的 `upstream` 抬出来）。
+    ///
+    /// **`None` 是三种情况的合流**：老内核不发这个字段（那时列表里根本没有导入的技能）、
+    /// 自建技能没有这个键、`nous.json` 读坏了。三种都当「没有上游」，因为界面上要做的事
+    /// 一模一样（不挂 chip、kv 写「—」）。要比差异时才去 `upstream/files` 问真话。
+    #[serde(default)]
+    pub upstream: Option<String>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
