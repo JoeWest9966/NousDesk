@@ -456,6 +456,14 @@ body `{"gen":"YYYYMMDD"}`（哪一份复印件，取自 `GET /v1/archive`）。
 | `live` 没了 / 恒为 true | 「已捞回」和「无墓碑」颠倒，该给「打捞」的不给 |
 | `restore` 收 `gen` 改成收别的 | 打捞 400，归档库页点了没反应 |
 | 模块全名改名（`elements` → `Element_Core`、`Element_Models` → `Models`…） | 那个入口整块灰掉、点了没反应（`Gate::Unknown`），端点却全 200 —— Desk 只认 `Feature::module_name()` + `module_aliases()` |
+| `/v1/modules/updates` 没了（老引擎 404） | 版本徽标与「检查更新」整块不出现，页面与今天一模一样 |
+| `modules[].latest` 改成 `outdated` 之类的状态位 | 客户端不读状态位，徽标全灭 —— 对照要的是两列事实，不是结论 |
+| `currentSource` 丢了 / 恒为 `module` | 没有自报版本的模块会被拿来比，挂**假**的「有新版」 |
+| `checkedAt` 单位从毫秒改成秒 | 「检查于 X」全变成 1970 / 一天量数字 |
+| `/v1/modules/{name}/enabled` 404 开始带 `error` 字段（不再是空 404） | 老引擎被误判成「新引擎但写失败」，弹错误横幅而不是退回灰开关 |
+| `enabledSource` 改名 / 去掉 | 只读展示少一项，`enabled` 仍照 capabilities 显示（不拿它做判定） |
+| `POST .../enabled` 不再重拉 capabilities 生效 | 界面会停在写之前那一版：圆点 / 汇总 / 筛选都错，直到下次重连 |
+| 404 `unknown_module` 改成 200 | 假模块也「写成功」—— 写穿的回执不可信，整条链要重验 |
 
 所以：启动时打 `GET /v1/device` 记引擎版本，About 里显示，出问题先对版本。
 
@@ -599,6 +607,63 @@ MANIFEST」）：引擎 **0.1.42** 起 `capabilities.modules` 是 16 个，它�
 
 **反悔点**：如果以后 README 里要有截图或链接到别的端点，这个只回 markdown 正文的形状不够；
 那时要么改成回 `{markdown, assets:[…]}`，要么把图片也放进 `docs/plugins/` 并约定相对路径。
+
+## 模块版本对照（`/v1/modules/updates`，内核 0.2.0 起）
+
+设置 → 关于 → 插件页的「有没有新版本」。数据是内核 `AboutME_ModuleRelationshipNetwork`
+发的只读对照：**这个产物里装的版本 vs 仓库 `main` 上的版本**。
+
+- **成功 200**：
+  `{"available":true,"checkedAt":1764661200000,"source":"https://…/plugin-versions.json",
+  "stale":false,"server":{"current":"0.1.41","latest":"0.1.41"},
+  "modules":[{"name":"Device","current":"0.11.0","currentSource":"module","latest":"0.12.0"}],
+  "missing":["telemetry"],"onlyInManifest":[],"error":null}` —— 字段语义逐个在
+  `crates/nous-engine/src/types.rs` 的 `Updates`，这里不抄一份清单。
+- **我们怎么用**：
+  - `latest` 只用来**显示**；「谁新」由客户端纯函数比（`crates/nousdesk/src/version.rs`，
+    `X.Y.Z` + 预发布 + build metadata；解析不了就是「不知道」，**不是「不是新版」**）。
+  - **只有 `currentSource == "module"` 才比**：不是的话 `current` 是回落值，拿它跟模块清单比
+    会把「某个模块落后」说成「引擎落后」——那种模块只报仓库值，不挂徽标。
+  - `missing` / `onlyInManifest` 各说一句（后者 = 引擎比仓库旧），**不许**把 `latest:null`
+    当「最新」。
+- **`available:false` 不是「全都是最新」**：一次都没拿到上游。`stale:true` 表示这次没拿到
+  新的、回的是上次缓存 —— 数据照给，界面标「上次的数据」。
+- **永不 5xx**：上游挂了也是 200，靠上面三个字段说清楚。所以 `Ok(回包)` **不等于**
+  「拿到了最新版」，UI 必须看 `available`。
+- **没有这条端点**（0.2.0 之前的产物）：axum 的空 404，客户端**整块不出现** ——
+  列表不加按钮、详情不多一行，跟今天一模一样。
+- **缓存**：`update_check.rs` 进插件页拉一次；「检查更新」走 `?refresh=1` 穿透引擎那 6 小时
+  缓存；**重连引擎清空**（对照的一半是「这个产物装着什么」）。客户端不自己存一份
+  `latest` —— 引擎那边已经有缓存，再存一份就是第二个真相。
+
+**反悔点**：如果以后要「一键升级」，那是另一条链（写盘 / 重启），这条端点不承担；
+如果内核把 `latest` 的定义从「仓库 `main`」改成「最新 release tag」，客户端不用改（只显示），
+但文案里的「仓库」要跟着改。
+
+## 模块启停（`/v1/modules/{name}/enabled`，内核 Nous#95 / Desk 0.9.x）
+
+设置 → 关于 → 插件详情「状态」那颗开关写穿这里。客户端**不在本地存第二份启停表**：
+写成功就重拉 `GET /v1/capabilities`，列表圆点、汇总「禁用 N」、筛选都从这一份对齐。
+
+- **成功 200**：
+  `{"name":"Device","enabled":false,"changed":true,"version":7,
+  "appliedAt":"2026-12-02T…Z","routes":{"enabled":164,"total":168},"requestId":"…"}`。
+  `requestId` 必填（uuid 或等价的一次动作一个的锚）：重放回第一次回执，`version` 不涨、
+  `changed` 仍是第一次的值（和置顶同一套幂等语义）；`routes` 是这次覆写后真生效的路由计数。
+- **错误**：404 `{"error":"unknown_module"}` / 422 `{"error":"module_required"}` /
+  400 `{"error":"missing_request_id"}`。关掉的模块自己的端点随后回 404
+  `{"error":"module_disabled","module":"…"}`。
+- **老引擎兼容**：404 且回包**没有 `error` 字段**（axum 的空 404）= 没这条端点。
+  客户端**不弹错误横幅**，把开关退回灰的 + 一句「这版引擎不支持启停」。
+  这个判断只认 body 有没有 `error`，不靠试打猜。
+- `capabilities.modules[].enabledSource`：`manifest` = 发行清单原值，`override` = 运行时覆写。
+  客户端只透传收着（`Module.enabled_source`），不拿它另算一份状态。
+- `required:true` 的模块开关直接灰 + 「必需模块，不能停」—— 这个约束由引擎 422 兜底，
+  客户端先拦住是为了不让人白跑一趟。
+
+**反悔点**：如果内核把覆写存进客户端本地（而不是引擎侧），那就不是写穿 —— 两台机器、
+重连、重装全都会分叉，和置顶那次是同一个错误。要支持「按设备不同启停」也得在引擎侧加
+作用域，不在 Desk 存。
 
 ## 合同外调用（客户端在用，本文件没写）
 

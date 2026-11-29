@@ -34,6 +34,63 @@ async fn session_order(client: &EngineClient) -> Vec<i64> {
         .collect()
 }
 
+/// `GET /v1/modules/updates`（Nous#94 / Desk#22）：**要么 404，要么自洽**。
+///
+/// 这里**不判「谁新」**（那是 `nousdesk::version` 的纯函数，`version.rs` 里穷举过）；
+/// 只钉两件事：老引擎那条 404 真的长得像「没有这条端点」（客户端据此整块不出现），
+/// 新引擎的回包能被客户端的 `UpdateModule` 读懂、且三处口径没有自相矛盾。
+async fn updates_checks(client: &EngineClient) {
+    match client.module_updates(false).await {
+        // 老引擎（0.2.0 之前）：axum 的空 404。**这不是失败**，是「整块不出现」的前提。
+        Err(EngineError::Engine { status: 404, .. }) => {
+            assert_line(true, "module_updates.old-engine-404", "没有这条端点");
+        }
+        Err(other) => {
+            println!("ASSERT FAIL module_updates.reachable | {other:?}");
+            std::process::exit(1);
+        }
+        Ok(updates) => {
+            assert_line(
+                true,
+                "module_updates.reachable",
+                format!("{} 个模块 available={}", updates.modules.len(), updates.available),
+            );
+            // `available:false` 的界面上要有原因（否则只剩「检查不可用」四个字，用户没法排错）。
+            assert_line(
+                updates.available || updates.error.is_some(),
+                "module_updates.unavailable_has_reason",
+                format!("available={} error={:?}", updates.available, updates.error),
+            );
+            // 「拿到了清单」才谈得上「这个模块不在清单里」：`available:false` 时 `missing` 必须空。
+            assert_line(
+                updates.available || updates.missing.is_empty(),
+                "module_updates.missing_only_with_manifest",
+                updates.missing.join(","),
+            );
+            // 没写自报版本的模块**不许**拿发行版号冒充 `current`：那是把「某个模块落后」
+            // 说成「引擎落后」的源头（客户端一见 `currentSource != "module"` 就不比）。
+            let impostors: Vec<&str> = updates
+                .modules
+                .iter()
+                .filter(|module| module.current_source.as_deref() != Some("module"))
+                .filter(|module| module.current.is_some())
+                .map(|module| module.name.as_str())
+                .collect();
+            assert_line(
+                impostors.is_empty(),
+                "module_updates.current_matches_source",
+                impostors.join(","),
+            );
+            // 「有清单」= 有拉取时刻：界面那句「检查于 X」全靠它。
+            assert_line(
+                !updates.available || updates.checked_at.is_some(),
+                "module_updates.available_has_checked_at",
+                format!("{:?}", updates.checked_at),
+            );
+        }
+    }
+}
+
 fn usage() -> ! {
     eprintln!("用法: desk_probe <host> <token> [--negative] [--elements <私库根>]");
     std::process::exit(2);
@@ -255,6 +312,29 @@ async fn main() {
         "presets.enabled",
         format!("{presets:?}"),
     );
+    // Nous#95 / Desk#25：这条端点在新内核上有、老内核上是空 404。
+    // 探针只判「可辨认的老引擎」与「回执自洽」，不做真启停（那会改 faux 引擎的路由表，
+    // 后面的断言就不可信了）——真开关的验法见 `验证.md`。
+    match good
+        .set_module_enabled("__desk_probe_missing__", false, "desk-probe-module-enabled")
+        .await
+    {
+        Err(EngineError::Engine { status: 404, .. }) => {
+            assert_line(true, "module_enabled.404-shape", "未知模块 404（老引擎也是 404）");
+        }
+        Err(other) => {
+            println!("ASSERT FAIL module_enabled.404-shape | {other:?}");
+            std::process::exit(1);
+        }
+        Ok(receipt) => {
+            // 真内核上假模块不该成功；真成功就只能验回执形状。
+            assert_line(
+                receipt.name == "__desk_probe_missing__",
+                "module_enabled.receipt-shape",
+                format!("{receipt:?}"),
+            );
+        }
+    }
     if presets_enabled {
         let presets_endpoint = reqwest::Client::new()
             .get(format!("{host}/v1/presets"))
@@ -670,6 +750,7 @@ async fn main() {
         "repo.pending.extend_count",
         format!("{count} 处（raw {} 个单元，含仓级文件）", pen.units.len()),
     );
+    updates_checks(&good).await;
 
     // ── 元素库：删除必须真的从私库盘上消失 ─────────────────────────
     match elements_repo.as_deref() {

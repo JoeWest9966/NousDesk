@@ -14,9 +14,9 @@ use crate::elements::{
     ElementFile, ElementKind, ElementList, ElementPush, ElementReceipt, Elements,
 };
 use crate::types::{
-    ArchiveGens, CategoriesResult, ComboChanged, Combos, ConfigPatch, CreateSession, CreatedSession, Device,
+    Updates, ArchiveGens, CategoriesResult, ComboChanged, Combos, ConfigPatch, CreateSession, CreatedSession, Device,
     DefaultSet, Dirs, Entries, ExtCategories, Extensions, Forked, Machines, Models, ModelRef,
-    NewPreset, PluginReadme, PresetFile, PresetValidation, Presets, Prompts, ReadReceipt, Renamed, ReorderedPreset,
+    ModuleEnabled, NewPreset, PluginReadme, PresetFile, PresetValidation, Presets, Prompts, ReadReceipt, Renamed, ReorderedPreset,
     RepoArchive, RepoVariants,
     SessionConfig, Sessions, Skills, Submission, Triggers, Unread,
 };
@@ -166,8 +166,52 @@ impl EngineClient {
         self.json(resp).await
     }
 
+    /// `GET /v1/modules/updates`：模块「当前版本 vs 仓库最新版本」。
+    ///
+    /// `refresh` 走 `?refresh=1`：让引擎**穿透自己那 6 小时缓存**去拉一次上游。
+    /// 老引擎没有这条端点 → axum 的空 404，调用方据此把整块**不显示**（不写「都是最新」）。
+    /// 注意：上游拉不到时引擎回 **200 + `available:false`**，不是错误 —— 所以
+    /// `Ok` 不等于「拿到了最新版」，要看 `available` / `stale` / `error` 三个字段。
+    pub async fn module_updates(&self, refresh: bool) -> Result<Updates, EngineError> {
+        let path = if refresh {
+            "v1/modules/updates?refresh=1"
+        } else {
+            "v1/modules/updates"
+        };
+        let resp = self.http.get(self.url(path)?).send().await?;
+        self.json(resp).await
+    }
+
     // ── 建会话那一页要的几份清单 ────────────────────────────────────────
     // 一个端点一个小方法，不聚合：哪一份挂了不该把其它几份一起拖下水。
+
+    /// `POST /v1/modules/{name}/enabled`：模块启停（Nous#95）。
+    ///
+    /// `request_id` 是幂等锚，必填：重放同一串拿回第一次的回执（`version` 不涨）。
+    /// 三种错误要分开：404 且 body 没有 `error` = **端点不存在**（老引擎，UI 退回灰开关）；
+    /// 404 `unknown_module` / 422 `module_required` / 400 `missing_request_id` 都是真错误。
+    /// 客户端不在这里判语义，只把 `EngineError` 原样交上去（`body` 字段保留原文）。
+    pub async fn set_module_enabled(
+        &self,
+        name: &str,
+        enabled: bool,
+        request_id: &str,
+    ) -> Result<ModuleEnabled, EngineError> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Body<'a> {
+            enabled: bool,
+            request_id: &'a str,
+        }
+        let path = format!("v1/modules/{}/enabled", urlencoding(name));
+        let resp = self
+            .http
+            .post(self.url(&path)?)
+            .json(&Body { enabled, request_id })
+            .send()
+            .await?;
+        self.json(resp).await
+    }
 
     /// 模型清单 + 盘上"那只眼"当前指着哪个（`default`）。
     pub async fn models(&self) -> Result<Models, EngineError> {
@@ -1380,6 +1424,8 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("GET", "v1/capabilities"),
     ("GET", "v1/plugins/:name/readme"),
     ("GET", "v1/modules/graph"),
+    ("GET", "v1/modules/updates"),
+    ("POST", "v1/modules/{name}/enabled"),
     ("GET", "v1/models"),
     ("PUT", "v1/default"),
     ("GET", "v1/skills"),

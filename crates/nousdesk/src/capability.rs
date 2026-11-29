@@ -28,7 +28,7 @@ pub enum Feature {
 impl Feature {
     /// 这个功能的代表路径：UI 入口守卫走 [`gate_for_path`]，
     /// 于是 41 条路径映射表不是死代码，而是每次灰入口都过一遍。
-    fn probe_path(self) -> (&'static str, &'static str) {
+    pub(crate) fn probe_path(self) -> (&'static str, &'static str) {
         match self {
             Self::Sessions => ("GET", "v1/sessions"),
             Self::Presets => ("GET", "v1/presets/{section}"),
@@ -528,6 +528,13 @@ pub fn endpoint_enabled(caps: &Capabilities, method: &str, path: &str) -> bool {
     if !matches!(gate_for_path(caps, method, path), Gate::Enabled) {
         return false;
     }
+    endpoint_declared(caps, method, path)
+}
+
+/// 只看「端点有没有在 capabilities 里声明」，**不含模块门**。
+/// 给 09 能力链路的第②步用 —— 那一步要单独显示「probe 端点在不在」，
+/// 不能被第③步的 gate 结论连带染红。判定仍只有这一份。
+pub fn endpoint_declared(caps: &Capabilities, method: &str, path: &str) -> bool {
     let wanted = normalize_path(path);
     caps.modules.iter().any(|m| {
         m.endpoints.iter().any(|e| {

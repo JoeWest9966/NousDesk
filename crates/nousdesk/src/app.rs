@@ -383,6 +383,17 @@ pub struct Desktop {
     pub(crate) plugin_doc: crate::plugin_doc::PluginDoc,
     /// 插件页的「关系」块（`GET /v1/modules/graph`）。只拉一次，状态在 `plugin_graph.rs`。
     pub(crate) plugin_graph: crate::plugin_graph::PluginGraph,
+    /// 插件页的「版本对照」（`GET /v1/modules/updates`）。进页面拉一次、可手动重查，
+    /// 状态与「怎么说」都在 `update_check.rs`。
+    pub(crate) update_check: crate::update_check::UpdateCheck,
+    /// 插件页搜索框（01）：常驻，敲字只重排列表、不发请求。
+    pub(crate) plugin_search: Entity<InputState>,
+    /// 只看有问题的（02）：开关状态，纯本地视图。
+    pub(crate) plugin_only_problems: bool,
+    /// 复制插件信息的预览浮层：模块名。`None` = 没开。
+    pub(crate) plugin_copy: Option<String>,
+    /// 正在飞的启停请求（模块名）。防连点；回来重拉 capabilities 才解锁。
+    pub(crate) plugin_toggle_flying: Option<String>,
     /// 当前主题。启动时从 `theme.toml` 读进 `theme::ActiveSkin` 这个 Global；
     /// 这里留一份只是给设置页判断「哪张卡片在选中态」用。
     /// **渲染层不读这个字段**，一律 `crate::theme::cur()` 取帧内快照。
@@ -566,6 +577,9 @@ impl Desktop {
         let preset_filter = cx.new(|cx| {
             InputState::new(window, cx).placeholder("搜模板：名字 / 摘要 / 类别")
         });
+        let plugin_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("名字 / vendor / crate / 端点路径")
+        });
         // 「重命名会话」那个对话框里的输入框。复用一份，打开时把当前名字塞进去。
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("会话名字"));
         // 资源页三段各自的搜索框（详见 resources.rs）。
@@ -629,6 +643,14 @@ impl Desktop {
             cx.subscribe_in(&preset_filter, window, {
                 move |_, _, event: &InputEvent, _, cx| {
                     // 同上：模板列表的过滤也是纯本地，敲一个字重排一次。
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                }
+            }),
+            cx.subscribe_in(&plugin_search, window, {
+                move |_, _, event: &InputEvent, _, cx| {
+                    // Desk#25 · 01：搜索纯本地索引，敲一个字重排一次，不发请求。
                     if matches!(event, InputEvent::Change) {
                         cx.notify();
                     }
@@ -876,6 +898,18 @@ impl Desktop {
                     }
                 }
                 if key == "escape" {
+                    // 插件复制浮层比文档阅读列更上面：Esc 先收它。
+                    if weak
+                        .update(app, |this, cx| {
+                            let was_open = this.plugin_copy.take().is_some();
+                            if was_open { cx.notify(); }
+                            was_open
+                        })
+                        .unwrap_or(false)
+                    {
+                        app.stop_propagation();
+                        return;
+                    }
                     // 插件文档阅读列盖在设置页最上面：Esc 先收它，别再往下关设置页。
                     if weak
                         .update(app, |this, cx| {
@@ -1171,6 +1205,11 @@ impl Desktop {
             about_detail_open: false,
             plugin_doc: crate::plugin_doc::PluginDoc::default(),
             plugin_graph: crate::plugin_graph::PluginGraph::default(),
+            update_check: crate::update_check::UpdateCheck::default(),
+            plugin_search,
+            plugin_only_problems: false,
+            plugin_copy: None,
+            plugin_toggle_flying: None,
             theme_name: crate::theme::ThemeName::load(),
             sound: crate::sound::Prefs::load(),
             settings_msg: None,
@@ -1328,6 +1367,13 @@ impl Desktop {
         self.route_drift.clear();
         // 关系图属于某个引擎 release，换引擎就得重新拉。
         self.plugin_graph.reset();
+        // 版本对照的一半是「这个产物装着什么」，换引擎同样作废。
+        self.update_check.reset();
+        // 换引擎 = 换一份模块清单：本地视图（筛选 / 复制预览 / 在途开关）作废。
+        // 搜索词留在输入框里（这里没有 window，拿不到 set_value；下一帧过滤仍按它走）。
+        self.plugin_only_problems = false;
+        self.plugin_copy = None;
+        self.plugin_toggle_flying = None;
         cx.notify();
 
         let cfg = self.conn.clone();

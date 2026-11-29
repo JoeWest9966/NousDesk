@@ -101,6 +101,11 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("GET", "v1/plugins/{name}/readme"),
     // 内核 `AboutME_ModuleRelationshipNetwork`：模块级依赖图（Desk 插件页「关系」）。
     ("GET", "v1/modules/graph"),
+    // 同一个插件的第二条端点：模块「当前版本 vs 仓库最新版本」（Nous#94，Desk#22）。
+    // 内核那条分支还没合并 → 夹具这条是**手加**，合并部署后复核（与 graph 当初一样）。
+    ("GET", "v1/modules/updates"),
+    // Nous#95 / Desk#25：真启停开关。内核分支未并 main 时夹具是手加的，部署后复核。
+    ("POST", "v1/modules/{name}/enabled"),
     ("GET", "v1/sessions"),
     ("GET", "v1/unread"),
     ("POST", "v1/read/{id}"),
@@ -400,11 +405,10 @@ mod tests {
         // 2026-11-28：并入 /v1/{skills,prompts}/duplicate 2 条（内核 feat/skill-prompt-duplicate）。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            168,
-            "0.1.21 真路由器整份重抓：0.1.15 的 139 + 触发器工程面 13 + 垃圾站 2 + 元素库 7 + 锁 1；\
-             2026-11-24 并入插件 README 端点 1 条（内核 docs/plugin-readme 分支，手加，部署后复核）；\
-             2026-11-27 并入 AboutME 关系网的 GET /v1/modules/graph（手加，部署后复核）；\
-             2026-11-24 并入触发器排序面 2 条（GET/PUT /v1/trigger-projects/order，内核 feat/trigger-order，手加待重抓）"
+            170,
+            "0.1.21 真路由器整份重抓 167 条；\
+             2026-12-02 并入 Nous#95 的 POST /v1/modules/{{name}}/enabled（Desk#25，手加，合并部署后复核，168）；\
+             main 并入 skills/prompts 的 duplicate 2 条（169/170）"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }
@@ -699,7 +703,11 @@ mod source_literal_audit {
                     scanned += 1;
                     // 生成模板（`{repo}` / `{}`）按已知取值展开：资源仓三种 ×
                     // presets 生命周期动词；任一实际展开没进账就算漏账。
-                    let expansions: Vec<String> = if path.contains("{repo}") {
+                    let expansions: Vec<String> = if path == "v1/modules/{op}/enabled" {
+                        // Nous#95：`format!("v1/modules/{}/enabled", name)` 的 `{}` 在这里
+                        // 是**模块名**，夹具 / 客户端清单都按 `{name}` 模板登记。
+                        vec![path.replace("{op}", "{name}")]
+                    } else if path.contains("{repo}") {
                         // UI 的 `/v1/{repo}/...`：两种叫法都存在，按前缀分开取。
                         // 文件面（`/v1/{repo}/file`）是三种资源仓；私库面
                         // （`/v1/repos/{repo}/…`）是四个**仓名**，扩展在那里叫 `extend`。

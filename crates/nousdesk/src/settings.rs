@@ -83,6 +83,7 @@ use gpui_kit::base::text::TextView;
 use crate::app::Desktop;
 use crate::config::Config;
 
+
 /// 关于页的二级菜单。默认「概览」，插件页独立成页（demo 01）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AboutTab {
@@ -498,7 +499,147 @@ impl Desktop {
                 self.bar(crate::app::Bar::Settings).0,
                 self.bar(crate::app::Bar::Settings).1,
             ))
+            .children(self.plugin_copy_overlay(cx))
             .into_any_element()
+    }
+
+    /// Desk#25 · 复制插件信息：预览 → 复制。只复制客户端已知字段；
+    /// 三条出口（关掉 / Esc / 点遮罩）由 `close_plugin_copy` 统一收。
+    fn plugin_copy_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let name = self.plugin_copy.as_deref()?;
+        let t = t();
+        let module = self.caps.as_ref()?.modules.iter().find(|m| m.name == name)?;
+        let enabled = *self
+            .caps
+            .as_ref()
+            .and_then(|caps| caps.modules.iter().find(|m| m.name == name))
+            .map(|m| &m.enabled)
+            .unwrap_or(&module.enabled);
+        let text = crate::plugin_info::plugin_info_text(
+            module,
+            enabled,
+            &self.update_check.story(name),
+            &self.caps.as_ref()?.server.version,
+            self.caps.as_ref()?.contract,
+        );
+        let scrim = div()
+            .id(ElementId::Name("about-copy-scrim".into()))
+            .absolute()
+            .inset_0()
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_plugin_copy(cx)));
+        let copy = text.clone();
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .child(scrim)
+                .child(
+                    div()
+                        .id(ElementId::Name("about-copy-modal".into()))
+                        .absolute()
+                        .left(t.d(50.))
+                        .top(t.d(50.))
+                        .w(t.d(560.))
+                        .max_w(t.d(560.))
+                        .p(t.d(20.))
+                        .bg(rgb(t.p.panel))
+                        .border(t.d(1.))
+                        .border_color(rgb(t.p.line))
+                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.stop_propagation()))
+                        .flex()
+                        .flex_col()
+                        .gap(t.d(12.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(div().text_size(t.fs(15.)).child("复制插件信息"))
+                                .child(
+                                    div()
+                                        .id(ElementId::Name("about-copy-close".into()))
+                                        .px(t.d(8.))
+                                        .py(t.d(3.))
+                                        .text_size(t.fs(12.))
+                                        .text_color(rgb(muted()))
+                                        .hover(|h| h.bg(rgb(t.p.line_soft)))
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.close_plugin_copy(cx)
+                                        }))
+                                        .child("✕"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(t.fs(11.))
+                                .text_color(rgb(faint()))
+                                .child("贴到 issue 或对话里。只含客户端已知字段。"),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(t.d(280.))
+                                .p(t.d(10.))
+                                .bg(rgb(t.p.code_bg))
+                                .border(t.d(1.))
+                                .border_color(rgb(t.p.line_soft))
+                                .child(
+                                    TextView::markdown(
+                                        ElementId::Name("about-copy-text".into()),
+                                        text.clone(),
+                                    )
+                                    .selectable(true)
+                                    .text_size(t.fs(11.5))
+                                    .text_color(rgb(t.p.text_2))
+                                    .style(crate::md::md_style()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap(t.d(8.))
+                                .child(
+                                    div()
+                                        .id(ElementId::Name("about-copy-cancel".into()))
+                                        .px(t.d(10.))
+                                        .py(t.d(4.))
+                                        .border(t.d(1.))
+                                        .border_color(rgb(t.p.line_soft))
+                                        .text_size(t.fs(11.5))
+                                        .text_color(rgb(t.p.text_2))
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.close_plugin_copy(cx)
+                                        }))
+                                        .child("关掉"),
+                                )
+                                .child(
+                                    div()
+                                        .id(ElementId::Name("about-copy-now".into()))
+                                        .px(t.d(12.))
+                                        .py(t.d(4.))
+                                        .bg(rgb(t.p.accent))
+                                        .text_color(rgb(t.p.on_accent))
+                                        .text_size(t.fs(11.5))
+                                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                            cx.write_to_clipboard(
+                                                gpui::ClipboardItem::new_string(copy.clone()),
+                                            );
+                                            this.close_plugin_copy(cx);
+                                            cx.notify();
+                                        }))
+                                        .child("复制这段"),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn close_plugin_copy(&mut self, cx: &mut Context<Self>) {
+        if self.plugin_copy.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn connection_pane(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1018,9 +1159,10 @@ impl Desktop {
     /// （库按被依赖数降序，未登记单独一段）。点哪一条都是同一套详情。
     fn about_plugins(&mut self, narrow: bool, viewport_w: f32, cx: &mut Context<Self>) -> AnyElement {
         let t = t();
-        // 关系图只拉一次；进插件页才拉（不在启动路径上白花一次往返）。
+        // 关系图 / 版本对照都只拉一次；进插件页才拉（不在启动路径上白花一次往返）。
         // 先拉再借 `caps`：`ensure` 要 `&mut self`，`caps` 一借住就没法再借。
         self.ensure_plugin_graph(cx);
+        self.ensure_updates(cx);
         let Some(caps) = self.caps.as_ref() else {
             return div()
                 .text_size(t.fs(11.5))
@@ -1037,40 +1179,93 @@ impl Desktop {
         let index = crate::plugin_page::Index::build(&caps.modules, rel);
         let server_version = caps.server.version.as_str();
 
-        // 选中项：模块 / 库 / 未登记都按名字找；名字不在任何清单里（模块被删掉 / 换了
-        // 引擎）就回落到第一条模块。
+        // 01 搜索 + 02 只看有问题的：搜索索引每帧重建一次（capabilities 才变），
+        // 判定复用 `update_check::Story` 与 `plugin_state::flags`，不写第二套。
+        let query = self.plugin_search.read(cx).value().to_string();
+        let module_indexes: Vec<crate::plugin_search::SearchIndex> = caps
+            .modules
+            .iter()
+            .map(|m| {
+                crate::plugin_search::SearchIndex::new(
+                    &m.name, m.vendor.as_deref(), m.crate_name.as_deref(),
+                    m.description.as_deref(), &m.endpoints,
+                )
+            })
+            .collect();
+        let flags: Vec<crate::plugin_state::ModuleFlags> = caps
+            .modules
+            .iter()
+            .map(|m| crate::plugin_state::flags(m, &self.update_check.story(&m.name)))
+            .collect();
+        let module_visible: Vec<bool> = (0..caps.modules.len())
+            .map(|i| module_indexes[i].matches(&query)
+                && (!self.plugin_only_problems || flags[i].problematic()))
+            .collect();
+        // 库 / 未登记只有名字（和包名），没有 Story / 状态 —— 「有问题」的筛选对它们
+        // 没有意义，只在有搜索词时按名字匹配，筛选开时保持可见。
+        let name_matches = |name: &str| -> bool {
+            query.is_empty() || name.to_lowercase().contains(&query.trim().to_lowercase())
+        };
+        let visible_len = caps.modules.iter().enumerate().filter(|(i, _)| module_visible[*i]).count()
+            + index.libs().iter().filter(|n| name_matches(n)).count()
+            + index.unregistered().iter().filter(|n| name_matches(n)).count();
+
+        // 选中项：模块 / 库 / 未登记都按名字找；被筛掉的回落到第一条可见项。
         let selected: Option<String> = self
             .about_selected
             .as_deref()
-            .filter(|name| index.kind(name).is_some())
+            .filter(|name| {
+                if index.kind(name).is_none() { return false; }
+                // 模块必须没被筛掉；库 / 未登记只需匹配搜索词。
+                match caps.modules.iter().position(|m| m.name == *name) {
+                    Some(i) => module_visible[i],
+                    None => name_matches(name),
+                }
+            })
             .map(str::to_string)
-            .or_else(|| caps.modules.first().map(|m| m.name.clone()));
+            .or_else(|| {
+                caps.modules.iter().enumerate()
+                    .find(|(i, _)| module_visible[*i])
+                    .map(|(_, m)| m.name.clone())
+            })
+            .or_else(|| index.libs().iter().find(|n| name_matches(n)).cloned())
+            .or_else(|| index.unregistered().iter().find(|n| name_matches(n)).cloned());
         let show_detail = !narrow || self.about_detail_open;
 
         let mut list = div().flex().flex_col().gap(t.d(2.));
         if !(narrow && show_detail) {
-            for module in &caps.modules {
+            let mut any = false;
+            for (i, module) in caps.modules.iter().enumerate() {
+                if !module_visible[i] { continue; }
+                any = true;
                 let view = crate::plugin_page::View::module(module, server_version);
                 let on = selected.as_deref() == Some(view.name);
-                list = list.child(plugin_row(&view, on, cx));
+                list = list.child(plugin_row(&view, on, self.update_check.story(&module.name).badge(), cx));
             }
-            // 依赖层：图里有、capabilities 里没有的条目。只在图拉到之后才出现 ——
-            // 不拿「空」冒充「没有库」。
             for (title, names) in [
                 ("依赖层 · 库", index.libs()),
                 ("未登记", index.unregistered()),
             ] {
-                if names.is_empty() {
-                    continue;
-                }
-                list = list.child(section_head(title, names.len()));
-                for name in names {
-                    let Some(view) = index.view(name, caps) else {
-                        continue;
-                    };
+                let shown: Vec<&String> = names.iter().filter(|n| name_matches(n)).collect();
+                if shown.is_empty() { continue; }
+                any = true;
+                list = list.child(section_head(title, shown.len()));
+                for name in shown {
+                    let Some(view) = index.view(name.as_str(), caps) else { continue };
                     let on = selected.as_deref() == Some(name.as_str());
-                    list = list.child(plugin_row(&view, on, cx));
+                    list = list.child(plugin_row(&view, on, None, cx));
                 }
+            }
+            if !any {
+                list = list.child(
+                    div().px(t.d(10.)).py(t.d(14.))
+                        .text_size(t.fs(11.)).text_color(rgb(faint()))
+                        .child(if query.is_empty() {
+                            "没有问题的模块：禁用 0 · 有新版 0 · 不在清单 0。".to_string()
+                        } else {
+                            format!("没有匹配「{query}」的模块。")
+                        }),
+                );
             }
         }
         let list = div()
@@ -1079,13 +1274,29 @@ impl Desktop {
             .gap(t.d(10.))
             .min_w(t.d(0.))
             .when(!narrow, |el| el.w(t.d(268.)))
-            .child(div().text_size(t.fs(11.5)).text_color(rgb(muted())).child(format!(
-                "{} 个模块 · {} 启用 · {} 未启用 · {} 端点",
-                caps.modules.len(),
-                caps.modules.iter().filter(|m| m.enabled).count(),
-                caps.modules.iter().filter(|m| !m.enabled).count(),
-                caps.modules.iter().map(|m| m.endpoints.len()).sum::<usize>(),
-            )))
+            .child(self.updates_head(caps, &flags, cx))
+            .child(
+                div()
+                    .px(t.d(10.))
+                    .pt(t.d(6.))
+                    .child(
+                        Input::new(&self.plugin_search)
+                            .small()
+                            .cleanable(true)
+                            .prefix(
+                                Icon::new(IconName::Search)
+                                    .text_color(rgb(t.p.faint))
+                                    .size(t.d(14.)),
+                            )
+                            .suffix(
+                                div()
+                                    .flex_none()
+                                    .text_size(t.fs(11.))
+                                    .text_color(rgb(muted()))
+                                    .child(format!("{}", visible_len)),
+                            ),
+                    ),
+            )
             .child(list);
 
         if !show_detail {
@@ -1128,6 +1339,452 @@ impl Desktop {
                 )
                 .into_any_element()
         }
+    }
+
+    /// Desk#25 · 14：详情「状态」那一行的开关。判定只有 `plugin_state::toggle_state`
+    /// （required / 老引擎），UI 只画；点击后写穿端点、回来重拉 capabilities，不自造第二份真相。
+    fn plugin_toggle_row(
+        &self,
+        module: &nous_engine::Module,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::plugin_state::{ToggleState, module_toggle_supported, toggle_state};
+        let t = t();
+        // 端点在 capabilities 里归到哪个模块不假设（真内核归 Device，老 faux 归 server）。
+        // 只看「有没有人声明」；老引擎没有 → 灰开关，不试打 404 再猜。
+        let supported = self
+            .caps
+            .as_ref()
+            .is_some_and(module_toggle_supported);
+        let state = toggle_state(module, supported);
+        let flying = self.plugin_toggle_flying.as_deref() == Some(module.name.as_str());
+        let (on, clickable) = match state {
+            ToggleState::On(v) => (v, !flying),
+            ToggleState::Required | ToggleState::Unsupported => (module.enabled, false),
+        };
+        let mut row = div().flex().items_center().gap(t.d(10.));
+        if clickable {
+            let name = module.name.clone();
+            row = row.child(
+                div()
+                    .id(ElementId::Name(format!("about-plugin-toggle-{name}").into()))
+                    .w(t.d(32.))
+                    .h(t.d(17.))
+                    .rounded_full()
+                    .bg(rgb(if on { t.p.accent } else { t.p.line_soft }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.toggle_module(name.clone(), !on, cx);
+                    }))
+                    .child(
+                        div()
+                            .ml(if on { t.d(15.) } else { t.d(2.) })
+                            .mt(t.d(2.))
+                            .w(t.d(13.))
+                            .h(t.d(13.))
+                            .rounded_full()
+                            .bg(rgb(if on { t.p.on_accent } else { t.p.muted })),
+                    ),
+            );
+        } else {
+            // 灰开关：不挂点击（灰了还能点是最烦的 bug）。
+            row = row.child(
+                div()
+                    .w(t.d(32.))
+                    .h(t.d(17.))
+                    .rounded_full()
+                    .opacity(0.4)
+                    .bg(rgb(if on { t.p.accent } else { t.p.line_soft }))
+                    .child(
+                        div()
+                            .ml(if on { t.d(15.) } else { t.d(2.) })
+                            .mt(t.d(2.))
+                            .w(t.d(13.))
+                            .h(t.d(13.))
+                            .rounded_full()
+                            .bg(rgb(if on { t.p.on_accent } else { t.p.muted })),
+                    ),
+            );
+        }
+        row.child(
+            div()
+                .text_size(t.fs(11.5))
+                .text_color(rgb(if clickable { t.p.text_2 } else { t.p.faint }))
+                .child(if flying {
+                    "切换中…".to_string()
+                } else if let Some(reason) = state.reason() {
+                    format!("{} · {reason}", crate::capability::module_state_label(on))
+                } else {
+                    crate::capability::module_state_label(on).to_string()
+                }),
+        )
+        .into_any_element()
+    }
+
+    /// Desk#25 · 09：`Feature 声明 → probe 端点 → gate 结论`。
+    /// 照 demo 定稿画**三条固定示例**：设备一路绿；元素库断在③；选择断在③。
+    /// 三步状态全部来自 `plugin_chain::chain`（判定只有 capability.rs 一份），
+    /// 这里只把它们画成带箭头的行，断在哪步哪步红。
+    fn plugin_chain_block(&self, caps: &nous_engine::Capabilities) -> AnyElement {
+        use crate::capability::Feature;
+        use crate::plugin_chain::{Step, chain, gate_detail, probe_label};
+        let t = t();
+        let colored = |step: Step, text: String| {
+            div()
+                .px(t.d(4.))
+                .h(t.d(16.))
+                .flex()
+                .items_center()
+                .rounded(t.r(3.))
+                .border(t.d(1.))
+                .border_color(rgb(if step == Step::Pass { t.p.ok } else { t.p.danger }))
+                .text_size(t.fs(9.5))
+                .text_color(rgb(if step == Step::Pass { t.p.ok } else { t.p.danger }))
+                .child(text)
+        };
+        let arrow = || div().text_size(t.fs(10.)).text_color(rgb(faint())).child("→");
+        let mut rows = div().flex().flex_col().gap(t.d(4.));
+        for feature in [Feature::Device, Feature::Elements, Feature::Selection] {
+            let c = chain(caps, feature);
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap(t.d(4.))
+                .flex_wrap()
+                .child(colored(
+                    c.declared,
+                    format!("① Feature::{}", feature.label()),
+                ))
+                .child(arrow())
+                .child(colored(c.probe, format!("② probe {}", probe_label(feature))))
+                .child(arrow())
+                .child(colored(
+                    c.gate,
+                    match crate::capability::gate(caps, feature) {
+                        crate::capability::Gate::Enabled => "③ Enabled".to_string(),
+                        crate::capability::Gate::Disabled { .. } => "③ Disabled".to_string(),
+                        crate::capability::Gate::Unknown => "③ Unknown（16 行里没有）".to_string(),
+                    },
+                ));
+            if c.broken_at() == Some(3) {
+                let why = gate_detail(caps, feature);
+                if !why.is_empty() {
+                    row = row.child(
+                        div()
+                            .text_size(t.fs(9.5))
+                            .text_color(rgb(faint()))
+                            .child(format!("断在③：{why}")),
+                    );
+                }
+            }
+            rows = rows.child(row);
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(t.d(6.))
+            .child(
+                div()
+                    .text_size(t.fs(9.5))
+                    .text_color(rgb(faint()))
+                    .child("能力链路 · Feature 声明 → probe 端点 → gate 结论 · 断在哪一步哪一步变红"),
+            )
+            .child(rows)
+            .into_any_element()
+    }
+
+    /// Desk#25 · 14：写穿 `POST /v1/modules/:name/enabled`，成功后重拉 capabilities。
+    /// 404 且 body 没有 `error` = 老引擎没这条端点：静默退回灰开关，不弹错误横幅。
+    fn toggle_module(&mut self, name: String, enabled: bool, cx: &mut Context<Self>) {
+        if self.plugin_toggle_flying.is_some() {
+            return;
+        }
+        let Some(engine) = self.engine.clone() else { return };
+        let Some(handle) = crate::TOKIO.get().cloned() else { return };
+        let name_for_task = name.clone();
+        let request_id = format!(
+            "desk-module-{name}-{}-{}",
+            enabled,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        self.plugin_toggle_flying = Some(name.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let got = handle
+                .spawn(async move { engine.set_module_enabled(&name_for_task, enabled, &request_id).await })
+                .await;
+            let old_engine = match &got {
+                Ok(Err(nous_engine::EngineError::Engine { status: 404, body, .. })) => {
+                    crate::plugin_state::old_engine_404(body.as_deref())
+                }
+                _ => false,
+            };
+            let failed = match &got {
+                Ok(Err(nous_engine::EngineError::Engine { status: 404, .. })) if old_engine => None,
+                Ok(Err(e)) => Some(e.to_string()),
+                Err(e) => Some(format!("任务挂了：{e}")),
+                Ok(Ok(_)) => None,
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.plugin_toggle_flying = None;
+                if old_engine {
+                    // 老引擎：不弹横幅、不改 capabilities；下一帧开关自己变灰。
+                    log::info!("插件启停：{name} 端点不存在（老引擎），退回灰开关");
+                } else if let Some(e) = failed.as_ref() {
+                    this.settings_msg = Some((format!("启停没写进去：{name} —— {e}"), true));
+                }
+                cx.notify();
+            });
+            // 写穿后重拉 capabilities：状态、圆点、汇总、筛选都从这一份对齐。
+            if !old_engine && failed.is_none() {
+                let _ = this.update(cx, |this, cx| this.connect(cx));
+            }
+        })
+        .detach();
+    }
+
+    /// 列表顶部：模块口径 + 「检查更新」+ 检查时间（demo `plugin-updates` 的左边那一块）。
+    ///
+    /// 老引擎没有 `/v1/modules/updates` → **只留原来的口径**，不加按钮、不加说明
+    /// （和关系块一样：老引擎用户不需要知道新端点）。
+    fn updates_head(
+        &self,
+        caps: &nous_engine::Capabilities,
+        flags: &[crate::plugin_state::ModuleFlags],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::update_check::State;
+        // 这条函数自己不再画元素（`updates_button` / `note_band` 各自取一次快照），
+        // 所以只剩「老引擎」那条早退分支要用 `t`。
+        let t = t();
+        let base = format!(
+            "{} 个模块 · {} 启用 · {} 未启用 · {} 端点",
+            caps.modules.len(),
+            caps.modules.iter().filter(|m| m.enabled).count(),
+            caps.modules.iter().filter(|m| !m.enabled).count(),
+            caps.modules.iter().map(|m| m.endpoints.len()).sum::<usize>(),
+        );
+        if matches!(self.update_check.state(), State::NoEndpoint) {
+            return div()
+                .text_size(t.fs(11.5))
+                .text_color(rgb(muted()))
+                .child(base)
+                .into_any_element();
+        }
+
+        // 有结论才说「几 个可更新」；没有结论（在路上 / 没拿到）就不编数字。
+        // 268px 一行放得下的只有一件事：`N 可更新`（真机上多塞一句就折行，
+        // 「· 1 不在清单里」会跑到第二行）。`missing` 在详情里逐个模块说
+        // （`Story::NotInManifest`），`onlyInManifest` 是详情顶上那条 `repo_newer_banner`。
+        let summary = match self.update_check.summary() {
+            Some(summary) if summary.updatable > 0 => {
+                format!("{base} · {} 可更新", summary.updatable)
+            }
+            _ => base,
+        };
+
+        let unavailable = matches!(self.update_check.state(), State::Failed(_))
+            || matches!(self.update_check.state(), State::Ready(u) if !u.available);
+        let loading = matches!(self.update_check.state(), State::Idle | State::Loading);
+        let (label, note) = if loading {
+            ("检查中…", None)
+        } else if unavailable {
+            ("重试", Some("版本对照没拿到（不影响使用）".to_string()))
+        } else {
+            let when = self
+                .update_check
+                .checked_at()
+                .map(|ms| format!("检查于 {}", crate::resource_write::stamp_label(ms.max(0) as u64)))
+                .unwrap_or_default();
+            let stale = if self.update_check.stale() { " · 上次的数据" } else { "" };
+            ("检查更新", Some(format!("{when}{stale}")))
+        };
+
+        let button = updates_button("about-updates-refresh", label, !loading, cx);
+
+        let mut act = div().flex().items_center().gap(t.d(8.)).child(button);
+        if let Some(note) = note {
+            act = act.child(
+                div()
+                    .min_w(t.d(0.))
+                    .text_size(t.fs(10.5))
+                    .text_color(rgb(if unavailable { t.p.warn } else { t.p.faint }))
+                    .child(note),
+            );
+        }
+
+        // 02 只看有问题的：开关 + 三个数（禁用 / 有新版 / 不在清单）。
+        // 开关是本地视图，不写盘、不改 capabilities。
+        let f = flags.iter().fold((0usize, 0usize, 0usize), |(d, o, m), x| {
+            (d + usize::from(x.disabled), o + usize::from(x.outdated), m + usize::from(x.missing))
+        });
+        let on = self.plugin_only_problems;
+        let filter = div()
+            .flex()
+            .items_center()
+            .gap(t.d(7.))
+            .child(
+                div()
+                    .id(ElementId::Name("about-plugin-only-problems".into()))
+                    .w(t.d(26.))
+                    .h(t.d(14.))
+                    .rounded_full()
+                    .bg(rgb(if on { t.p.accent } else { t.p.line_soft }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.plugin_only_problems = !this.plugin_only_problems;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .ml(if on { t.d(12.) } else { t.d(2.) })
+                            .mt(t.d(2.))
+                            .w(t.d(10.))
+                            .h(t.d(10.))
+                            .rounded_full()
+                            .bg(rgb(if on { t.p.on_accent } else { t.p.muted })),
+                    ),
+            )
+            .child(
+                div()
+                    .min_w(t.d(0.))
+                    .text_size(t.fs(10.5))
+                    .text_color(rgb(faint()))
+                    .child(format!("只看有问题的 · 禁用 {} · 有新版 {} · 不在清单 {}", f.0, f.1, f.2)),
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(t.d(5.))
+            .child(div().text_size(t.fs(11.5)).text_color(rgb(muted())).child(summary))
+            .child(act)
+            .child(filter)
+            .into_any_element()
+    }
+
+    /// 「仓库里有这个引擎没有的模块」那条提示。
+    ///
+    /// 它不是某个模块的属性（`missing` 是「清单里没有这个模块」，方向相反），
+    /// 所以只在详情里说一次，不进列表。
+    fn repo_newer_banner(&self) -> Option<AnyElement> {
+        let names = self.update_check.only_in_manifest();
+        if names.is_empty() {
+            return None;
+        }
+        let t = t();
+        Some(
+            note_band(false)
+                .text_size(t.fs(11.))
+                .text_color(rgb(t.p.text_2))
+                .child(format!(
+                    "仓库里还有这个引擎没有的模块：{} —— 引擎比仓库旧。",
+                    names.join(" · ")
+                ))
+                .into_any_element(),
+        )
+    }
+
+    /// 详情里那条结论（D2「更新条」）。`None` = 没什么可说（整块不出现的情形）。
+    ///
+    /// 文案只在这里拼一次 —— 列表徽标和它消费的是同一个 [`crate::update_check::Story`]。
+    fn updates_bar(
+        &self,
+        story: &crate::update_check::Story<'_>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        use crate::update_check::Story;
+        let t = t();
+        let (text, warn) = match story {
+            Story::NoEndpoint => return None,
+            Story::Loading => ("正在向仓库要版本清单…".to_string(), false),
+            Story::Unavailable => (
+                match self.update_check.error() {
+                    Some(reason) => format!("检查不可用：{reason}"),
+                    None => "检查不可用".to_string(),
+                },
+                true,
+            ),
+            Story::NotInManifest { .. } => ("仓库清单里没有这个模块，没法比较。".to_string(), false),
+            Story::NoOwnVersion { latest } => (
+                format!("清单没写自报版本，不做比较；仓库里是 v{latest}。"),
+                false,
+            ),
+            Story::Unparsable { current, latest } => (
+                format!("版本号不是 X.Y.Z，比不了（本机 {current}，仓库 {latest}）。"),
+                false,
+            ),
+            // 「已是最新」不出条：下面「当前 / 最新」两行已经说清，多一条只是噪音。
+            Story::UpToDate { .. } => return None,
+            Story::Outdated { current, latest } => (
+                format!("有新版：{current} → {latest}"),
+                false,
+            ),
+        };
+        // 「这份数据是上次的」对**任何**结论都成立，所以是后缀而不是一个变体
+        // （见 `Story` 的文档：`stale` 不是一种「怎么说」，是数据有多新）。
+        let text = if self.update_check.stale() {
+            format!("{text}（上次检查的数据，这次没拉到新的）")
+        } else {
+            text
+        };
+
+        Some(
+            note_band(warn)
+                .child(
+                    div()
+                        .min_w(t.d(0.))
+                        .flex_1()
+                        .text_size(t.fs(11.5))
+                        .text_color(rgb(if warn { t.p.warn } else { t.p.text_2 }))
+                        .child(text),
+                )
+                .when(warn, |el| {
+                    el.child(updates_button("about-updates-retry", "重试", true, cx))
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// 进插件页拉一次（`force = false`），`Async` 里带代次回来。
+    fn ensure_updates(&mut self, cx: &mut Context<Self>) {
+        self.fetch_updates(false, cx);
+    }
+
+    /// 用户点「检查更新」：`?refresh=1` 穿透引擎那 6 小时缓存。
+    pub(crate) fn refresh_updates(&mut self, cx: &mut Context<Self>) {
+        self.fetch_updates(true, cx);
+    }
+
+    fn fetch_updates(&mut self, force: bool, cx: &mut Context<Self>) {
+        let Some(epoch) = self.update_check.begin(force) else {
+            return;
+        };
+        cx.notify();
+        let Some(engine) = self.engine.clone() else {
+            self.update_check.fail(epoch, "没连上引擎".into());
+            cx.notify();
+            return;
+        };
+        let Some(handle) = crate::TOKIO.get().cloned() else {
+            self.update_check.fail(epoch, "tokio 没起".into());
+            cx.notify();
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let got = handle
+                .spawn(async move { engine.module_updates(force).await })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match got {
+                    Ok(result) => this.update_check.finish(epoch, result),
+                    Err(e) => this.update_check.fail(epoch, format!("任务挂了：{e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// 打开插件文档阅读列（demo 03）。已缓存就直接开，不重复请求。
@@ -1484,9 +2141,14 @@ impl Desktop {
             None => unknown,
         };
 
+        // 版本对照的结论先算出来（更新条与「当前 / 最新」两行都吃它，判定只有一处）。
+        let story = self.update_check.story(view.name);
+        // 模块才在 capabilities 里 —— 启停 / 复制 / 版本对照只对模块有意义。
+        let module = self.caps.as_ref()
+            .and_then(|c| c.modules.iter().find(|m| m.name == view.name));
+
         // 方案 03：详情保持密度，文档走右上角这一颗 —— 点击后右栏换成阅读列。
-        // 库不发布 README（#21「不做」），所以只给模块这一颗；
-        // 未登记的模块也不给：引擎不认识它，点了只会得到「引擎不认识这个模块名」。
+        // 库不发布 README（#21「不做」），未登记的模块引擎也不认识：只给模块这一颗。
         let readme_btn = view.has_readme().then(|| {
             let name = view.name.to_string();
             div()
@@ -1494,16 +2156,27 @@ impl Desktop {
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.open_plugin_doc(name.clone(), cx)
                 }))
-                .flex_none()
-                .px(t.d(9.))
-                .py(t.d(4.))
-                .rounded(t.r(5.))
-                .border(t.d(1.))
-                .border_color(rgb(t.p.line_soft))
-                .text_size(t.fs(11.5))
-                .text_color(rgb(t.p.text_2))
+                .flex_none().px(t.d(9.)).py(t.d(4.)).rounded(t.r(5.))
+                .border(t.d(1.)).border_color(rgb(t.p.line_soft))
+                .text_size(t.fs(11.5)).text_color(rgb(t.p.text_2))
                 .hover(|h| h.bg(rgb(t.p.line_soft)))
                 .child("读文档")
+                .into_any_element()
+        });
+        // 复制插件信息：只复制客户端已知字段；库没有 capabilities 行，不挂这一颗。
+        let copy_btn = module.is_some().then(|| {
+            let name = view.name.to_string();
+            div()
+                .id(ElementId::Name("about-plugin-copy".into()))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.plugin_copy = Some(name.clone());
+                    cx.notify();
+                }))
+                .flex_none().px(t.d(9.)).py(t.d(4.)).rounded(t.r(5.))
+                .border(t.d(1.)).border_color(rgb(t.p.line))
+                .text_size(t.fs(11.5)).text_color(rgb(t.p.text))
+                .hover(|h| h.bg(rgb(t.p.line_soft)))
+                .child("复制信息")
                 .into_any_element()
         });
 
@@ -1534,12 +2207,32 @@ impl Desktop {
                                     ),
                             ),
                     )
-                    .when_some(readme_btn, |el, btn| el.child(btn)),
-            )
-            // #19：状态 / 版本拆成两行、左对齐上下堆叠，跟下面四条 meta 同一副骨架
-            // （`标签 值`，不用 `·`）；合同版本在概览页 `kv("合同", …)` 已经有一处，这里不重复。
-            .child(plugin_meta("状态", state.to_string()))
-            .child(plugin_meta("版本", version.to_string()));
+                    .children(readme_btn.into_iter().chain(copy_btn))
+            );
+        // 仓库里有、这个产物里没有的模块 = 引擎比仓库旧；单独一条说清楚。
+        if let Some(banner) = self.repo_newer_banner() {
+            detail = detail.child(banner);
+        }
+        // 版本对照结论条（demo D2）：紧跟标题。「已是最新」不出条。
+        if let Some(bar) = self.updates_bar(&story, cx).filter(|_| module.is_some()) {
+            detail = detail.child(bar);
+        }
+        // #19：状态 / 版本两行。模块状态行是真开关（14）；库 / 未登记没有 capabilities
+        // 行，只能照 main 的结构显示文本「—」。
+        if let Some(m) = module {
+            let toggle = self.plugin_toggle_row(m, cx);
+            detail = detail.child(plugin_meta_el("状态", toggle));
+            if matches!(story, crate::update_check::Story::NoEndpoint) {
+                detail = detail.child(plugin_meta("版本", version.to_string()));
+            } else {
+                detail = detail.child(plugin_meta("当前版本", version.to_string()));
+                detail = detail.child(plugin_meta("最新版本", latest_text(&story)));
+            }
+        } else {
+            detail = detail
+                .child(plugin_meta("状态", state.to_string()))
+                .child(plugin_meta("版本", version.to_string()));
+        }
         if let Some(reason) = reason {
             detail = detail.child(
                 div()
@@ -1550,6 +2243,10 @@ impl Desktop {
                     .text_color(rgb(t.p.text_2))
                     .child(reason),
             );
+        }
+        // Desk#25 · 09 能力链路：判定仍只有 capability.rs 一份，这里只画三条固定链。
+        if let Some(caps) = self.caps.as_ref() {
+            detail = detail.child(self.plugin_chain_block(caps));
         }
         detail = detail
             .child(plugin_meta("类型", type_field.to_string()))
@@ -2099,12 +2796,32 @@ fn field(label: &'static str, input: impl IntoElement) -> AnyElement {
         .into_any_element()
 }
 
+/// 详情里「最新版本」那一格的字。**只给值** —— 结论（有新版 / 已是最新 / 比不了）
+/// 由 `updates_bar` 说；这里给 `—` 的情形一律是「没有可比的最新值」。
+fn latest_text(story: &crate::update_check::Story<'_>) -> String {
+    use crate::update_check::Story;
+    match story {
+        Story::Outdated { latest, .. } => latest.to_string(),
+        Story::UpToDate { current } => current.to_string(),
+        _ => "—".to_string(),
+    }
+}
+
 /// 插件页的一行。点击选中并进入详情（窄窗由 `about_detail_open` 控制）。
 ///
 /// 模块和库走**同一副骨架**（名字 + vendor 胶囊；右边两行字），行高不跳：
 /// 模块右边是 `v{版本} 状态 {启用}` / `{n} 端点`，库是 `库` / `零端点` —
 /// 文案的判定全在 `plugin_page::row_meta`，这里只上色。
-fn plugin_row(view: &crate::plugin_page::View<'_>, selected: bool, cx: &mut Context<Desktop>) -> AnyElement {
+///
+/// `badge`: 仓库里的新版本号（只有确实比装着的新才给 `Some`；见
+/// `update_check::Story::badge`）。没有就一个像素都不多 —— 行高与文案位置不变。
+/// 只有模块有 badge，库 / 未登记传 `None`。
+fn plugin_row(
+    view: &crate::plugin_page::View<'_>,
+    selected: bool,
+    badge: Option<&str>,
+    cx: &mut Context<Desktop>,
+) -> AnyElement {
     use crate::plugin_page::Kind;
     let t = t();
     let name = view.name.to_string();
@@ -2158,13 +2875,38 @@ fn plugin_row(view: &crate::plugin_page::View<'_>, selected: bool, cx: &mut Cont
                 .gap(t.d(2.))
                 .min_w(t.d(0.))
                 .flex_1()
+                // 名字行尾的新版本徽标（demo `plugin-updates` 的 M3）：实心 accent 块 +
+                // `on_accent` 字。它只回答「这行落后了、落后到哪一版」，不解释理由（详情里有）。
                 .child(
                     div()
-                        .text_size(t.fs(12.))
-                        .text_color(rgb(if selected { t.p.accent_fg } else { t.p.text }))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .child(label),
+                        .flex()
+                        .items_center()
+                        .gap(t.d(6.))
+                        .min_w(t.d(0.))
+                        .child(
+                            div()
+                                .text_size(t.fs(12.))
+                                .text_color(rgb(if selected { t.p.accent_fg } else { t.p.text }))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(label),
+                        )
+                        .when_some(badge, |el, badge| {
+                            el.child(
+                                div()
+                                    .flex_none()
+                                    .px(t.d(5.))
+                                    .h(t.d(15.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(t.r(3.))
+                                    .bg(rgb(t.p.accent))
+                                    .text_color(rgb(t.p.on_accent))
+                                    .text_size(t.fs(9.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(badge.to_string()),
+                            )
+                        }),
                 )
                 .child(
                     div().flex().child(
@@ -2633,6 +3375,56 @@ fn relation_column(
         .into_any_element()
 }
 
+/// 版本对照那颗小按钮（「检查更新」/「重试」）。两处同一副长相、同一个动作，
+/// 只有 id 与文案不同 —— 分开写迟早一处改了另一处没改。
+///
+/// `enabled = false` 是「正在查」：灰掉、不挂点击（灰了还能点是最烦的那种 bug）。
+fn updates_button(
+    id: &'static str,
+    label: &'static str,
+    enabled: bool,
+    cx: &mut Context<Desktop>,
+) -> AnyElement {
+    let t = t();
+    div()
+        .id(ElementId::Name(id.into()))
+        .flex_none()
+        .px(t.d(8.))
+        .py(t.d(3.))
+        .rounded(t.r(4.))
+        .border(t.d(1.))
+        .border_color(rgb(if enabled { t.p.line } else { t.p.line_soft }))
+        .text_size(t.fs(11.))
+        .text_color(rgb(if enabled { t.p.text_2 } else { t.p.faint }))
+        .when(enabled, |el| {
+            el.hover(|h| h.bg(rgb(t.p.line_soft))).on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| this.refresh_updates(cx),
+            ))
+        })
+        .child(label)
+        .into_any_element()
+}
+
+/// 详情里那几条「带子」（更新条 / 仓库更新的提示）的公共壳：底、边、圆角、内边距。
+///
+/// 只在这里写一次 —— 两处带子的边框与底色必须同调（真机上一条有边一条没边，
+/// 看起来像两种情况）；`warn` 是「这一条在说坏消息」（黄底、无边框）。
+fn note_band(warn: bool) -> Div {
+    let t = t();
+    div()
+        .flex()
+        .items_center()
+        .gap(t.d(10.))
+        .p(t.d(8.))
+        .rounded(t.r(5.))
+        .when(warn, |el| el.bg(rgb(t.p.warn_soft)))
+        .when(!warn, |el| {
+            el.bg(rgb(t.p.panel_alt))
+                .border(t.d(1.))
+                .border_color(rgb(t.p.line_soft))
+        })
+}
+
 fn plugin_meta(label: &'static str, value: String) -> AnyElement {
     let t = t();
     div()
@@ -2647,6 +3439,25 @@ fn plugin_meta(label: &'static str, value: String) -> AnyElement {
                 .child(label),
         )
         .child(div().min_w(t.d(0.)).text_color(rgb(t.p.text_2)).child(value))
+        .into_any_element()
+}
+
+/// 同 `plugin_meta`，但值本身是元素（启停开关那一行）。
+fn plugin_meta_el(label: &'static str, value: AnyElement) -> AnyElement {
+    let t = t();
+    div()
+        .flex()
+        .items_center()
+        .gap(t.d(10.))
+        .text_size(t.fs(11.5))
+        .child(
+            div()
+                .w(t.d(72.))
+                .flex_none()
+                .text_color(rgb(muted()))
+                .child(label),
+        )
+        .child(div().min_w(t.d(0.)).child(value))
         .into_any_element()
 }
 

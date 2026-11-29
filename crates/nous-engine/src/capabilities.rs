@@ -55,6 +55,10 @@ pub struct Module {
     /// 出品方（规则 10）："nous" / "data" …；老引擎没有这个字段 → None。
     #[serde(default)]
     pub vendor: Option<String>,
+    /// Nous#95：模块启停覆写的来源。`manifest` = 发行清单原值，`override` = 运行时覆写。
+    /// 老引擎没有这个字段 → `None`，UI 按 capabilities 报的 `enabled` 原样显示。
+    #[serde(default)]
+    pub enabled_source: Option<String>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }

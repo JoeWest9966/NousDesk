@@ -159,6 +159,12 @@ for assert_name in elements.list.etag elements.stale-base.409 elements.stale-bas
     || { echo "FAIL: 元素库删除少了一条断言：$assert_name"; exit 1; }
 done
 
+# Desk#22：插件页的版本对照（`/v1/modules/updates`）。老引擎是 404、新引擎必须自洽：
+# 两条里**必须有一条**命中 —— 一条都没有，说明探针根本没跑那一段（静默比红更费劲）。
+if ! grep -qE '^ASSERT OK module_updates\.(old-engine-404|reachable)' "$WORK/positive.log"; then
+  echo "FAIL: 版本对照没验到（module_updates.old-engine-404 / module_updates.reachable）"; exit 1
+fi
+
 # 负向哨兵：错 token 必须 401，且会话 / entries 条数不变。
 # 若这里居然全绿，说明 401 闸门失效 —— 把 sentinel 反过来验一次：
 # 探针自己会把「没被挡住」报 FAIL，脚本跟着红。
