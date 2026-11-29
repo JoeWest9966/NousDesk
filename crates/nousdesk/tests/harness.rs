@@ -103,7 +103,7 @@ fn caps_body(sessions_enabled: bool) -> String {
         )
     };
     format!(
-        r#"{{"contract":1,"server":{{"name":"nous","version":"0.1.3"}},"modules":[{{"name":"sessions","enabled":{enabled},"endpoints":["GET /v1/sessions"]{reason}}}],"runtime":{{"provider":{{"kind":"real","configured":true}}}}}}"#
+        r#"{{"contract":1,"server":{{"name":"nous","version":"0.1.44"}},"modules":[{{"name":"Sessions","enabled":{enabled},"endpoints":["GET /v1/sessions"]{reason}}}],"runtime":{{"provider":{{"kind":"real","configured":true}}}}}}"#
     )
 }
 
@@ -176,7 +176,7 @@ async fn disabled_module_is_gray_with_the_server_message() {
     // 这里只断言「引擎说 false」这条真相被原样带回；
     // 灰态判定唯一在 crate::capability::gate/disabled_text（其单测覆盖），
     // 集成测试不复制那套判定，也不碰 GPUI 元素树。
-    let module = caps.modules.iter().find(|m| m.name == "sessions").unwrap();
+    let module = caps.modules.iter().find(|m| m.name == "Sessions").unwrap();
     assert!(!module.enabled);
     let reason = module.reason.as_ref().unwrap();
     assert_eq!(reason.message, "会话模块还没实现（#17 哨兵）");

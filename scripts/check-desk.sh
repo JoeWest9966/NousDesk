@@ -150,18 +150,33 @@ for assert_name in ext.items.kind.native ext.items.kind.legacy_js \
     || { echo "FAIL: 扩展段少了一条断言：$assert_name"; exit 1; }
 done
 
-# 内核 #97（模块改名 / vendor 重划）：探针无条件钉名字与胶囊值，少一条就是适配断了。
-for assert_name in kernel97.vendor.Trigger_Core kernel97.vendor.Skill \
-                  kernel97.graph.vendor.durable kernel97.graph.node.Dispatcher \
-                  kernel97.graph.edges.dangling; do
+# 内核 #97 / #99（模块改名 / vendor 重划）：探针无条件钉名字与胶囊值，
+# 少一条就是适配断了。这一组是 #99 的判据：改名后的 16 个端点模块全名、七个旧名
+# 必须消失（负向）、胶囊出 Settings / Template / Library、图节点与册页 vendor 跟着走。
+for assert_name in kernel99.vendor.capsule.Settings kernel99.vendor.capsule.Template \
+                  kernel99.vendor.capsule.Library kernel99.vendor.About_Modules \
+                  kernel99.vendor.Presets kernel99.vendor.Prompts \
+                  kernel99.capabilities.Sessions kernel99.capabilities.Prompts \
+                  kernel99.capabilities.About_Modules \
+                  kernel99.capabilities.old-name-gone.sessions \
+                  kernel99.capabilities.old-name-gone.repo \
+                  kernel99.capabilities.old-name-gone.presets \
+                  kernel99.capabilities.old-name-gone.presets-admin \
+                  kernel99.capabilities.old-name-gone.combos \
+                  kernel99.capabilities.old-name-gone.Nous_Prompts \
+                  kernel99.capabilities.old-name-gone.AboutME_ModuleRelationshipNetwork \
+                  kernel99.graph.node.About_Modules kernel99.graph.node.Dispatcher \
+                  kernel99.graph.vendor.durable kernel99.graph.edges.dangling; do
   grep -q "^ASSERT OK $assert_name" "$WORK/positive.log" \
-    || { echo "FAIL: 内核 #97 适配少了一条断言：$assert_name"; exit 1; }
+    || { echo "FAIL: 内核 #99 适配少了一条断言：$assert_name"; exit 1; }
 done
 
 # 库文档：目录在就必须真读到（不能只看目录存在）；不在就照实 SKIP。
 if [[ -n "$DOCS_DIR" ]]; then
-  for assert_name in kernel97.readme.lib.chord kernel97.readme.module.sessions \
-                    kernel97.readme.unknown.404; do
+  for assert_name in kernel99.readme.lib.chord kernel99.readme.module.Sessions \
+                    kernel99.readme.module.About_Modules \
+                    kernel99.readme.unknown.404.sessions \
+                    kernel99.readme.unknown.404.__desk_probe_missing__; do
     grep -q "^ASSERT OK $assert_name" "$WORK/positive.log" \
       || { echo "FAIL: 库文档断言少了一条：$assert_name（NOUS_DOCS_DIR=$DOCS_DIR）"; exit 1; }
   done

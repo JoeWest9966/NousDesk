@@ -625,11 +625,39 @@ GET  /upstream/states              **逐条**状态 { skills: [{ name, source, p
 （`plugin_graph.rs` 只按字符串建索引），但 `capability.rs` 的短名匹配表要先核对一遍 ——
 库**不该**落到任何 `Feature` 上（`Extend-Probe` / `Extend-SDK` 是库，不是「扩展」页）。
 
+**内核 #99 的改名（2026-12-04）**：7 个模块改名 + 供应商再划一档。客户端**仍然是零改动**
+（`plugin_title()` / `vendor_label()` 都是原样透传），变的是**用来看它的那张表**：
+
+| 引擎 #97（旧） | 引擎 #99（新） | vendor |
+|---|---|---|
+| `sessions` | `Sessions` | Nous |
+| `repo` | `Repo` | Nous |
+| `presets` | `Presets` | **Template**（新建） |
+| `presets-admin` | `Presets-Admin` | **Template** |
+| `combos` | `Combos` | **Template** |
+| `Nous_Prompts` | `Prompts` | **Library** |
+| `AboutME_ModuleRelationshipNetwork` | `About_Modules` | **Settings**（新建；`AboutME` 供应商删除） |
+
+- `capability.rs` 的登记名**仍是小写短名**（`sessions` / `presets` / `combos` / `prompts`）：
+  `flatten()` 只降小写、滤标点，`Sessions` 与 `sessions` 归一后同一个词 —— 命中不受影响，
+  也不需要往 `module_aliases()` 里加任何东西。
+- `Presets-Admin` 带连字符，flatten 剥掉后是 `presetsadmin`：**不许**撞上 `Presets` ——
+  撞上就会让预设页拿管理模块的 `enabled` / `reason` 回答自己的可用性（同 #27 的 `Extend-Probe` 坑）。
+- `modules[]` 还是 16 行；图节点 **32** 个（#98 之后 `Presets` / `Presets-Admin` 各有目录，
+  图上也不再合并成一个节点 —— 见下段「31 对 16」那一处的更新）。
+- `About_Modules` 在 `capabilities` 里，插件页照实列成模块；点「读文档」读得到
+  `docs/plugins/About_Modules.md`。**旧名 404**（`GET /v1/plugins/AboutME_ModuleRelationshipNetwork/readme`
+  也一样）—— 白名单跟着改名走，不是两张表。
+- `plugin_page.rs` 的 `UNREGISTERED` **只留历史名**（`AboutME_ModuleRelationshipNetwork`，同
+  `module_aliases()` 的规矩）：新名在 `plugin.toml` 里，新引擎走「在 caps 里就是模块」；
+  表里多写一个当前名就是第二份模块名单。连新引擎时它永远不触发。
+
 **图比 `capabilities` 宽**（`Desk#21`）：真机 0.1.41 上 `nodes` 31 个、`capabilities.modules`
 15 个（同 crate 的 `presets` / `presets-admin` 在图上只有一个节点，所以是 14 对 15）。
 内核 #97 之后是 **31 对 16**（盘上 `plugin.toml` 全集 31 份；改名后 `Tools` / `Telemetry` /
 `Wire` / `Store` / `Server` / `Runtime` / `Routes` / `Fixture` / `Dispatcher` /
 `Extend-Probe` / `Extend-SDK` 都还在图上，没有新增 / 删除模块）。
+内核 #99 之后是 **32 对 16**：同 crate 的 `Presets` / `Presets-Admin` 不再合并成一个节点。
 多出来的那些 **`capabilities` 里没有版本 / 层 / 端点**，客户端只拿得到两个东西：名字，
 和从入边的 `via` 反推的包名。于是：
 

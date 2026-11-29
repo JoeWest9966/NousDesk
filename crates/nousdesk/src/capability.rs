@@ -88,6 +88,9 @@ impl Feature {
         }
     }
 
+    /// Desk 登记的**短名**（小写）。引擎 #99（2026-12-04）把四个模块的首字母大写
+    /// （`Sessions` / `Presets` / `Combos` / `Prompts`），`flatten()` 只降小写、滤标点，
+    /// 两边归一后是同一个词 —— 所以这里**不用跟着改**，登记名仍是短名。
     pub fn module_name(self) -> &'static str {
         match self {
             Self::Sessions => "sessions",
@@ -647,7 +650,19 @@ mod tests {
         assert_eq!(vendor_label(Some("nous")), "nous");
         // 内核 #97 重划后的真实值：`Pi`（出身标签，不是「无端点」）、`Library`、`Trigger`。
         // 胶囊原样显示，不降小写、不翻译 —— 它们是厂商名，不是 Desk 的枚举。
-        for vendor in ["Pi", "Library", "Trigger", "Nous", "Element", "AboutME", "Data"] {
+        // 内核 #99 之后多两档：`Settings`（About 面板）与 `Template`（预设 / 组合域）；
+        // `AboutME` 供应商已删除，但老引擎还报，胶囊照样原样显示。
+        for vendor in [
+            "Pi",
+            "Library",
+            "Trigger",
+            "Nous",
+            "Element",
+            "Data",
+            "Settings",
+            "Template",
+            "AboutME",
+        ] {
             assert_eq!(vendor_label(Some(vendor)), vendor);
         }
         assert_eq!(vendor_label(Some("")), "—");
@@ -739,9 +754,12 @@ mod tests {
         }
     }
 
-    /// 内核 #97（`Nous` 仓 `b6c3afe`）之后的真名表：16 个端点模块（= `GET /v1/capabilities`
+    /// 内核 #97（`Nous` 仓 `b6c3afe`）的真名表：16 个端点模块（= `GET /v1/capabilities`
     /// 的 `modules[]`）+ 16 个依赖层的库（不进 `capabilities`，只在 `GET /v1/modules/graph`
     /// 的 `nodes` 里；图共 31 个节点，有一个端点模块没有独立节点）。
+    ///
+    /// **#99 之后这套名字只代表老引擎**（0.1.43 及更早）：改名窗口期 Desk 还得认，
+    /// 所以留在表里。新引擎的名字见 `kernel99_module_table_maps_exactly_as_designed`。
     ///
     /// 这条测试的用法：内核再改名时，**先**在这里看到哪一行对不上，而不是真机上某颗图标
     /// 静默灰掉。端点模块必须落到唯一一个 Feature；库必须落在 `None`（`Index::build`
@@ -793,6 +811,54 @@ mod tests {
             "Extend-SDK",
         ] {
             assert_eq!(module_feature(lib), None, "库 `{lib}` 没有 Desk 入口，不该被认成功能面");
+        }
+    }
+
+    /// 内核 #99（`Nous` 仓 `800fd37`）之后的真名表：16 个端点模块里 7 个改名，
+    /// vendor 重划成 `Settings` / `Template` / `Library`。
+    ///
+    /// 三条要钉死的（票面逐条列的）：
+    /// 1. `Sessions` / `Presets` / `Combos` / `Prompts` **首字母大写**：`flatten()` 归一后
+    ///    与 Desk 登记的小写短名仍是同一个词 —— 命中不受影响。
+    /// 2. `Presets-Admin` 带连字符，flatten 剥掉标点后是 `presetsadmin`：**不许**撞上
+    ///    `Presets`（否则预设页会拿管理模块的 enabled / reason 回答自己的可用性）。
+    /// 3. `About_Modules`（旧 `AboutME_ModuleRelationshipNetwork`）在 Desk 没有入口 → `None`。
+    #[test]
+    fn kernel99_module_table_maps_exactly_as_designed() {
+        for (name, expected) in [
+            // 改名的七个（旧名 → 新名照票面；只换大小写 / 连字符的也算改名）。
+            ("Sessions", Some(Feature::Sessions)),
+            ("Repo", None),
+            ("Presets", Some(Feature::Presets)),
+            ("Presets-Admin", None),
+            ("Combos", Some(Feature::Combos)),
+            ("Prompts", Some(Feature::Prompts)),
+            ("About_Modules", None),
+            // 名字没动的九个（只换了 vendor）。
+            ("Skill", Some(Feature::Skills)),
+            ("Data_Archive", Some(Feature::Archive)),
+            ("Trigger_Core", Some(Feature::Triggers)),
+            ("Data_DataManager", Some(Feature::Stats)),
+            ("Device", Some(Feature::Device)),
+            ("Extend", Some(Feature::Ext)),
+            ("Models", None),
+            ("Element_Core", Some(Feature::Elements)),
+            ("env", None),
+        ] {
+            assert_eq!(module_feature(name), expected, "内核 #99 的 `{name}` 映射变了");
+        }
+
+        // 改名窗口期：引擎先升级 / 客户端先升级都不许把入口灰掉 —— 七个老名字照旧认。
+        for (old, expected) in [
+            ("sessions", Some(Feature::Sessions)),
+            ("repo", None),
+            ("presets", Some(Feature::Presets)),
+            ("presets-admin", None),
+            ("combos", Some(Feature::Combos)),
+            ("Nous_Prompts", Some(Feature::Prompts)),
+            ("AboutME_ModuleRelationshipNetwork", None),
+        ] {
+            assert_eq!(module_feature(old), expected, "老引擎的 `{old}` 不该因为 #99 改名而变");
         }
     }
 
@@ -938,8 +1004,12 @@ mod tests {
             ("Device", Feature::Device),
             ("Data_DataManager", Feature::Stats),
             ("Data_Archive", Feature::Archive),
-            ("Nous_Prompts", Feature::Prompts),
+            ("Prompts", Feature::Prompts),
             ("Extend", Feature::Ext),
+            // #99 改名的四个：首字母大写，flatten 归一后仍是登记的小写短名。
+            ("Sessions", Feature::Sessions),
+            ("Presets", Feature::Presets),
+            ("Combos", Feature::Combos),
         ] {
             assert_eq!(module_feature(name), Some(feature), "{name} 没登记到 {feature:?}");
         }

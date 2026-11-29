@@ -3,8 +3,8 @@
 //! 两份原料，各管一半，别混：
 //! - `GET /v1/capabilities` 的 `modules[]`：**端点模块**（新引擎 16 个；`0.1.41` 及更老的是 15 个）。
 //!   有 enabled / vendor / version / layer / crate / endpoints。列表里那个「N 个模块」统计行也只数这一份。
-//! - `GET /v1/modules/graph` 的 `nodes`：**全部插件**（新引擎 31 个）。多出来的那些不在
-//!   capabilities 里，客户端没有它们的元数据 —— 只有名字，和边反查出来的包名。
+//! - `GET /v1/modules/graph` 的 `nodes`：**全部插件**（新引擎 `#99` 之后 32 个、`#97` 是 31 个）。
+//!   多出来的那些不在 capabilities 里，客户端没有它们的元数据 —— 只有名字，和边反查出来的包名。
 //!
 //! 所以这里只做三件事：
 //!
@@ -40,6 +40,12 @@ use crate::plugin_graph::{NodeInfo, Relations};
 /// 「图里有、caps 里没有」掉进「库」那一段，显示「库 · 零端点」，而它明明有端点。
 /// 也就是说：**这行不是补数据，是向后兼容**。连新引擎时它永远不触发（`Index::build` 的
 /// 「在 caps 里就是模块」先把它压过去，所以它是死代码但无害）。
+///
+/// **内核 #99（2026-12-04）改名**：`AboutME_ModuleRelationshipNetwork` → `About_Modules`，
+/// vendor 从 `AboutME` 换成 `Settings`。表里**只留历史名**（同 `module_aliases()` 的规矩）：
+/// 新名不用写 —— 新引擎在 `plugin.toml` 里，`Index::build` 走「在 caps 里就是模块」；
+/// 只有「图里有、caps 里没有」的老引擎才靠这张表兜底。
+/// 旧名不删：Desk 还允许连 `0.1.44` 之前的引擎（只说 `contract`，没有最低版本）。
 ///
 /// **什么时候删**：确定不再支持 `0.1.41` 引擎的那天，整块删掉 —— 连同
 /// [`Kind::Unregistered`] 和「未登记」那一段（UI 里 `settings.rs` 的 `section_head`）。
@@ -295,8 +301,8 @@ pub(crate) fn row_meta(view: &View<'_>) -> RowMeta {
 
 #[cfg(test)]
 mod tests {
-    use super::{Index, Kind, RowMeta, View, row_meta};
-    use crate::plugin_graph::{NodeInfo, Relations};
+    use super::{Index, Kind, RowMeta, UNREGISTERED, View, row_meta};
+    use crate::plugin_graph::Relations;
 
     fn module(name: &str, version: Option<&str>, enabled: bool, endpoints: &[&str]) -> nous_engine::Module {
         serde_json::from_value(serde_json::json!({
@@ -410,6 +416,51 @@ mod tests {
         let index = Index::build(&modules, Some(&relations()));
         assert_eq!(index.kind("AboutME_ModuleRelationshipNetwork"), Some(Kind::Module));
         assert!(index.unregistered().is_empty());
+    }
+
+    /// 内核 #99 改名后的 `About_Modules`：新引擎在 `capabilities` 里，就是模块（不自带
+    /// 第二张名字表）。名字表只收历史名，所以这里也钉住「不往 `UNREGISTERED` 里塞新名」。
+    #[test]
+    fn 改名后的_about_modules_走_caps_不靠补账() {
+        // 新引擎：在清单里 —— `在 caps 里就是模块`。
+        let modules = [module(
+            "About_Modules",
+            Some("0.4.0"),
+            true,
+            &["GET /v1/modules/graph", "GET /v1/plugins/{name}/readme"],
+        )];
+        let graph: nous_engine::ModuleGraph = serde_json::from_value(serde_json::json!({
+            "generatedFor": "0.1.44",
+            "nodes": ["About_Modules", "Dispatcher", "durable"],
+            "edges": [
+                { "from": "About_Modules", "to": "Dispatcher", "via": "nous-dispatcher" }
+            ],
+            "unmapped": []
+        }))
+        .unwrap();
+        let index = Index::build(&modules, Some(&Relations::build(&graph)));
+        assert_eq!(index.kind("About_Modules"), Some(Kind::Module));
+        assert!(index.unregistered().is_empty(), "在清单里就不该再报「未登记」");
+        // 自带端点 → 文档读得到（票面判据：点 About_Modules 出正文）。
+        let caps: nous_engine::Capabilities = serde_json::from_value(serde_json::json!({
+            "contract": 1,
+            "server": { "name": "nous", "version": "0.1.44" },
+            "modules": [{
+                "name": "About_Modules", "enabled": true, "vendor": "Settings",
+                "endpoints": ["GET /v1/modules/graph", "GET /v1/plugins/{name}/readme"]
+            }],
+            "runtime": { "provider": { "kind": "real" } }
+        }))
+        .unwrap();
+        let view = index.view("About_Modules", &caps).expect("清单里有它");
+        assert_eq!(view.kind, Kind::Module);
+        assert_eq!(view.vendor, Some("Settings"));
+        assert!(view.has_readme());
+
+        // 反向：新引擎的 `About_Modules` **不**进 `UNREGISTERED` —— 它在 MANIFEST 里，
+        // 补账只留给认不出它的老引擎（旧名）。表里多一个当前名就是第二份模块名单。
+        assert!(!UNREGISTERED.contains(&"About_Modules"));
+        assert_eq!(UNREGISTERED, ["AboutME_ModuleRelationshipNetwork"]);
     }
 
     /// 图没拉到（老引擎 404）就只剩模块那一段，库这段不出现 —— 不拿空冒充「没有库」。

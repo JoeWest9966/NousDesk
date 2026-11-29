@@ -162,3 +162,12 @@ ENG="<从 desktop.toml 读到的 host>"
 curl -s -H "Authorization: Bearer $NOUS_DESK_TOKEN" "$ENG/v1/presets" | head -c 400
 curl -s -H "Authorization: Bearer $NOUS_DESK_TOKEN" "$ENG/v1/presets/Session-Template" | head -c 400
 ```
+
+---
+
+> **2026-12-04（内核 #99 改名）**：本文写的是**端点表与交互**，一个字都不用改 —— `presets` /
+> `combos` / `prompts` 的 HTTP 路径没变。变的只是引擎模块名与 vendor：
+> `presets` → `Presets`、`presets-admin` → `Presets-Admin`、`combos` → `Combos`（各归 vendor
+> `Template`），`Nous_Prompts` → `Prompts`（vendor `Library`）。客户端登记名仍是小写短名
+> （`capability::Feature::Presets` 等），归一后对得上；核对见
+> `crates/nousdesk/src/capability.rs` 的 `kernel99_module_table_maps_exactly_as_designed`。
