@@ -153,8 +153,8 @@ header.page .lede { font-size:13px; color:#555; max-width:98ch; margin:0; }
   <div class="ctrl">
     <h3>「回到上一版」按钮</h3>
     <div class="opts" id="c2">
-      <button class="opt on" data-v="a">A · 详情头一个快捷按钮</button>
-      <button class="opt" data-v="b">B · 只在历史列表里点</button>
+      <button class="opt" data-v="a">A · 详情头一个快捷按钮</button>
+      <button class="opt on" data-v="b">B · 只在历史列表里点</button>
     </div>
   </div>
   <div class="ctrl">
@@ -228,7 +228,7 @@ const kindLabel = { on:"启用中", off:"本机没装", failed:"加载失败", b
 
 // ── 状态 ──
 let sel = 0;
-let opts = { c1:"a", c2:"a", c3:"b" };
+let opts = { c1:"a", c2:"b", c3:"b" };
 let overlay = null;      // 'rollback'
 let pendingBack = null;  // 目标版本下标
 let pageHist = false;
