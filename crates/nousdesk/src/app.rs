@@ -281,6 +281,17 @@ impl ListIndex {
     }
 }
 
+/// 最近一次「发出去的」那条消息（Desk#61）。
+///
+/// 锚只在这里生成一次，之后**重发、重试、红条上的「重试」全部原样复用** ——
+/// 引擎拿同一个 `requestId` 认出这是同一次提交的重放，不会落第二条（`坑.md` 99）。
+#[derive(Debug, Clone)]
+struct Pending {
+    session: i64,
+    text: String,
+    anchor: String,
+}
+
 pub struct Desktop {
     pub(crate) engine: Option<Arc<EngineClient>>,
     /// 上游工作台的状态（订阅 / 概览 / 挑选篮 / 结果单）。**不存订阅真相** ——
@@ -304,6 +315,12 @@ pub struct Desktop {
     live_state: Live,
     /// 有没有一条流正在跑，防止重复点火。
     streaming: bool,
+    /// 最近一次「发出去的」那条：会话 + 正文 + **幂等锚**。
+    /// 红条上的「重试」与静默重发都复用它 —— 重放同一个 `requestId`，
+    /// 引擎只答一次（`坑.md` 99）；换锚就是「再发一遍」= 两条用户消息。
+    pending: Option<Pending>,
+    /// 静默幂等重试（Desk#61）：此刻在不在退避、第几次、这一轮还作不作数。
+    retry: crate::retry::State,
     /// 聊天区的滚动位置：新消息进来要跟着到底。
     scroll: ScrollHandle,
     /// 左栏会话列表的滚动句柄（列表以前是 `overflow_hidden`，压根不能滚）。
@@ -1284,6 +1301,8 @@ impl Desktop {
             live: None,
             live_state: Live::new(),
             streaming: false,
+            pending: None,
+            retry: crate::retry::State::default(),
             scroll: ScrollHandle::new(),
             list_scroll: ScrollHandle::new(),
             presets_scroll: ScrollHandle::new(),
@@ -2028,6 +2047,8 @@ impl Desktop {
         self.entries.clear();
         self.entries_error = None;
         self.turn_error = None;
+        // 换会话 = 上一轮的重试就此作废（退避中的任务自己退场，不往新会话写红条）。
+        self.retry.idle();
         self.entries_loading = true;
         self.streaming = false;
         self.cfg.open = false;
@@ -2584,10 +2605,27 @@ impl Desktop {
 
     // ── 列表 / 气泡 ─────────────────────────────────────────
 
-    /// 发一条。SSE 走的是 `requestId` 幂等锚：重发不会答两遍。
+    /// 发一条（按钮 / 回车）。SSE 走的是 `requestId` 幂等锚：重发不会答两遍。
     ///
     /// 返回「这一句到底有没有发出去」：`retry_last` 靠它决定红条留不留。
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.send_with(None, window, cx)
+    }
+
+    /// 发一条待发的消息。**锚由调用方给**（Desk#61）：
+    ///
+    /// - `anchor = None`：新的一句 —— 正文取输入框、生成新锚、清输入框、插乐观气泡；
+    /// - `anchor = Some(锚)`：**重发** —— 正文与锚取 `pending`，不碰输入框、
+    ///   **不再插第二条乐观气泡**（`entries` 里那条用户消息本来就在；以前重试会变成两条）。
+    ///
+    /// 发出去之后的重试（0.5s→1s→2s，最多 3 次）在 `spawn_send` 里，
+    /// 同一个锚原样复用。协议层保持哑：一次 `send_message` = 一次 HTTP。
+    fn send_with(
+        &mut self,
+        anchor: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         // 面板在场时，回车归面板（拦键在 interceptor 里做）；这里再兜一道，
         // 防止某个路径绕过去把 `/deep` 当消息发出去。
         if self.slash_visible(cx) {
@@ -2605,51 +2643,60 @@ impl Desktop {
         let Some(engine) = self.engine.clone() else {
             return false;
         };
-        let text = self.input.read(cx).value().to_string();
-        let text = text.trim().to_string();
-        if text.is_empty() {
-            return false;
-        }
-        // 没配凭证不是「功能关掉」：输入框照常能打、这一条照常发，
-        // 只是先把 503 说在前面（Nous #44 的语义）。
-        if self
-            .caps
-            .as_ref()
-            .is_some_and(|cap| !cap.runtime.provider.configured)
-        {
-            let message = self
-                .caps
-                .as_ref()
-                .map(|cap| cap.runtime.provider.message.clone())
-                .filter(|m| !m.is_empty())
-                .unwrap_or_else(|| "没配凭证，这一条可能回 503".to_string());
-            self.notify(message, NoticeKind::Info, cx);
-        }
 
-        // 幂等锚：同一句话重发拿到同一次提交。
-        let request_id = format!(
-            "desk-{}-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis())
-                .unwrap_or(0),
-            text.len()
-        );
-
-        self.input.update(cx, |input, cx| {
-            input.set_value("", window, cx);
-        });
-        // 02-C：发出去的这句话不再是草稿 —— 清掉当前草稿，但**不存快照**
-        // （发出去不是误删，见票面）。草稿历史里已有快照照样留着。
-        self.draft_note_cleared(cx);
-
-        // 自己先当听众：先在本地插一条用户气泡，再开流。
-        self.entries.push(nous_engine::types::Entry {
-            id: serde_json::Value::Null,
-            kind: "pi.user".into(),
-            text: Some(text.clone()),
-            parent: None,
-            extra: Default::default(),
+        // ── 正文 + 锚 ──
+        let (text, anchor) = match anchor {
+            None => {
+                let text = self.input.read(cx).value().to_string();
+                let text = text.trim().to_string();
+                if text.is_empty() {
+                    return false;
+                }
+                // 没配凭证不是「功能关掉」：输入框照常能打、这一条照常发，
+                // 只是先把 503 说在前面（Nous #44 的语义）。
+                if self
+                    .caps
+                    .as_ref()
+                    .is_some_and(|cap| !cap.runtime.provider.configured)
+                {
+                    let message = self
+                        .caps
+                        .as_ref()
+                        .map(|cap| cap.runtime.provider.message.clone())
+                        .filter(|m| !m.is_empty())
+                        .unwrap_or_else(|| "没配凭证，这一条可能回 503".to_string());
+                    self.notify(message, NoticeKind::Info, cx);
+                }
+                self.input.update(cx, |input, cx| {
+                    input.set_value("", window, cx);
+                });
+                // 02-C：发出去的这句话不再是草稿 —— 清掉当前草稿，但**不存快照**
+                // （发出去不是误删，见票面）。草稿历史里已有快照照样留着。
+                // 重发（`anchor` 那一支）没动输入框，就不碰草稿账。
+                self.draft_note_cleared(cx);
+                // 自己先当听众：先在本地插一条用户气泡，再开流。**只有新发才插**。
+                self.entries.push(nous_engine::types::Entry {
+                    id: serde_json::Value::Null,
+                    kind: "pi.user".into(),
+                    text: Some(text.clone()),
+                    parent: None,
+                    extra: Default::default(),
+                });
+                (text, crate::retry::anchor())
+            }
+            Some(anchor) => match self.pending.clone().filter(|p| p.session == id) {
+                Some(pending) => (pending.text, anchor),
+                None => {
+                    log::warn!("没有这条会话的待发记录，重发没发出去");
+                    return false;
+                }
+            },
+        };
+        // 锚归这一条消息：后面的自动重试、红条上的「重试」都从这里取。
+        self.pending = Some(Pending {
+            session: id,
+            text: text.clone(),
+            anchor: anchor.clone(),
         });
         self.live = Some(String::new());
         self.live_tools.clear();
@@ -2660,26 +2707,112 @@ impl Desktop {
         self.user_stopped = false;
         // 回执**不看焦点**：手刚离开回车，响的读就是这一刻。默认开（`sound.toml` 可关）。
         crate::sound::chime(self.sound, crate::sound::Cue::Send, true);
+
+        // **先起流、再 clone `Live`**：`start_stream` 在 `stream_for` 还不是这条会话时
+        // 会 `live_state = Live::new()`（第一次发、刚 connect 完就是这种）。反过来先 clone，
+        // 失败回执就写到那份孤儿 Live 上，谁都读不到（`notes/engine.md` §2.4）。
+        self.start_stream(cx);
+        let live = self.live_state.clone();
         cx.notify();
 
-        let live = self.live_state.clone();
+        self.spawn_send(engine, id, text, anchor, live, cx);
+        true
+    }
+
+    /// 发消息 + **静默幂等重试**（Desk#61，demo 04-B）。
+    ///
+    /// 三件事，全在 UI 侧（`client.rs` 保持哑）：
+    /// 1. 只有 `EngineError::retryable()`（网络错 / 5xx / 429）才重发，正文与
+    ///    **同一个 `requestId`** 原样复用 —— 引擎靠锚认出重放，不会落第二条；
+    /// 2. 退避 0.5s→1s→2s，最多 3 次。期间**不出红条**（`live.fail` 一次都不调），
+    ///    只给一次发送按钮短脉冲 + 状态区一次「↻」；
+    /// 3. 3 次全失败、或碰到不该重试的错（4xx 之类）→ 才走老路 `live.fail(...)`，
+    ///    红条与「重试」按钮照旧（`turn_error` 的渲染一行没动）。
+    ///
+    /// 用户按停止、换会话、又发一条新的 → `retry.alive(token)` 不成立，这里**静默退场**：
+    /// 既不写红条，也不去改别人那一轮的 `Live`。
+    fn spawn_send(
+        &mut self,
+        engine: std::sync::Arc<nous_engine::EngineClient>,
+        id: i64,
+        text: String,
+        anchor: String,
+        live: Live,
+        cx: &mut Context<Self>,
+    ) {
+        let token = self.retry.begin(Some(id));
         cx.spawn(async move |this, cx| {
-            let handle = crate::TOKIO.get().cloned();
-            if let Some(h) = handle {
-                // 发消息：不传 waitMs，立即回 202，正文靠 SSE。
-                let _ = h
-                    .spawn(async move {
-                        if let Err(e) = engine.send_message(id, &text, &request_id).await {
-                            live.fail(e.to_string());
-                        }
-                    })
-                    .await;
-            }
-            let _ = this.update(cx, |_this, cx| cx.notify());
+            let Some(handle) = crate::TOKIO.get().cloned() else {
+                return;
+            };
+            let mut attempts_done: u32 = 0;
+            let failed = loop {
+                // 一次 `send_message` = 一次 HTTP：循环在**这一层**，不塞进协议层
+                // （塞进去的话 `Submission` 回执会被循环吞掉，发件箱的送达确认就没了）。
+                let call = {
+                    let engine = engine.clone();
+                    let text = text.clone();
+                    let anchor = anchor.clone();
+                    handle
+                        .spawn(async move { engine.send_message(id, &text, &anchor).await })
+                        .await
+                };
+                let err = match call {
+                    // 送达：正文走 SSE，这一轮的回执不用。
+                    Ok(Ok(_)) => break None,
+                    Ok(Err(e)) => e,
+                    Err(e) => {
+                        // 任务被取消（进程在退 / runtime 停了）：不是「发不出去」。
+                        log::warn!("发消息任务没跑完：{e}");
+                        break None;
+                    }
+                };
+                if !crate::retry::should_retry(&err, attempts_done) {
+                    log::warn!("发消息失败（不再重试）：{err}");
+                    break Some(err);
+                }
+                attempts_done += 1;
+                let delay = crate::retry::backoff(attempts_done - 1)
+                    .expect("should_retry 成立就有退避时长");
+                log::info!(
+                    "发消息失败，{delay:?} 后第 {attempts_done} 次重试（同一个锚 {anchor}）：{err}"
+                );
+                // 立「↻ 重试中」+ 一次脉冲；红条继续按住。
+                if !this
+                    .update(cx, |this, cx| this.retry_note(token, attempts_done, cx))
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                Timer::after(delay).await;
+                // 退避完了再看一眼：这期间用户可能按了停止 / 换了会话。
+                if !this
+                    .update(cx, |this, _| this.retry.alive(token))
+                    .unwrap_or(false)
+                {
+                    log::info!("退避期间这一轮已经作废，静默退场（锚 {anchor}）");
+                    return;
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.retry.idle();
+                if let Some(err) = failed {
+                    // 三条路都失败了才落红条（`live.fail` → 16ms 合帧那条通道）。
+                    live.fail(err.to_string());
+                }
+                cx.notify();
+            });
         })
         .detach();
+    }
 
-        self.start_stream(cx);
+    /// 退避前：把「↻ 重试中」立起来，返回 false = 这一轮已经不该重试了
+    /// （用户按了停止、换了会话、又发了一条新的）。
+    fn retry_note(&mut self, token: u64, attempt: u32, cx: &mut Context<Self>) -> bool {
+        if !self.retry.note(token, attempt) {
+            return false;
+        }
+        cx.notify();
         true
     }
 
@@ -2879,6 +3012,9 @@ impl Desktop {
         }
         self.streaming = false;
         self.user_stopped = true;
+        // 正在退避的那一轮就此作废：退避任务拿旧 token 回来会自己退场，
+        // 不会再补一条红条（用户是主动停的，不是失败）。
+        self.retry.idle();
         crate::sound::chime(self.sound, crate::sound::Cue::Stop, true);
         cx.notify();
 
@@ -2899,35 +3035,48 @@ impl Desktop {
         .detach();
     }
 
-    /// 「重试」：把最后一条用户消息原样再发一遍（新的 `requestId`）。
+    /// 「重试」：把上一条**原样**再发一遍 —— 同一个 `requestId`（重放不落第二条）、
+    /// 也不再插一条本地气泡（以前走 `send()`，聊天里会出现两条同样的用户消息）。
+    ///
+    /// 锚从 `pending` 取：它就是这一条消息发出去时生成的那一个。
+    /// 没有记录（比如重启后从历史里翻到的这一轮）只能新造一个，但同样不插气泡。
     fn retry_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self
-            .entries
-            .iter()
-            .rev()
-            .find(|e| e.kind == "pi.user")
-            .and_then(|e| e.text.clone());
-        match text {
-            Some(text) if !text.trim().is_empty() => {
-                self.input
-                    .update(cx, |input, cx| input.set_value(text.clone(), window, cx));
-                // `set_value` 不发 `Change`：采样基线自己对齐，否则下一次改动会把
-                // 「上一轮那句」当成 before 去比，白白存一份快照。
-                self.draft_seen = text;
-                // **发出去了才收红条**：send() 可能被「正在生成」拦下，先清掉会让用户
-                // 以为重试成功了（真踩过）。
-                if self.send(window, cx) {
-                    self.turn_error = None;
-                } else {
-                    log::warn!("重试没发出去（可能还在生成中）");
-                }
-                cx.notify();
-            }
-            _ => {
+        let Some(id) = self.selected else {
+            self.turn_error = None;
+            cx.notify();
+            return;
+        };
+        // 这一轮有发件记录就复用它（锚 + 正文），否则退回「历史里最后一条 pi.user」，
+        // 那种情况只能新造锚 —— 但两种都**不插气泡**、不往输入框里塞回去。
+        if self.pending.as_ref().is_none_or(|p| p.session != id) {
+            let text = self
+                .entries
+                .iter()
+                .rev()
+                .find(|e| e.kind == "pi.user")
+                .and_then(|e| e.text.clone())
+                .filter(|t| !t.trim().is_empty());
+            let Some(text) = text else {
                 self.turn_error = None;
                 cx.notify();
-            }
+                return;
+            };
+            log::info!("没有发件记录，重试只好新造一个锚");
+            self.pending = Some(Pending {
+                session: id,
+                text,
+                anchor: crate::retry::anchor(),
+            });
         }
+        let anchor = self.pending.as_ref().map(|p| p.anchor.clone());
+        // **发出去了才收红条**：`send_with` 可能被「正在生成」拦下，先清掉会让用户
+        // 以为重试成功了（真踩过）。
+        if self.send_with(anchor, window, cx) {
+            self.turn_error = None;
+        } else {
+            log::warn!("重试没发出去（可能还在生成中）");
+        }
+        cx.notify();
     }
 
     // ── 归档 / 撕原件 / 轻提示（票 #6）──────────────────────
@@ -3143,6 +3292,7 @@ impl Desktop {
         self.entries_loading = false;
         self.entries_error = None;
         self.turn_error = None;
+        self.retry.idle();
         self.live = None;
         self.live_state = Live::new();
         self.stream_for = None;
@@ -4697,6 +4847,19 @@ impl Desktop {
                             })
                     }))
                     .child(div().flex_1())
+                    // 静默重试的唯一文字信号（demo 04-B）：退避期间这里亮一颗「↻」；
+                    // 重试成功，用户只看见这一下和发送键那一次脉冲。红条不出来。
+                    .children(self.retry.active().then(|| {
+                        div()
+                            .id("retry-indicator")
+                            .flex_none()
+                            .px(t().d(6.))
+                            .py(t().d(2.))
+                            .rounded(t().r(5.))
+                            .text_size(t().fs(11.))
+                            .text_color(rgb(t().p.warn))
+                            .child("↻ 重试中")
+                    }))
                     // 分支：分叉树唯一的入口。激活时变绿。
                     .child(self.branch_button(id, cx))
                     .children((!short).then(|| crate::nav_ui::collapse_button(cx)))
@@ -4807,6 +4970,8 @@ impl Desktop {
                     // 面板在场时发送键是灰的：这时回车归面板，点它也不该发出 `/deep`。
                     can_send: !self.slash_visible(cx)
                         && !self.input.read(cx).value().trim().is_empty(),
+                    // 静默重试期间每重试一次闪一下（demo 04-B）：0 = 不闪。
+                    pulse: self.retry.attempt(),
                 },
                 self.composer_hint,
                 self.composer_hover,
