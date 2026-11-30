@@ -33,6 +33,9 @@ mod ext_history;
 mod ext_history_tests;
 #[cfg(test)]
 mod elements_tests;
+mod ext_batch;
+#[cfg(test)]
+mod ext_batch_tests;
 mod fonts;
 mod live;
 mod list_action_icons;

@@ -2300,3 +2300,29 @@ HEAD —— demo 里那几行是从源码树抄的，不是 `/v1/*` 回包，贴
 
 **词汇分叉照旧**：票面写 `Feature::Resources`，实现归 `Feature::Ext`（`capability.rs` 的清单名
 就是 `Ext`）。**Ext 是对的**，不改代码。
+## 2026-12-05 · 扩展批量操作：落地时与票面的三处取舍
+
+**决定**（实现 `feat/desk-68-ext-batch` 时定的，票面其余各条照做）：
+
+- **能勾的行按「档位 + 核心名」算，不按 `items[].core`**：核心三条用名字判（`nous` / `skills` /
+  `prompts`），因为老形状的 `Extensions` 没有 `core` 字段、引擎版本没上来时也得拦住；内置 /
+  待重写 / 变体三档不给勾（`extend/.archive/` 里没有它们的位置，给了勾选框只换一次 404）。
+  **加载失败的可勾** —— 把坏扩展先归档出去是常见动作，成不成由引擎说。
+- **引用查询仍是逐条**：票面写「#110 加 `names=` 批量形参」，但 `GET /v1/extensions/refs` 只落了
+  单条（`NameQuery{name}`）。所以确认层打开时并发 N 次单条查询（只读、便宜），**不为此加客户端
+  侧的新端点，也不改内核**。内核真加 `names=` 那天，换的是 `ext_batch_prefetch_refs` 里那一个
+  循环，UI 一行不动。
+- **垃圾站恢复打 `POST /v1/extensions/install`**（不是 `/v1/repos/extend/restore`）：恢复的是
+  **卸载**进 `data/extend-trash/` 的那份，`restore` 只管 `.archive/`。两个「恢复」是两件事，
+  票面第 7 镜说的就是垃圾站这条；打完照旧喊一次 `POST /v1/extensions/reload`。
+
+**幂等锚字段名是 `request_id`（snake_case）**：内核 `NameBody` 没有 `rename_all`，发驼峰会被
+serde 静默吞掉 —— 见 `坑.md` 2026-12-05 那条。批量每条锚 = `<一次动作的时间戳>-<名字>`，
+一次动作一个前缀、每条一个后缀，重放不会互相顶掉。
+
+**为什么执行不进 `resource_write.rs`**：`resource_confirm_yes` 里只有一处分派（批量三条 →
+`ext_batch::ext_batch_run`），执行、结果面板、跳过计数都在 `ext_batch.rs`。#67 / #70 同时在改
+`resources.rs`，把批量长在那个文件里等于给自己制造三份冲突。
+
+**反悔点**：若真机上「勾 20 条并发 20 次」把引擎的写锁打出 409 长队，第一选择是给 `repo_op_many`
+加一个并发上限（比如 4），**不是**改回串行 —— 串行会把「半失败」变成「半截就停了」。

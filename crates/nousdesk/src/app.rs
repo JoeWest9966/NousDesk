@@ -904,20 +904,40 @@ impl Desktop {
                     }
                 }
                 if key == "escape" {
-                    // Desk#67：资源页的确认层（归档 / 真删 / 回滚）与发布历史整页。
-                    // 两层叠着时先收上面那层：确认层开着 → 只取消确认层；否则整页返回。
-                    // 两条都 `stop_propagation`，不让 Esc 再落下去关设置页 / 抽屉。
-                    if weak
+                    // 资源页的 Esc 逐层退，一次只收一层：
+                    // 批量结果面板 → 换类别弹层 → 确认层（归档 / 真删 / 回滚 / 批量三条）
+                    // → 发布历史整页 → 选择模式。
+                    // 都不动数据（票面：Esc / 退出不动数据），也都不让 Esc 再落下去关
+                    // 设置页 / 抽屉。
+                    let closed = weak
                         .update(app, |this, cx| {
+                            if this.tab == Tab::Resources {
+                                if this.resources.batch.result.take().is_some() {
+                                    cx.notify();
+                                    return true;
+                                }
+                                if this.resources.batch.picker.take().is_some() {
+                                    cx.notify();
+                                    return true;
+                                }
+                            }
                             if this.resources.confirm.is_some() {
+                                // 回滚的确认层压在历史整页上面：一起收，别留个 plan 挂着。
                                 this.resources.hist.plan = None;
                                 this.resource_confirm_no(cx);
                                 return true;
                             }
-                            this.ext_history_esc(cx)
+                            if this.ext_history_esc(cx) {
+                                return true;
+                            }
+                            if this.tab == Tab::Resources && this.resources.batch.mode {
+                                this.ext_batch_exit(cx);
+                                return true;
+                            }
+                            false
                         })
-                        .unwrap_or(false)
-                    {
+                        .unwrap_or(false);
+                    if closed {
                         app.stop_propagation();
                         return;
                     }

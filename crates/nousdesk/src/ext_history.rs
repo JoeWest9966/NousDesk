@@ -447,6 +447,8 @@ impl Desktop {
             act: crate::resource_write::ConfirmAct::Rollback,
             busy: false,
             err: None,
+            // 回滚是单条动作，不是批量三条 —— 条数恒 0（`Confirm::is_batch` 才是判据）。
+            batch_count: 0,
         });
         cx.notify();
     }
@@ -562,6 +564,8 @@ impl Desktop {
             act: crate::resource_write::ConfirmAct::Rollback,
             busy: false,
             err: None,
+            // 回滚是单条动作，不是批量三条 —— 条数恒 0（`Confirm::is_batch` 才是判据）。
+            batch_count: 0,
         });
         cx.notify();
     }

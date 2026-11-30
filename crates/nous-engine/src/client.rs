@@ -596,6 +596,66 @@ impl EngineClient {
         self.json(resp).await
     }
 
+    /// 批量版的 [`Self::repo_op`]：**一个名字一次单条请求**，并发打出去再收回。
+    ///
+    /// 引擎里没有批量端点（Desk#68 的票面也是这么定的）—— 所谓「批量」就是客户端
+    /// 并发 N 次既有端点。所以这里不拼新路径、不造事务：
+    ///
+    /// - 每条各自一个幂等锚（`<anchor>-<name>`），重放不会互相顶掉。**字段名是
+    ///   snake_case `request_id`** —— 内核 `/v1/repos/*` 的 `NameBody` 没有
+    ///   `rename_all`，发 `requestId` 会被 serde 静默忽略（锚白带，重放会真的重跑）；
+    /// - 成败**逐条**留在返回值里（顺序跟 `names` 一致），由 UI 逐行点名；
+    /// - 失败不回滚已成功的那些（单条端点自身幂等，重跑没变的那条即可）；
+    /// - 空名单一个请求都不打。
+    pub async fn repo_op_many(
+        &self,
+        repo: &str,
+        op: &str,
+        names: &[String],
+        anchor: &str,
+    ) -> Vec<(String, Result<serde_json::Value, EngineError>)> {
+        let jobs = names.iter().map(|name| async move {
+            let body = serde_json::json!({
+                "name": name,
+                // snake_case：内核 `NameBody` 只认这个（见本函数注释）。
+                "request_id": format!("{anchor}-{name}"),
+            });
+            (name.clone(), self.repo_op(repo, op, &body).await)
+        });
+        futures_util::future::join_all(jobs).await
+    }
+
+    /// 批量改类别（`POST /v1/extensions/category`，一条一次）。
+    ///
+    /// 与 [`Self::repo_op_many`] 同一套约定：逐条结果、各自的锚、失败不回滚。
+    /// 已经是目标类别的那几条**不该进 `names`** —— 跳过是调用方的事（省无谓 commit）。
+    pub async fn ext_category_many(
+        &self,
+        names: &[String],
+        category: Option<&str>,
+        anchor: &str,
+    ) -> Vec<(String, Result<serde_json::Value, EngineError>)> {
+        let jobs = names.iter().map(|name| async move {
+            let url = match self.url("v1/extensions/category") {
+                Ok(url) => url,
+                Err(e) => return (name.clone(), Err(e)),
+            };
+            let body = serde_json::json!({
+                "name": name,
+                "category": category,
+                // 这个端点（`/v1/extensions/category` 的 `CategoryBody`）目前**不收**锚，
+                // 多带一个键 serde 会忽略。形状先对上：内核哪天要锚，客户端不用再发一版。
+                "request_id": format!("{anchor}-{name}"),
+            });
+            let res = match self.http.post(url).json(&body).send().await {
+                Ok(resp) => self.json(resp).await,
+                Err(e) => Err(EngineError::Http(e)),
+            };
+            (name.clone(), res)
+        });
+        futures_util::future::join_all(jobs).await
+    }
+
     /// `GET /v1/repos/{repo}/status`：这一段私库在本机的 git 状态（分支 / 脏 / 远端）。
     ///
     /// 仓名走 `repo_base`（`skills` / `prompts` / `extend`）。底部仓片用它画

@@ -999,6 +999,11 @@ UI 入口在 `resource_write.rs`，形状在 `resource.rs`。
 - **`GET /v1/repos/{repo}/archive` 四个仓共用**（`presets` / `skills` / `prompts` / `extend`，
   0.1.10 新增）：返回 `.archive/` 下的目录名。写面（`archive` / `restore` / `purge`）
   一直在，缺的就是这条读 —— 没有它，「归档」等于「再也看不见」。
+  - 写面 body 是 **`{name, request_id}`（snake_case）**：`nous_repo::routes::NameBody` 没有
+    `rename_all`，发驼峰 `requestId` 会被 serde 静默忽略（锚白带、重放真的重跑一次）。
+    Desk#68 的批量就是**并发 N 次这两条**（没有批量端点），每条一个 `request_id`。
+  - 「从垃圾站恢复」走的是另一条：`POST /v1/extensions/install`（`data/extend-trash/` 里那份），
+    与 `.archive/` 的 `restore` 不是一件事；装完要显式喊一次 `POST /v1/extensions/reload`。
 - **仓片（Desk#23）：`GET /v1/repos/{repo}/status` + `GET /v1/repos/{repo}/pending`**
   （`repo` = `skills` / `prompts` / `extend`，三个内容仓共用）。
   - `status` → `{root, head, branch, ahead, behind, dirty, locked}`。**`remote` 是软依赖**：
