@@ -204,3 +204,33 @@ fn 命中行高亮切段_命中词包成em() {
     let joined: String = segs.iter().map(|(t, _)| t.as_str()).collect();
     assert_eq!(joined, "// 盘满，跳过 这一行", "拼回去等于原文，不许丢字");
 }
+
+/// 评审 D1：多文件命中要把**文件名**列出来（票面「还有 K 个文件命中：…」），
+/// 不是只报个数。最多 3 个，多的用 `…` 收尾。
+#[test]
+fn 多文件命中_列出文件名_最多三个() {
+    let two = more_files_text(&["lib/a.js", "notes.md"]);
+    assert_eq!(two, "还有 2 个文件命中：lib/a.js、notes.md");
+    assert!(two.contains("lib/a.js"), "要点名，不能只报个数：{two}");
+
+    let five = more_files_text(&["a", "b", "c", "d", "e"]);
+    assert!(five.starts_with("还有 5 个文件命中：a、b、c"), "{five}");
+    assert!(five.ends_with('…'), "超过 3 个用 … 收尾：{five}");
+    assert!(!five.contains("d"), "第 4 个不该挤进来：{five}");
+}
+
+/// 评审 D3：排序口径是「**保持列表原本的顺序**」，不是 name 排序、也不是正文命中提前。
+/// 扩展段的原序是仓序（仓库 → 内置 → 变体 → 归档），`merge_rows` 一个 `sort` 都没有。
+#[test]
+fn 排序口径_保持列表原序_不重排不打乱仓序() {
+    // 故意给一个**非字母序**的 base（模拟 `ext_rows` 的仓序：仓里的排前面）。
+    let base = vec!["zeta-from-repo", "alpha-builtin", "mid-variant"];
+    let rows = merge_rows(base, |_| (true, None));
+    let names: Vec<&str> = rows.iter().map(|(n, _)| *n).collect();
+    assert_eq!(
+        names,
+        vec!["zeta-from-repo", "alpha-builtin", "mid-variant"],
+        "原序照旧 —— 这里若按 name 排会变成 alpha / mid / zeta"
+    );
+    assert!(rows.iter().all(|(_, h)| *h == RowHit::NameOnly));
+}

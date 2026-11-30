@@ -916,21 +916,24 @@ impl Desktop {
                     // → 发布历史整页 → 选择模式。
                     // 都不动数据（票面：Esc / 退出不动数据），也都不让 Esc 再落下去关
                     // 设置页 / 抽屉。
+                    //
+                    // **这一层只决定「谁来处理」，不直接改别人的私有字段**：每一层
+                    // 都调那个模块自己的出口函数（评审 B5）。以前这里直接
+                    // `batch.result.take()` / `batch.picker.take()` / `hist.plan = None`，
+                    // 于是同一个出口长出两份实现，改一处忘一处。
                     let closed = weak
                         .update(app, |this, cx| {
                             if this.tab == Tab::Resources {
-                                if this.resources.batch.result.take().is_some() {
-                                    cx.notify();
+                                if this.resources.batch.result.is_some() {
+                                    this.ext_batch_ack(cx);
                                     return true;
                                 }
-                                if this.resources.batch.picker.take().is_some() {
-                                    cx.notify();
+                                if this.ext_batch_close_picker(cx) {
                                     return true;
                                 }
                             }
                             if this.resources.confirm.is_some() {
-                                // 回滚的确认层压在历史整页上面：一起收，别留个 plan 挂着。
-                                this.resources.hist.plan = None;
+                                // 回滚的确认层压在历史整页上面：一起收（plan 由历史模块自己清）。
                                 this.resource_confirm_no(cx);
                                 return true;
                             }
@@ -5541,7 +5544,6 @@ async fn load_engine(
         Ok(snapshot) => {
             let mut client = nous_engine::client_paths()
                 .iter()
-                .chain(nous_engine::EXT_HISTORY_PATHS)
                 .chain(nous_engine::stats_paths())
                 .chain(nous_engine::pin_paths())
                 .map(|(m, p)| format!("{m} {p}"))

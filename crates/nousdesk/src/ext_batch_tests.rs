@@ -145,6 +145,35 @@ mod tests {
         assert_eq!(skipped_line("Tools"), "已是「Tools」，跳过（没重复写）");
     }
 
+    /// 评审 B4：换类别的 toast 照票面 ——「已把 N 项改为 X · M 项原本就是，跳过」。
+    /// 以前是「换类别完成（X） · N 成功 · …」，把「几项跳过」埋在了合计里。
+    #[test]
+    fn 换类别toast照票面文案() {
+        let r = BatchResult {
+            op: BatchOpLabel::Category("Tools".into()),
+            ok: vec!["a".into(), "b".into(), "c".into()],
+            unchanged: vec![("d".into(), skipped_line("Tools"))],
+        };
+        assert_eq!(
+            r.op.toast(&r),
+            "已把 3 项改为「Tools」 · 1 项原本就是，跳过"
+        );
+        // 一条都没跳过：不画那半句（说了「0 项原本就是」等于多一句废话）。
+        let all = BatchResult {
+            op: BatchOpLabel::Category("Tools".into()),
+            ok: vec!["a".into()],
+            unchanged: vec![],
+        };
+        assert_eq!(all.op.toast(&all), "已把 1 项改为「Tools」");
+        // 归档 / 恢复仍走合计那句（票面没改它们）。
+        let arch = BatchResult {
+            op: BatchOpLabel::Archive,
+            ok: vec!["a".into()],
+            unchanged: vec![("b".into(), "409 · 正在发布".into())],
+        };
+        assert_eq!(arch.op.toast(&arch), "归档完成 · 1 成功 · 1 未变 · 共 2 项");
+    }
+
     /// 结果面板的每一行：成功 ✓ / 失败 ✕ + 引擎原文 / 跳过 – + 原因。
     #[test]
     fn 结果行逐条点名() {

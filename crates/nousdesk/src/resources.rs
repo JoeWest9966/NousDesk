@@ -132,6 +132,22 @@ impl Section {
         }
     }
 
+    /// 反过来：仓 → 段。`Kind` / `ResourceState` / `PublishState` 的槽位都从这里转，
+    /// 不再各自写一张「Skill → 0、Prompt → 1、Ext → 2」的转发表（评审 E：
+    /// 三份同形转发，加一段时三处都要改，改漏一处就错位）。
+    pub(crate) fn from_repo(repo: Repo) -> Self {
+        match repo {
+            Repo::Skills => Self::Skills,
+            Repo::Prompts => Self::Prompts,
+            Repo::Extensions => Self::Extensions,
+        }
+    }
+
+    /// 仓的槽位。**下标的唯一真相是 [`Section::slot`]**，这里只是转一手。
+    pub(crate) fn slot_of(repo: Repo) -> usize {
+        Self::from_repo(repo).slot()
+    }
+
     /// 这一段对应的私库（`/v1/repos/{repo}/*` 用的仓名）。
     pub(crate) fn repo(self) -> Repo {
         match self {
@@ -516,6 +532,7 @@ impl ResourceState {
     }
 
 
+    /// 当前段的槽位。转给 [`Section::slot`] —— 下标只在那里排一次。
     fn slot(&self) -> usize {
         self.section.slot()
     }
@@ -1114,11 +1131,26 @@ impl Desktop {
         .detach();
     }
 
-    /// Desk#70：「取消」按钮 —— 回浏览态、不弹错。
-    /// 涨代号让还在飞的那一趟作废，已经拉到的几条留着（不白花）。
-    pub(crate) fn resource_search_cancel(&mut self, cx: &mut Context<Self>) {
+    /// Desk#70：「取消」按钮 —— **真的回浏览态**，不弹错。
+    ///
+    /// 以前只 `cancel_pull()`：进度条没了，但搜索词和半套结果还挂在列表上 ——
+    /// 用户按了「取消」却还在看一次搜到一半的结果（评审 D2）。现在两样一起清：
+    ///
+    /// 1. **词**：`InputState` 是唯一真相，清掉它列表那条 `visible_*` 过滤链就回到浏览态
+    ///    （词空 = 不筛），行下的命中预览也跟着消失；
+    /// 2. **进度**：`cancel_pull()` 涨代号，还在飞的那一趟回来对不上，不写缓存也不改进度。
+    ///
+    /// 已经拉到的几条正文**留着**：那是缓存不是结果，下次输入还能省一趟 HTTP
+    /// （decisions 2026-12-05「取消不 abort 任务」）。
+    pub(crate) fn resource_search_cancel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let slot = self.resources.slot();
         self.resources.bodies[slot].cancel_pull();
+        self.resources.search[slot]
+            .update(cx, |state, cx| state.set_value("", window, cx));
         cx.notify();
     }
 
@@ -1223,9 +1255,11 @@ impl Desktop {
         if is_ext {
             self.resources.ext_refs = ExtRefState { for_name: name.clone(), refs: None };
             self.refresh_ext_refs(name.clone(), cx);
-            // Desk#67：进详情拉一次发布历史（详情段只要最近 3 行，一次拉 50 条够整页用）。
+            // Desk#67：进详情拉一次发布历史。详情段只要最近 3 行，所以按 `DETAIL_LIMIT`
+            // 拉；点「全部 N 版 ›」进整页时**另按 `PAGE_LIMIT` 重拉一次** —— 复用这一趟
+            // 就是「说了全部，实际只给了 50 条」（评审 C1）。
             // 拉不到 = 段里一句话，不画空表、也不猜「没发布过」。
-            self.load_ext_history(name, cx);
+            self.load_ext_history(name, crate::ext_history::DETAIL_LIMIT, cx);
         }
         cx.notify();
     }
@@ -2247,8 +2281,8 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                                 .text_color(rgb(muted()))
                                 .hover(|el| el.underline())
                                 .child("取消")
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.resource_search_cancel(cx);
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.resource_search_cancel(window, cx);
                                 })),
                         ),
                 )
@@ -2286,6 +2320,10 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
     let searching = sv.active();
     // 这一列画了几行 —— 空态只在**一行都没画**时出（否则是「有条目还喊空」）。
     let mut painted = 0usize;
+    // 这一趟已经算出来的**可见条目名**（原顺序）。空态与批量候选集都复用它 ——
+    // 以前空态每帧再调一次 `desk.visible_names()`（整列重算 + 一次 `Vec<String>` 克隆），
+    // 正是「慢得莫名其妙」那一类（评审 B6）。
+    let mut visible: Vec<String> = Vec::new();
 
     match r.section {
         Section::Skills => {
@@ -2294,6 +2332,7 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                     // 隐藏档不搜（那一档本来就只列隐藏的），画了几行就记几行 ——
                     // 否则搜着词切到这一档会冒出「名字、摘要、正文里都没有」。
                     painted = hidden_skills(skills).len();
+                    visible.extend(hidden_skills(skills).iter().map(|s| s.name.clone()));
                     for s in hidden_skills(skills) {
                         body = body.child(row_btn(
                             RowArgs {
@@ -2310,7 +2349,10 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                 } else {
                     // 名字 / 摘要那层照旧（浏览态不受影响），正文命中在它上面**只加预览**：
                     // `merge_rows` 保持原 name 顺序（票面 A 方案），不重排。
+                    // 这一趟算出来的**原顺序**也留着：空态那句「扫过 N 条」要用同一份
+                    // 可见集合，别在下面再调一次 `visible_names()` 把整列重算一遍（评审 B6）。
                     let base = visible_skills(skills, cat, if searching { "" } else { &q });
+                    visible.extend(base.iter().map(|s| s.name.clone()));
                     let rows = ext_search::merge_rows(base, |s| {
                         sv.probe(&[&s.name, s.description.as_deref().unwrap_or("")])
                     });
@@ -2368,6 +2410,7 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
         Section::Prompts => {
             if let Some(prompts) = r.prompts.as_ref() {
                 let base = visible_prompts(prompts, cat, if searching { "" } else { &q });
+                visible.extend(base.iter().map(|p| p.name.clone()));
                 let rows = ext_search::merge_rows(base, |p| {
                     sv.probe(&[
                         &p.name,
@@ -2404,6 +2447,7 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
         Section::Extensions => {
             if let Some(view) = r.ext_view() {
                 let base = ext_rows(view, cat, if searching { "" } else { &q });
+                visible.extend(base.iter().map(|row| row.name.clone()));
                 let rows = ext_search::merge_rows(base, |row| {
                     sv.probe(&[&row.name, row.summary.as_deref().unwrap_or("")])
                 });
@@ -2465,7 +2509,7 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
     if searching
         && painted == 0
         && r.bodies[slot].progress_text().is_none()
-        && r.bodies[slot].scanned_all(&desk.visible_names())
+        && r.bodies[slot].scanned_all(&visible)
         && !r.loading
         && r.error.is_none()
         && cat != Some("@hidden")
@@ -2480,6 +2524,9 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
 
     // 选择模式的这三块**只在选择模式里出现**：浏览态零污染（票面钉的）。
     if r.section == Section::Extensions {
+        // 能勾的那批**要带档位**（`row_selectable` 按 `ExtKind` 判），所以这里仍走
+        // `ext_selectable` —— 上面那份 `visible` 只有名字，拿它过滤会把「内置 / 变体
+        // 不可勾」判错。空态与批量候选集复用 `visible` 已经省掉了那一份克隆。
         let selectable = ext_selectable(r, cat, &q);
         if r.batch.mode {
             list = list.child(crate::ext_batch::select_bar(desk, selectable, cx));
@@ -2565,6 +2612,9 @@ fn hit_row(
                         .text_size(t().fs(10.5))
                         .child(hl_segments(&line.text, sv)),
                 );
+            // 票面：「其余文件名以『还有 K 个文件命中：…』附在行下」。只报个数不算
+            // 交代 —— 用户要知道**是哪几个**才决定要不要点进去（评审 D1）。
+            // 最多点 3 个名字，多的用 `…` 收尾（一行放不下就不硬塞）。
             let more = hits.more_files();
             if !more.is_empty() {
                 row = row.child(
@@ -2572,7 +2622,7 @@ fn hit_row(
                         .flex_none()
                         .text_size(t().fs(10.5))
                         .text_color(rgb(t().p.faint))
-                        .child(format!("还有 {} 个文件命中", more.len())),
+                        .child(ext_search::more_files_text(&more)),
                 );
             }
             // 「N 处命中」：这一条总共命中几行（多文件时跟上面那句一起说明「只看了第一条」）。

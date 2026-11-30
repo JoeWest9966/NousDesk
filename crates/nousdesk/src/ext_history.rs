@@ -43,6 +43,13 @@ fn line_color() -> u32 {
     t().p.line
 }
 
+/// 详情段拉多少条：够画最近 3 行，还能让「全部 N 版」在常见规模下是真的。
+pub(crate) const DETAIL_LIMIT: usize = 50;
+
+/// 整页拉多少条。回包正好这么多条 = 后面可能还有，段头改口「最近 N 版（更多未列）」
+/// —— 客户端不翻页，也不假装拉全了（评审 C1）。
+pub(crate) const PAGE_LIMIT: usize = 500;
+
 /// 回滚后的那层蓝：**不是** amber。amber 是「有改动没发布」的常规态，
 /// 蓝是「刚做了一次回滚」—— 两件事用两个颜色，不然横幅一出来分不清是哪种。
 ///
@@ -121,6 +128,9 @@ pub(crate) struct ExtHistoryState {
     pub(crate) rolled: Option<Rolled>,
     /// 回滚确认层要干的那件事（`Confirm` 里只放 act，具体内容在这儿）。
     pub(crate) plan: Option<RollPlan>,
+    /// 这一份历史是**按多大 limit 拉回来的**。整页要「全部」，详情段只要最近几条；
+    /// 两者共用一个 `items` 时，段头的「N 版」会把 50 条截断说成「全部 N 版」（评审 C1）。
+    pub(crate) limit: usize,
 }
 
 impl ExtHistoryState {
@@ -133,6 +143,7 @@ impl ExtHistoryState {
             self.rolled = None;
             self.page = false;
             self.plan = None;
+            self.limit = 0;
         }
         self.name = name.to_string();
         self.loading = true;
@@ -143,12 +154,14 @@ impl ExtHistoryState {
     pub(crate) fn finish(
         &mut self,
         name: &str,
+        limit: usize,
         got: Result<Vec<HistoryItem>, String>,
     ) -> bool {
         if self.name != name {
             return false;
         }
         self.loading = false;
+        self.limit = limit;
         match got {
             Ok(items) => {
                 self.items = Some(items);
@@ -205,9 +218,50 @@ impl ExtHistoryState {
         }
     }
 
+    /// 「引擎现在跑的是哪一版」—— 横幅那句「引擎跑的还是 vY」的唯一来源。
+    ///
+    /// **口径（协议里只有这一条证据）**：引擎没有「我装载的是哪一版」这种端点，
+    /// `GET /v1/extensions` 的 `items[].version` 说的是**盘上清单**的版本（回滚之后盘上
+    /// 变了、引擎没变，所以它恰恰是错的那个）。可用的证据只有一条：历史第一版 =
+    /// 最后一次提交 = 引擎装载的那一份（发布才换版）。所以：
+    ///
+    /// - 已经回滚过（`rolled` 有值）→ 用那次记下的 `from_*`：回滚**不发布**，引擎还是它；
+    /// - 否则 → 历史第一版（新到旧，引擎已排好，客户端不重排）。
+    ///
+    /// 回滚目标**就是**当前版时（`can_rollback == false` 的那一行点不了），这条口径也
+    /// 不会被推翻：`from` 记的是回滚前那一版，不会跟着 `to` 一起变（评审 C5）。
+    pub(crate) fn engine_version(&self) -> (String, String) {
+        if let Some(r) = self.rolled.as_ref() {
+            return (r.from_label.clone(), r.from_hash.clone());
+        }
+        match self.items.as_ref().and_then(|i| i.first()) {
+            Some(h) => (h.label(), h.hash.clone()),
+            None => ("—".to_string(), String::new()),
+        }
+    }
+
+    /// 回包条数正好等于这次拉的 `limit` → 后面可能还有（不翻页，但也不假装拉全了）。
+    /// 拉失败 / 还没拉到时 `limit` 是 0，不成立。
+    pub(crate) fn truncated(&self) -> bool {
+        self.limit > 0 && self.items.as_ref().is_some_and(|i| i.len() >= self.limit)
+    }
+
     /// 发布之后横幅消失（历史等下一次 `history` 拉，客户端不自己插一条）。
     pub(crate) fn clear_rolled(&mut self) {
         self.rolled = None;
+    }
+
+    /// **发布结果**决定横幅去留（评审 C3）。
+    ///
+    /// 只有「扩展仓 + 发布真的成功」才收蓝色横幅：点「发布这次回滚 ›」只负责开面板，
+    /// 失败 / 取消 / 发的是别的仓都不该让「已回到 vX（未发布）」和「撤销」凭空消失。
+    /// 返回 `true` = 这一次把横幅收掉了（调用方据此决定要不要重拉历史）。
+    pub(crate) fn after_publish(&mut self, repo: nous_engine::resource::Repo, ok: bool) -> bool {
+        if ok && repo == nous_engine::resource::Repo::Extensions && self.rolled.is_some() {
+            self.clear_rolled();
+            return true;
+        }
+        false
     }
 }
 
@@ -239,9 +293,17 @@ pub(crate) fn history_rows(items: &[HistoryItem], rolled: Option<&Rolled>) -> Ve
     out
 }
 
-/// 详情段头那句：「发布历史 · N 版 ›」。N 是**引擎给的条数**，不是「最近 3 行」的 3。
-pub(crate) fn section_title(n: usize) -> String {
-    format!("发布历史 · {n} 版 ›")
+/// 详情段头那句。N 是**引擎给的条数**，不是「最近 3 行」的 3。
+///
+/// `truncated` = 回包条数正好等于这次拉的 `limit` —— 也就是说后面可能还有，
+/// 这时候不许写「全部 N 版」（那是在替引擎撒谎），写「最近 N 版（更多未列）」
+/// （评审 C1；整页按 500 拉，返回满 500 才算截断）。
+pub(crate) fn section_title(n: usize, truncated: bool) -> String {
+    if truncated {
+        format!("最近 {n} 版（更多未列）›")
+    } else {
+        format!("全部 {n} 版 ›")
+    }
 }
 
 /// 详情段的脚注：基准口径写在脸上（只列动过这个目录的 commit）。
@@ -281,6 +343,25 @@ pub(crate) fn roll_confirm_plan(row: &HistRow, current_label: &str, draft_paths:
         current_label: current_label.to_string(),
         draft_paths,
     }
+}
+
+/// 撤销（回到 vY）的那份 plan。与「回到这版」**同一条来源**取草稿路径：
+/// 撤销本身也是一次 checkout，盘上这时可能又有新草稿（评审 C2）。
+///
+/// `draft_paths` 是调用方从当前 `repo_pending` 过滤好的这个扩展的路径
+/// （[`draft_paths`]）；空 = 盘上干净 = 绿按钮，非空 = 红框 + 「仍然回滚」。
+pub(crate) fn undo_roll_plan(rolled: &Rolled, name: &str, draft_paths: Vec<String>) -> RollPlan {
+    let row = HistRow {
+        hash: rolled.from_hash.clone(),
+        label: rolled.from_label.clone(),
+        time: String::new(),
+        message: String::new(),
+        chip: None,
+        can_rollback: true,
+    };
+    let mut plan = roll_confirm_plan(&row, &rolled.to_label, draft_paths);
+    plan.name = name.to_string();
+    plan
 }
 
 /// 有草稿 = 危险按钮（红「仍然回滚」）；没有 = 绿「回到这版」。
@@ -369,11 +450,18 @@ pub(crate) fn short_time_with(at: Option<&str>, now: chrono::DateTime<chrono::Lo
 // ── 动作 ───────────────────────────────────────────────────────────────
 
 impl Desktop {
-    /// 进详情时拉一次这个扩展的历史（3 条够详情段用；整页要更多再拉一次）。
+    /// 进详情时拉一次这个扩展的历史。`limit` 是「拉多少条」：详情段要够画 3 行，
+    /// 整页要「全部」（[`PAGE_LIMIT`]）。整页另拉一次更大的 limit —— 复用详情那一趟
+    /// 的 50 条会把超出的版本静默截掉，而段头还写着「N 版」（评审 C1）。
     ///
     /// 404 / 网络错：`items = None` + `error` 原文 —— 段里那句话是「这条不在私库里」，
     /// 不是「还没发布过」。两个都叫「没历史」就没法查了。
-    pub(crate) fn load_ext_history(&mut self, name: String, cx: &mut Context<Self>) {
+    pub(crate) fn load_ext_history(
+        &mut self,
+        name: String,
+        limit: usize,
+        cx: &mut Context<Self>,
+    ) {
         let Some(engine) = self.engine.clone() else { return };
         let Some(handle) = crate::TOKIO.get().cloned() else { return };
         self.resources.hist.begin(&name);
@@ -381,16 +469,19 @@ impl Desktop {
         let req_name = name.clone();
         cx.spawn(async move |this, cx| {
             let got = handle
-                .spawn(async move { engine.repo_history("extend", &req_name, 50).await })
+                .spawn(async move { engine.repo_history("extend", &req_name, limit).await })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let done = match got {
-                    Ok(Ok(h)) => this.resources.hist.finish(&name, Ok(h.items)),
-                    Ok(Err(e)) => this.resources.hist.finish(&name, Err(engine_error_text(e))),
+                    Ok(Ok(h)) => this.resources.hist.finish(&name, limit, Ok(h.items)),
+                    Ok(Err(e)) => this
+                        .resources
+                        .hist
+                        .finish(&name, limit, Err(engine_error_text(e))),
                     Err(e) => this
                         .resources
                         .hist
-                        .finish(&name, Err(format!("任务挂了：{e}"))),
+                        .finish(&name, limit, Err(format!("任务挂了：{e}"))),
                 };
                 if done {
                     cx.notify();
@@ -398,6 +489,20 @@ impl Desktop {
             });
         })
         .detach();
+    }
+
+    /// 进整页：先按 [`PAGE_LIMIT`] 重拉一次，再开页。
+    ///
+    /// 「全部 N 版」这句话只有在**真的拉全**时才成立。详情那一趟是 50 条，
+    /// 整页直接复用它就是「说了全部，实际只给了 50」（评审 C1）。
+    pub(crate) fn ext_history_open_page(&mut self, cx: &mut Context<Self>) {
+        let name = self.resources.hist.name.clone();
+        if name.is_empty() {
+            return;
+        }
+        self.resources.hist.open_page();
+        cx.notify();
+        self.load_ext_history(name, PAGE_LIMIT, cx);
     }
 
     /// 点历史行上的「回到这版」：先摆确认层（草稿路径从当前段的仓探针里取）。
@@ -421,22 +526,9 @@ impl Desktop {
             .as_ref()
             .map(|p| draft_paths(p, &name))
             .unwrap_or_default();
-        // 「引擎跑的还是 vX」= 回滚前的最新版；回滚过就用横幅里那个 from。
-        let current_label = self
-            .resources
-            .hist
-            .rolled
-            .as_ref()
-            .map(|r| r.from_label.clone())
-            .or_else(|| {
-                self.resources
-                    .hist
-                    .items
-                    .as_ref()
-                    .and_then(|items| items.first())
-                    .map(|h| h.label())
-            })
-            .unwrap_or_else(|| "—".to_string());
+        // 「引擎跑的还是 vX」的来源只有一处（`engine_version` 的注释写了这条口径）：
+        // 回滚过就用横幅里记下的 from，否则用历史第一版。
+        let (current_label, _) = self.resources.hist.engine_version();
         let mut plan = roll_confirm_plan(&row, &current_label, draft);
         plan.name = name.clone();
         self.resources.hist.plan = Some(plan);
@@ -491,18 +583,19 @@ impl Desktop {
                 this.resources.hist.rolling = false;
                 match res {
                     Ok(Ok(out)) => {
+                        // 「回滚前引擎跑的那一版」用**发请求之前**取到的那个（`plan.current_label`
+                        // 与 `engine_version` 同源）；这里不再拿 `items.first()` 现算一次 ——
+                        // 那是第二份口径，而且 `items` 可能已经被这期间的一趟刷新换掉了。
+                        let (from_label, from_hash) = this.resources.hist.engine_version();
                         this.resources.hist.rolled = Some(Rolled {
                             to_label: plan.label.clone(),
                             to_hash: plan.hash.clone(),
-                            from_label: plan.current_label.clone(),
-                            from_hash: this
-                                .resources
-                                .hist
-                                .items
-                                .as_ref()
-                                .and_then(|items| items.first())
-                                .map(|h| h.hash.clone())
-                                .unwrap_or_default(),
+                            from_label: if from_label == "—" {
+                                plan.current_label.clone()
+                            } else {
+                                from_label
+                            },
+                            from_hash,
                             files: out.files_changed.clone(),
                         });
                         this.resources.hist.plan = None;
@@ -510,7 +603,7 @@ impl Desktop {
                         this.resources.confirm = None;
                         // 盘上变了：草稿数 / 列表行尾的「N 处待发布」要按新快照重算。
                         this.load_resources(true, cx);
-                        this.load_ext_history(plan.name.clone(), cx);
+                        this.load_ext_history(plan.name.clone(), DETAIL_LIMIT, cx);
                         this.notify(
                             format!("已回到 {}（工作区 · 未发布）", plan.label),
                             crate::app::NoticeKind::Info,
@@ -544,18 +637,19 @@ impl Desktop {
         if rolled.from_hash.is_empty() || self.resources.hist.rolling {
             return;
         }
-        let row = HistRow {
-            hash: rolled.from_hash.clone(),
-            label: rolled.from_label.clone(),
-            time: String::new(),
-            message: String::new(),
-            chip: None,
-            can_rollback: true,
-        };
-        // 撤销不再问一遍（它本来就是「回到刚才那一版」这个动作的反向），
-        // 直接复用确认层的执行路径：先摆 plan 再发。
-        let mut plan = roll_confirm_plan(&row, &rolled.to_label, Vec::new());
-        plan.name = self.resources.hist.name.clone();
+        // 撤销**也走确认层**，而且草稿框按**当前盘上状态**算（评审 C2）。
+        // 以前这里传 `Vec::new()`：撤销永远绿按钮、永远不点名盘上草稿 —— 而撤销本身
+        // 就是一次 checkout，盘上这时可能又有新草稿（回滚之后本来就是「有 diff 没发布」
+        // 的状态）。那正是 decisions 2026-12-05 第 3 条要堵的后门。
+        let name = self.resources.hist.name.clone();
+        let draft = self
+            .resources
+            .probe[crate::resources::Section::Extensions.slot()]
+            .pending
+            .as_ref()
+            .map(|p| draft_paths(p, &name))
+            .unwrap_or_default();
+        let plan = undo_roll_plan(&rolled, &name, draft);
         self.resources.hist.plan = Some(plan);
         self.resources.confirm = Some(crate::resource_write::Confirm {
             kind: crate::resource_write::Kind::Ext,
@@ -571,8 +665,11 @@ impl Desktop {
     }
 
     /// 回滚后横幅上的「发布这次回滚 ›」：走既有的发布面板（不在这一层重写发布）。
+    ///
+    /// **不在这里清横幅**（评审 C3）：点一下就清 = 一进发布面板蓝色横幅和「撤销」就没了，
+    /// 发布失败 / 用户取消之后也回不来。清的时刻跟着**发布结果**走
+    /// （`resource_publish` 成功那一处调 [`ExtHistoryState::clear_rolled`]）。
     pub(crate) fn ext_history_publish(&mut self, cx: &mut Context<Self>) {
-        self.resources.hist.clear_rolled();
         self.resource_open_publish(cx);
     }
 
@@ -621,6 +718,8 @@ pub(crate) fn render_section(desk: &Desktop, can_rollback: bool, cx: &mut Contex
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("发布历史")
                 // 入口挂在标题那一行的右端（demo：`refsec .h` 里的 `.more` 是 margin-left:auto）。
+                // **只留一个入口**：以前左边写「发布历史」、右边又写「发布历史 · N 版 ›」，
+                // 同一个动作在同一行出现两次（评审 C4）。标题只报名字，条数归入口那一句。
                 .when_some(head_entry(st, can_rollback, cx), |el, entry| el.child(entry)),
         );
 
@@ -716,10 +815,10 @@ fn head_entry(st: &ExtHistoryState, can_rollback: bool, cx: &mut Context<Desktop
             .font_weight(FontWeight::NORMAL)
             .text_color(rgb(t().p.accent_fg))
             .cursor_pointer()
-            .child(section_title(n))
+            .child(section_title(n, st.truncated()))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.resources.hist.open_page();
-                cx.notify();
+                // 进整页 = 按大 limit 重拉一次（「全部」那句话要经得起看）。
+                this.ext_history_open_page(cx);
             }))
             .into_any_element(),
     )
@@ -861,7 +960,12 @@ pub(crate) fn render_page(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyEleme
             div()
                 .text_size(t().fs(11.5))
                 .text_color(rgb(muted()))
-                .child(format!("{} 版 · 只含动过这个目录的 commit", rows.len())),
+                .child(if st.truncated() {
+                    // 「全部 N 版」只有在真拉全时才成立（评审 C1）。
+                    format!("最近 {} 版（更多未列）· 只含动过这个目录的 commit", rows.len())
+                } else {
+                    format!("{} 版 · 只含动过这个目录的 commit", rows.len())
+                }),
         );
     }
     head = head.child(
@@ -1185,7 +1289,7 @@ pub(crate) fn render_roll_confirm(desk: &Desktop, cx: &mut Context<Desktop>) -> 
                     .hover(|h| h.bg(rgb(t().p.hover)))
                     .child("取消")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.resources.hist.plan = None;
+                        // 确认层的唯一出口：plan 也在那边一起收（不在这里再改一次）。
                         this.resource_confirm_no(cx);
                     })),
             )

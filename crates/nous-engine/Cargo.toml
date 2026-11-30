@@ -7,7 +7,7 @@ license.workspace = true
 
 [dev-dependencies]
 # HTTP 假服务：`tokio::net::TcpListener` + 异步读写（归档端点测试用，不打活引擎）。
-tokio = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["net", "macros"] }
 
 [dependencies]
 serde.workspace = true

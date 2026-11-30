@@ -53,7 +53,7 @@ pub struct RouteEntry {
     pub extra: std::collections::HashMap<String, serde_json::Value>,
 }
 pub use client::{EngineClient, EngineError};
-pub use client::{client_paths, CLIENT_PATHS, EXT_HISTORY_PATHS};
+pub use client::{client_paths, CLIENT_PATHS};
 pub use console::{StatsClient, STATS_PATHS};
 pub use conflict::{Conflict, conflict_of};
 

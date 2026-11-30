@@ -57,16 +57,12 @@ impl Kind {
         }
     }
 
-    /// 三段的槽位（搜索框 / 类别筛选 / 正文索引共用）。下标只在
-    /// `resources::Section::slot` 里排一次，这里转一手，不自己数。
+    /// 三段的槽位（搜索框 / 类别筛选 / 正文索引共用）。
+    ///
+    /// 下标只在 `resources::Section::slot` 里排一次：这里经 `repo()` →
+    /// `Section::slot_of` 转一手，不自己写第二张 `Skill → 0` 的对照表（评审 E）。
     pub(crate) fn slot(self) -> usize {
-        use crate::resources::Section;
-        let section = match self {
-            Self::Skill => Section::Skills,
-            Self::Prompt => Section::Prompts,
-            Self::Ext => Section::Extensions,
-        };
-        section.slot()
+        crate::resources::Section::slot_of(self.repo())
     }
 
     /// 编辑器打开的第一个文件：正文优先，不是先看清单。
@@ -206,12 +202,10 @@ pub(crate) struct PublishState {
 }
 
 impl PublishState {
+    /// 仓 → 槽位。同 `Kind::slot` / `ResourceState::slot`：**下标只在
+    /// `resources::Section::slot` 里排一次**，这里转一手（评审 E）。
     pub(crate) fn idx(repo: Repo) -> usize {
-        match repo {
-            Repo::Skills => 0,
-            Repo::Prompts => 1,
-            Repo::Extensions => 2,
-        }
+        crate::resources::Section::slot_of(repo)
     }
 }
 
@@ -1443,6 +1437,13 @@ impl Desktop {
                 match res {
                     Ok(Ok(v)) => {
                         this.resources.publish.done[i] = true;
+                        // Desk#67 评审 C3：**发布成功之后**才收蓝色回滚横幅。
+                        // 点「发布这次回滚 ›」就清是错的：一进发布面板横幅与「撤销」都没了，
+                        // 发布失败 / 取消之后也回不来。只在成功这条分支清，而且只清扩展仓
+                        // （技能 / 提示词的发布与回滚无关）。
+                        if repo == Repo::Extensions {
+                            this.resources.hist.after_publish(repo, true);
+                        }
                         // 引擎回的 warnings（比如「未发布的那几条没跟着这次提交走」）原样带上。
                         let warn = v
                             .get("warnings")
@@ -1649,8 +1650,13 @@ impl Desktop {
         cx.notify();
     }
 
+    /// 确认层的唯一出口（取消 / Esc / 出错后关掉都走这里）。
+    ///
+    /// 回滚的 plan 也在这一层收：确认层不在时 `plan` 留着就是一颗没人清的雷
+    /// （下次打开确认层会拿到上一次那份）。这一处管，Esc 与「取消」不用各记一次。
     pub(crate) fn resource_confirm_no(&mut self, cx: &mut Context<Self>) {
         self.resources.confirm = None;
+        self.resources.hist.plan = None;
         cx.notify();
     }
 
@@ -1667,6 +1673,15 @@ impl Desktop {
             self.ext_batch_run(act, window, cx);
             return;
         }
+        // 回滚有自己那条路（带 hash + 草稿点名 + 460 宽确认层），**在闸门之前**就分派走：
+        // 它要问的是 `/v1/repos/extend/rollback`，而下面那张 `gate_path` 是按
+        // 「归档 / 变体 / 词表 / 垃圾站」排的。让它落进 `_ =>` 兜底就等于拿
+        // `…/extend/archive` 的能力去判一条回滚 —— 同一扇门判两次、理由还会分叉（评审 E）。
+        // 闸门只剩一处：`ext_history_rollback` 自己问 rollback 那条。
+        if self.resources.confirm.as_ref().map(|c| c.act) == Some(ConfirmAct::Rollback) {
+            self.ext_history_rollback(window, cx);
+            return;
+        }
         let kind = self.resources.confirm.as_ref().map(|c| c.kind);
         // 归档 / 恢复 / 真删是**仓级**动作（`/v1/repos/{repo}/{op}`），不是文件面的
         // `/v1/{kind}/{op}` —— 后者在引擎里根本不存在，以前点「归档」会静默 404。
@@ -1680,7 +1695,6 @@ impl Desktop {
             Some(ConfirmAct::Prune) => "/v1/repos/extend/variants/prune",
             Some(ConfirmAct::CategoryRemove) => "/v1/extensions/categories",
             Some(ConfirmAct::TrashPurge) => "/v1/extensions/trash/purge",
-            Some(ConfirmAct::Rollback) => "/v1/repos/extend/rollback",
             _ => match kind {
                 Some(Kind::Skill) => "/v1/repos/skills/archive",
                 Some(Kind::Prompt) => "/v1/repos/prompts/archive",
@@ -1694,14 +1708,9 @@ impl Desktop {
         let Some(engine) = self.engine.clone() else { return };
         let Some(c) = self.resources.confirm.as_mut() else { return };
         let (kind, name, act, entry) = (c.kind, c.name.clone(), c.act, c.entry.clone());
-        // 回滚有自己那条路（带 hash + 草稿点名 + 460 宽确认层），不挤进这条通用链：
-        // 挤进来就得在这里再判一次「盘上有没有草稿」，那是第二处判定。
-        // 放在「闸门之后、拿 engine 之前」：闸门（`resource_write_gate`）已经跑过，
-        // 灰掉的理由进确认层；`engine` 由 `ext_history_rollback` 自己取，这里少一份克隆。
-        if act == ConfirmAct::Rollback {
-            self.ext_history_rollback(window, cx);
-            return;
-        }
+        // 回滚在上面已经分派走了，到不了这里（`ConfirmAct::Rollback` 的闸门只在
+        // `ext_history_rollback` 里问一次）。
+        debug_assert!(act != ConfirmAct::Rollback);
         if act == ConfirmAct::DiscardEdit {
             self.resources.confirm = None;
             self.resources.edit = None;

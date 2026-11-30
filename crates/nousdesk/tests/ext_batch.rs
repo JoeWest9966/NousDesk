@@ -204,11 +204,11 @@ async fn batch_category_hits_the_existing_endpoint_per_name() {
         assert_eq!(req.auth.as_deref(), Some("Bearer t0ken"));
         let body: serde_json::Value = serde_json::from_str(&req.body).unwrap();
         assert_eq!(body["category"], serde_json::json!("Tools"));
-        // 锚是 snake_case：内核 `/v1/repos/*` 的 `NameBody` 没写 `rename_all`，
-        // 发 `requestId` 会被 serde 静默忽略 —— 那等于锚白带、重放真的重跑一次。
-        // 类别端点（`CategoryBody`）目前还不吃锚，多带一个键 serde 忽略；形状先对上。
-        assert!(body["request_id"].is_string(), "锚照带（snake_case）");
-        assert!(body.get("requestId").is_none(), "别发驼峰：内核认不出，锚会白带");
+        // 类别端点（`CategoryBody`）只收 `{name, category}`：**不带锚**。
+        // 以前塞一个 `request_id` 再注释「形状先对上」—— 那只是把「锚白带」伪装成
+        // 「有锚」（评审 B3）。写入同一个值本身是幂等的，这里没有要防的重放。
+        assert!(body.get("request_id").is_none(), "这个端点不收锚，别塞");
+        assert!(body.get("requestId").is_none(), "别发驼峰");
     }
 }
 
@@ -222,4 +222,84 @@ async fn empty_selection_sends_no_request() {
         .await;
     assert!(results.is_empty());
     assert!(log.lock().unwrap().is_empty(), "空名单零请求");
+}
+
+/// 评审 B1/B2：三条批量走**同一个** `run_many`，且**每条 restore 都带锚**。
+///
+/// 以前恢复那条自己拼 `{"name"}` 直发：归档带锚、恢复不带 —— 「批量」长出了两种口径。
+/// 这条断言把三条钉在同一张判据上：N 个名字 → N 次既有单条端点、每条一个
+/// snake_case `request_id`，锚里能认出是哪一条。
+#[tokio::test]
+async fn batch_restore_carries_an_anchor_for_every_name() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let base = name_aware_engine(
+        "/v1/extensions/install",
+        vec![("bad", 400, r#"{"error":"这份源码目录已经不在垃圾站里了"}"#.to_string())],
+        log.clone(),
+    )
+    .await;
+
+    let names = vec!["tool-journal".to_string(), "bad".to_string(), "combo-panel".to_string()];
+    let results = client(&base)
+        .ext_install_many(&names, "desk-batch-restore")
+        .await;
+
+    assert_eq!(results.len(), 3, "三条各一个结果，顺序跟名单一致");
+    assert!(results[0].1.is_ok());
+    match &results[1].1 {
+        Err(EngineError::Engine { status, message, .. }) => {
+            assert_eq!(*status, 400);
+            assert_eq!(message, "这份源码目录已经不在垃圾站里了", "引擎原文一字不改");
+        }
+        other => panic!("bad 该是 400，实际 {other:?}"),
+    }
+    assert!(results[2].1.is_ok());
+
+    let reqs = log.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 3, "N 条 = N 次既有单条端点，没有新端点");
+    let mut rids = Vec::new();
+    for (i, req) in reqs.iter().enumerate() {
+        assert_eq!(req.method, "POST");
+        assert_eq!(req.path, "/v1/extensions/install", "恢复走既有端点");
+        assert_eq!(req.auth.as_deref(), Some("Bearer t0ken"), "每条都要带 token");
+        let body: serde_json::Value = serde_json::from_str(&req.body).unwrap();
+        assert_eq!(body["name"], serde_json::json!(names[i]), "第 {i} 条打的是自己的名字");
+        let rid = body["request_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("第 {i} 条没带锚：{}", req.body));
+        assert!(rid.ends_with(names[i].as_str()), "锚里要能认出是哪一条：{rid}");
+        assert!(body.get("requestId").is_none(), "别发驼峰：内核认不出，锚会白带");
+        rids.push(rid.to_string());
+    }
+    // 三条锚互不相同（否则重放会互相顶掉）。
+    rids.sort_unstable();
+    rids.dedup();
+    assert_eq!(rids.len(), 3, "每条一个锚");
+}
+
+/// 评审 B3：换类别**不带**内核不认的 `request_id`。
+///
+/// `/v1/extensions/category` 的 `CategoryBody` 只收 `{name, category}`；塞一个
+/// `request_id` 只是把「锚白带」伪装成「有锚」—— 注释还写着「形状先对上」。
+#[tokio::test]
+async fn batch_category_sends_no_anchor() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let base = name_aware_engine("/v1/extensions/category", vec![], log.clone()).await;
+    let names = vec!["tool-journal".to_string(), "combo-panel".to_string()];
+    let results = client(&base)
+        .ext_category_many(&names, Some("Tools"), "desk-batch-category")
+        .await;
+    assert_eq!(results.len(), 2);
+    let reqs = log.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 2);
+    for req in &reqs {
+        let body: serde_json::Value = serde_json::from_str(&req.body).unwrap();
+        assert_eq!(body["category"], serde_json::json!("Tools"));
+        assert!(
+            body.get("request_id").is_none(),
+            "这个端点不收锚，别塞一个内核不认的键：{}",
+            req.body
+        );
+        assert!(body.get("requestId").is_none());
+    }
 }

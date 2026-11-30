@@ -282,12 +282,6 @@ pub fn engine_call_paths() -> &'static [(&'static str, &'static str)] {
     nous_engine::client_paths()
 }
 
-/// `CLIENT_PATHS` 之外那张按仓写死的小表（Desk#67 的 `v1/repos/extend/{history,rollback}`）。
-/// 两张表都是「客户端真会打的路径」，自检两边都要看 —— 只看一张会把另一张当成漏账。
-pub fn engine_call_paths_extra() -> &'static [(&'static str, &'static str)] {
-    nous_engine::EXT_HISTORY_PATHS
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,8 +310,8 @@ mod tests {
 
     /// Desk#42：引用扫描端点必须同时进活路由表、客户端清单与夹具，
     /// 且按 extensions 前缀归到 Ext —— 前缀已覆盖，不许另开映射分支。
-    /// Desk#67：发布历史 / 回滚两条必须两张表都在（`CLIENT_PATHS` 之外那张小表也算登记），
-    /// 且按 `repos/extend/` 前缀归到 `Ext` —— 前缀已覆盖，不许另开映射分支。
+    /// Desk#67：发布历史 / 回滚两条必须在**同一张** `CLIENT_PATHS` 里（不另开小表 ——
+    /// 两张表说同一件事，迟早会有一张没人改），且按 `repos/extend/` 前缀归到 `Ext`。
     #[test]
     fn ext_history_routes_are_registered_and_mapped_to_ext() {
         for (method, path) in [
@@ -329,8 +323,8 @@ mod tests {
                 "{method} {path} 没进活路由表"
             );
             assert!(
-                engine_call_paths_extra().iter().any(|(m, p)| *m == method && *p == path),
-                "{method} {path} 没进协议层登记表"
+                engine_call_paths().iter().any(|(m, p)| *m == method && *p == path),
+                "{method} {path} 没进 CLIENT_PATHS（只许这一张表）"
             );
             assert_eq!(
                 crate::capability::feature_for_path(method, &format!("/{path}")),
@@ -388,7 +382,7 @@ mod tests {
     #[test]
     fn every_engine_call_path_is_either_live_or_whitelisted() {
         let mut leaked = Vec::new();
-        for &(method, path) in engine_call_paths().iter().chain(engine_call_paths_extra()).chain(nous_engine::stats_paths()) {
+        for &(method, path) in engine_call_paths().iter().chain(nous_engine::stats_paths()) {
             let normalized = crate::capability::normalize_path(path);
             if ENGINE_ROUTES.iter().any(|(m, p)| *m == method && *p == normalized) {
                 continue;
@@ -526,7 +520,6 @@ mod tests {
         let mut leaked = Vec::new();
         for &(method, path) in engine_call_paths()
             .iter()
-            .chain(engine_call_paths_extra())
             .chain(nous_engine::stats_paths())
             .chain(nous_engine::pin_paths())
             .chain(nous_engine::upstream_paths())
@@ -549,7 +542,6 @@ mod tests {
         let mut unaccounted = Vec::new();
         for &(method, path) in engine_call_paths()
             .iter()
-            .chain(engine_call_paths_extra())
             .chain(nous_engine::stats_paths())
             .chain(nous_engine::pin_paths())
             .chain(nous_engine::upstream_paths())
@@ -576,7 +568,6 @@ mod tests {
         let mut known = std::collections::BTreeSet::new();
         for &(method, path) in engine_call_paths()
             .iter()
-            .chain(engine_call_paths_extra())
             .chain(nous_engine::stats_paths())
             .chain(nous_engine::pin_paths())
             .chain(nous_engine::upstream_paths())
@@ -754,7 +745,6 @@ mod source_literal_audit {
             .map(|r| crate::capability::normalize_path(r["path"].as_str().unwrap()))
             .collect();
         let client_paths: Vec<String> = nous_engine::client_paths().iter()
-            .chain(nous_engine::EXT_HISTORY_PATHS.iter())
             .chain(nous_engine::stats_paths().iter())
             .chain(nous_engine::pin_paths().iter())
             .chain(nous_engine::upstream_paths().iter())

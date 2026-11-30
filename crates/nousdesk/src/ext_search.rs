@@ -94,6 +94,17 @@ impl UnitHits {
     }
 }
 
+/// 除第一个文件外还有哪些文件命中（「还有 K 个文件命中：…」）。
+pub fn more_files_text(paths: &[&str]) -> String {
+    const SHOWN: usize = 3;
+    let head: Vec<&str> = paths.iter().take(SHOWN).copied().collect();
+    let mut out = format!("还有 {} 个文件命中：{}", paths.len(), head.join("、"));
+    if paths.len() > SHOWN {
+        out.push('…');
+    }
+    out
+}
+
 /// 搜索词 → 词表。空格（含全角空格）切词、去空、转小写。
 ///
 /// 空输入 = 没有词：调用方据此判断「未输入」，别拿 `contains("")` 当命中（那会全中）。
@@ -311,13 +322,24 @@ pub enum RowHit {
     Body(UnitHits),
 }
 
-/// 混排（A 方案）：**保持原 name 顺序**，只给命中的行挂预览。
+/// 混排（A 方案）：**原顺序不动**，只给命中的行挂预览，不命中的行丢掉。
 ///
 /// `base` 是过滤链（`visible_*`）算出来的原顺序，`probe` 回答「这一行名字命中了没 /
 /// 正文命中在哪」。两条都不命中的行直接丢掉 —— 搜索就是搜索，不是加一层装饰。
 ///
-/// 为什么不把正文命中的排前面：列表顺序是用户认得的（名字序），搜一次就重排等于
-/// 每次搜索都要重新找位置；预览行已经足够说明「为什么它在」。
+/// ## 排序口径（票面钉死，评审 D3）
+///
+/// **不打乱排序，保持列表原本的顺序** —— 不是「按名字重排」，也不是「正文命中提前」：
+///
+/// - 技能 / 提示词那两段 `base` 恰好是名字序（`visible_skills` / `visible_prompts`
+///   自己 `sort_by(name)`），所以那里看起来像 name 排序；
+/// - 扩展那一段的原序是**仓序**（仓库 → 内置 → 变体 → 归档，见 `ext_rows`），
+///   不是字母序。在这里再排一次就等于把仓序打乱 —— 那正是票面禁止的。
+///
+/// 所以这个函数对 `base` 只做「留 / 丢」，一个 `sort` 都没有；要改顺序只能改 `base`
+/// 的生产者（`visible_*` / `ext_rows`），不在这里偷偷排。
+/// 为什么不把正文命中的排前面：列表顺序是用户认得的，搜一次就重排等于每次搜索都要
+/// 重新找位置；预览行已经足够说明「为什么它在」。
 pub fn merge_rows<T, F>(base: Vec<T>, probe: F) -> Vec<(T, RowHit)>
 where
     F: Fn(&T) -> (bool, Option<UnitHits>),

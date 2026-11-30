@@ -2,7 +2,8 @@
 //!
 //! **零新端点。** 引擎只有单条端点（`POST /v1/repos/extend/{archive,restore}`、
 //! `POST /v1/extensions/category`、`POST /v1/extensions/install`），所谓「批量」
-//! 就是客户端并发 N 次再汇总（`EngineClient::repo_op_many` / `ext_category_many`）。
+//! 就是客户端并发 N 次再汇总（`EngineClient::repo_op_many` / `ext_category_many` /
+//! `ext_install_many`，三条共用 `client::run_many`）。
 //! 所以 `CLIENT_PATHS` / `dead_paths.rs::ENGINE_ROUTES` / `routes.json` 一行都不加。
 //!
 //! 这个模块只装**批量的状态与渲染**，`resources.rs` 那边只留接线（状态字段 +
@@ -103,6 +104,27 @@ impl BatchOpLabel {
             Self::Archive => "归档完成".into(),
             Self::Category(cat) => format!("换类别完成（{cat}）"),
             Self::Restore => "恢复完成".into(),
+        }
+    }
+
+    /// 一次动作结束时的那句 toast（票面钉的文案，照 demo `ext-batch`）。
+    ///
+    /// 换类别那句要点名「几项原本就是、跳过了」—— 否则用户会以为全都改了
+    /// （结果面板里那几条 `–` 才是逐条点名，toast 只作摘要）。
+    pub(crate) fn toast(&self, r: &BatchResult) -> String {
+        match self {
+            Self::Category(cat) => {
+                if r.unchanged.is_empty() {
+                    format!("已把 {} 项改为「{cat}」", r.ok.len())
+                } else {
+                    format!(
+                        "已把 {} 项改为「{cat}」 · {} 项原本就是，跳过",
+                        r.ok.len(),
+                        r.unchanged.len()
+                    )
+                }
+            }
+            other => format!("{} · {}", other.title(), summary_line(r)),
         }
     }
 }
@@ -413,11 +435,22 @@ impl Desktop {
 
     /// 结果面板「知道了」：关面板、退出选择模式、重拉列表。
     pub(crate) fn ext_batch_ack(&mut self, cx: &mut Context<Self>) {
+        // 结果面板的出口只有这一处：Esc 与「知道了」都调它，别在 app.rs 里直接 `take()`
+        // （评审 B5：绕过状态机改别人的私有字段）。
         let Some(r) = self.resources.batch.result.take() else { return };
-        let summary = format!("{} · {}", r.op.title(), summary_line(&r));
+        let summary = r.op.toast(&r);
         self.resources.batch.exit();
         self.load_resources(true, cx);
         self.notify(summary, NoticeKind::Info, cx);
+    }
+
+    /// 换类别弹层的出口：Esc 与「取消」都走它。
+    pub(crate) fn ext_batch_close_picker(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.resources.batch.picker.take().is_none() {
+            return false;
+        }
+        cx.notify();
+        true
     }
 
     /// 确认之后真正执行。**逐条并发 + 逐条收结果**，失败不回滚已成功的那些。
@@ -470,18 +503,11 @@ impl Desktop {
             let reload_engine = engine.clone();
             let (results, reloaded) = handle
                 .spawn(async move {
+                    // 三条批量走协议层同一条路（`run_many` 在 client.rs 里）：归档 / 恢复
+                    // 都是「一个名字一次单条端点、每条一个锚」。以前恢复那条自拼
+                    // `{"name"}` 直发、不带锚，跟归档分叉成两种口径（评审 B2）。
                     let results = if restore {
-                        let jobs = names.iter().map(|name| {
-                            let engine = engine.clone();
-                            let body = serde_json::json!({ "name": name });
-                            async move {
-                                (
-                                    name.clone(),
-                                    engine.resource_op("extensions", "install", &body).await,
-                                )
-                            }
-                        });
-                        futures_util::future::join_all(jobs).await
+                        engine.ext_install_many(&names, &anchor).await
                     } else {
                         engine.repo_op_many("extend", "archive", &names, &anchor).await
                     };
