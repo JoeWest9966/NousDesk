@@ -731,20 +731,27 @@ impl Desktop {
                     }
                 }
             }),
-            // 资源页三段搜索框：纯本地过滤，敲一个字重排一次（不发请求）。
+            // 资源页三段搜索框：名字 / 摘要纯本地过滤，敲一个字重排一次；
+            // 正文（Desk#70）**只在词非空且这一段缓存没拉齐时**才发请求，拉齐后纯本地。
             cx.subscribe_in(&resources.search_boxes()[0], window, {
-                move |_, _, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::Change) { cx.notify(); }
+                move |this, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.resource_search_typed(cx);
+                    }
                 }
             }),
             cx.subscribe_in(&resources.search_boxes()[1], window, {
-                move |_, _, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::Change) { cx.notify(); }
+                move |this, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.resource_search_typed(cx);
+                    }
                 }
             }),
             cx.subscribe_in(&resources.search_boxes()[2], window, {
-                move |_, _, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::Change) { cx.notify(); }
+                move |this, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.resource_search_typed(cx);
+                    }
                 }
             }),
             cx.subscribe_in(&rename_input, window, {
