@@ -914,7 +914,8 @@ UI 入口在 `resource_write.rs`，形状在 `resource.rs`。
                 "loaded": true,           // 清单读进来了并装载过（≠ 进程现在活着）
                 "pid": 4821,
                 "state": "running",      // running | crashed | disabled | …
-                "error": null } ] }
+                "error": null,
+                "draft": 2 } ] }     // 盘上 vs 已发布差异数；0 / 缺失 = 没草稿（Desk#44）
 ```
 
 - **`kind` 说的是装载形态，不是分类。** 0.1.8 及以前这里塞的是清单的 `category`，
@@ -965,8 +966,17 @@ UI 入口在 `resource_write.rs`，形状在 `resource.rs`。
   列表并拒绝，`force:true` 才真删 —— 客户端不替人强推）。
   另有 `variants/bind`（`{id, paths}`）与 `variants/branch`（`{id, branch}`）没接：
   前者要选路径、后者要填新分支名，都得先有输入框。
+- **引用扫描（Desk#42）**：`GET /v1/extensions/refs?name=<name>` →
+  `{refs:[{kind, name, detail}]}`。`kind` 只有 `trigger` / `session` 两档（多给一档时 UI
+  按未知档降级成普通行，不让整段解析失败）；`detail` 是给人看的一句话（触发器周期 / 会话日期）。
+  **404 = 「不知道」**（没装 / 已归档 / 老引擎）：整段不出现、不画红；**空数组 = 明确没人用**，
+  画一句「卸载是干净动作」。未知字段透传。
+- **只读探针（Desk#43）**：`POST /v1/extensions/probe`（body `{name}`）→
+  `{ok, elapsedMs, steps:[{step, ok, detail}]}`。五步封闭取值 `manifest → spawn → handshake →
+  invoke → teardown`，**失败即停**（后面的步骤不出现）、`detail` 原文照登。引擎一次回话、无进度帧；
+  非 2xx（如 409 同名在跑）按 `{error}` 原文透出，不包装。
 - **管理面**：`create` / `duplicate` / `category` 见 `crates/nous/server/src/ext_admin.rs`。
-  Desk 当前只用到 `items`、类别词表、装 / 卸、`reload` 与私库面的归档 / 变体读。
+  Desk 当前只用到 `items`、类别词表、装 / 卸、`reload`、引用扫描、只读探针与私库面的归档 / 变体读。
 - **`GET /v1/repos/{repo}/archive` 四个仓共用**（`presets` / `skills` / `prompts` / `extend`，
   0.1.10 新增）：返回 `.archive/` 下的目录名。写面（`archive` / `restore` / `purge`）
   一直在，缺的就是这条读 —— 没有它，「归档」等于「再也看不见」。

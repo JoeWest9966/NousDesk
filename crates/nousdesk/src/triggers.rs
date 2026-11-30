@@ -408,7 +408,7 @@ impl Desktop {
         cx.notify();
     }
 
-    fn select_trigger(&mut self, name: &str, cx: &mut Context<Self>) {
+    pub(crate) fn select_trigger(&mut self, name: &str, cx: &mut Context<Self>) {
         log::info!("触发器：选中 {name}");
         self.triggers.selected = Some(name.to_string());
         self.triggers.layer = Layer::Detail;
