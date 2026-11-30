@@ -142,6 +142,8 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("POST", "v1/prompts/publish"),
     ("POST", "v1/prompts/duplicate"),
     ("GET", "v1/extensions"),
+    // Desk#42 / Nous#110：扩展引用扫描。内核端点尚未落地 → 夹具手加，等真产物复核。
+    ("GET", "v1/extensions/refs"),
     // 元素库（Nous 侧 `crates/nous/server/src/elements.rs`）：两段 + 单条 + 写 + 补推。
     ("GET", "v1/elements"),
     ("GET", "v1/elements/{kind}"),
@@ -302,6 +304,24 @@ mod tests {
         }
     }
 
+    /// Desk#42：引用扫描端点必须同时进活路由表、客户端清单与夹具，
+    /// 且按 extensions 前缀归到 Ext —— 前缀已覆盖，不许另开映射分支。
+    #[test]
+    fn ext_refs_route_is_registered_and_mapped_to_ext() {
+        assert!(
+            ENGINE_ROUTES.iter().any(|(m, p)| *m == "GET" && *p == "v1/extensions/refs"),
+            "GET v1/extensions/refs 没进活路由表"
+        );
+        assert!(
+            engine_call_paths().iter().any(|(m, p)| *m == "GET" && *p == "v1/extensions/refs"),
+            "GET v1/extensions/refs 没进 CLIENT_PATHS"
+        );
+        assert_eq!(
+            crate::capability::feature_for_path("GET", "/v1/extensions/refs"),
+            Some(crate::capability::Feature::Ext),
+        );
+    }
+
     #[test]
     fn wait_ticket_always_has_a_number() {
         for entry in DEAD_PATHS {
@@ -425,15 +445,17 @@ mod tests {
         // 2026-11-28：并入 /v1/{skills,prompts}/duplicate 2 条（内核 feat/skill-prompt-duplicate）。
         // 2026-12-03：并入 POST …/upstream/preview 与 GET …/upstream/states（170 → 172）。
         // 2026-12-04：并入 POST …/upstream/purge（Nous#100，172 → 173，Desk#31 换地址 / #29 删订阅）。
-        // 2026-12-05：并入 Desk#43 / Nous#111 的 POST /v1/extensions/probe（173 → 174，手加）。
+        // 2026-12-05：并入 Desk#42 的 GET /v1/extensions/refs（173 → 174，手加）。
+        // 2026-12-05：并入 Desk#43 / Nous#111 的 POST /v1/extensions/probe（174 → 175，手加）。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            174,
+            175,
             "0.1.21 真路由器整份重抓 167 条；\
              2026-12-02 并入 Nous#95 的 POST /v1/modules/{{name}}/enabled（Desk#25，手加，合并部署后复核，168）；\
              main 并入 skills/prompts 的 duplicate 2 条（169/170）；\
-             2026-12-03 并入上游 preview / states（170 → 172），再并入 purge（172 → 173）；\
-             2026-12-05 并入 POST /v1/extensions/probe（173 → 174，手加，等真产物复核）"
+             2026-12-03 并入上游 preview / states（170 → 172），再并入 purge（172 → 173），手加；\
+             2026-12-05 并入 Desk#42 的 GET /v1/extensions/refs（173 → 174，等 Nous#110 真产物复核），手加；\
+             2026-12-05 并入 Desk#43 的 POST /v1/extensions/probe（174 → 175，等真产物复核），手加"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }

@@ -157,6 +157,9 @@ pub(crate) struct ExtRow {
     pub(crate) summary: Option<String>,
     pub(crate) category: Vec<String>,
     pub(crate) kind: ExtKind,
+    /// `items[].draft`：盘上比已发布版本多几处改动。0 / 缺失 = 没有草稿。
+    /// 随列表同一次响应回来，不在客户端自己算、也不发第二个 GET。
+    pub(crate) draft: Option<u32>,
     /// 「清单是 TS 时代的 JS」这件事本身，与档位正交：`nous` / `skills` / `prompts`
     /// 三条核心里装的还是老 JS 插件，它们**是内置的**，只是跑不起来。
     /// 以前把换代当档位（legacy 压过 core），于是真机上「内置 0 条、待重写 4 条」——
@@ -172,6 +175,28 @@ impl ExtRow {
         }
         (self.kind.label(), self.kind.color(), self.kind == ExtKind::Failed)
     }
+}
+
+/// 行尾「N 处待发布 ›」：草稿数唯一入口。0 / 缺失都不画（同一槽位的 status chip
+/// 照旧出现）—— demo/ext-health 9-C 与技能上游页共用这一句文案。
+pub(crate) fn pending_link_label(draft: Option<u32>) -> Option<String> {
+    draft.filter(|n| *n > 0).map(|n| format!("{n} 处待发布 ›"))
+}
+
+/// 链接颜色：和详情横幅同一个 amber（palette 的 `warn` = 警告 / 琥珀）。
+pub(crate) fn pending_link_color() -> u32 {
+    t().p.warn
+}
+
+/// 同一句人话带出颜色，UI 两处都从这里取，不许各写一份。
+pub(crate) fn pending_link_style(draft: Option<u32>) -> Option<(String, u32)> {
+    pending_link_label(draft).map(|label| (label, pending_link_color()))
+}
+
+fn pending_banner(draft: Option<u32>) -> Option<String> {
+    draft
+        .filter(|n| *n > 0)
+        .map(|n| format!("盘上比上次发布多了 {n} 处改动 —— 引擎跑的还是旧版。"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -239,6 +264,50 @@ impl ResCol {
 ///
 /// **切换段才拉、拉到就缓存** —— 不一次 join 三个 status。`loading` / `failed`
 /// 一起管住「正在拉」与「拉失败不再自动重拉」；`force` 由刷新 / 写操作触发。
+/// Desk#42 扩展引用段的回包槽位。带 `for_name`：切走再切回时旧请求后到
+/// 不许把新选中的详情盖掉（`for_selection` 按名字取，名字不匹配一律不画）。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ExtRefState {
+    pub(crate) for_name: String,
+    /// `None` = 还没拉到 / 404（没装、已归档、老引擎）→ 整段不出现；
+    /// `Some(空)` 是明确知道「没人用」→ 画一句干净文案。
+    pub(crate) refs: Option<nous_engine::types::ExtRefs>,
+}
+
+impl ExtRefState {
+    pub(crate) fn for_selection(&self, name: &str) -> Option<&nous_engine::types::ExtRefs> {
+        (self.for_name == name).then_some(self.refs.as_ref()).flatten()
+    }
+}
+
+/// 引用 chip 的纯数据（给测试与渲染共用）：文案 / 颜色 / 名字要不要画成会话链接。
+/// trigger 紫、session 蓝照 demo；未知 kind 降级成原样文案，不拦解析。
+pub(crate) struct RefChip {
+    pub(crate) label: String,
+    pub(crate) color: u32,
+    pub(crate) link: bool,
+}
+
+pub(crate) const REF_TRIGGER_COLOR: u32 = 0x8a7fc0;
+pub(crate) const REF_SESSION_COLOR: u32 = 0x5e93c9;
+
+pub(crate) fn ext_ref_chip(kind: &str) -> RefChip {
+    match kind {
+        "trigger" => RefChip { label: "触发器".into(), color: REF_TRIGGER_COLOR, link: false },
+        "session" => RefChip { label: "会话".into(), color: REF_SESSION_COLOR, link: true },
+        other => RefChip { label: other.to_string(), color: muted(), link: false },
+    }
+}
+
+/// 标题与 N=0 的那句话。N>0 时 `empty` 为空 —— 不画空表也不画这句。
+pub(crate) fn ext_refs_heading(n: usize) -> (String, &'static str) {
+    if n == 0 {
+        ("引用".into(), "没有会话或触发器在用它 —— 卸载是干净动作。")
+    } else {
+        (format!("引用 · {n} 处"), "")
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct RepoProbe {
     pub(crate) status: Option<RepoStatus>,
@@ -337,6 +406,8 @@ pub(crate) struct ResourceState {
     /// 垃圾站（`GET /v1/extensions/trash`）：卸载过、还没真删的源码目录。
     /// 没有它，「卸载」和「扔掉」在界面上是同一个按钮 —— 点了就再也找不回来。
     pub(crate) ext_trash: Option<TrashList>,
+    /// Desk#42 扩展引用段：选中变时重拉一次，404 / 未拉到 = 整段不出现。
+    pub(crate) ext_refs: ExtRefState,
     /// 三个段各自的仓探针（status + pending），按段槽位存。底部仓片读它。
     /// 名字 `probe` 已被仓探针占了 —— Desk#43 的扩展探针另叫 `ext_probe`。
     pub(crate) probe: [RepoProbe; 3],
@@ -395,6 +466,7 @@ impl ResourceState {
             ext_archive: None,
             ext_cats: None,
             ext_trash: None,
+            ext_refs: ExtRefState::default(),
             probe: Default::default(),
             ext_probe: Default::default(),
             cat: [None, None, None],
@@ -545,6 +617,7 @@ impl<'a> ExtView<'a> {
                 category: vec![],
                 kind: ExtKind::Variant,
                 legacy: false,
+                draft: None,
             })
             .collect()
     }
@@ -561,6 +634,7 @@ impl<'a> ExtView<'a> {
                 category: vec![],
                 kind: ExtKind::Archived,
                 legacy: false,
+                draft: None,
             })
             .collect()
     }
@@ -598,6 +672,7 @@ pub(crate) fn ext_rows(src: ExtView<'_>, cat: Option<&str>, q: &str) -> Vec<ExtR
                 category: item.category.clone().into_iter().collect(),
                 kind,
                 legacy,
+                draft: item.draft,
             });
         }
         out.extend(src.variant_rows());
@@ -623,6 +698,7 @@ pub(crate) fn ext_rows(src: ExtView<'_>, cat: Option<&str>, q: &str) -> Vec<ExtR
             category: e.category.clone(),
             kind,
             legacy: false,
+            draft: None,
         });
     }
     for name in &exts.builtin {
@@ -632,6 +708,7 @@ pub(crate) fn ext_rows(src: ExtView<'_>, cat: Option<&str>, q: &str) -> Vec<ExtR
             category: vec![],
             kind: ExtKind::Builtin,
             legacy: false,
+            draft: None,
         });
     }
     for (family, variants) in &exts.variants {
@@ -662,6 +739,7 @@ pub(crate) fn ext_rows(src: ExtView<'_>, cat: Option<&str>, q: &str) -> Vec<ExtR
                 category,
                 kind: if failed { ExtKind::Failed } else { ExtKind::Variant },
                 legacy: false,
+                draft: None,
             });
         }
     }
@@ -672,6 +750,7 @@ pub(crate) fn ext_rows(src: ExtView<'_>, cat: Option<&str>, q: &str) -> Vec<ExtR
             category: a.category.clone(),
             kind: ExtKind::Archived,
             legacy: false,
+            draft: None,
         });
     }
     filter_ext_row(out, cat, q)
@@ -913,14 +992,61 @@ impl Desktop {
     }
 
     pub(crate) fn resource_select(&mut self, sel: Selected, cx: &mut Context<Self>) {
+        let name = sel.name_of().to_string();
+        let is_ext = matches!(sel, Selected::Ext(_));
         self.resources.selected = Some(sel);
         // 探针结果按名字存在 `ext_probe` 里，切走再切回照旧显示 —— 不在这里清、也不重跑。
+        // Desk#42：进详情拉一次引用段。先清掉旧回包（404 / 未拉 = 整段不画），
+        // 回包按 for_name 对照，切走时旧请求后到也不会盖掉新的一条。
+        if is_ext {
+            self.resources.ext_refs = ExtRefState { for_name: name.clone(), refs: None };
+            self.refresh_ext_refs(name, cx);
+        }
         cx.notify();
     }
 
-    /// Desk#43：跑一次只读探针（`POST /v1/extensions/probe`）。
-    ///
-    /// 引擎一次回话给全五步：这里不装逐帧进度，只让转圈转起来、每秒刷一次已用秒数。
+    /// Desk#42：引用行的名字点一下就跳到它自己那一页。
+    /// session 用名字查会话树拿 id（refs 是展示名，不是 id），找不到就只切页、不装作跳成功。
+    fn open_ext_ref(&mut self, kind: &str, name: String, cx: &mut Context<Self>) {
+        if kind == "session" {
+            let id = self.sessions.iter().find(|s| s.name == name).map(|s| s.id);
+            if let Some(id) = id {
+                self.select_session(id, false, cx);
+            } else {
+                self.notify(
+                    format!("会话「{name}」不在当前列表里 —— 可能已归档"),
+                    crate::app::NoticeKind::Info,
+                    cx,
+                );
+            }
+            return;
+        }
+        self.switch_tab(crate::app::Tab::Triggers, cx);
+        self.select_trigger_named(&name, cx);
+    }
+
+    /// 当前选中的扩展详情：GET /v1/extensions/refs?name=… 一次，不缓存、不订阅。
+    /// 404 是「不知道」（没装 / 已归档 / 老引擎）→ 保持 `None`，整段不出现。
+    fn refresh_ext_refs(&mut self, name: String, cx: &mut Context<Self>) {
+        let Some(engine) = self.engine.clone() else { return };
+        let Some(handle) = crate::TOKIO.get().cloned() else { return };
+        let req_name = name.clone();
+        cx.spawn(async move |this, cx| {
+            let got = handle.spawn(async move { engine.refs(&req_name).await }).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(Ok(refs)) = got {
+                    // 选中在飞行期间换过就丢弃旧回包。
+                    if this.resources.ext_refs.for_name == name {
+                        this.resources.ext_refs.refs = Some(refs);
+                        cx.notify();
+                    }
+                }
+                // 404 / 网络错：保留 None，不画段也不画红。
+            });
+        })
+        .detach();
+    }
+
     /// 结果 / 409 的原文都按名字留着，切走再切回不重跑；重跑用 `generation` 丢掉旧回话。
     pub(crate) fn resource_ext_probe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // 能力齐了才发请求；灰掉理由由 capability.rs 单点给，UI 不自己编。
@@ -1834,9 +1960,8 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                         body = body.child(row_btn(
                             &s.name,
                             s.description.as_deref().unwrap_or(""),
-                            "隐藏",
+                            RowTail::plain("隐藏", t().p.muted),
                             false,
-                            t().p.muted,
                             Selected::Skill(s.name.clone()),
                             &r.selected,
                             cx,
@@ -1877,9 +2002,8 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                         body = body.child(row_btn(
                             &s.name,
                             s.description.as_deref().unwrap_or(""),
-                            chip,
+                            RowTail::plain(chip, chip_color),
                             bad,
-                            chip_color,
                             Selected::Skill(s.name.clone()),
                             &r.selected,
                             cx,
@@ -1900,9 +2024,8 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                     body = body.child(row_btn(
                         &p.name,
                         p.summary.as_deref().or(p.description.as_deref()).unwrap_or(""),
-                        chip,
+                        RowTail::plain(chip, if is_default { t().p.accent } else { muted() }),
                         is_default,
-                        if is_default { t().p.accent } else { muted() },
                         Selected::Prompt(p.name.clone()),
                         &r.selected,
                         cx,
@@ -1916,12 +2039,16 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
             if let Some(view) = r.ext_view() {
                 for row in ext_rows(view, cat, &q) {
                     let (chip, chip_color, chip_danger) = row.chip();
+                    // 9-C：草稿比档位更要紧 —— 同一右对齐槽位二选一，不画两个。
+                    let tail = match pending_link_style(row.draft) {
+                        Some((label, color)) => RowTail::pending(label, color),
+                        None => RowTail::plain(chip, chip_color),
+                    };
                     body = body.child(row_btn(
                         &row.name,
                         row.summary.as_deref().unwrap_or(""),
-                        chip,
+                        tail,
                         chip_danger,
-                        chip_color,
                         Selected::Ext(row.name.clone()),
                         &r.selected,
                         cx,
@@ -1996,17 +2123,35 @@ fn placeholder(
     crate::states::inline(crate::states::Phase::empty(head, Some(why)))
 }
 
+/// 行尾：状态 chip 与草稿链接二选一。技能 / 提示词只有前者，扩展有草稿时换后者。
+struct RowTail {
+    chip: String,
+    chip_color: u32,
+    pending: String,
+    pending_color: u32,
+}
+
+impl RowTail {
+    fn plain(chip: &str, chip_color: u32) -> Self {
+        Self { chip: chip.to_string(), chip_color, pending: String::new(), pending_color: chip_color }
+    }
+
+    fn pending(label: String, color: u32) -> Self {
+        Self { chip: String::new(), chip_color: color, pending: label, pending_color: color }
+    }
+}
+
 fn row_btn(
     name: &str,
     summary: &str,
-    chip: &str,
+    tail: RowTail,
     _hot: bool,
-    chip_color: u32,
     sel: Selected,
     current: &Option<Selected>,
     cx: &mut Context<Desktop>,
 ) -> AnyElement {
     let on = current.as_ref() == Some(&sel);
+    let pending_link = tail.pending.clone();
     div()
         .id(ElementId::Name(format!("res-row-{}", match &sel {
             Selected::Skill(n) | Selected::Prompt(n) | Selected::Ext(n) => n,
@@ -2030,11 +2175,24 @@ fn row_btn(
                         .text_color(rgb(text_color()))
                         .child(name.to_string()),
                 )
-                .when(!chip.is_empty(), |el| el.child(
+                .when(!tail.chip.is_empty(), |el| el.child(
                     div()
                         .text_size(t().fs(10.))
-                        .text_color(rgb(chip_color))
-                        .child(chip.to_string()),
+                        .text_color(rgb(tail.chip_color))
+                        .child(tail.chip.clone()),
+                ))
+                .when(!pending_link.is_empty(), |el| el.child(
+                    div()
+                        .id("res-row-pending")
+                        .cursor_pointer()
+                        .text_size(t().fs(11.))
+                        .text_color(rgb(tail.pending_color))
+                        .hover(|el| el.underline())
+                        .child(pending_link)
+                        .on_click(|_: &ClickEvent, _, cx: &mut App| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.resource_open_publish(cx);
+                        })),
                 )),
         )
         .child(
@@ -2414,6 +2572,38 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     head = head.child(acts);
     body = body.child(head);
 
+    // 9-C：草稿横幅在头部按钮行**下方**、详情正文上方；点「去发布」复用既有入口。
+    // ext_row 由同一份 ext_rows() 归一得来，跟行尾链接的 N 永远是同一个数。
+    let banner_draft = ext_row.as_ref().and_then(|row| row.draft);
+    if let Some(text) = pending_banner(banner_draft) {
+        let pending_label = pending_link_label(banner_draft).unwrap_or_default();
+        body = body.child(
+            div()
+                .mt(t().d(2.))
+                .px(t().d(12.))
+                .py(t().d(9.))
+                .rounded(t().r(8.))
+                .bg(rgb(t().p.warn_soft))
+                .flex()
+                .items_center()
+                .gap(t().d(8.))
+                .text_size(t().fs(12.))
+                .text_color(rgb(pending_link_color()))
+                .child(text)
+                .child(
+                    div()
+                        .id("res-detail-pending")
+                        .cursor_pointer()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .underline()
+                        .child(pending_label)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.resource_open_publish(cx);
+                        })),
+                ),
+        );
+    }
+
     match sel {
         Selected::Skill(name) => {
             if let Some(skill) = r.skills.as_ref().and_then(|s| s.skills.iter().find(|x| &x.name == name)) {
@@ -2511,6 +2701,11 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                         cx,
                     ));
                 }
+            }
+            // Desk#42：常驻引用段 —— 404 / 未拉到时 r.ext_refs.for_selection 为 None，
+            // 整段不出现（不画红）；空数组是明确没人用，画一句话；有引用就逐行 chip + 名字 + detail。
+            if let Some(block) = render_ext_refs(r, name, cx) {
+                body = body.child(block);
             }
         }
     }
@@ -2630,6 +2825,99 @@ fn render_ext_probe_card(
         .child(head)
         .child(log)
         .into_any_element()
+}
+
+/// 扩展详情的「引用 · N 处」段。`None` = 整段不出现（没拉到 / 404 / 选中不匹配）。
+fn render_ext_refs(r: &ResourceState, name: &str, cx: &mut Context<Desktop>) -> Option<AnyElement> {
+    let refs = r.ext_refs.for_selection(name)?;
+    let (title, empty) = ext_refs_heading(refs.refs.len());
+    let mut block = div()
+        .mt(t().d(4.))
+        .pt(t().d(11.))
+        .border_t(t().d(1.))
+        .border_color(rgb(line_color()))
+        .flex()
+        .flex_col()
+        .gap(t().d(6.))
+        .child(
+            div()
+                .text_size(t().fs(12.))
+                .text_color(rgb(text_color()))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(title),
+        );
+    if refs.refs.is_empty() {
+        return Some(
+            block
+                .child(
+                    div()
+                        .text_size(t().fs(11.5))
+                        .text_color(rgb(muted()))
+                        .child(empty.to_string()),
+                )
+                .into_any_element(),
+        );
+    }
+    for reference in &refs.refs {
+        let chip = ext_ref_chip(&reference.kind);
+        let color = chip.color;
+        let label = chip.label;
+        let link = chip.link;
+        let ref_name = reference.name.clone();
+        let ref_id = ElementId::Name(format!("ext-ref-{ref_name}").into());
+        let detail = reference.detail.clone();
+        let ref_kind = reference.kind.clone();
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap(t().d(8.))
+            .text_size(t().fs(11.5))
+            .child(
+                div()
+                    .px(t().d(6.))
+                    .py(t().d(1.))
+                    .rounded(t().r(5.))
+                    .bg(rgb(color))
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(0xffffff))
+                    .child(label),
+            );
+        let session_name = ref_name.clone();
+        let trigger_name = ref_name.clone();
+        row = if link {
+            row.child(
+                div()
+                    .id(ref_id.clone())
+                    .text_color(rgb(t().p.link))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.open_ext_ref("session", session_name.clone(), cx);
+                    }))
+                    .child(ref_name.clone()),
+            )
+        } else {
+            row.child(
+                div()
+                    .id(ref_id.clone())
+                    .text_color(rgb(text_color()))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.open_ext_ref(&ref_kind, trigger_name.clone(), cx);
+                    }))
+                    .child(ref_name.clone()),
+            )
+        };
+        block = block.child(
+            row.child(
+                div()
+                    .ml_auto()
+                    .text_size(t().fs(10.5))
+                    .text_color(rgb(muted()))
+                    .child(detail),
+            ),
+        );
+    }
+    Some(block.into_any_element())
 }
 
 fn detail_title(name: &str) -> AnyElement {

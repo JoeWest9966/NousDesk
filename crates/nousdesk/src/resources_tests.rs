@@ -193,8 +193,46 @@ mod tests {
             pid: None,
             state: Some(state.into()),
             error: None,
+            draft: None,
             extra: Default::default(),
         }
+    }
+
+    /// Desk#44（9-C）：草稿数跟列表回来，行尾链接与详情横幅共用同一文案判据。
+    /// 同一槽位二选一：有草稿时状态 chip 不画；draft=0 / 缺失什么都不要。
+    #[test]
+    fn 草稿数决定行尾链接与详情横幅() {
+        let exts = Extensions {
+            items: vec![
+                ExtItem { draft: Some(2), ..item("dirty", "native", "running", None, None) },
+                ExtItem { draft: Some(0), ..item("zero", "native", "running", None, None) },
+                item("missing", "native", "running", None, None),
+            ],
+            ..Default::default()
+        };
+        let rows = ext_rows(exts_only(&exts), None, "");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].draft, Some(2));
+        assert_eq!(rows[1].draft, Some(0));
+        assert_eq!(rows[2].draft, None);
+
+        // 文案与颜色只有一份真相：行尾链接、详情横幅的「去发布」都从这里取。
+        assert_eq!(pending_link_label(rows[0].draft), Some("2 处待发布 ›".to_string()));
+        assert_eq!(pending_link_label(rows[1].draft), None);
+        assert_eq!(pending_link_label(rows[2].draft), None);
+        // 同一个词在两个页面只许长一个样子（decisions.md 2026-12-05 / 9-C）。
+        let (label, color) = pending_link_style(rows[0].draft).unwrap();
+        assert_eq!(label, "2 处待发布 ›");
+        assert_eq!(color, crate::theme::cur().p.warn);
+        assert!(pending_link_style(rows[2].draft).is_none());
+
+        // 发布重拉后 draft 归零：链接和横幅一起消失（同一判据）。
+        let published = Extensions {
+            items: vec![ExtItem { draft: Some(0), ..item("dirty", "native", "running", None, None) }],
+            ..Default::default()
+        };
+        let row = &ext_rows(exts_only(&published), None, "")[0];
+        assert_eq!(pending_link_label(row.draft), None, "发布后行尾不画");
     }
 
     /// TS 时代的「变体」与「已归档」两档现在各有各的端点（`/v1/repos/extend/*`）：
@@ -438,6 +476,67 @@ mod write_tests {
         // 行尾空格也算改动 —— 保守一点，宁可多问一句
         assert!(is_dirty("a\n", "a \n"));
     }
+}
+
+/// Desk#42：扩展详情的引用段只认「当前选中那一条」的回包 ——
+/// 切走再切回时，旧请求后到不能盖掉新的一条（名字不匹配就整段不画）。
+/// 404 也是「没有情报」，跟空数组（一条明确干净文案）分开。
+#[test]
+fn 引用段只画当前选中的那份回包() {
+    use nous_engine::types::{ExtRef, ExtRefs};
+
+    let refs = ExtRefs {
+        refs: vec![
+            ExtRef {
+                kind: "trigger".into(), name: "deploy-alert".into(), detail: "每 09:00".into(),
+                extra: Default::default(),
+            },
+            ExtRef {
+                kind: "session".into(), name: "复盘".into(), detail: "今天".into(),
+                extra: Default::default(),
+            },
+        ],
+        extra: Default::default(),
+    };
+    let current = crate::resources::ExtRefState {
+        for_name: "nous".into(),
+        refs: Some(refs.clone()),
+    };
+    let got = current.for_selection("nous").expect("当前选中的回包要画");
+    assert_eq!(got.refs.len(), 2);
+    assert!(current.for_selection("skills").is_none(), "切走后旧回包不许盖新详情");
+
+    // 404 → refs 为 None：整段不出现；空数组 → Some(空)：画一句「卸载是干净动作」。
+    let missing = crate::resources::ExtRefState { for_name: "gone".into(), refs: None };
+    assert!(missing.for_selection("gone").is_none(), "404 / 未拉到不画段");
+    let empty = crate::resources::ExtRefState {
+        for_name: "empty".into(),
+        refs: Some(ExtRefs::default()),
+    };
+    assert!(empty.for_selection("empty").unwrap().refs.is_empty());
+}
+
+/// 引用行的 chip / 文案口径钉死：trigger 紫、session 蓝，未知档降级成普通行；
+/// 空表文案照 demo 逐字，不做第二套措辞。
+#[test]
+fn 引用段文案和chip口径() {
+    let (title, empty) = crate::resources::ext_refs_heading(2);
+    assert_eq!(title, "引用 · 2 处");
+    assert!(empty.is_empty());
+    let (title, empty) = crate::resources::ext_refs_heading(0);
+    assert_eq!(title, "引用");
+    assert_eq!(empty, "没有会话或触发器在用它 —— 卸载是干净动作。");
+
+    let chip = crate::resources::ext_ref_chip("trigger");
+    assert_eq!(chip.label, "触发器");
+    assert_eq!(chip.color, crate::resources::REF_TRIGGER_COLOR);
+    let chip = crate::resources::ext_ref_chip("session");
+    assert_eq!(chip.label, "会话");
+    assert_eq!(chip.color, crate::resources::REF_SESSION_COLOR);
+    assert!(crate::resources::ext_ref_chip("session").link);
+    assert!(!crate::resources::ext_ref_chip("trigger").link, "触发器走触发器工作台，不是会话链接");
+    let unknown = crate::resources::ext_ref_chip("future");
+    assert_eq!(unknown.label, "future");
 }
 
 /// 垃圾站的条目名是引擎切的 `<name>-<epochms>`，客户端只管显示；
