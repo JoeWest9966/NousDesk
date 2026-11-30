@@ -14,7 +14,8 @@
 //! - `pin` = 认这一版（决定了「比谁」）
 //! - `sync` = 拉 + 认最新（一步两件事，所以必须是一个显式按钮）
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -186,6 +187,77 @@ pub(crate) enum RecRow {
 /// 推荐行按钮 id（`ghost` 要 `&'static str`，按索引取，不每次渲染泄露一个）。
 const REC_IDS: [&str; 3] = ["rec-0", "rec-1", "rec-2"];
 
+// ── #30：订阅源头像 ──────────────────────────────────────────────
+
+/// 一个 owner 的头像状态机：**占位先行，图到只换内容不重排**。
+/// `Pending` / `Fail` / 没这条 → 首字母方块；`Ok` → 真图。永远没有「空格」。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum AvatarCell {
+    /// 代理请求在路上（渲染上 = 首字母方块，尺寸一样所以不跳）。
+    Pending,
+    /// 解好的 BGRA 帧。
+    Ok(Arc<RenderImage>),
+    /// 取不到 / 解不动：会话内不再重试，永远首字母方块。
+    Fail,
+}
+
+/// owner 只从 http(s) 地址的**第一段**取；ssh 内网仓 / 裸路径 / 空路径 → `None`
+/// （意味着「不打代理端、直接首字母方块」，不是错误）。
+pub(crate) fn owner_of(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let seg = parsed.path_segments()?.next()?.trim();
+    if seg.is_empty() { None } else { Some(seg.to_string()) }
+}
+
+/// PNG 字节 → `RenderImage`（RGBA→BGRA，GPUI 要的字节序）。
+/// 解不动出 `None` —— 落首字母方块是调用方的事，这里不 panic。
+fn decode_png(bytes: Vec<u8>) -> Option<Arc<RenderImage>> {
+    let mut rgba = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    rgba.pixels_mut().for_each(|p| p.0.swap(0, 2));
+    let frame = image::Frame::new(rgba);
+    Some(Arc::new(RenderImage::new(smallvec::SmallVec::from_elem(
+        frame, 1,
+    ))))
+}
+
+/// 头像格（#30）：占位和真图**同尺寸同 flex-basis** —— 图到那一刻不许跳 24px。
+/// 圆角不写死，跟 `t().r()` 走（mono 皮 0 = 方图，ModelS 等皮自动变圆）。
+fn avatar_tile(desk: &Desktop, owner: Option<&str>, size: f32) -> AnyElement {
+    if let Some(AvatarCell::Ok(image)) =
+        owner.and_then(|o| desk.upstream.avatars.get(o))
+    {
+        return img(ImageSource::Render(image.clone()))
+            .w(t().d(size))
+            .h(t().d(size))
+            .flex_none()
+            .rounded(t().r(6.))
+            .into_any_element();
+    }
+    // 占位 = 首字母方块（accent_soft 底、1px 边），和真图同尺寸同 flex-basis。
+    let letter = owner
+        .and_then(|o| o.chars().next())
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".into());
+    div()
+        .w(t().d(size))
+        .h(t().d(size))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(t().r(6.))
+        .bg(rgb(t().p.accent_soft))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line_soft))
+        .text_size(t().fs(size * 0.45))
+        .text_color(rgb(t().p.text_2))
+        .child(letter)
+        .into_any_element()
+}
+
 /// 一键订阅的那条订阅：**既有 write_sources 腿 + 默认配置**（不选分支、不选子目录），
 /// 名字从地址取、撞表自动退让 —— 和「添加订阅」同一套取名规则，不另造。
 pub(crate) fn recommended_source(idx: usize, taken: &[String]) -> Option<Source> {
@@ -239,6 +311,8 @@ pub(crate) struct UpstreamState {
     pub(crate) states: Option<Vec<nous_engine::upstream::SkillState>>,
     /// #39：空态推荐块的行内状态（与 `RECOMMENDED` 等长），闲/忙/✓/败。
     pub(crate) rec: Vec<RecRow>,
+    /// #30：owner → 头像状态（内存缓存，会话内不重复拉）。
+    pub(crate) avatars: HashMap<String, AvatarCell>,
     pub(crate) loading: bool,
     pub(crate) busy: Option<String>,
     pub(crate) error: Option<String>,
@@ -268,6 +342,7 @@ impl UpstreamState {
             delete: None,
             states: None,
             rec: RECOMMENDED.iter().map(|_| RecRow::Idle).collect(),
+            avatars: HashMap::new(),
             loading: false,
             busy: None,
             error: None,
@@ -426,6 +501,8 @@ impl Desktop {
                     Ok(Err(e)) => log::info!("上游概览读不到：{e}"),
                     Err(e) => log::info!("上游概览任务挂了：{e}"),
                 }
+                // #30：概览一到就把头像都拉上（渲染层只读缓存，不发请求）。
+                this.upstream_prefetch_avatars(cx);
                 let sub = this.upstream.sub.clone();
                 if let Some(sub) = sub {
                     this.upstream_load_tree(sub, cx);
@@ -523,6 +600,77 @@ impl Desktop {
         .detach();
     }
 
+    /// #30：拉一个 owner 的头像（内核代理 + 缓存）。**只拉一次**：
+    /// 状态机先记 `Pending`（渲染上已是首字母方块），回来才换 `Ok` / `Fail`，
+    /// `cx.notify()` 一次 —— 换的是内容不是布局，行高不动。
+    pub(crate) fn upstream_ensure_avatar(&mut self, owner: String, cx: &mut Context<Self>) {
+        if self.upstream.avatars.contains_key(&owner) {
+            return;
+        }
+        let Some(client) = self.up_client() else { return };
+        self.upstream.avatars.insert(owner.clone(), AvatarCell::Pending);
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let res = {
+                let c = client.clone();
+                let o = owner.clone();
+                handle.spawn(async move { c.avatar(&o).await }).await
+            };
+            let _ = this.update(cx, |this, cx| {
+                let cell = match res {
+                    Ok(Ok(bytes)) => match decode_png(bytes) {
+                        Some(image) => AvatarCell::Ok(image),
+                        // 解不动也兑底：不 panic、不弹窗，方块继续顶。
+                        None => {
+                            log::info!("头像解不动（落首字母方块）：{owner}");
+                            AvatarCell::Fail
+                        }
+                    },
+                    Ok(Err(e)) => {
+                        log::info!("头像取不到（落首字母方块）：{owner} {e}");
+                        AvatarCell::Fail
+                    }
+                    Err(e) => {
+                        log::info!("头像任务挂了：{owner} {e}");
+                        AvatarCell::Fail
+                    }
+                };
+                this.upstream.avatars.insert(owner, cell);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// #30：把当前知道的 owner 都过一遍 `ensure`：左栏 24、详情 40、技能页「上游」
+    /// 行 16 的图全靠它 —— 渲染层只读缓存，不在渲染里发请求。
+    pub(crate) fn upstream_prefetch_avatars(&mut self, cx: &mut Context<Self>) {
+        let mut owners: Vec<String> = self
+            .upstream
+            .overview
+            .as_ref()
+            .map(|o| o.sources.iter().filter_map(|s| owner_of(&s.url)))
+            .into_iter()
+            .flatten()
+            .collect();
+        // 技能详情「上游」行的 owner：脚标里的源名 → 概览行 → url 第一段。
+        // 概览没来 / 源已删 → 那行就永远是首字母方块（不是错误）。
+        if let Some(states) = self.upstream.states.as_ref() {
+            for state in states {
+                if let Some(row) = self.upstream.row_of(&state.source)
+                    && let Some(owner) = owner_of(&row.url)
+                {
+                    owners.push(owner);
+                }
+            }
+        }
+        owners.sort();
+        owners.dedup();
+        for owner in owners {
+            self.upstream_ensure_avatar(owner, cx);
+        }
+    }
+
     pub(crate) fn upstream_check(&mut self, cx: &mut Context<Self>) {
         let Some(client) = self.up_client() else { return };
         self.upstream.busy = Some("正在问远端…".into());
@@ -555,6 +703,8 @@ impl Desktop {
             let _ = this.update(cx, |this, cx| match res {
                 Ok(Ok(states)) => {
                     this.upstream.states = Some(states.skills);
+                    // #30：技能详情「上游」行的 16px 头像靠这份口径补拉。
+                    this.upstream_prefetch_avatars(cx);
                     cx.notify();
                 }
                 // 没订阅 / 没导入过 → 空表就是正确答案；读不到也别把技能页染红。
@@ -586,6 +736,7 @@ impl Desktop {
                 if let Ok(Ok(o)) = res {
                     this.upstream.overview = Some(o);
                 }
+                this.upstream_prefetch_avatars(cx);
                 cx.notify();
             });
         })
@@ -1262,6 +1413,10 @@ impl Desktop {
                                 fill = Some(derive_name(&form.url.read(cx).value(), &taken));
                             }
                             form.preview = Some(p);
+                            // #30：看货区那颗 40 头像 —— 订之前就认出这是谁的仓。
+                            if let Some(owner) = owner_of(&url) {
+                                this.upstream_ensure_avatar(owner, cx);
+                            }
                         }
                         Ok(Err(e)) => form.err = Some(format!("{e}")),
                         Err(e) => form.err = Some(format!("任务挂了：{e}")),
@@ -2020,6 +2175,8 @@ fn source_column(desk: &Desktop, cx: &mut Context<Desktop>, width: f32) -> AnyEl
         if sel_mode {
             let checked = desk.upstream.sel.contains(&name);
             let pick = name.clone();
+            // #30：多选行也带头像（同尺寸），取消多选时行不跳。
+            let owner = owner_of(&row.url);
             list = list.child(
                 div()
                     .id(ElementId::Name(format!("up-src-pick-{name}").into()))
@@ -2033,6 +2190,7 @@ fn source_column(desk: &Desktop, cx: &mut Context<Desktop>, width: f32) -> AnyEl
                     .when(on, |el| el.bg(rgb(t().p.accent_soft)))
                     .hover(|el| el.bg(rgb(t().p.row_hover)))
                     .child(tick_box(checked))
+                    .child(avatar_tile(desk, owner.as_deref(), 24.))
                     .child(
                         div()
                             .flex_1()
@@ -2060,6 +2218,8 @@ fn source_column(desk: &Desktop, cx: &mut Context<Desktop>, width: f32) -> AnyEl
         let menu_this = cx.entity().downgrade();
         let right_this = menu_this.clone();
         let pick = name.clone();
+        // #30（A1）：行首 24×24 原色头像；占位/失败都是同尺寸首字母方块，不跳行。
+        let owner = owner_of(&row.url);
         let row = div()
             .id(ElementId::Name(format!("up-src-{name}").into()))
             .group(group)
@@ -2075,7 +2235,8 @@ fn source_column(desk: &Desktop, cx: &mut Context<Desktop>, width: f32) -> AnyEl
                     .text_color(rgb(t().p.accent_fg))
             })
             .hover(|el| el.bg(rgb(t().p.row_hover)))
-            .child(div().flex_1().child(name.clone()))
+            .child(avatar_tile(desk, owner.as_deref(), 24.))
+            .child(div().flex_1().min_w(t().d(0.)).overflow_hidden().child(name.clone()))
             .child(
                 div()
                     .text_size(t().fs(11.))
@@ -3214,6 +3375,8 @@ fn preview_column(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     let head_lines: String = text.lines().take(14).collect::<Vec<_>>().join("\n");
     let short = node.rsplit('/').next().unwrap_or(&node).to_string();
     let sub = desk.upstream.sub.clone().unwrap_or_default();
+    // #30：详情顶部 40 大图 —— 进哪份订阅看得清，左栏 24 之外的档。
+    let owner = owner_of(&row.url);
 
     let mut col = div()
         .id(ElementId::Name("up-preview-scroll".into()))
@@ -3232,6 +3395,7 @@ fn preview_column(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                 .gap(t().d(12.))
                 .px(t().d(22.))
                 .py(t().d(18.))
+                .child(avatar_tile(desk, owner.as_deref(), 40.))
                 .child(
                     div()
                         .flex()
@@ -4078,16 +4242,28 @@ fn add_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                 ),
         );
     if let Some(preview) = form.preview.as_ref() {
+        // #30：看货区带 40 头像 —— 订之前就认出这是谁的仓（E2）。
+        let owner = owner_of(form.url.read(cx).value().trim());
         dialog = dialog
-            .child(kv(
-                "看货",
-                &format!(
-                    "{} 条含 SKILL.md 的目录 · {} · {}",
-                    preview.entries,
-                    format_bytes(preview.bytes),
-                    preview.head.get(..7).unwrap_or(&preview.head)
-                ),
-            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t().d(10.))
+                    .child(avatar_tile(desk, owner.as_deref(), 40.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(t().d(0.))
+                            .text_size(t().fs(12.))
+                            .child(format!(
+                                "看货 · {} 条含 SKILL.md 的目录 · {} · {}",
+                                preview.entries,
+                                format_bytes(preview.bytes),
+                                preview.head.get(..7).unwrap_or(&preview.head)
+                            )),
+                    ),
+            )
             .child(code_block(&preview.homes.iter().take(8).map(|h| {
                 format!("{}  ({} 个文件)", h.home, h.files)
             }).collect::<Vec<_>>().join("\n")));
@@ -4742,7 +4918,17 @@ pub(crate) fn banner(newer: usize, drift: usize, cx: &mut Context<Desktop>) -> A
 ///
 /// 三态分开写：**有脚标**（可点）、**只抄过一次**（`copiedFrom`，不比差异）、
 /// **自建**（—）。把三种合成一句「没有上游」就分不出「我没抄过」和「我抄过但没追踪」。
-pub(crate) fn detail_row(skill: &nous_engine::types::Skill, cx: &mut Context<Desktop>) -> AnyElement {
+pub(crate) fn detail_row(
+    desk: &Desktop,
+    skill: &nous_engine::types::Skill,
+    cx: &mut Context<Desktop>,
+) -> AnyElement {
+    // #30（F，可砍档）：16px 小头像 —— owner 从脚标源名反查概览行再取 url；
+    // 概览没来 / 源已删就是首字母方块，不发请求。
+    let foot_owner = |foot: &str| -> Option<String> {
+        let source = foot.split('/').next()?;
+        desk.upstream.row_of(source).and_then(|r| owner_of(&r.url))
+    };
     let row = div()
         .flex()
         .gap(t().d(12.))
@@ -4755,22 +4941,33 @@ pub(crate) fn detail_row(skill: &nous_engine::types::Skill, cx: &mut Context<Des
                 .child("上游"),
         );
     match skill.upstream.as_deref() {
-        Some(foot) => row
-            .child(
+        Some(foot) => {
+            let owner = foot_owner(foot);
+            row.child(
                 div()
                     .flex_1()
                     .min_w(t().d(0.))
-                    .id("res-upstream-row")
-                    .font_family("JetBrainsMono")
-                    .text_size(t().fs(11.))
-                    .text_color(rgb(t().p.link))
-                    .hover(|el| el.underline())
-                    .child(format!("{foot} ›"))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.upstream_open(UpMode::Browse, cx);
-                    })),
+                    .flex()
+                    .items_center()
+                    .gap(t().d(6.))
+                    .child(avatar_tile(desk, owner.as_deref(), 16.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(t().d(0.))
+                            .id("res-upstream-row")
+                            .font_family("JetBrainsMono")
+                            .text_size(t().fs(11.))
+                            .text_color(rgb(t().p.link))
+                            .hover(|el| el.underline())
+                            .child(format!("{foot} ›"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.upstream_open(UpMode::Browse, cx);
+                            })),
+                    ),
             )
-            .into_any_element(),
+            .into_any_element()
+        }
         None => {
             let copied = skill
                 .extra
@@ -4800,6 +4997,52 @@ mod tests {
     };
     use nous_engine::upstream::{SkillState, Source, SourceVersion, UpstreamOverview, UpstreamStatus};
 
+    /// #30：owner 只从 http(s) 地址的第一段取；内网 ssh / 裸路径 → None，
+    /// 意味着「不打代理端、直接首字母方块」。
+    #[test]
+    fn owner_只认_http_s_地址的第一段() {
+        use super::owner_of;
+        assert_eq!(
+            owner_of("https://github.com/mattpocock/skills"),
+            Some("mattpocock".into())
+        );
+        assert_eq!(
+            owner_of("http://gitea.internal/owner/repo.git"),
+            Some("owner".into())
+        );
+        // ssh 形式的内网仓：不打代理，直接兑底。
+        assert_eq!(owner_of("git@host:owner/repo"), None);
+        assert_eq!(owner_of("owner/repo"), None);
+        assert_eq!(owner_of("https://github.com"), None);
+    }
+
+    /// #30：PNG 字节 → RenderImage（BGRA）。拿真编码器出一张 2×2 图回来解，
+    /// 不拿实现自己算的值当期望值。
+    #[test]
+    fn 解码_png_出一张能用的图() {
+        use image::{ImageBuffer, Rgba};
+        let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
+            ImageBuffer::from_pixel(2, 2, Rgba([10u8, 20, 30, 255]));
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .unwrap();
+        let decoded = super::decode_png(bytes).expect("能解就要出图");
+        let size = decoded.size(0);
+        assert_eq!(size.width.0, 2);
+        assert_eq!(size.height.0, 2);
+        // RGBA→BGRA：第一像素的 R 通道应落到第三字节。
+        let bgra = decoded.as_bytes(0).unwrap().to_vec();
+        assert_eq!(&bgra[..4], &[30, 20, 10, 255]);
+    }
+
+    /// #30：解不动（不是 PNG / 空字节）出 None —— UI 落首字母方块，不许 panic。
+    #[test]
+    fn 解不动就是_none() {
+        assert!(super::decode_png(Vec::new()).is_none());
+        assert!(super::decode_png(b"not a png".to_vec()).is_none());
+    }
+
     /// 概览的一行（只摆测试要看的那几格）。
     fn row(name: &str, mirror: &str, newer: bool, dead: bool, reason: Option<&str>) -> UpstreamStatus {
         UpstreamStatus {
@@ -4807,6 +5050,7 @@ mod tests {
             url: format!("https://github.com/x/{name}"),
             branch: None,
             prefix: None,
+            avatar: None,
             version: None,
             mirror: mirror.into(),
             mirror_head: None,
@@ -4963,6 +5207,7 @@ mod tests {
             url: url.into(),
             branch: None,
             prefix: None,
+            avatar: None,
             version: commit.map(|c| SourceVersion {
                 commit: c.into(),
                 at: String::new(),

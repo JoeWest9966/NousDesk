@@ -19,6 +19,11 @@ log = "0.4"
 # 所以高亮得自己算，直接把 syntect 挂上来。`regex-fancy` 是纯 Rust，不用 C 编译器。
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 toml = "0.8"
+# #30：订阅源头像 —— PNG 字节 → BGRA 帧给 GPUI 的 RenderImage。
+# 只开 png（GitHub avatar 就是 png），别的格式不背。
+image = { version = "0.25", default-features = false, features = ["png"] }
+smallvec = "1"
+url.workspace = true
 dirs = "6"
 smol = "2"
 # 只用来把 epoch ms 转成本地时间（列表右上角那格）。别拿它做业务。

@@ -422,13 +422,14 @@ mod tests {
         // 2026-11-28：并入 /v1/{skills,prompts}/duplicate 2 条（内核 feat/skill-prompt-duplicate）。
         // 2026-12-03：并入 POST …/upstream/preview 与 GET …/upstream/states（170 → 172）。
         // 2026-12-04：并入 POST …/upstream/purge（Nous#100，172 → 173，Desk#31 换地址 / #29 删订阅）。
+        // 2026-12-06：并入 GET …/upstream/avatar（订阅源头像代理，Desk#30，173 → 174）。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            173,
+            174,
             "0.1.21 真路由器整份重抓 167 条；\
              2026-12-02 并入 Nous#95 的 POST /v1/modules/{{name}}/enabled（Desk#25，手加，合并部署后复核，168）；\
              main 并入 skills/prompts 的 duplicate 2 条（169/170）；\
-             2026-12-03 并入上游 preview / states（170 → 172），再并入 purge（172 → 173），手加"
+             2026-12-03 并入上游 preview / states（170 → 172），再并入 purge（172 → 173），再并入 avatar（173 → 174），手加"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }
