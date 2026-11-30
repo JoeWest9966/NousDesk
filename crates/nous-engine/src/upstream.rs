@@ -334,8 +334,8 @@ const TREE_PATH: &str = "v1/repos/skills/upstream/tree";
 const FILE_PATH: &str = "v1/repos/skills/upstream/file";
 const FILES_PATH: &str = "v1/repos/skills/upstream/files";
 const PREVIEW_PATH: &str = "v1/repos/skills/upstream/preview";
-const STATES_PATH: &str = "v1/repos/skills/upstream/states";
 const PURGE_PATH: &str = "v1/repos/skills/upstream/purge";
+const STATES_PATH: &str = "v1/repos/skills/upstream/states";
 
 #[derive(Debug, Clone)]
 pub struct UpstreamClient {

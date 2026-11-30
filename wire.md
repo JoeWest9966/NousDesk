@@ -401,6 +401,8 @@ POST /upstream/preview             **订之前先看货** { url, branch?, prefix
 GET  /upstream/states              **逐条**状态 { skills: [{ name, source, path, local, remote }] }
                                    local  = same|drift|unknown（本地 vs 镜像）
                                    remote = same|changed|unknown|orphan（本地 vs 远端最新，读 check 缓存）
+                                   orphan = 脚标指向的源已不在 sources.json（Nous#100）；
+                                            这条技能照常出现在 skills[] 里，不静默蒸发
 ```
 
 ### 死链（内核 #102，Desk#31）

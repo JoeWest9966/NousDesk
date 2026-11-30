@@ -1711,6 +1711,7 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                                 Some(crate::upstream::Story::Dead) => "上游失联",
                                 Some(crate::upstream::Story::Newer) => "上游有新提交",
                                 Some(crate::upstream::Story::Drift) => "本地改过",
+                                Some(crate::upstream::Story::Orphan) => "源已删除",
                                 _ => "",
                             }
                         } else {

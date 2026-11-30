@@ -14,16 +14,16 @@
 //! - `pin` = 认这一版（决定了「比谁」）
 //! - `sync` = 拉 + 认最新（一步两件事，所以必须是一个显式按钮）
 
+use std::collections::HashSet;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::StatefulInteractiveElement as _;
 use gpui_kit::*;
-use nous_engine::resource::SaveFile;
-use nous_engine::{EngineClient, EngineError};
 use nous_engine::upstream::{
     Compared, ComparedFile, Preview, Source, TreeItem, UpstreamClient, UpstreamError,
     UpstreamOverview, UpstreamStatus,
@@ -81,6 +81,20 @@ pub(crate) struct BatchReport {
     pub(crate) running: bool,
 }
 
+/// 删除订阅的确认层（单条 420 / 批量 460）。**删除 UI 只有一份** ——
+/// #29 的 `⋯` 菜单、多选批量，和 #31 死链详情的「删除」都走它；这里只按源名算影响。
+///
+/// 「不可逆多走一步」：这里写**影响**（连镜像一起删 / 摘几条脚标 / 正文不删），
+/// 不写「确定吗」。默认勾上「连镜像一起删」—— 留着没有任何用：下次重订同名源，
+/// `refresh` 见 `.git` 就 fetch，你以为「早拉过」。
+pub(crate) struct DeleteConfirm {
+    /// 要删的源名（`sources.json` 的 `name`），按列表顺序。
+    pub(crate) names: Vec<String>,
+    pub(crate) keep_mirror: bool,
+    pub(crate) busy: bool,
+    pub(crate) err: Option<String>,
+}
+
 /// 添加订阅（E2）：**先看货再订**。地址 → 解析 → 预览条数 / 体积 → 订阅。
 pub(crate) struct AddForm {
     pub(crate) url: Entity<InputState>,
@@ -124,23 +138,6 @@ pub(crate) struct UrlForm {
     pub(crate) err: Option<String>,
 }
 
-/// 删除订阅的确认层。形状就是 Desk#29 那个 `delOne`（420 宽 / 写影响不写「确定吗」）。
-///
-/// #29 的 `⋯` 菜单与多选批量也走这一个 —— **删除 UI 只有一份**，
-/// 这里只负责「选中这条死链」的那一次调用。
-pub(crate) struct DeleteConfirm {
-    pub(crate) name: String,
-    pub(crate) url: String,
-    pub(crate) bytes: u64,
-    pub(crate) mirror_ready: bool,
-    /// 默认勾「连镜像一起删」（可取消；勾上才调 `purge`）。
-    pub(crate) purge_mirror: bool,
-    /// 脚标指向这个源的技能（`states` 里现成的那份；不另查一遍）。
-    pub(crate) skills: Vec<String>,
-    pub(crate) busy: bool,
-    pub(crate) err: Option<String>,
-}
-
 pub(crate) struct UpstreamState {
     pub(crate) mode: UpMode,
     pub(crate) sources: Option<Vec<Source>>,
@@ -164,7 +161,10 @@ pub(crate) struct UpstreamState {
     pub(crate) import: Option<ImportView>,
     /// 换地址（#31）：只改 url 一格。
     pub(crate) change_url: Option<UrlForm>,
-    /// 删除确认层（#29 那个；#31 的死链详情先用）。
+    /// 多选态（M1）：左栏头变「已选 N · 全选 · 取消」，每行前长出方框。
+    pub(crate) sel_mode: bool,
+    pub(crate) sel: HashSet<String>,
+    /// 删除确认层（单条 / 批量共用一份；#31 的死链详情也走它）。
     pub(crate) delete: Option<DeleteConfirm>,
     /// 逐条状态（`upstream/states`）：列表行 chip 的唯一依据。
     pub(crate) states: Option<Vec<nous_engine::upstream::SkillState>>,
@@ -192,6 +192,8 @@ impl UpstreamState {
             export: None,
             import: None,
             change_url: None,
+            sel_mode: false,
+            sel: HashSet::new(),
             delete: None,
             states: None,
             loading: false,
@@ -521,6 +523,16 @@ impl Desktop {
     /// 三个显式动作：refresh / pin / sync。名字不同、端点不同、后果不同 —— 不合并。
     pub(crate) fn upstream_op(&mut self, op: &'static str, cx: &mut Context<Self>) {
         let Some(name) = self.upstream.sub.clone() else { return };
+        self.upstream_op_named(name, op, cx);
+    }
+
+    /// 同上，但显式点名一个源 —— 行尾菜单可以对**非当前选中**的那一行动手。
+    pub(crate) fn upstream_op_named(
+        &mut self,
+        name: String,
+        op: &'static str,
+        cx: &mut Context<Self>,
+    ) {
         let Some(client) = self.up_client() else { return };
         let label = match op {
             "refresh" => "拉镜像",
@@ -556,7 +568,9 @@ impl Desktop {
                         this.notify(format!("{label}完成"), NoticeKind::Info, cx);
                         this.upstream_refresh_overview(cx);
                         this.upstream_refresh_states(cx);
-                        this.upstream_load_tree(name.clone(), cx);
+                        if this.upstream.sub.as_deref() == Some(name.as_str()) {
+                            this.upstream_load_tree(name.clone(), cx);
+                        }
                     }
                     Ok(Err(e)) => {
                         let msg = if op == "refresh" && soft_dead {
@@ -570,6 +584,286 @@ impl Desktop {
                         this.upstream_refresh_states(cx);
                     }
                     Err(e) => this.notify(format!("任务挂了：{e}"), NoticeKind::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 单条「检查更新」（行尾菜单）：只问这一个源，不动镜像。
+    pub(crate) fn upstream_check_named(&mut self, name: String, cx: &mut Context<Self>) {
+        let Some(client) = self.up_client() else { return };
+        self.upstream.busy = Some(String::from("正在问远端…"));
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let res = handle.spawn(async move { client.check(Some(&name)).await }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.upstream.busy = None;
+                match res {
+                    Ok(Ok(_)) => {
+                        this.notify("检查完了", NoticeKind::Info, cx);
+                        this.upstream_refresh_overview(cx);
+                        this.upstream_refresh_states(cx);
+                    }
+                    Ok(Err(e)) => this.notify(format!("{e}"), NoticeKind::Error, cx),
+                    Err(e) => this.notify(format!("任务挂了：{e}"), NoticeKind::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 进入 / 退出多选态（M1）。进去时清空篮子，出去时也清 ——
+    /// 半截选择不该跨过一次退出活着。
+    pub(crate) fn upstream_set_sel_mode(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.upstream.sel_mode = on;
+        self.upstream.sel.clear();
+        cx.notify();
+    }
+
+    pub(crate) fn upstream_toggle_sel(&mut self, name: String, cx: &mut Context<Self>) {
+        if !self.upstream.sel.insert(name.clone()) {
+            self.upstream.sel.remove(&name);
+        }
+        cx.notify();
+    }
+
+    /// 全选 / 全不选。全选只选**当前列表里真有的**那些源。
+    pub(crate) fn upstream_toggle_all_sel(&mut self, cx: &mut Context<Self>) {
+        let all: Vec<String> = self
+            .upstream
+            .overview
+            .as_ref()
+            .map(|o| o.sources.iter().map(|s| s.name.clone()).collect())
+            .unwrap_or_default();
+        if all.iter().all(|n| self.upstream.sel.contains(n)) {
+            self.upstream.sel.clear();
+        } else {
+            self.upstream.sel = all.into_iter().collect();
+        }
+        cx.notify();
+    }
+
+    /// 死链详情（#31）的「删除」：对当前选中的源开同一个确认层。
+    pub(crate) fn upstream_ask_delete(&mut self, cx: &mut Context<Self>) {
+        if let Some(name) = self.upstream.sub.clone() {
+            self.upstream_ask_delete_named(name, cx);
+        }
+    }
+
+    /// A：行尾 ⋯ → 菜单 → 「删除这份订阅…」：先开确认层，不直接动手。
+    pub(crate) fn upstream_ask_delete_named(&mut self, name: String, cx: &mut Context<Self>) {
+        self.upstream.delete = Some(DeleteConfirm {
+            names: vec![name],
+            keep_mirror: true,
+            busy: false,
+            err: None,
+        });
+        cx.notify();
+    }
+
+    /// M1 的出口：把勾上的那几条一起交给确认层（顺序照订阅表）。
+    pub(crate) fn upstream_ask_delete_selected(&mut self, cx: &mut Context<Self>) {
+        let names: Vec<String> = self
+            .upstream
+            .overview
+            .as_ref()
+            .map(|o| {
+                o.sources
+                    .iter()
+                    .filter(|s| self.upstream.sel.contains(&s.name))
+                    .map(|s| s.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if names.is_empty() {
+            return;
+        }
+        self.upstream.delete = Some(DeleteConfirm {
+            names,
+            keep_mirror: true,
+            busy: false,
+            err: None,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn upstream_toggle_keep_mirror(&mut self, cx: &mut Context<Self>) {
+        if let Some(conf) = self.upstream.delete.as_mut() {
+            conf.keep_mirror = !conf.keep_mirror;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn upstream_cancel_delete(&mut self, cx: &mut Context<Self>) {
+        self.upstream.delete = None;
+        cx.notify();
+    }
+
+    /// 执行删除：**逐条 purge**（失败该条记进结果、不回滚已删的）→
+    /// **一次** `write_sources` 整份替换 → **逐条**摘脚标（写 `nous.json`）。
+    /// 批量不造假事务：每一项各自成败，最后一张账单说清楚。
+    pub(crate) fn upstream_do_delete(&mut self, cx: &mut Context<Self>) {
+        let Some(conf) = self.upstream.delete.as_ref() else { return };
+        if conf.busy {
+            return;
+        }
+        let names = conf.names.clone();
+        let keep_mirror = conf.keep_mirror;
+        let Some(sources) = self.upstream.sources.clone() else {
+            if let Some(conf) = self.upstream.delete.as_mut() {
+                conf.err = Some(String::from("订阅表还没读到 —— 不敢写回半张表。"));
+            }
+            cx.notify();
+            return;
+        };
+        let drop: HashSet<String> = names.iter().cloned().collect();
+        let remaining = remaining_sources(&sources, &drop);
+        let skills = self
+            .resources
+            .skills
+            .as_ref()
+            .map(|s| s.skills.clone())
+            .unwrap_or_default();
+        // 技能清单还没拉到（还在加载）就退到 `states` 的同一份口径 —— 确认层里点名的
+        // 那几条脚标不能因为一次慢请求就漏摘。
+        let mut targets = feet_to_strip(&skills, &drop);
+        if targets.is_empty()
+            && let Some(states) = self.upstream.states.as_ref()
+        {
+            targets.extend(
+                states
+                    .iter()
+                    .filter(|s| drop.contains(&s.source))
+                    .map(|s| s.name.clone()),
+            );
+            targets.sort();
+            targets.dedup();
+        }
+        let Some(client) = self.up_client() else {
+            if let Some(conf) = self.upstream.delete.as_mut() {
+                conf.err = Some(String::from("还没连上引擎"));
+            }
+            cx.notify();
+            return;
+        };
+        let engine = self.engine.clone();
+        if let Some(conf) = self.upstream.delete.as_mut() {
+            conf.busy = true;
+            conf.err = None;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let mut failures: Vec<String> = Vec::new();
+            // ① 镜像：勾了才删；不是删订阅的前提（失败留着镜子也不回滚订阅表）。
+            if keep_mirror {
+                for name in &names {
+                    let c = client.clone();
+                    let n = name.clone();
+                    match handle.spawn(async move { c.purge(&n).await }).await {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(e)) => failures.push(format!("{name} 镜像：{e}")),
+                        Err(e) => failures.push(format!("{name} 镜像任务挂了：{e}")),
+                    }
+                }
+            }
+            // ② 订阅表：整份替换。挂了就**不**摘脚标 —— 表没变，脚标还要能接回。
+            let c = client.clone();
+            let next = remaining.clone();
+            let written = handle.spawn(async move { c.write_sources(&next).await }).await;
+            let write_ok = match written {
+                Ok(Ok(_)) => true,
+                Ok(Err(e)) => {
+                    failures.push(format!("订阅表：{e}"));
+                    false
+                }
+                Err(e) => {
+                    failures.push(format!("订阅表任务挂了：{e}"));
+                    false
+                }
+            };
+            // ③ 脚标：逐条读 `nous.json`、去掉 `upstream`、带 base 写回（没这个键就跳过）。
+            let mut stripped = 0usize;
+            match engine {
+                Some(engine) if write_ok => for name in &targets {
+                    let e = engine.clone();
+                    let n = name.clone();
+                    let read = handle
+                        .spawn(async move { e.resource_file_read("skills", &n, "nous.json").await })
+                        .await;
+                    let (text, base) = match read {
+                        Ok(Ok(f)) => (f.text, f.etag),
+                        Ok(Err(e)) => {
+                            failures.push(format!("{name} 脚标读不到：{e}"));
+                            continue;
+                        }
+                        Err(e) => {
+                            failures.push(format!("{name} 脚标任务挂了：{e}"));
+                            continue;
+                        }
+                    };
+                    let Some(next_text) = strip_upstream(&text) else {
+                        continue;
+                    };
+                    let e = engine.clone();
+                    let n = name.clone();
+                    let save = handle
+                        .spawn(async move {
+                            let file = nous_engine::resource::SaveFile {
+                                name: &n,
+                                path: "nous.json",
+                                text: &next_text,
+                                base: Some(&base),
+                            };
+                            e.resource_save("skills", &file).await
+                        })
+                        .await;
+                    match save {
+                        Ok(Ok(_)) => stripped += 1,
+                        Ok(Err(e)) => failures.push(format!("{name} 脚标写回失败：{e}")),
+                        Err(e) => failures.push(format!("{name} 脚标任务挂了：{e}")),
+                    }
+                },
+                None if write_ok && !targets.is_empty() => {
+                    failures.push(String::from("技能脚标：引擎客户端不在，一条都没摘"));
+                }
+                _ => {}
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.upstream.delete = None;
+                if write_ok {
+                    this.upstream.sources = Some(remaining);
+                    this.upstream.overview = None;
+                    this.upstream.sel.clear();
+                    this.upstream.sel_mode = false;
+                    this.upstream.node = None;
+                    this.upstream.tree = None;
+                    this.upstream.text = None;
+                    this.upstream_load(cx);
+                    this.upstream_refresh_states(cx);
+                }
+                let done = format!("删了 {} 份订阅，摘了 {stripped} 条脚标", names.len());
+                if failures.is_empty() {
+                    this.notify(done, NoticeKind::Info, cx);
+                } else {
+                    log::warn!("删订阅有没做完的部分：{failures:?}");
+                    this.notify(
+                        format!("{done}；{} 项没成：{}", failures.len(), failures.join("；")),
+                        NoticeKind::Error,
+                        cx,
+                    );
+                }
+                if !write_ok {
+                    // 表没变：让确认层留着，可以再点一次（镜像已删的那几个 purge 是幂等的）。
+                    this.upstream.delete = Some(DeleteConfirm {
+                        names,
+                        keep_mirror,
+                        busy: false,
+                        err: Some(failures.join("；")),
+                    });
                 }
                 cx.notify();
             });
@@ -1388,10 +1682,130 @@ fn dead_copy(reason: Option<&str>, mirror_ready: bool) -> (String, String) {
     (why.to_string(), what.to_string())
 }
 
+/// 订阅行的菜单（A 的 ⋯ 和 B 的右键**共用这一份**）：
+/// 拉镜像 / 检查更新 / ─── / 删除这份订阅…（红）。
+///
+/// 动作只点名那一个源 —— 菜单可以对非当前选中的行开，不该顺手动别人。
+fn source_row_menu(menu: PopupMenu, name: String, this: gpui::WeakEntity<Desktop>) -> PopupMenu {
+    let (to_refresh, to_check, to_delete) = (this.clone(), this.clone(), this);
+    let (n_refresh, n_check, n_delete) = (name.clone(), name.clone(), name);
+    menu.min_w(t().d(186.))
+        .item(PopupMenuItem::new("拉镜像").on_click(
+            move |_: &ClickEvent, _window, cx: &mut App| {
+                let _ = to_refresh.update(cx, |this, cx| {
+                    this.upstream_op_named(n_refresh.clone(), "refresh", cx)
+                });
+            },
+        ))
+        .item(PopupMenuItem::new("检查更新").on_click(
+            move |_: &ClickEvent, _window, cx: &mut App| {
+                let _ = to_check.update(cx, |this, cx| {
+                    this.upstream_check_named(n_check.clone(), cx)
+                });
+            },
+        ))
+        .separator()
+        .item(
+            PopupMenuItem::element(move |_window, _cx| {
+                div()
+                    .text_size(t().fs(11.5))
+                    .text_color(rgb(t().p.danger_fg))
+                    .child("删除这份订阅…")
+            })
+            .on_click(move |_: &ClickEvent, _window, cx: &mut App| {
+                let _ = to_delete
+                    .update(cx, |this, cx| this.upstream_ask_delete_named(n_delete.clone(), cx));
+            }),
+        )
+}
+
+/// 订阅态的小焦点文字（「选择」/「全选」/「取消」）：不画按钮底，只有下划线。
+fn src_link(
+    id: &'static str,
+    label: &str,
+    cx: &mut Context<Desktop>,
+    act: impl Fn(&mut Desktop, &mut Context<Desktop>) + 'static,
+) -> AnyElement {
+    div()
+        .id(id)
+        .text_size(t().fs(11.))
+        .text_color(rgb(t().p.text_2))
+        .border_b(t().d(1.))
+        .border_color(rgb(t().p.line_soft))
+        .hover(|el| el.text_color(rgb(text_color())).border_color(rgb(t().p.line)))
+        .child(label.to_string())
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| act(this, cx)))
+        .into_any_element()
+}
+
+/// 12.6 的方框（勾 = 白底黑勾）。多选态和确认层里的「连镜像一起删」共用。
+fn tick_box(on: bool) -> Div {
+    div()
+        .w(t().d(12.6))
+        .h(t().d(12.6))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(t().r(2.))
+        .border(t().d(1.))
+        .border_color(rgb(if on { t().p.accent } else { t().p.line }))
+        .bg(rgb(if on { t().p.accent } else { t().p.panel }))
+        .text_size(t().fs(9.))
+        .text_color(rgb(t().p.on_accent))
+        .child(if on { "✓" } else { "" })
+}
+
 /// 订阅列（259）：一行一个源，右侧写「几条 / 有新版 / 漂移 / 没镜像」。
 /// 这是 `resources.rs` 的树行同一套 —— 换列不换零件。
 fn source_column(desk: &Desktop, cx: &mut Context<Desktop>, width: f32) -> AnyElement {
     let rows = desk.upstream.overview.as_ref().map(|o| o.sources.clone()).unwrap_or_default();
+    let sel_mode = desk.upstream.sel_mode;
+    let head = if sel_mode {
+        div()
+            .px(t().d(12.))
+            .pt(t().d(12.))
+            .pb(t().d(8.))
+            .flex()
+            .items_center()
+            .gap(t().d(6.))
+            .child(
+                div()
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(muted()))
+                    .child(format!("已选 {}", desk.upstream.sel.len())),
+            )
+            .child(div().flex_1())
+            .child(src_link("up-sel-all", "全选", cx, |this, cx| {
+                this.upstream_toggle_all_sel(cx)
+            }))
+            .child(src_link("up-sel-off", "取消", cx, |this, cx| {
+                this.upstream_set_sel_mode(false, cx)
+            }))
+    } else {
+        div()
+            .px(t().d(12.))
+            .pt(t().d(12.))
+            .pb(t().d(8.))
+            .flex()
+            .items_center()
+            .gap(t().d(6.))
+            .child(div().text_size(t().fs(13.)).child("订阅源"))
+            .child(
+                div()
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(muted()))
+                    .child(format!("{}", rows.len())),
+            )
+            .child(div().flex_1())
+            .when(!rows.is_empty(), |el| {
+                el.child(src_link("up-sel-on", "选择", cx, |this, cx| {
+                    this.upstream_set_sel_mode(true, cx)
+                }))
+                .child(source_more_btn(cx))
+            })
+    };
+
     let col = div()
         .w(t().d(width))
         .flex_none()
@@ -1401,57 +1815,102 @@ fn source_column(desk: &Desktop, cx: &mut Context<Desktop>, width: f32) -> AnyEl
         .border_r(t().d(1.))
         .border_color(rgb(t().p.line))
         .bg(rgb(t().p.panel))
-        .child(
-            div()
-                .px(t().d(12.))
-                .pt(t().d(12.))
-                .pb(t().d(8.))
-                .flex()
-                .items_center()
-                .gap(t().d(6.))
-                .child(div().text_size(t().fs(13.)).child("订阅源"))
-                .child(div().flex_1())
-                .child(source_more_btn(cx))
-                .child(
-                    div()
-                        .text_size(t().fs(11.))
-                        .text_color(rgb(muted()))
-                        .child(format!("{}", rows.len())),
-                ),
-        );
+        .child(head);
+
     let mut list = div().flex().flex_col().flex_1().px(t().d(8.)).py(t().d(6.)).gap(t().d(1.));
     for row in &rows {
         let name = row.name.clone();
         let on = desk.upstream.sub.as_deref() == Some(name.as_str());
         let tail = source_tail(row);
         let tail_color = source_tail_color(row, on);
-        list = list.child(
-            div()
-                .id(ElementId::Name(format!("up-src-{name}").into()))
-                .flex()
-                .items_center()
-                .gap(t().d(6.))
-                .px(t().d(10.))
-                .py(t().d(5.))
-                .rounded(t().r(5.))
-                .text_size(t().fs(12.))
-                .when(on, |el| {
-                    el.bg(rgb(t().p.accent_soft))
-                        .text_color(rgb(t().p.accent_fg))
-                })
-                .hover(|el| el.bg(rgb(t().p.row_hover)))
-                .child(div().flex_1().child(name.clone()))
-                .child(
-                    div()
-                        .text_size(t().fs(11.))
-                        .text_color(rgb(tail_color))
-                        .child(tail),
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.upstream_select_source(name.clone(), cx);
-                })),
-        );
-    }
+
+        if sel_mode {
+            let checked = desk.upstream.sel.contains(&name);
+            let pick = name.clone();
+            list = list.child(
+                div()
+                    .id(ElementId::Name(format!("up-src-pick-{name}").into()))
+                    .flex()
+                    .items_center()
+                    .gap(t().d(7.))
+                    .px(t().d(10.))
+                    .py(t().d(5.))
+                    .rounded(t().r(5.))
+                    .text_size(t().fs(12.))
+                    .when(on, |el| el.bg(rgb(t().p.accent_soft)))
+                    .hover(|el| el.bg(rgb(t().p.row_hover)))
+                    .child(tick_box(checked))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(t().d(0.))
+                            .overflow_hidden()
+                            .child(name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(t().fs(11.))
+                            .text_color(rgb(if row.dead { t().p.danger_fg } else { t().p.faint }))
+                            .child(tail),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.upstream_toggle_sel(pick.clone(), cx);
+                    })),
+            );
+            continue;
+        }
+
+        let hover_group = format!("up-src-row-{name}");
+        let group = hover_group.clone();
+        let tool = name.clone();
+        let menu_name = name.clone();
+        let menu_this = cx.entity().downgrade();
+        let right_this = menu_this.clone();
+        let pick = name.clone();
+        let row = div()
+            .id(ElementId::Name(format!("up-src-{name}").into()))
+            .group(group)
+            .flex()
+            .items_center()
+            .gap(t().d(6.))
+            .px(t().d(10.))
+            .py(t().d(5.))
+            .rounded(t().r(5.))
+            .text_size(t().fs(12.))
+            .when(on, |el| {
+                el.bg(rgb(t().p.accent_soft))
+                    .text_color(rgb(t().p.accent_fg))
+            })
+            .hover(|el| el.bg(rgb(t().p.row_hover)))
+            .child(div().flex_1().child(name.clone()))
+            .child(
+                div()
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(tail_color))
+                    .child(tail),
+            )
+            .child(
+                Button::new(ElementId::Name(format!("up-src-more-{name}").into()))
+                    .ghost()
+                    .small()
+                    .compact()
+                    .icon(Icon::new(IconName::Ellipsis).size(t().d(13.)))
+                    .tooltip("这份订阅的更多动作")
+                    .text_size(t().fs(11.))
+                    .opacity(0.)
+                    .group_hover(hover_group, |s| s.opacity(1.))
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _window, _cx| {
+                        source_row_menu(menu, tool.clone(), menu_this.clone())
+                    }),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.upstream_select_source(pick.clone(), cx);
+            }));
+        // B：右键整行弹同一个菜单（A 的兜底，零新像素）。
+        let row = row.context_menu(move |menu, _window, _cx| {
+            source_row_menu(menu, menu_name.clone(), right_this.clone())
+        });
+        list = list.child(row);    }
     // 「添加订阅」是**另一页的入口**（不是筛选），所以空着也显示 —— 和垃圾站那条同款。
     list = list.child(
         div()
@@ -1635,172 +2094,6 @@ impl Desktop {
         })
         .detach();
     }
-
-    /// 打开删除确认层（#29 那个 `delOne`）。入口不同，确认层只有一个。
-    pub(crate) fn upstream_ask_delete(&mut self, cx: &mut Context<Self>) {
-        let Some(name) = self.upstream.sub.clone() else { return };
-        let Some(row) = self.upstream.row_of(&name) else { return };
-        let (url, bytes, mirror_ready) = (row.url.clone(), row.bytes, row.mirror == "ready");
-        let skills = self.upstream.skills_of(&name);
-        self.upstream.delete = Some(DeleteConfirm {
-            name,
-            url,
-            bytes,
-            mirror_ready,
-            // 镜像默认跟着删 —— 它本来就能重建；「没有镜像」时这颗勾不上。
-            purge_mirror: mirror_ready,
-            skills,
-            busy: false,
-            err: None,
-        });
-        cx.notify();
-    }
-
-    pub(crate) fn upstream_cancel_delete(&mut self, cx: &mut Context<Self>) {
-        self.upstream.delete = None;
-        cx.notify();
-    }
-
-    pub(crate) fn upstream_toggle_purge(&mut self, cx: &mut Context<Self>) {
-        if let Some(d) = self.upstream.delete.as_mut() {
-            d.purge_mirror = !d.purge_mirror && d.mirror_ready;
-            cx.notify();
-        }
-    }
-
-    /// 删订阅（#29 的执行口径）：**先 purge（源还在表里才删得掉）→ 一次写表 → 逐条摘脚标**。
-    /// 逐条成败、不回滚已成的 —— 不造假事务。
-    pub(crate) fn upstream_do_delete(&mut self, cx: &mut Context<Self>) {
-        let Some(confirm) = self.upstream.delete.as_ref() else { return };
-        if confirm.busy {
-            return;
-        }
-        let name = confirm.name.clone();
-        let purge_mirror = confirm.purge_mirror && confirm.mirror_ready;
-        let skills = confirm.skills.clone();
-        // 订阅表没读到就**不许**写（空表会把其它订阅一起抹掉）——宁可不出手。
-        let Some(existing) = self.upstream.sources.clone() else {
-            if let Some(d) = self.upstream.delete.as_mut() {
-                d.err = Some("订阅表还没读到 —— 关掉重开再删".into());
-            }
-            cx.notify();
-            return;
-        };
-        let all: Vec<Source> = existing.into_iter().filter(|s| s.name != name).collect();
-        let next = all.first().map(|s| s.name.clone());
-        let Some(client) = self.up_client() else { return };
-        let engine = self.engine.clone();
-        if let Some(d) = self.upstream.delete.as_mut() {
-            d.busy = true;
-            d.err = None;
-        }
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let Some(handle) = crate::TOKIO.get().cloned() else { return };
-            let n = name.clone();
-            let res = handle
-                .spawn(async move {
-                    let mut notes: Vec<String> = Vec::new();
-                    if purge_mirror {
-                        match client.purge(&n).await {
-                            Ok(_) => {}
-                            Err(UpstreamError::Engine { status: 404, .. }) => {
-                                notes.push(format!(
-                                    "镜像没删（内核没有 purge 端点，要手删 data/upstream/{n}）"
-                                ));
-                            }
-                            Err(e) => notes.push(format!("镜像没删：{e}")),
-                        }
-                    }
-                    client
-                        .write_sources(&all)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    if let Some(engine) = engine {
-                        for skill in &skills {
-                            if let Err(e) = strip_footer(engine.clone(), skill).await {
-                                notes.push(format!("{skill} 的脚标没摘：{e}"));
-                            }
-                        }
-                    }
-                    Ok::<Vec<String>, String>(notes)
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                match res {
-                    Ok(Ok(notes)) => {
-                        this.upstream.delete = None;
-                        this.upstream.sub = next.clone();
-                        this.upstream.node = None;
-                        this.upstream.tree = None;
-                        this.upstream.text = None;
-                        this.upstream.picked.clear();
-                        let tail = if notes.is_empty() {
-                            String::new()
-                        } else {
-                            format!("（{}）", notes.join("；"))
-                        };
-                        this.notify(format!("删掉了订阅 {name}{tail}"), NoticeKind::Info, cx);
-                        this.upstream_load(cx);
-                        this.upstream_refresh_states(cx);
-                        if let Some(next) = next.clone() {
-                            this.upstream_load_tree(next, cx);
-                        }
-                    }
-                    Ok(Err(e)) => {
-                        if let Some(d) = this.upstream.delete.as_mut() {
-                            d.busy = false;
-                            d.err = Some(format!("写订阅表失败：{e}"));
-                        }
-                        this.upstream_refresh_overview(cx);
-                    }
-                    Err(e) => {
-                        if let Some(d) = this.upstream.delete.as_mut() {
-                            d.busy = false;
-                            d.err = Some(format!("任务挂了：{e}"));
-                        }
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-}
-
-/// 把一条技能 `nous.json` 里的 `upstream` 脚标摘掉（#29 乙：删源 → 它变自建技能）。
-///
-/// 用**已有的**文件读写端点，不新开写面。404（没有 `nous.json`）与「本来就没这个键」
-/// 都不算失败 —— 目标状态已经是了。
-async fn strip_footer(engine: std::sync::Arc<EngineClient>, name: &str) -> Result<bool, String> {
-    let file = match engine.resource_file_read("skills", name, "nous.json").await {
-        Ok(f) => f,
-        Err(EngineError::Engine { status: 404, .. }) => return Ok(false),
-        Err(e) => return Err(format!("{e}")),
-    };
-    let mut value: serde_json::Value = serde_json::from_str(&file.text)
-        .map_err(|e| format!("nous.json 读不懂：{e}"))?;
-    let Some(map) = value.as_object_mut() else {
-        return Ok(false);
-    };
-    if map.remove("upstream").is_none() {
-        return Ok(false);
-    }
-    let text = serde_json::to_string_pretty(&value)
-        .map_err(|e| format!("nous.json 写不出：{e}"))?;
-    engine
-        .resource_save(
-            "skills",
-            &SaveFile {
-                name,
-                path: "nous.json",
-                text: &text,
-                base: Some(&file.etag),
-            },
-        )
-        .await
-        .map_err(|e| format!("{e}"))?;
-    Ok(true)
 }
 
 /// 工作台整页：`page_head`（面包屑 + 标题）+ 三栏 + 脚标。
@@ -1848,13 +2141,25 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         )
         .child(div().text_size(t().fs(11.5)).text_color(rgb(muted())).child(sub.to_string()));
 
-    let body = match mode {
-        UpMode::Browse => browse_body(desk, cx),
-        UpMode::Pick => pick_body(desk, cx),
-        UpMode::Govern => govern_body(desk, cx),
+    // 删到 0 个源：空态（居中 + 一句话 + 「添加订阅」主按钮）。以前这块是空白 ——
+    // 空态得有一条能走的路。`sources` 还没读到（None）时不算空，别在加载中闪一下。
+    let empty = desk.upstream.sources.as_ref().is_some_and(|s| s.is_empty());
+    let body = if empty {
+        empty_body(desk, cx)
+    } else {
+        match mode {
+            UpMode::Browse => browse_body(desk, cx),
+            UpMode::Pick => pick_body(desk, cx),
+            UpMode::Govern => govern_body(desk, cx),
+        }
     };
 
-    let foot = mode_foot(desk, cx);
+    // 多选态：底部工具条替代脚标那行 hint（已选 N · 合计体积 / 取消 / 删除所选）。
+    let foot = if desk.upstream.sel_mode {
+        select_foot(desk, cx)
+    } else {
+        mode_foot(desk, cx)
+    };
 
     let mut page = div()
         .flex()
@@ -1884,8 +2189,7 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
 
     // 六块浮层：确认层（A2）/ 添加订阅（E2）/ 换地址（#31）/ 删除（#29）/
     // 导出（F1）/ 导入（F2）。都挂在整页上面。
-    let overlay = if desk.upstream.adopt.is_some() {
-        Some(adopt_overlay(desk, cx))
+    let overlay = if desk.upstream.adopt.is_some() {        Some(adopt_overlay(desk, cx))
     } else if desk.upstream.add.is_some() {
         Some(add_overlay(desk, cx))
     } else if desk.upstream.change_url.is_some() {
@@ -1914,6 +2218,347 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     }
 }
 
+/// 危险按钮（红底白字）：禁用时不挂点击，也不假装可点。
+fn danger_btn(
+    id: &'static str,
+    label: &str,
+    enabled: bool,
+    cx: &mut Context<Desktop>,
+    act: impl Fn(&mut Desktop, &mut Context<Desktop>) + 'static,
+) -> AnyElement {
+    let el = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(t().d(28.))
+        .px(t().d(14.))
+        .rounded(t().r(5.))
+        .text_size(t().fs(12.))
+        .bg(rgb(if enabled { t().p.danger } else { t().p.disabled }))
+        .text_color(rgb(t().p.on_accent))
+        .child(label.to_string());
+    if enabled {
+        el.hover(|el| el.bg(rgb(t().p.danger_fg)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| act(this, cx)))
+            .into_any_element()
+    } else {
+        el.into_any_element()
+    }
+}
+
+/// 删到 0 个源的空态：左边只剩「＋ 添加订阅」，中间一颗主按钮是唯一入口。
+fn empty_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let empty = div()
+        .flex_1()
+        .min_w(t().d(0.))
+        .h_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(t().d(8.))
+        .child(div().text_size(t().fs(14.)).child("还没有订阅源"))
+        .child(
+            div()
+                .w(t().d(360.))
+                .text_size(t().fs(11.5))
+                .line_height(t().d(18.))
+                .text_color(rgb(muted()))
+                .text_center()
+                .child(
+                    "订阅一个 GitHub 仓 = 多一个货源。订阅只写 sources.json，不 clone、不联网；\
+                     拉镜像那一步单独做。",
+                ),
+        )
+        .child(
+            div()
+                .id("up-add-empty")
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(t().d(30.))
+                .px(t().d(16.))
+                .rounded(t().r(7.))
+                .bg(rgb(t().p.accent))
+                .text_size(t().fs(12.))
+                .text_color(rgb(t().p.on_accent))
+                .hover(|el| el.bg(rgb(t().p.accent_hover)))
+                .child("添加订阅")
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.upstream_open_add(window, cx);
+                })),
+        );
+    div()
+        .flex()
+        .flex_row()
+        .flex_1()
+        .min_h(t().d(0.))
+        .child(source_column(desk, cx, 259.))
+        .child(empty)
+        .into_any_element()
+}
+
+/// 多选态的底部工具条：已选 N · 合计体积 / 取消 / 删除所选（红）。
+fn select_foot(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let bytes: u64 = desk
+        .upstream
+        .overview
+        .as_ref()
+        .map(|o| {
+            o.sources
+                .iter()
+                .filter(|s| desk.upstream.sel.contains(&s.name))
+                .map(|s| s.bytes)
+                .sum()
+        })
+        .unwrap_or(0);
+    let picked = desk.upstream.sel.len();
+    div()
+        .flex()
+        .items_center()
+        .gap(t().d(8.))
+        .px(t().d(22.))
+        .py(t().d(9.))
+        .bg(rgb(t().p.accent_soft))
+        .border_t(t().d(1.))
+        .border_color(rgb(t().p.line_soft))
+        .child(
+            div()
+                .text_size(t().fs(11.5))
+                .child(format!("已选 {picked}")),
+        )
+        .child(div().text_size(t().fs(11.)).text_color(rgb(muted())).child("·"))
+        .child(
+            div()
+                .text_size(t().fs(11.))
+                .text_color(rgb(muted()))
+                .child(format!("合计 {}", format_bytes(bytes))),
+        )
+        .child(div().flex_1())
+        .child(ghost("up-sel-cancel", "取消", cx, |this, cx| {
+            this.upstream_set_sel_mode(false, cx)
+        }))
+        .child(danger_btn(
+            "up-sel-delete",
+            "删除所选",
+            picked > 0,
+            cx,
+            |this, cx| this.upstream_ask_delete_selected(cx),
+        ))
+        .into_any_element()
+}
+
+/// 删除确认层（单条 420 / 批量 460）。写**影响**，不写「确定吗」：
+/// 连镜像一起删（可勾）· 摘几条脚标（点名）· 正文不删 · 红框「变自建技能，接不回历史」。
+fn delete_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let Some(conf) = desk.upstream.delete.as_ref() else {
+        return div().into_any_element();
+    };
+    let wide = conf.names.len() > 1;
+    let table = desk.upstream.sources.as_ref();
+    let overview = desk.upstream.overview.as_ref();
+    let skills: Vec<nous_engine::types::Skill> = desk
+        .resources
+        .skills
+        .as_ref()
+        .map(|s| s.skills.clone())
+        .unwrap_or_default();
+
+    let pick = |name: &str| -> (String, u64) {
+        let url = table
+            .and_then(|t| t.iter().find(|s| s.name == name))
+            .map(|s| s.url.clone())
+            .unwrap_or_default();
+        let bytes = overview
+            .and_then(|o| o.sources.iter().find(|s| s.name == name))
+            .map(|s| s.bytes)
+            .unwrap_or(0);
+        (url, bytes)
+    };
+    // 技能清单还没拉到（还在加载）就退到 `states`：同一份口径的另一个来源，
+    // 确认层里点名的技能名不能因为一次慢请求就变成「没有」。
+    let names_for = |name: &str| -> Vec<String> {
+        if !skills.is_empty() {
+            skills
+                .iter()
+                .filter(|k| {
+                    k.upstream
+                        .as_deref()
+                        .and_then(UpstreamState::source_of)
+                        == Some(name)
+                })
+                .map(|k| k.name.clone())
+                .collect()
+        } else {
+            desk.upstream.skills_of(name)
+        }
+    };
+
+    let total_bytes: u64 = conf.names.iter().map(|n| pick(n).1).sum();
+    let mut per_skill: Vec<String> = Vec::new();
+    let mut impact = div()
+        .flex()
+        .flex_col()
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line_soft));
+    for name in &conf.names {
+        let (url, bytes) = pick(name);
+        let feet = names_for(name);
+        per_skill.extend(feet.iter().cloned());
+        impact = impact.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(t().d(8.))
+                .px(t().d(9.))
+                .py(t().d(7.))
+                .border_b(t().d(1.))
+                .border_color(rgb(t().p.line_soft))
+                .text_size(t().fs(11.5))
+                .text_color(rgb(t().p.text_2))
+                .child(tick_box(true))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(t().d(0.))
+                        .child(name.clone())
+                        .child(
+                            div()
+                                .text_size(t().fs(10.))
+                                .text_color(rgb(t().p.faint))
+                                .child(url),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(t().p.faint))
+                        .child(format!(
+                            "{}{}",
+                            if feet.is_empty() {
+                                String::new()
+                            } else {
+                                format!("摘 {} 条脚标 · ", feet.len())
+                            },
+                            format_bytes(bytes)
+                        )),
+                ),
+        );
+    }
+    let keep = conf.keep_mirror;
+    impact = impact.child(
+        div()
+            .id("up-del-mirror")
+            .flex()
+            .items_center()
+            .gap(t().d(8.))
+            .px(t().d(9.))
+            .py(t().d(7.))
+            .text_size(t().fs(11.5))
+            .text_color(rgb(t().p.text_2))
+            .hover(|el| el.bg(rgb(t().p.hover)))
+            .child(tick_box(keep))
+            .child(div().flex_1().child("连镜像一起删"))
+            .child(
+                div()
+                    .text_size(t().fs(10.5))
+                    .text_color(rgb(t().p.faint))
+                    .child(format!("合计 {}", format_bytes(total_bytes))),
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.upstream_toggle_keep_mirror(cx);
+            })),
+    );
+
+    let title = if wide {
+        format!("删除 {} 份订阅？", conf.names.len())
+    } else {
+        format!("删除订阅 {}？", conf.names.first().cloned().unwrap_or_default())
+    };
+    let warn_title = if per_skill.is_empty() {
+        String::from("技能库里没有技能来自这些源")
+    } else {
+        format!("{} 条技能以后就是自建技能了", per_skill.len())
+    };
+    let warn_body = if per_skill.is_empty() {
+        String::from("只删订阅这一行（和镜像）；技能正文一个都不动。")
+    } else {
+        format!(
+            "{} —— 脚标一起摘掉（乙），正文不删。重订同名源、同名路径也接不回这一版 —— 不存历史。",
+            per_skill.join(" · ")
+        )
+    };
+
+    let mut dialog = div()
+        .flex()
+        .flex_col()
+        .gap(t().d(10.))
+        .w(t().d(if wide { 460. } else { 420. }))
+        .p(t().d(20.))
+        .rounded(t().r(12.))
+        .bg(rgb(t().p.overlay))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .shadow_lg()
+        .child(div().text_size(t().fs(13.5)).text_color(rgb(text_color())).child(title))
+        .child(impact)
+        .child(
+            div()
+                .px(t().d(10.))
+                .py(t().d(8.))
+                .rounded(t().r(6.))
+                .bg(rgb(t().p.danger_soft))
+                .border(t().d(1.))
+                .border_color(rgb(t().p.danger))
+                .child(
+                    div()
+                        .text_size(t().fs(11.5))
+                        .text_color(rgb(t().p.danger_fg))
+                        .child(warn_title),
+                )
+                .child(
+                    div()
+                        .mt(t().d(3.))
+                        .text_size(t().fs(11.))
+                        .line_height(t().d(17.))
+                        .text_color(rgb(t().p.danger_fg))
+                        .child(warn_body),
+                ),
+        );
+    if let Some(err) = conf.err.as_ref() {
+        dialog = dialog.child(
+            div()
+                .text_size(t().fs(11.))
+                .text_color(rgb(t().p.danger_fg))
+                .child(err.clone()),
+        );
+    }
+    dialog = dialog.child(
+        div()
+            .flex()
+            .justify_end()
+            .gap(t().d(8.))
+            .child(ghost("up-del-cancel", "取消", cx, |this, cx| {
+                this.upstream_cancel_delete(cx)
+            }))
+            .child(danger_btn(
+                "up-del-confirm",
+                if conf.busy {
+                    "删除中…"
+                } else if wide {
+                    "删除所选订阅"
+                } else {
+                    "删除这份订阅"
+                },
+                !conf.busy,
+                cx,
+                |this, cx| this.upstream_do_delete(cx),
+            )),
+    );
+    scrim(dialog)
+}
+
 /// 选中的这个源，镜像拉下来了没。`overview` 还没读到时按「好了」算 ——
 /// 不能因为一次网络慢就把按钮全收起来。
 fn mirror_ready(desk: &Desktop) -> bool {
@@ -1935,6 +2580,18 @@ fn mode_foot(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         .py(t().d(11.))
         .border_t(t().d(1.))
         .border_color(rgb(t().p.line_soft));
+    if desk.upstream.sources.as_ref().is_some_and(|s| s.is_empty()) {
+        return foot
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(t().fs(11.5))
+                    .text_color(rgb(muted()))
+                    .child("左边还没有源 —— 先订一个，镜像和挑技能都在后面。"),
+            )
+            .child(ghost("back", "返回技能页", cx, |this, cx| this.upstream_close(cx)))
+            .into_any_element();
+    }
     let hint = match busy {
         Some(b) => b,
         None => match desk.upstream.mode {
@@ -3526,177 +4183,6 @@ fn change_url_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     scrim(dialog)
 }
 
-/// 删除确认层（#29 的 `delOne`）：写**影响**不写「确定吗」。
-/// 勾「连镜像一起删」默认跟着走；正文不删 —— 删的是订阅，不是人家的技能。
-fn delete_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
-    let Some(confirm) = desk.upstream.delete.as_ref() else {
-        return div().into_any_element();
-    };
-    let name = confirm.name.clone();
-    let mut dialog = div()
-        .flex()
-        .flex_col()
-        .gap(t().d(10.))
-        .w(t().d(420.))
-        .p(t().d(20.))
-        .rounded(t().r(12.))
-        .bg(rgb(t().p.overlay))
-        .border(t().d(1.))
-        .border_color(rgb(t().p.line))
-        .shadow_lg()
-        .child(div().text_size(t().fs(13.5)).child(format!("删除订阅 {name}？")))
-        .child(
-            div()
-                .text_size(t().fs(11.5))
-                .font_family("JetBrainsMono")
-                .text_color(rgb(t().p.muted))
-                .child(confirm.url.clone()),
-        );
-    if confirm.mirror_ready {
-        dialog = dialog.child(
-            div()
-                .id("up-del-purge")
-                .flex()
-                .items_center()
-                .gap(t().d(8.))
-                .px(t().d(8.))
-                .py(t().d(6.))
-                .rounded(t().r(6.))
-                .hover(|h| h.bg(rgb(t().p.hover)))
-                .child(
-                    div()
-                        .w(t().d(13.))
-                        .h(t().d(13.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(t().r(3.))
-                        .border(t().d(1.))
-                        .border_color(rgb(t().p.danger))
-                        .text_size(t().fs(10.))
-                        .text_color(rgb(t().p.on_accent))
-                        .when(confirm.purge_mirror, |el| el.bg(rgb(t().p.danger)))
-                        .child(if confirm.purge_mirror { "✓" } else { "" }),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(t().fs(11.5))
-                        .child("连镜像一起删"),
-                )
-                .child(
-                    div()
-                        .text_size(t().fs(10.5))
-                        .font_family("JetBrainsMono")
-                        .text_color(rgb(t().p.muted))
-                        .child(format!("data/upstream/{name} · {}", format_bytes(confirm.bytes))),
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.upstream_toggle_purge(cx);
-                })),
-        );
-    }
-    dialog = dialog.child(
-        div()
-            .text_size(t().fs(11.5))
-            .line_height(t().d(18.))
-            .text_color(rgb(t().p.text_2))
-            .child(if confirm.skills.is_empty() {
-                String::from("技能库里没有技能追踪这个源 —— 删完不影响任何技能。")
-            } else {
-                format!(
-                    "技能库里这 {} 条不再追踪它：{}",
-                    confirm.skills.len(),
-                    confirm.skills.join(" · ")
-                )
-            }),
-    )
-    .child(
-        div()
-            .text_size(t().fs(11.5))
-            .line_height(t().d(18.))
-            .text_color(rgb(t().p.muted))
-            .child("已经导进技能库的正文不删 —— 删的是订阅，不是人家的技能。"),
-    )
-    .child(
-        div()
-            .px(t().d(10.))
-            .py(t().d(8.))
-            .rounded(t().r(6.))
-            .border(t().d(1.))
-            .border_color(rgb(t().p.danger))
-            .bg(rgb(t().p.danger_soft))
-            .flex()
-            .flex_col()
-            .gap(t().d(2.))
-            .child(
-                div()
-                    .text_size(t().fs(11.5))
-                    .text_color(rgb(t().p.danger_fg))
-                    .child(if confirm.skills.is_empty() {
-                        String::from("这份订阅要删掉了")
-                    } else {
-                        format!("这 {} 条技能以后就是自建技能了", confirm.skills.len())
-                    }),
-            )
-            .child(
-                div()
-                    .text_size(t().fs(11.))
-                    .line_height(t().d(17.))
-                    .text_color(rgb(t().p.danger_fg))
-                    .child("脚标一起摘掉。重订同名源、同名路径也接不回这一版 —— 不存历史。"),
-            ),
-    );
-    if let Some(err) = confirm.err.as_ref() {
-        dialog = dialog.child(
-            div()
-                .text_size(t().fs(11.))
-                .text_color(rgb(t().p.danger_fg))
-                .child(err.clone()),
-        );
-    }
-    dialog = dialog.child(
-        div()
-            .flex()
-            .justify_end()
-            .gap(t().d(8.))
-            .child(ghost("del-no", "取消", cx, |this, cx| {
-                this.upstream_cancel_delete(cx)
-            }))
-            .child(danger_pri(
-                "del-yes",
-                if confirm.busy { "删除中…" } else { "删除这份订阅" },
-                cx,
-                |this, cx| this.upstream_do_delete(cx),
-            )),
-    );
-    scrim(dialog)
-}
-
-/// 危险动作的实心按钮（红底白字）。
-fn danger_pri(
-    id: &'static str,
-    label: &str,
-    cx: &mut Context<Desktop>,
-    act: impl Fn(&mut Desktop, &mut Context<Desktop>) + 'static,
-) -> AnyElement {
-    div()
-        .id(ElementId::Name(format!("up-{id}").into()))
-        .flex()
-        .items_center()
-        .justify_center()
-        .h(t().d(28.))
-        .px(t().d(12.))
-        .rounded(t().r(7.))
-        .bg(rgb(t().p.danger))
-        .text_size(t().fs(11.5))
-        .text_color(rgb(0xffffff))
-        .hover(|h| h.bg(rgb(t().p.danger_fg)))
-        .child(label.to_string())
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| act(this, cx)))
-        .into_any_element()
-}
-
 /// 浮层的共用外壳：铺满整块、灰色遮罩、居中放对话。
 fn scrim(dialog: impl IntoElement) -> AnyElement {
     div()
@@ -3723,6 +4209,42 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
+// ── 删订阅的三步（纯函数，不碰 HTTP）────────────────────────────────────
+//
+// ① 逐条 purge（仅勾了「连镜像一起删」）→ ② 一次 write_sources 整份替换 →
+// ③ 逐条摘脚标（写 `nous.json`）。内核的 `write_sources` 是整份替换、不合并 ——
+// 所以剩下的表必须**全给**，只给一条会把其它订阅删掉。
+
+/// 剩下的订阅表：顺序原样，`version` 等未知字段一起带走。
+fn remaining_sources(sources: &[Source], drop: &HashSet<String>) -> Vec<Source> {
+    sources
+        .iter()
+        .filter(|s| !drop.contains(&s.name))
+        .cloned()
+        .collect()
+}
+
+/// 这次要摘脚标的技能名：脚标 `mattpocock/research@7f3a1c2` 的源名在删除名单里。
+fn feet_to_strip(skills: &[nous_engine::types::Skill], drop: &HashSet<String>) -> Vec<String> {
+    skills
+        .iter()
+        .filter(|k| {
+            k.upstream
+                .as_deref()
+                .and_then(UpstreamState::source_of)
+                .is_some_and(|src| drop.contains(src))
+        })
+        .map(|k| k.name.clone())
+        .collect()
+}
+
+/// 从 `nous.json` 正文里拿掉 `upstream` 键。`None` = 本来就没这个键（不用写回）。
+fn strip_upstream(text: &str) -> Option<String> {
+    let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
+    value.as_object_mut()?.remove("upstream")?;
+    Some(format!("{}\n", serde_json::to_string_pretty(&value).ok()?))
+}
+
 // ── 技能页上的三处（01 是家）────────────────────────────────────────────
 
 /// 一条技能「和上游什么关系」。**源级口径**：`GET …/upstream` 只按源给
@@ -3739,6 +4261,9 @@ pub(crate) enum Story {
     Newer,
     /// 这个源镜像和认的不一致（refresh 过还没 pin，或镜像工作树脏）。
     Drift,
+    /// 脚标指向的源已不在订阅表（内核 `remote: orphan`）—— 这条技能永远比不了差异，
+    /// 得让人看得见、自己决定摘不摘。
+    Orphan,
 }
 
 impl UpstreamState {
@@ -3779,7 +4304,9 @@ impl UpstreamState {
             .find(|s| s.source == source && s.path == path)?;
         // 两个维度分开：远端变了 = 有新提交；本地和镜像不一致 = 本地改过。
         // 都成立时先说「上游有新提交」（那边有活要干），但保留 local 供详情用。
-        if row.remote == "changed" {
+        if row.remote == "orphan" {
+            Some(Story::Orphan)
+        } else if row.remote == "changed" {
             Some(Story::Newer)
         } else if row.local == "drift" {
             Some(Story::Drift)
@@ -3806,6 +4333,9 @@ impl UpstreamState {
             return "这个源的上游失联了 —— 点「上游 ›」进去换地址或删订阅";
         }
         match self.state_of(name) {
+            Some(s) if s.remote == "orphan" => {
+                "上游源已不在订阅表里 —— 这个脚标是孤儿，重订同名源也接不回；不再追踪就删掉它"
+            }
             Some(s) if s.remote == "changed" && s.local == "drift" => {
                 "上游有新提交，本地也改过 —— 两边都动过，别整条覆盖"
             }
@@ -3932,8 +4462,9 @@ pub(crate) fn detail_row(skill: &nous_engine::types::Skill, cx: &mut Context<Des
 #[cfg(test)]
 mod tests {
     use super::{
-        dead_copy, derive_name, export_text, name_problem, parse_import, plan_import, source_tail,
-        Story, UpstreamState, MergeVerdict,
+        dead_copy, derive_name, export_text, feet_to_strip, name_problem, parse_import,
+        plan_import, remaining_sources, source_tail, strip_upstream, Story, UpstreamState,
+        MergeVerdict,
     };
     use nous_engine::upstream::{SkillState, Source, SourceVersion, UpstreamOverview, UpstreamStatus};
 
@@ -4167,5 +4698,61 @@ mod tests {
         assert_eq!(plan.add, 0);
         assert_eq!(plan.skip, 0);
         assert!(plan.items.is_empty());
+    }
+
+    fn typed_skill(name: &str, foot: Option<&str>) -> nous_engine::types::Skill {
+        let raw = match foot {
+            Some(foot) => format!(r#"{{"name":"{name}","upstream":"{foot}"}}"#),
+            None => format!(r#"{{"name":"{name}"}}"#),
+        };
+        serde_json::from_str(&raw).unwrap()
+    }
+
+    /// 一次 `write_sources` 是**整份替换**：剩下的表必须全给，顺序原样，pin 一起带走。
+    #[test]
+    fn 删订阅只删点名的那几行_顺序和_pin_都留着() {
+        let table = vec![
+            src("a", "https://x/a", Some("aaa")),
+            src("b", "https://x/b", Some("bbb")),
+            src("c", "https://x/c", None),
+        ];
+        let drop: std::collections::HashSet<String> =
+            ["b".to_string()].into_iter().collect();
+        let left = remaining_sources(&table, &drop);
+        let names: Vec<&str> = left.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["a", "c"]);
+        assert_eq!(left[0].version.as_ref().unwrap().commit, "aaa");
+        assert!(left[1].version.is_none());
+    }
+
+    /// 摘脚标只认**源名**那一段：`mattpocock/research@sha` → `mattpocock`。
+    /// 同名源名当 prefix 不能被误伤（`mattpocock-two/...`），自建技能不碰。
+    #[test]
+    fn 摘脚标按源名精确匹配() {
+        let skills = vec![
+            typed_skill("research", Some("mattpocock/research@7f3a")),
+            typed_skill("tdd", Some("mattpocock/tdd@7f3a")),
+            typed_skill("mine", None),
+            typed_skill("other", Some("mattpocock-two/x@1")),
+        ];
+        let drop: std::collections::HashSet<String> =
+            ["mattpocock".to_string()].into_iter().collect();
+        assert_eq!(feet_to_strip(&skills, &drop), vec!["research", "tdd"]);
+    }
+
+    /// 摘键：没这个键返回 `None`（不该写回、不该 bump etag）；有就真去掉，别的键原样。
+    #[test]
+    fn 摘_upstream_键只动这一个键() {
+        let with = r#"{"name":"research","summary":"","upstream":"mattpocock/research@7f3a","category":["调研"]}"#;
+        let out = strip_upstream(with).expect("该有得摘");
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert!(v.get("upstream").is_none());
+        assert_eq!(v["category"][0], "调研");
+        assert_eq!(v["name"], "research");
+        assert!(out.ends_with('\n'));
+
+        let without = r#"{"name":"mine","summary":""}"#;
+        assert!(strip_upstream(without).is_none());
+        assert!(strip_upstream("不是 JSON").is_none());
     }
 }
