@@ -65,6 +65,17 @@ pub(crate) struct AdoptConfirm {
     /// #35：这个源上游的协议判定（概览行透传）。`None` = 旧引擎 / 老数据没判过
     /// → 确认层少这一行，一切照旧（能力判定走「字段有没有」，不猜）。
     pub(crate) license: Option<String>,
+    /// #38：这条技能的导入历史（tree 回包透传，最近在前）。空 / 老引擎没字段
+    /// → 确认层少这一行（只是提醒不是警告，防重复导入不自知）。
+    pub(crate) history: Vec<nous_engine::upstream::AdoptHistoryRow>,
+    /// #38：adopt 回包里缺的邻居（`present:false`）。`None` = 还没 adopt / 全在 /
+    /// 老引擎没字段 → 邻居段不出现，零打扰。有值时确认层**不关**：第一条已落仓，
+    /// 追加「引用的邻居」段 + 「一起导入（N）」。
+    pub(crate) neighbors: Option<Vec<nous_engine::upstream::AdoptNeighbor>>,
+    /// 「一起导入」的逐条结果（复用 B2 逐条各自成败的口径）。
+    pub(crate) batch: Vec<BatchRow>,
+    /// 「一起导入」跑着中（按钮文案变「导入中…」且不可再点）。
+    pub(crate) batch_running: bool,
     pub(crate) busy: bool,
     pub(crate) err: Option<String>,
 }
@@ -78,6 +89,35 @@ enum LicenseLine {
     Custom,
     /// `none`：判过、上游无 LICENSE —— 黄字一行，不整框。
     Warn,
+}
+
+/// #38：确认层的历史一行（kv 的键 + 值文案）。
+/// 键固定「上次」，值如「11-02 adopt · 11-20 删除」—— muted 色，不黄不红
+/// （只是提醒不是警告，防重复导入不自知）。纯文案函数，不碰样式。
+fn adopt_history_copy(history: &[nous_engine::upstream::AdoptHistoryRow]) -> Option<(&'static str, String)> {
+    let first = history.first()?;
+    // 内核口径：最近在前。这里只负责把第一行翻译成一句中文，不猜不排序。
+    fn short(iso: &str) -> &str {
+        iso.get(..10).unwrap_or(iso).get(5..).unwrap_or(iso)
+    }
+    let mut text = format!("{} adopt", short(&first.adopted_at));
+    if let Some(removed) = first.removed_at.as_deref() {
+        text.push_str(&format!(" · {} 删除", short(removed)));
+    }
+    Some(("上次", text))
+}
+
+/// #38：确认层邻居段的判定：只列 `present:false` 的（在的不列）；
+/// 空 / 全在 / 老引擎没字段 → `None`（段不出现，零打扰）。
+fn missing_neighbors(
+    neighbors: &[nous_engine::upstream::AdoptNeighbor],
+) -> Option<Vec<nous_engine::upstream::AdoptNeighbor>> {
+    let miss: Vec<_> = neighbors
+        .iter()
+        .filter(|n| !n.present)
+        .cloned()
+        .collect();
+    (!miss.is_empty()).then_some(miss)
 }
 
 /// `license` 字段 → 确认层那一行。字段没有（旧引擎 / 没判过）→ 不画。
@@ -1124,6 +1164,13 @@ impl Desktop {
                 handle.spawn(async move { c.tree(&sub, &path).await }).await
             };
             let _ = this.update(cx, |this, cx| {
+                // #38：tree 回包顺手带回导入历史（内核 #106），确认层多一行；
+                // 老引擎没字段 = 空历史 = 那行不画。取不到 tree 时历史也拿不到，
+                // 文件清单都是「没拿到照样能导」的口径，这里同样不猜。
+                let history = match &files {
+                    Ok(Ok(t)) => t.history.clone(),
+                    _ => Vec::new(),
+                };
                 let list: Vec<String> = match &files {
                     Ok(Ok(t)) => t
                         .items
@@ -1143,6 +1190,10 @@ impl Desktop {
                     name: home.rsplit('/').next().unwrap_or(&home).to_string(),
                     files: list,
                     license,
+                    history,
+                    neighbors: None,
+                    batch: Vec::new(),
+                    batch_running: false,
                     busy: false,
                     err: None,
                 });
@@ -1153,11 +1204,37 @@ impl Desktop {
     }
 
     pub(crate) fn upstream_cancel_adopt(&mut self, cx: &mut Context<Self>) {
-        self.upstream.adopt = None;
+        // #38：邻居段出现过 = 第一条已落仓（adopt 成功后才亮段）。「只导这条」/
+        // 「一起导入」结束时得说一句，别让人以为没导成；列表也要重拉才看得见它。
+        let Some(confirm) = self.upstream.adopt.take() else {
+            cx.notify();
+            return;
+        };
+        if confirm.neighbors.is_some() {
+            let oked = confirm
+                .batch
+                .iter()
+                .filter(|r| r.state == "ok" || r.state == "skip")
+                .count();
+            let failed = confirm.batch.iter().filter(|r| r.state == "fail").count();
+            let text = if confirm.batch.is_empty() {
+                format!("导入了 {} · 停在未发布", confirm.name)
+            } else if failed == 0 {
+                format!("导入了 {} + {oked} 个邻居 · 停在未发布", confirm.name)
+            } else {
+                format!("导入了 {} · 邻居 {failed} 个没成（确认层里看哪条）", confirm.name)
+            };
+            self.notify(text, NoticeKind::Info, cx);
+            self.load_resources(true, cx);
+            self.upstream_refresh_overview(cx);
+            self.upstream_refresh_states(cx);
+        }
         cx.notify();
     }
 
     /// 确认了就落盘：`upstream/adopt` 写 `upstream` 脚标，落在技能仓根，**停在未发布**。
+    /// #38：回包里缺邻居（`present:false`）时确认层**不关** —— 第一条已落仓，
+    /// 追加「引用的邻居」段 + 「一起导入（N）」；全在 / 老引擎没字段 → 照旧关层。
     pub(crate) fn upstream_do_adopt(&mut self, cx: &mut Context<Self>) {
         let Some(confirm) = self.upstream.adopt.as_mut() else { return };
         confirm.busy = true;
@@ -1169,21 +1246,36 @@ impl Desktop {
             let _ = this.update(cx, |this, cx| {
                 match res {
                     Ok(Ok(r)) => {
-                        this.upstream.adopt = None;
                         let foot = r.foot.unwrap_or_default();
-                        this.notify(
-                            if foot.is_empty() {
-                                format!("导入了 {}", r.name)
-                            } else {
-                                format!("导入了 {} · 脚标 {}", r.name, foot)
-                            },
-                            NoticeKind::Info,
-                            cx,
-                        );
-                        // 落地后停在未发布：技能页要重拉一次才看得见它。
-                        this.load_resources(true, cx);
-                        this.upstream_refresh_overview(cx);
-                        this.upstream_refresh_states(cx);
+                        // #38：只报缺的那些（在的不列）；没有缺的 / 老引擎没字段 →
+                        // 一切照旧：关层 + 通知。
+                        match missing_neighbors(&r.neighbors) {
+                            Some(miss) => {
+                                if let Some(c) = this.upstream.adopt.as_mut() {
+                                    c.busy = false;
+                                    c.err = None;
+                                    c.neighbors = Some(miss);
+                                    c.batch = Vec::new();
+                                }
+                                cx.notify();
+                            }
+                            None => {
+                                this.upstream.adopt = None;
+                                this.notify(
+                                    if foot.is_empty() {
+                                        format!("导入了 {}", r.name)
+                                    } else {
+                                        format!("导入了 {} · 脚标 {}", r.name, foot)
+                                    },
+                                    NoticeKind::Info,
+                                    cx,
+                                );
+                                // 落地后停在未发布：技能页要重拉一次才看得见它。
+                                this.load_resources(true, cx);
+                                this.upstream_refresh_overview(cx);
+                                this.upstream_refresh_states(cx);
+                            }
+                        }
                     }
                     Ok(Err(e)) => {
                         if let Some(c) = this.upstream.adopt.as_mut() {
@@ -1198,6 +1290,81 @@ impl Desktop {
                         }
                     }
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// #38：「一起导入（N）」：串行 adopt 缺的邻居（引擎没有批量端点，逐条走既有腿）。
+    /// 每条各自成败（复用 B2 的口径）：失败只标那一条，不整段回滚。
+    pub(crate) fn upstream_adopt_neighbors(&mut self, cx: &mut Context<Self>) {
+        let Some(confirm) = self.upstream.adopt.as_mut() else { return };
+        if confirm.batch_running {
+            return;
+        }
+        let Some(miss) = confirm.neighbors.clone() else { return };
+        if miss.is_empty() {
+            return;
+        }
+        confirm.batch = miss
+            .iter()
+            .map(|n| BatchRow {
+                home: n.skill.clone(),
+                state: "wait",
+                detail: String::from("等前面回来"),
+            })
+            .collect();
+        confirm.batch_running = true;
+        let source = confirm.source.clone();
+        let Some(client) = self.up_client() else { return };
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            for (index, neighbor) in miss.iter().enumerate() {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(c) = this.upstream.adopt.as_mut()
+                        && let Some(row) = c.batch.get_mut(index)
+                    {
+                        row.state = "now";
+                        row.detail = String::from("adopt 中…");
+                    }
+                    cx.notify();
+                });
+                let path = neighbor.skill.clone();
+                let res = {
+                    let c = client.clone();
+                    let sub = source.clone();
+                    handle
+                        .spawn(async move { c.adopt(&sub, &path, None).await })
+                        .await
+                };
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(c) = this.upstream.adopt.as_mut() {
+                        let outcome = match &res {
+                            Ok(Ok(r)) => ("ok", format!("已导入 {} · 未发布", r.name)),
+                            // 409 = 目标目录已经在了：是「跳过」，不是失败（B2 同款口径）。
+                            Ok(Err(UpstreamError::Engine { status: 409, .. })) => {
+                                ("skip", String::from("已经在了 · 没动它"))
+                            }
+                            Ok(Err(e)) => ("fail", format!("{e}")),
+                            Err(e) => ("fail", format!("任务挂了：{e}")),
+                        };
+                        if let Some(row) = c.batch.get_mut(index) {
+                            row.state = outcome.0;
+                            row.detail = outcome.1;
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+            let _ = this.update(cx, |this, cx| {
+                if let Some(c) = this.upstream.adopt.as_mut() {
+                    c.batch_running = false;
+                }
+                // 逐条结果就在确认层里（batch_line）；列表重拉让新技能进仓可见。
+                this.load_resources(true, cx);
+                this.upstream_refresh_overview(cx);
+                this.upstream_refresh_states(cx);
                 cx.notify();
             });
         })
@@ -3845,6 +4012,7 @@ fn diff_hunk(item: &ComparedFile, _cx: &mut Context<Desktop>) -> AnyElement {
 
 /// A2 的确认层：照 `render_confirm` 的 420 宽 + scrim + 右对齐两颗。
 /// 里面把「落到哪个目录、脚标是什么、会落几个文件」讲清楚。
+/// #38：多两块 —— 历史一行（tree 回包）与邻居段（adopt 回包，只报不代做）。
 fn adopt_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     let Some(adopt) = desk.upstream.adopt.as_ref() else {
         return div().into_any_element();
@@ -3886,6 +4054,30 @@ fn adopt_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     if let Some(line) = license_line(adopt.license.as_deref()) {
         dialog = dialog.child(license_row(&line));
     }
+    // #38：历史一行。空历史 / 老引擎没字段 → 不画；muted 色，不黄不红
+    // （只是提醒不是警告，防重复导入不自知）。只在确认层出现，不向列表蔓延。
+    if let Some((key, value)) = adopt_history_copy(&adopt.history) {
+        dialog = dialog.child(
+            div()
+                .flex()
+                .gap(t().d(12.))
+                .text_size(t().fs(12.))
+                .child(
+                    div()
+                        .w(t().d(56.))
+                        .flex_none()
+                        .text_color(rgb(muted()))
+                        .child(key),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(t().d(0.))
+                        .text_color(rgb(muted()))
+                        .child(value),
+                ),
+        );
+    }
     if let Some(err) = adopt.err.as_ref() {
         dialog = dialog.child(
             div()
@@ -3894,19 +4086,88 @@ fn adopt_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                 .child(err.clone()),
         );
     }
-    dialog = dialog.child(
-        div()
-            .flex()
-            .justify_end()
-            .gap(t().d(8.))
-            .child(ghost("adopt-no", "取消", cx, |this, cx| this.upstream_cancel_adopt(cx)))
-            .child(pri(
-                "adopt-yes",
-                if adopt.busy { "导入中…" } else { "导入" },
-                cx,
-                |this, cx| this.upstream_do_adopt(cx),
-            )),
-    );
+    // #38：邻居段 —— adopt 回包里有缺的（`present:false`）才出现，复用确认层影响
+    // 清单的形状。第一条已落仓；这里只报不代做，「一起导入（N）」逐条走既有腿，
+    // 失败就地标出哪条没成，不整段回滚。
+    if let Some(miss) = adopt.neighbors.as_ref() {
+        let n = miss.len();
+        dialog = dialog.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(t().d(4.))
+                .p(t().d(10.))
+                .rounded(t().r(6.))
+                .bg(rgb(t().p.hover))
+                .child(
+                    div()
+                        .text_size(t().fs(11.5))
+                        .text_color(rgb(text_color()))
+                        .child(String::from("这条引用的上游邻居（你的仓里还没有）")),
+                )
+                .children(miss.iter().map(|nb| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t().d(8.))
+                        .text_size(t().fs(11.))
+                        .text_color(rgb(text_color()))
+                        .child(
+                            div()
+                                .font_family("JetBrainsMono")
+                                .text_size(t().fs(10.5))
+                                .child(nb.skill.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(t().d(0.))
+                                .text_color(rgb(muted()))
+                                .child(String::from("缺 · 正文里引用了它")),
+                        )
+                }))
+                .children(
+                    adopt
+                        .batch
+                        .iter()
+                        .map(batch_line),
+                ),
+        );
+        let all_label = if adopt.batch_running {
+            String::from("导入中…")
+        } else {
+            format!("一起导入（{n}）")
+        };
+        dialog = dialog.child(
+            div()
+                .flex()
+                .justify_end()
+                .gap(t().d(8.))
+                .child(ghost("adopt-done", "完成", cx, |this, cx| {
+                    this.upstream_cancel_adopt(cx)
+                }))
+                .child(pri(
+                    "adopt-all",
+                    &all_label,
+                    cx,
+                    |this, cx| this.upstream_adopt_neighbors(cx),
+                )),
+        );
+    } else {
+        dialog = dialog.child(
+            div()
+                .flex()
+                .justify_end()
+                .gap(t().d(8.))
+                .child(ghost("adopt-no", "取消", cx, |this, cx| this.upstream_cancel_adopt(cx)))
+                .child(pri(
+                    "adopt-yes",
+                    if adopt.busy { "导入中…" } else { "导入" },
+                    cx,
+                    |this, cx| this.upstream_do_adopt(cx),
+                )),
+        );
+    }
     div()
         .absolute()
         .top_0()
@@ -3919,6 +4180,34 @@ fn adopt_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         .bg(rgba(0x00000066))
         .child(dialog)
         .into_any_element()
+}
+
+/// #38：邻居段里「一起导入」的逐条结果行（和 B2 结果单同一套口径，紧凑版：
+/// 状态色文字代替方框，确认层里不占两行）。
+fn batch_line(row: &BatchRow) -> Div {
+    let color = match row.state {
+        "fail" => t().p.danger,
+        "ok" => t().p.accent,
+        _ => t().p.muted,
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(t().d(8.))
+        .text_size(t().fs(10.5))
+        .child(
+            div()
+                .font_family("JetBrainsMono")
+                .text_color(rgb(text_color()))
+                .child(row.home.clone()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(t().d(0.))
+                .text_color(rgb(color))
+                .child(row.detail.clone()),
+        )
 }
 
 /// 名字的规矩和内核 `clean_name` 一条不差（小写字母开头、≤32、只认小写/数字/`.`/`_`/`-`）。
@@ -5155,6 +5444,64 @@ mod tests {
         );
         assert!(!old.is_dead("ok"));
         assert_eq!(old.story_of_foot("ok/research@7f3a1c2"), Some(Story::Newer));
+    }
+
+    /// #38：确认层的历史一行。空历史 / 老引擎没字段 → None（不画）；
+    /// 有历史 → 一行 muted 文案，导过几次说几次、删了就说删了。
+    #[test]
+    fn 确认层历史行只认字段不猜() {
+        use super::adopt_history_copy;
+        use nous_engine::upstream::AdoptHistoryRow;
+        let hist = |adopted: &str, removed: Option<&str>| AdoptHistoryRow {
+            skill: String::from("demo"),
+            source: String::from("skills"),
+            sha: String::from("a1"),
+            adopted_at: adopted.into(),
+            removed_at: removed.map(Into::into),
+            extra: Default::default(),
+        };
+        // 空历史 / 老引擎没字段：这一行不显示，一切照旧。
+        assert_eq!(adopt_history_copy(&[]), None);
+        // 只导过还在：说“导过”，不说“删了”。
+        let copy = adopt_history_copy(&[hist("2026-11-02T10:00:00Z", None)]).unwrap();
+        assert_eq!(copy.0, "上次");
+        assert!(copy.1.contains("11-02"), "日期缩到月-日：{}", copy.1);
+        assert!(!copy.1.contains("删"), "还在仓里就不是删除口吻：{}", copy.1);
+        // 导过又删了：两个日子都在，提醒“防重复导入不自知”。
+        let gone = adopt_history_copy(&[hist("2026-11-02T10:00:00Z", Some("2026-11-20T09:00:00Z"))])
+            .unwrap();
+        assert!(gone.1.contains("11-02") && gone.1.contains("11-20"), "导过与删除两个日子都在：{}", gone.1);
+        assert!(gone.1.contains("删"), "删了要说删：{}", gone.1);
+        // 日期不认识（不是 RFC3339 形状）→ 原样照抬，不猜不吞。
+        let odd = adopt_history_copy(&[hist("前几天", None)]).unwrap();
+        assert!(odd.1.contains("前几天"), "认不出的日期原样透传：{}", odd.1);
+        // 多条历史：最近在前（内核口径），第一条就是“上次”。
+        let twice = adopt_history_copy(&[
+            hist("2026-11-28T10:00:00Z", None),
+            hist("2026-11-02T10:00:00Z", Some("2026-11-20T09:00:00Z")),
+        ])
+        .unwrap();
+        assert!(twice.1.contains("11-28"), "最近那条在前：{}", twice.1);
+        // 只看第一行（最近一次），老的不掺和。
+        assert!(!twice.1.contains("11-02"), "只说最近一次：{}", twice.1);
+    }
+
+    /// #38：确认层的邻居段判定 —— 只有 `present:false` 的才值得说；
+    /// 全在 / 空 / 老引擎没字段 → None（段不出现，零打扰）。
+    #[test]
+    fn 邻居段只列缺的那些() {
+        use super::missing_neighbors;
+        use nous_engine::upstream::AdoptNeighbor;
+        let n = |skill: &str, present: bool| AdoptNeighbor {
+            skill: skill.into(),
+            present,
+            extra: Default::default(),
+        };
+        assert!(missing_neighbors(&[]).is_none(), "空 → 段不出现");
+        assert!(missing_neighbors(&[n("grill", true)]).is_none(), "全在 → 段不出现");
+        let miss = missing_neighbors(&[n("grill", false), n("tdd", true)]).unwrap();
+        assert_eq!(miss.len(), 1, "在的不列，只列缺的");
+        assert_eq!(miss[0].skill, "grill");
     }
 
     /// #39：起步推荐的三条都得「一键就能订」—— 地址合法、名字过内核校验、互相不撞。

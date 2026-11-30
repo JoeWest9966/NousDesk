@@ -187,10 +187,35 @@ pub struct TreeItem {
     pub size: usize,
 }
 
+/// `GET …/upstream/tree?name=&path=` 的回包：清单 + #38/内核#106 的导入历史
+/// （老引擎没这个键 = 空历史，确认层少一行，零打扰）。
 #[derive(Debug, Clone, Deserialize)]
 pub struct Tree {
     #[serde(default)]
     pub items: Vec<TreeItem>,
+    /// 这条技能（`path`）的导入历史，最近在前；空数组 = 没导过。
+    /// 账本在内核 `data/adopt_history.json`（不进用户技能仓），`removed_at` 补在
+    /// purge（真删除）时。**按值透传，客户端不猜**：日期字符串原样交给确认层。
+    #[serde(default)]
+    pub history: Vec<AdoptHistoryRow>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// tree 回包 `history[]` 的一行（内核 `AdoptRecord` 原样）。
+#[derive(Debug, Clone, Deserialize)]
+pub struct AdoptHistoryRow {
+    #[serde(default)]
+    pub skill: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub sha: String,
+    #[serde(default)]
+    pub adopted_at: String,
+    /// 删除（purge）时补；还在仓里就是 `None`。归档不算删。
+    #[serde(default)]
+    pub removed_at: Option<String>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
@@ -335,6 +360,22 @@ pub struct AdoptResult {
     pub files: Vec<String>,
     #[serde(default)]
     pub foot: Option<String>,
+    /// #38/内核#106：正文里按词边界引用的同仓邻居，`present` = 用户仓里已有一条同名
+    /// 目录。**只报不代做**，批量导入由客户端逐条走这条腿（引擎没有批量端点）。
+    /// `copy` 不扫（`neighbors:[]`）；老引擎没这个键 = 空，不打扰。
+    #[serde(default)]
+    pub neighbors: Vec<AdoptNeighbor>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// adopt 回包 `neighbors[]` 的一行。
+#[derive(Debug, Clone, Deserialize)]
+pub struct AdoptNeighbor {
+    #[serde(default)]
+    pub skill: String,
+    #[serde(default)]
+    pub present: bool,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
@@ -809,5 +850,45 @@ mod tests {
         let none: PurgeResult =
             serde_json::from_str(r#"{"name":"gone","removed":false,"bytes":0}"#).unwrap();
         assert!(!none.removed);
+    }
+
+    /// #38 / 内核#106：tree 回包的 `history`（这条技能的导入历史，最近在前）。
+    /// 老引擎没这个键 = 空历史，确认层少一行，一切照旧。
+    #[test]
+    fn tree_回包的导入历史_缺键就是空() {
+        let raw = r#"{"items":[{"path":"demo/SKILL.md","sha":"a1","mode":"100644","size":10}],
+            "history":[{"skill":"demo","source":"skills","sha":"a1",
+                "adopted_at":"2026-11-02T10:00:00Z","removed_at":"2026-11-20T09:00:00Z"},
+                {"skill":"demo","source":"skills","sha":"b2",
+                    "adopted_at":"2026-11-28T10:00:00Z","removed_at":null}]}"#;
+        let parsed: Tree = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.items.len(), 1);
+        assert_eq!(parsed.history.len(), 2);
+        assert_eq!(parsed.history[0].source, "skills");
+        assert_eq!(parsed.history[0].removed_at.as_deref(), Some("2026-11-20T09:00:00Z"));
+        assert_eq!(parsed.history[1].removed_at, None);
+
+        let old: Tree = serde_json::from_str(
+            r#"{"items":[{"path":"demo/SKILL.md","sha":"a1","mode":"100644","size":10}]}"#,
+        )
+        .unwrap();
+        assert!(old.history.is_empty(), "老内核没 history 键 = 空历史，不是失败");
+    }
+
+    /// #38 / 内核#106：adopt 回包的 `neighbors`（正文引用的同仓邻居，只报不代做）。
+    /// `copy` 不扫邻居（`neighbors:[]`）；老引擎没这个键 = 空，不打扰。
+    #[test]
+    fn adopt_回包的邻居_缺键就是空() {
+        let raw = r#"{"name":"demo","files":["SKILL.md"],"foot":"skills/demo@a1",
+            "neighbors":[{"skill":"grill","present":false},{"skill":"tdd","present":true}]}"#;
+        let parsed: AdoptResult = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.neighbors.len(), 2);
+        assert_eq!(parsed.neighbors[0].skill, "grill");
+        assert!(!parsed.neighbors[0].present);
+        assert!(parsed.neighbors[1].present);
+
+        let old: AdoptResult =
+            serde_json::from_str(r#"{"name":"demo","files":["SKILL.md"]}"#).unwrap();
+        assert!(old.neighbors.is_empty(), "老内核没 neighbors 键 = 没提示");
     }
 }
