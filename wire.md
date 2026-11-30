@@ -428,6 +428,33 @@ BSD-2-Clause / custom / none（内核 refresh 时扫 HEAD 根树的协议文件�
 `adopt` 在 `license != "none"` 且有文件时把声明逐字节拷成技能目录旁的
 `LICENSE.upstream`（不进 nous.json、不进文件清单）。
 
+### 版本管理（内核 #104，Desk#34）
+
+钉的锚永远是 commit（`cur_sha` / 老字段 `pinned`），tag 只是门面。三个读口、一个写口：
+
+```
+GET  /upstream                     每源带 cur / cur_sha / latest / latest_sha / behind / tag_orphan
+GET  …/upstream/:id/tags           { mirror, mirror_head, tags: [{ t, sha, date }] }  只读镜像、不联网
+GET  …/upstream/:id/check          { latest, latest_sha, behind, checked_at, unreachable? }  只查不拉
+POST …/upstream/pin                { name, pin?|commit?, tag?, requestId? }
+```
+
+- `cur` 是钉的 tag（无 → `null`），`cur_sha` 是钉的 commit；`latest` / `latest_sha`
+  是镜像 tag 清单里最新的一条（只读盘、不联网，没 tag / 没镜像 → `null`）；`behind`
+  = 认的这一版后面还有几个 tag（0 = 最新或算不出来）；`tag_orphan` = 钉的 tag 已不在
+  上游清单里（上游删了 / 改名，锚还在）。**缺键一律当「没有」**，不猜。
+- `tags` 回空数组 + `mirror:"missing"|"ready"` 是正常情况（无 tag 仓 / 没拉过镜像），
+  不是错误：胶囊退化成 commit 短哈希、选择器换成提交历史。
+- `check` 出网失败 → **200** `{ latest: null, …, unreachable: true }` —— 只是没问到，
+  客户端**静默**（死链口径归 #102 / Desk#31，这条腿不抢）。
+- `pin` 的 `tag` 可选但必须在镜像 tag 清单里且指向这一版，否则 **400**，回包带
+  `{ tag, tags: [{ t, sha, date }] }` —— 确认层就地展示这份清单，不另开端点。
+  回执 `{ ok, name, commit, pin, tag, version, checked_out, requestId }`：同一
+  `requestId` 重放回第一次的回执、`version` 不涨。
+- 切版本会把镜像 **checkout 到目标 commit**，回包后重读 `GET /upstream` 刷新该行的
+  `cur / cur_sha / behind`；**已导入技能不重拉**（它们没动）。
+- 「跳过此版」是 Desk 本地状态（`~/.config/nousdesk/upstream-skip.json`），不进内核。
+
 ### 死链（内核 #102，Desk#31）
 
 `GET /upstream` 的 `sources[]` 多两个键 —— **老内核不回就是没死**，客户端不猜：
