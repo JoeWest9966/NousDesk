@@ -529,10 +529,10 @@ fn 引用段文案和chip口径() {
 
     let chip = crate::resources::ext_ref_chip("trigger");
     assert_eq!(chip.label, "触发器");
-    assert_eq!(chip.color, crate::resources::REF_TRIGGER_COLOR);
+    assert_eq!(chip.color, crate::theme::cur().p.ref_trigger);
     let chip = crate::resources::ext_ref_chip("session");
     assert_eq!(chip.label, "会话");
-    assert_eq!(chip.color, crate::resources::REF_SESSION_COLOR);
+    assert_eq!(chip.color, crate::theme::cur().p.ref_session);
     assert!(crate::resources::ext_ref_chip("session").link);
     assert!(!crate::resources::ext_ref_chip("trigger").link, "触发器走触发器工作台，不是会话链接");
     let unknown = crate::resources::ext_ref_chip("future");

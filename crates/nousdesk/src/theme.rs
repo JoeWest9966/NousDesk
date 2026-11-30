@@ -142,6 +142,10 @@ pub struct Palette {
     pub ok_fg: u32,
     /// 链接 / 分支跳转。
     pub link: u32,
+    /// 引用段「触发器」chip 的紫底（Desk#42，照 demo；白字）。
+    pub ref_trigger: u32,
+    /// 引用段「会话」chip 的蓝底（Desk#42，照 demo；白字）。
+    pub ref_session: u32,
     /// 未读红点。
     pub badge: u32,
 
@@ -206,6 +210,8 @@ impl Palette {
         ok: 0x079c50,
         ok_fg: 0x2e7d32,
         link: 0x0b6bcb,
+        ref_trigger: 0x8a7fc0,
+        ref_session: 0x5e93c9,
         badge: 0xfa5151,
 
         hover: 0xf2f2f2,
@@ -262,6 +268,8 @@ impl Palette {
         ok: 0x1d6b46,
         ok_fg: 0x1d6b46,
         link: 0x1d4f7a,
+        ref_trigger: 0x8a7fc0,
+        ref_session: 0x5e93c9,
         badge: 0xa8281c,
 
         hover: 0xefece7,
@@ -318,6 +326,8 @@ impl Palette {
         ok: 0xffffff,
         ok_fg: 0xffffff,
         link: 0xffffff,
+        ref_trigger: 0x8a7fc0,
+        ref_session: 0x5e93c9,
         badge: 0xff4d4d,
 
         hover: 0x141414,
@@ -372,6 +382,8 @@ impl Palette {
         ok: 0x2c8a5e,
         ok_fg: 0x2c8a5e,
         link: 0x1f5f8b,
+        ref_trigger: 0x8a7fc0,
+        ref_session: 0x5e93c9,
         badge: 0xc4362b,
 
         hover: 0xf5f5f3,
@@ -427,6 +439,8 @@ impl Palette {
         ok: 0x7fb489,
         ok_fg: 0x7fb489,
         link: 0xe8a33d,
+        ref_trigger: 0x8a7fc0,
+        ref_session: 0x5e93c9,
         badge: 0xd8705f,
 
         hover: 0x17150f,
@@ -486,6 +500,8 @@ impl Palette {
         ok: 0x4dd08a,
         ok_fg: 0x6ee0a0,
         link: 0x5aa8ff,
+        ref_trigger: 0x8a7fc0,
+        ref_session: 0x5e93c9,
         badge: 0xff4d3d,
 
         hover: 0x383c3f,

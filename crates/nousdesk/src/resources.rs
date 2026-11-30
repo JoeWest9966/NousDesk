@@ -259,11 +259,6 @@ impl ResCol {
     }
 }
 
-/// 一个段的仓探针（底部仓片用）：`status` 画仓名 / 分支 / 路径 / 脏点 / ↗，
-/// `pending` 算「N 处待发布」。两样分开存：一份挂了只降级它自己那一半。
-///
-/// **切换段才拉、拉到就缓存** —— 不一次 join 三个 status。`loading` / `failed`
-/// 一起管住「正在拉」与「拉失败不再自动重拉」；`force` 由刷新 / 写操作触发。
 /// Desk#42 扩展引用段的回包槽位。带 `for_name`：切走再切回时旧请求后到
 /// 不许把新选中的详情盖掉（`for_selection` 按名字取，名字不匹配一律不画）。
 #[derive(Debug, Clone, Default)]
@@ -288,13 +283,10 @@ pub(crate) struct RefChip {
     pub(crate) link: bool,
 }
 
-pub(crate) const REF_TRIGGER_COLOR: u32 = 0x8a7fc0;
-pub(crate) const REF_SESSION_COLOR: u32 = 0x5e93c9;
-
 pub(crate) fn ext_ref_chip(kind: &str) -> RefChip {
     match kind {
-        "trigger" => RefChip { label: "触发器".into(), color: REF_TRIGGER_COLOR, link: false },
-        "session" => RefChip { label: "会话".into(), color: REF_SESSION_COLOR, link: true },
+        "trigger" => RefChip { label: "触发器".into(), color: t().p.ref_trigger, link: false },
+        "session" => RefChip { label: "会话".into(), color: t().p.ref_session, link: true },
         other => RefChip { label: other.to_string(), color: muted(), link: false },
     }
 }
@@ -308,6 +300,11 @@ pub(crate) fn ext_refs_heading(n: usize) -> (String, &'static str) {
     }
 }
 
+/// 一个段的仓探针（底部仓片用）：`status` 画仓名 / 分支 / 路径 / 脏点 / ↗，
+/// `pending` 算「N 处待发布」。两样分开存：一份挂了只降级它自己那一半。
+///
+/// **切换段才拉、拉到就缓存** —— 不一次 join 三个 status。`loading` / `failed`
+/// 一起管住「正在拉」与「拉失败不再自动重拉」；`force` 由刷新 / 写操作触发。
 #[derive(Default)]
 pub(crate) struct RepoProbe {
     pub(crate) status: Option<RepoStatus>,
@@ -1022,7 +1019,7 @@ impl Desktop {
             return;
         }
         self.switch_tab(crate::app::Tab::Triggers, cx);
-        self.select_trigger_named(&name, cx);
+        self.select_trigger(&name, cx);
     }
 
     /// 当前选中的扩展详情：GET /v1/extensions/refs?name=… 一次，不缓存、不订阅。
@@ -1072,9 +1069,10 @@ impl Desktop {
         cx.notify();
 
         // 每秒只刷「已用 Ns」这一句：没有逐帧进度，也不模拟五步的节奏。
+        // 1s 够了 —— 显示本身只到「秒」，无需 250ms 的高频重绘。
         let tick = cx.spawn_in(window, async move |this, cx| {
             loop {
-                smol::Timer::after(std::time::Duration::from_millis(250)).await;
+                smol::Timer::after(std::time::Duration::from_millis(1000)).await;
                 let mut running = false;
                 let _ = this.update_in(cx, |this, _, cx| {
                     running = this.resources.ext_probe.busy;
@@ -2123,21 +2121,20 @@ fn placeholder(
     crate::states::inline(crate::states::Phase::empty(head, Some(why)))
 }
 
-/// 行尾：状态 chip 与草稿链接二选一。技能 / 提示词只有前者，扩展有草稿时换后者。
-struct RowTail {
-    chip: String,
-    chip_color: u32,
-    pending: String,
-    pending_color: u32,
+/// 行尾右对齐槽位：状态 chip 与草稿链接**二选一**。用枚举而不是两个可空字段
+/// 来表达「要么 chip、要么 pending link」—— 两个都空 / 两个都画成了不可能状态。
+enum RowTail {
+    Chip { label: String, color: u32 },
+    Pending { label: String, color: u32 },
 }
 
 impl RowTail {
     fn plain(chip: &str, chip_color: u32) -> Self {
-        Self { chip: chip.to_string(), chip_color, pending: String::new(), pending_color: chip_color }
+        Self::Chip { label: chip.to_string(), color: chip_color }
     }
 
     fn pending(label: String, color: u32) -> Self {
-        Self { chip: String::new(), chip_color: color, pending: label, pending_color: color }
+        Self::Pending { label, color }
     }
 }
 
@@ -2151,7 +2148,13 @@ fn row_btn(
     cx: &mut Context<Desktop>,
 ) -> AnyElement {
     let on = current.as_ref() == Some(&sel);
-    let pending_link = tail.pending.clone();
+    // 点行尾「N 处待发布 ›」：先选中这一行，再进该条的发布视图（复用既有选中流，
+    // 不顺着一整列同名 id 打开一个不属于任何条目的 Publish 页）。
+    let pending_sel = sel.clone();
+    let (chip, chip_color, pending) = match tail {
+        RowTail::Chip { label, color } => (Some(label), color, None),
+        RowTail::Pending { label, color } => (None, color, Some(label)),
+    };
     div()
         .id(ElementId::Name(format!("res-row-{}", match &sel {
             Selected::Skill(n) | Selected::Prompt(n) | Selected::Ext(n) => n,
@@ -2175,22 +2178,23 @@ fn row_btn(
                         .text_color(rgb(text_color()))
                         .child(name.to_string()),
                 )
-                .when(!tail.chip.is_empty(), |el| el.child(
+                .when_some(chip, |el, chip| el.child(
                     div()
                         .text_size(t().fs(10.))
-                        .text_color(rgb(tail.chip_color))
-                        .child(tail.chip.clone()),
+                        .text_color(rgb(chip_color))
+                        .child(chip),
                 ))
-                .when(!pending_link.is_empty(), |el| el.child(
+                .when_some(pending, |el, pending| el.child(
                     div()
-                        .id("res-row-pending")
+                        .id(ElementId::Name(format!("res-row-pending-{name}").into()))
                         .cursor_pointer()
                         .text_size(t().fs(11.))
-                        .text_color(rgb(tail.pending_color))
+                        .text_color(rgb(chip_color))
                         .hover(|el| el.underline())
-                        .child(pending_link)
+                        .child(pending)
                         .on_click(|_: &ClickEvent, _, cx: &mut App| cx.stop_propagation())
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.resource_select(pending_sel.clone(), cx);
                             this.resource_open_publish(cx);
                         })),
                 )),
@@ -2576,7 +2580,6 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     // ext_row 由同一份 ext_rows() 归一得来，跟行尾链接的 N 永远是同一个数。
     let banner_draft = ext_row.as_ref().and_then(|row| row.draft);
     if let Some(text) = pending_banner(banner_draft) {
-        let pending_label = pending_link_label(banner_draft).unwrap_or_default();
         body = body.child(
             div()
                 .mt(t().d(2.))
@@ -2596,7 +2599,7 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                         .cursor_pointer()
                         .font_weight(FontWeight::SEMIBOLD)
                         .underline()
-                        .child(pending_label)
+                        .child("去发布 ›")
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.resource_open_publish(cx);
                         })),
@@ -2691,21 +2694,26 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                 } else {
                     body = body.child(note_line("装 / 卸 / 归档是三件不同的事；核心三条（nous / skills / prompts）卸载会被引擎 403 挡回来。"));
                 }
+                // 照 demo 的详情段序：引用段在前，探针卡在后。
+                let legacy = e.legacy;
+                let can_run = e.kind == ExtKind::On;
+
+                // Desk#42：常驻引用段 —— 404 / 未拉到时 r.ext_refs.for_selection 为 None，
+                // 整段不出现（不画红）；空数组是明确没人用，画一句话；有引用就逐行 chip + 名字 + detail。
+                if let Some(block) = render_ext_refs(r, name, cx) {
+                    body = body.child(block);
+                }
+
                 // Desk#43：legacy 档不画卡 —— 探针对它无意义，画了就是让人重试。
                 // 其余档位卡常驻，但只有「启用中」挂跑按钮：本机没装 / 已归档没对象。
-                if !e.legacy {
+                if !legacy {
                     body = body.child(render_ext_probe_card(
                         desk,
                         name.as_str(),
-                        e.kind == ExtKind::On,
+                        can_run,
                         cx,
                     ));
                 }
-            }
-            // Desk#42：常驻引用段 —— 404 / 未拉到时 r.ext_refs.for_selection 为 None，
-            // 整段不出现（不画红）；空数组是明确没人用，画一句话；有引用就逐行 chip + 名字 + detail。
-            if let Some(block) = render_ext_refs(r, name, cx) {
-                body = body.child(block);
             }
         }
     }
@@ -2725,6 +2733,8 @@ fn render_ext_probe_card(
     use gpui_kit::component::spinner::Spinner;
 
     let state = &desk.resources.ext_probe;
+    // 这一卡的结果/忙态只属于当前选中的扩展；算一次，别在四个分支各写一遍。
+    let is_current = state.name.as_deref() == Some(name);
     let mut log = div()
         .mt(t().d(6.))
         .px(t().d(12.))
@@ -2738,7 +2748,7 @@ fn render_ext_probe_card(
         .text_color(rgb(text_color()))
         .min_h(t().d(56.));
 
-    if state.name.as_deref() == Some(name) && state.busy {
+    if is_current && state.busy {
         let secs = state
             .started_at
             .map(|s| s.elapsed().as_secs())
@@ -2751,7 +2761,7 @@ fn render_ext_probe_card(
                 .child(Spinner::new().with_size(Size::Small).color(rgb(t().p.accent).into()))
                 .child(format!("已用 {secs}s — 等引擎一次回话")),
         );
-    } else if state.name.as_deref() == Some(name) && state.error.is_some() {
+    } else if is_current && state.error.is_some() {
         let text = probe_error_line(state.error.as_deref().unwrap_or_default());
         log = log.child(div().text_color(rgb(t().p.danger)).child(text));
     } else if state.visible_for(name) {
@@ -2782,7 +2792,7 @@ fn render_ext_probe_card(
     // 灰掉 = 不挂点击：理由只从 capability.rs 取，按钮这时根本不画。
     let gate_reason = desk.endpoint_disabled_reason("POST", "/v1/extensions/probe");
     if can_run && gate_reason.is_none() {
-        let label = if state.name.as_deref() == Some(name) {
+        let label = if is_current {
             "重跑"
         } else {
             "跑一次"
