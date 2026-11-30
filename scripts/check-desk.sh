@@ -47,7 +47,12 @@ printf '%s\n' '{"v":1,"name":"probe","summary":"探针模板","category":[]}' \
 mkdir -p "$WORK/presets/Session-Template/probe-cat"
 printf '%s\n' '{"v":1,"name":"probe-cat","summary":"挂子类别的探针模板","category":["写作/周报"]}' \
   > "$WORK/presets/Session-Template/probe-cat/preset.json"
-printf '%s\n' '{"v":1,"categories":["研究","写作","写作/周报"]}' \
+# 光有一条子类别验不到「整枝」：再加**一层后代**（`写作/周报/周末`）+ 一条挂着它的预设。
+# 挪 `写作/周报` 之后 `研究/周报/周末` 必须跟着出现，这条断言才能真正变红。
+mkdir -p "$WORK/presets/Session-Template/probe-deep"
+printf '%s\n' '{"v":1,"name":"probe-deep","summary":"挂后代子类别的探针模板","category":["写作/周报/周末"]}' \
+  > "$WORK/presets/Session-Template/probe-deep/preset.json"
+printf '%s\n' '{"v":1,"categories":["研究","写作","写作/周报","写作/周报/周末"]}' \
   > "$WORK/presets/Session-Template/categories.json"
 
 # 扩展页的三份数据要有东西可断言：临时源码根里放两条 —— 一条合法原生清单、
@@ -195,7 +200,8 @@ fi
 for assert_name in stats.usage.200.totals archive.200.gens presets.enabled presets.roster.200 presets.roster.items.nonempty \
                   capabilities.elements.enabled catmove.baseline catmove.vocab.rewritten \
                   catmove.vocab.subtree_followed catmove.parent_first catmove.preset.category \
-                  catmove.touched catmove.replay.no_duplicate catmove.replay.preset_unchanged; do
+                  catmove.preset.subtree_category catmove.touched catmove.replay.vocab_stable \
+                  catmove.replay.no_second_write catmove.replay.preset_unchanged; do
   grep -q "^ASSERT OK $assert_name" "$WORK/positive.log" \
     || { echo "FAIL: 缺了判据 4 的断言：$assert_name"; exit 1; }
 done

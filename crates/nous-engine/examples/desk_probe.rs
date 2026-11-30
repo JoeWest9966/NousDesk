@@ -667,10 +667,12 @@ async fn main() {
         "catmove.vocab.rewritten",
         format!("{:?}", moved.categories),
     );
-    // 整枝跟着走：`写作/周报` 被挪走之后，`写作/周报` 的名字不该还留在词表里
-    // （前缀改了但旧条目没删 = 树里多一条孤零零的父级）。
+    // 整枝跟着走：挪 `写作/周报` 之后，`研究/周报/周末`（后代类别）和挂在上面的预设
+    // 都得跟着搬 —— 引擎的 `rename` 按前缀改写。种子里确实有这一层（`check-desk.sh`），
+    // 所以这条能真的变红。
     assert_line(
-        !moved.categories.iter().any(|c| c.starts_with(&format!("{move_from}/"))),
+        moved.categories.iter().any(|c| c == "研究/周报/周末")
+            && !moved.categories.iter().any(|c| c.starts_with(&format!("{move_from}/"))),
         "catmove.vocab.subtree_followed",
         format!("{:?}", moved.categories),
     );
@@ -700,14 +702,29 @@ async fn main() {
         "catmove.preset.category",
         format!("{mounted_after:?}"),
     );
+    // 后代挂载也跟着改：`写作/周报/周末` → `研究/周报/周末`。
+    let deep_after = good
+        .presets("Session-Template")
+        .await
+        .expect("名册可读")
+        .presets
+        .iter()
+        .find(|p| p.name == "probe-deep")
+        .map(|p| p.category.clone());
     assert_line(
-        moved.touched.as_u64().unwrap_or(0) >= 1,
+        deep_after.as_deref() == Some(["研究/周报/周末".to_string()].as_slice()),
+        "catmove.preset.subtree_category",
+        format!("{deep_after:?}"),
+    );
+    // 两条预设挂了这条路径（含后代那条），所以 `touched` 得是 2 —— 不是「>= 1」。
+    assert_line(
+        moved.touched.as_u64() == Some(2),
         "catmove.touched",
         format!("touched={}", moved.touched),
     );
     // 重放同锚。这条端点的回包**没有 `version` / receipt**（引擎侧 `mutate_categories`
-    // 没接幂等锚，`坑.md` 记了），所以可验的证据是结果层：词表里不出现两条一样的路径、
-    // 预设的类别没被改坏。`rename` 到新路径天然是幂等的 —— 老路径已经不在了。
+    // 没接幂等锚，`坑.md` 记了），所以可验的证据只有结果层，两条都要：
+    // 词表**整份全等**（不是「没多条重复」）+ `touched == 0`（第二遍一条预设都没改写）。
     let replay = good
         .preset_categories_op(
             "Session-Template",
@@ -718,11 +735,15 @@ async fn main() {
         )
         .await
         .expect("重放 200");
-    let dup = replay.categories.iter().filter(|c| **c == move_to).count();
     assert_line(
-        dup == 1,
-        "catmove.replay.no_duplicate",
-        format!("{dup} 条 {move_to} / {:?}", replay.categories),
+        replay.categories == moved.categories,
+        "catmove.replay.vocab_stable",
+        format!("{:?} -> {:?}", moved.categories, replay.categories),
+    );
+    assert_line(
+        replay.touched.as_u64() == Some(0),
+        "catmove.replay.no_second_write",
+        format!("touched={}（重放又改了一遍预设，说明不是幂等）", replay.touched),
     );
     let mounted_replay = good
         .presets("Session-Template")

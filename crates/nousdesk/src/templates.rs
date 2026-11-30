@@ -449,7 +449,8 @@ pub(crate) enum ReparentReject {
     Cycle,
     /// 拖回原父级：路径没变，不写仓库也不弹提示。
     SameParent,
-    /// 目标路径已经在词表里：引擎的 rename 不去重，会落两条一模一样的路径。
+    /// 目标路径已经在词表里：引擎的 `sort_categories` 会静默去重 —— 两条类别、
+    /// 两边挂的预设都挤到同一条路径上（合并），而这一刀不做合并。
     Exists(String),
 }
 
@@ -460,7 +461,12 @@ impl ReparentReject {
             Self::NotACategory => Some("「全部」和「未分类」不是类别，不能当落点".into()),
             Self::Cycle => Some("不能挪到它自己或它自己的子类别下面（会绕成环）".into()),
             Self::SameParent => None,
-            Self::Exists(path) => Some(format!("「{path}」已经有了，挪过去会撞出两条一样的路径")),
+            // 引擎的 `sort_categories` 用 `BTreeSet` 去重，所以重名不会落两条一样的路径，
+            // 而是**静默合并**（两条类别、两边挂的预设都挤到同一条路径上）——
+            // 那正是这一刀明确不做的 9B 语义，所以本地先拦住。
+            Self::Exists(path) => {
+                Some(format!("「{path}」已经有了 —— 再挪会把它和已有的那条合并，这一步不做合并"))
+            }
         }
     }
 }
@@ -1248,6 +1254,12 @@ impl Desktop {
         if self.new_cat.busy {
             return;
         }
+        // 词表写操作共用一把闸（整份读整份写）：飞行中的挪层级不能被这一下吃掉。
+        if self.category_write_flying() {
+            self.new_cat.err = Some("还有一个类别写操作在飞，等它回来再建".into());
+            cx.notify();
+            return;
+        }
         let name = input.read(cx).value().trim().to_string();
         let tree = self.sections[self.section]
             .data
@@ -1400,6 +1412,16 @@ impl Desktop {
             self.close_cat_dialog(cx);
             return;
         }
+        // 跟挪层级共用一把闸：词表写是整份读整份写，飞行中的那一个先落盘。
+        if self.cat_moving.is_some() {
+            if let Some(CatDialog::Rename { err, .. }) | Some(CatDialog::Delete { err, .. }) =
+                self.cat_dialog.as_mut()
+            {
+                *err = Some("还有一个类别写操作在飞，等它回来再改".into());
+            }
+            cx.notify();
+            return;
+        }
 
         let body = nous_engine::types::CategoryOp {
             op: if is_rename { "rename" } else { "remove" }.into(),
@@ -1459,17 +1481,18 @@ impl Desktop {
                         if let Some(d) = this.sections[sec_idx].data.as_mut() {
                             d.categories = r.categories;
                         }
-                        // 当前选中的类别被改名 / 删掉了，就跟着走（否则列表停在一条不存在的类别上）。
+                        // 当前选中的类别 / 折叠着的类别被改名或删掉了，就按**整段前缀**跟着走
+                        // （否则列表停在一条不存在的路径上，看着像把内容弄丢了）。
                         let cur = this.preset_cat.clone().unwrap_or_default();
-                        if cur == from || cur.starts_with(&format!("{from}/")) {
-                            let tail = &cur[from.len()..];
-                            this.preset_cat = if !is_rename {
-                                None
-                            } else if tail.is_empty() {
-                                Some(to.clone())
-                            } else {
-                                Some(format!("{to}{tail}"))
-                            };
+                        if is_rename {
+                            if let Some(next) = reparent_prefix(&cur, &from, &to) {
+                                this.preset_cat = Some(next);
+                            }
+                            this.preset_closed = reparent_closed(&this.preset_closed, &from, &to);
+                        } else if is_under(&cur, &from) {
+                            this.preset_cat = None;
+                            this.preset_closed
+                                .retain(|p| !is_under(p, &from));
                         }
                         this.load_section(sec_idx, true, cx);
                     }
@@ -1842,9 +1865,7 @@ impl Desktop {
 
     // ── 类别树拖拽（#72） ──────────────────────────────────
 
-    /// 这一段当前的类别路径（词表 ∪ 预设上挂着的，就是树上那几行）。
-    ///
-    /// 重名那道闸按它判 —— 引擎的 `rename` 不去重，同一条路径能落两份。
+    /// 这一段当前的类别路径（树里真有的那几行：词表 ∪ 预设上挂着的）。
     fn category_paths(&self) -> Vec<String> {
         self.sections
             .get(self.section)
@@ -1857,17 +1878,37 @@ impl Desktop {
     ///
     /// 拖到自己 / 自己的后代上不亮（那是拒绝，不是落点）—— 亮着再弹一句
     /// 「不行」，比一开始就不亮更让人糊涂。
+    ///
+    /// 这里只看**词表**（`on_drag_move` 每个指针事件都跑一次，不能重扫整棵树）；
+    /// 落手那一下才用带挂载补缺的 `category_paths` 再判一次。差的那一丁点
+    /// （词表漏了一条、只有预设挂着的路径）代价是「亮了一下、松手才说撞名」。
     pub(crate) fn cat_drag_over(&mut self, from: &str, over: &str, cx: &mut Context<Self>) {
-        let existing = self.category_paths();
-        let next = match reparent_target(from, Some(over), &existing) {
-            Ok(_) => Some(over.to_string()),
-            // 包括 SameParent：拖回原父级也不该亮。
-            Err(_) => None,
+        let next = {
+            let vocab: &[String] = self
+                .sections
+                .get(self.section)
+                .and_then(|s| s.data.as_ref())
+                .map(|d| d.categories.as_slice())
+                .unwrap_or(&[]);
+            reparent_target(from, Some(over), vocab)
+                .ok()
+                .map(|_| over.to_string())
         };
         if self.cat_drop != next {
             self.cat_drop = next;
             cx.notify();
         }
+    }
+
+    /// 词表写操作（新建 / 改名 / 删除 / 挪层级）是**整份读整份写**的，同一时刻只许一个在飞。
+    /// 两个并发到服务端，后落盘那份词表会把前一次的结果吃掉。
+    fn category_write_flying(&self) -> bool {
+        self.cat_moving.is_some()
+            || self.new_cat.busy
+            || matches!(
+                self.cat_dialog.as_ref(),
+                Some(CatDialog::Rename { busy: true, .. }) | Some(CatDialog::Delete { busy: true, .. })
+            )
     }
 
     /// 落到某个类别行上：整枝变成它的子类别。
@@ -1894,18 +1935,23 @@ impl Desktop {
     }
 
     /// 发那一次「挪层级」：`rename {name: 老路径, to: 新父/叶子}` —— 引擎按前缀改
-    /// `categories.json` 和每条预设的 `category`，客户端一行状态都不自己改。
+    /// `categories.json` 和每条预设的 `category`。客户端**不自己算词表、不改预设的类别**，
+    /// 只把本地两个「我眼下在哪」的视图槽（选中 / 折叠）按前缀跟着搬。
     ///
-    /// **同一时刻只许一个在飞**：词表是整份读整份写的，两个改名并发到服务端，
-    /// 后落盘的那份词表会把前一次的结果吃掉。
+    /// **同一时刻只许一个在飞**：词表是整份读整份写的，两个改动词并发到服务端，
+    /// 后落盘的那份词表会把前一次的结果吃掉（所以新建 / 改名 / 删除也得看这道闸）。
     pub(crate) fn commit_category_move(
         &mut self,
         from: String,
         to: String,
         cx: &mut Context<Self>,
     ) {
-        if self.cat_moving.is_some() {
-            self.notify("上一条类别还没挪完，等它回来再拖", crate::app::NoticeKind::Info, cx);
+        if self.category_write_flying() {
+            self.notify(
+                "还有一个类别写操作在飞，等它回来再拖",
+                crate::app::NoticeKind::Info,
+                cx,
+            );
             return;
         }
         let Some(engine) = self.engine.clone() else {
@@ -4130,7 +4176,16 @@ impl Desktop {
                         this.drop_on_category(&dragged.path, &over, cx);
                     }
                 })),
-            None => row,
+            // 「全部」「未分类」不是词表里的路径：拖过去时不亮，而且要**把上一行的
+            // 高亮指回**（否则鼠标已经离开那个落点，还高着看着仍像可落）。
+            None => row.on_drag_move(cx.listener(
+                |this: &mut Self, _ev: &DragMoveEvent<DragCategory>, _: &mut Window, cx| {
+                    if this.cat_drop.is_some() {
+                        this.cat_drop = None;
+                        cx.notify();
+                    }
+                },
+            )),
         };
 
         // 右键：改名 / 删除。只有 `Pick::Cat` 才挂 —— 「全部」「未分类」不在词表里，
