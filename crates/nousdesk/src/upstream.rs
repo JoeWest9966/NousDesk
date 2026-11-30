@@ -92,6 +92,10 @@ enum LicenseLine {
     Warn,
 }
 
+/// #38：确认层邻居滚动区的可见高度上限（逻辑像素）。抽成常量是为了让策略
+/// 可单测：渲染层的 `max_h(t().d(…))` 从这里取值，缩放随皮走，策略不变。
+pub(crate) const ADOPT_NEIGHBORS_MAX_H: f32 = 240.;
+
 /// #38：确认层的历史一行（kv 的键 + 值文案）。
 /// 键固定「上次」，值如「11-02 adopt · 11-20 删除」—— muted 色，不黄不红
 /// （只是提醒不是警告，防重复导入不自知）。纯文案函数，不碰样式。
@@ -5440,11 +5444,20 @@ fn adopt_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     } else {
         adopt.files.join(" · ")
     };
+    // 整层最大高度 ≈ 视口的 86%（`AppContext::with_window` 拿当前窗口的视口尺寸；
+    // 拿不到 —— 单测 / headless —— 就按 800px 窗的常见值兑底，仍然有约束）。
+    // 没有这层约束时 21 条邻居能把按钮顶出窗口外（见本函数中部注释）。
+    let max_dialog_h = cx
+        .with_window(cx.entity_id(), |window, _| {
+            window.viewport_size().height.as_f32() * 0.86
+        })
+        .unwrap_or(688.);
     let mut dialog = div()
         .flex()
         .flex_col()
         .gap(t().d(10.))
         .w(t().d(420.))
+        .max_h(px(max_dialog_h))
         .p(t().d(20.))
         .rounded(t().r(12.))
         .bg(rgb(t().p.overlay))
@@ -5507,72 +5520,96 @@ fn adopt_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     // #38：邻居段 —— adopt 回包里有缺的（`present:false`）才出现，复用确认层影响
     // 清单的形状。第一条已落仓；这里只报不代做，「一起导入（N）」逐条走既有腿，
     // 失败就地标出哪条没成，不整段回滚。
+    //
+    // 真机教训（ask-matt，21 条缺失邻居）：邻居段逐条平铺会把确认层撑出窗口，
+    // 底下两颗按钮全被顶出去且窗口不可滚 —— 按钮谁都点不着。修法分三层：
+    // ① 对话框整体 max_h ≈ 视口 86%（见函数开头）；② 邻居行 + 批量结果行
+    // 收进一个 **有上限（≈240 逻辑像素）、可滚** 的容器，滚走的部分带稳定 id
+    //（`adopt-neighbors`）让滚动状态有处安放；③ 表头与按钮区留在滚动区外，
+    // 永远看得见、永远点得着。错误行也在滚动区内 —— 它和邻居一样是可变长内容。
     if let Some(miss) = adopt.neighbors.as_ref() {
         let n = miss.len();
-        dialog = dialog.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(t().d(4.))
-                .p(t().d(10.))
-                .rounded(t().r(6.))
-                .bg(rgb(t().p.hover))
-                .child(
-                    div()
-                        .text_size(t().fs(11.5))
-                        .text_color(rgb(text_color()))
-                        .child(String::from("这条引用的上游邻居（你的仓里还没有）")),
-                )
-                .children(miss.iter().map(|nb| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(t().d(8.))
-                        .text_size(t().fs(11.))
-                        .text_color(rgb(text_color()))
-                        .child(
-                            div()
-                                .font_family("JetBrainsMono")
-                                .text_size(t().fs(10.5))
-                                .child(nb.skill.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(t().d(0.))
-                                .text_color(rgb(muted()))
-                                .child(String::from("缺 · 正文里引用了它")),
-                        )
-                }))
-                .children(
-                    adopt
-                        .batch
-                        .iter()
-                        .map(batch_line),
-                ),
-        );
-        // 「只导这条」永远是主按钮（票面：默认主按钮不变 —— 只报不代做）：
-        // 关确认层收尾，批量跑完照样能关。次按钮 ghost 才是「一起导入（N）」。
         let all_label = if adopt.batch_running {
             String::from("导入中…")
         } else {
             format!("一起导入（{n}）")
         };
-        dialog = dialog.child(
-            div()
-                .flex()
-                .justify_end()
-                .gap(t().d(8.))
-                .child(ghost("adopt-all", &all_label, cx, |this, cx| {
-                    this.upstream_adopt_neighbors(cx)
-                }))
-                .child(pri(
-                    "adopt-done",
-                    "只导这条",
-                    cx,
-                    |this, cx| this.upstream_cancel_adopt(cx),
-                )),
-        );
+        let mut scroll = div()
+            .id(ElementId::Name("adopt-neighbors".into()))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(t().d(0.))
+            .max_h(t().d(ADOPT_NEIGHBORS_MAX_H))
+            .overflow_y_scroll()
+            .gap(t().d(4.));
+        if let Some(err) = adopt.err.as_ref() {
+            scroll = scroll.child(
+                div()
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(t().p.danger_fg))
+                    .child(err.clone()),
+            );
+        }
+        scroll = scroll
+            .children(miss.iter().map(|nb| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t().d(8.))
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(text_color()))
+                    .child(
+                        div()
+                            .font_family("JetBrainsMono")
+                            .text_size(t().fs(10.5))
+                            .child(nb.skill.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(t().d(0.))
+                            .text_color(rgb(muted()))
+                            .child(String::from("缺 · 正文里引用了它")),
+                    )
+            }))
+            .children(adopt.batch.iter().map(batch_line));
+        dialog = dialog
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(t().d(0.))
+                    .gap(t().d(4.))
+                    .p(t().d(10.))
+                    .rounded(t().r(6.))
+                    .bg(rgb(t().p.hover))
+                    .child(
+                        div()
+                            .text_size(t().fs(11.5))
+                            .text_color(rgb(text_color()))
+                            .child(String::from("这条引用的上游邻居（你的仓里还没有）")),
+                    )
+                    .child(scroll),
+            )
+            // 「只导这条」永远是主按钮（票面：默认主按钮不变 —— 只报不代做）：
+            // 关确认层收尾，批量跑完照样能关。次按钮 ghost 才是「一起导入（N）」。
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(t().d(8.))
+                    .child(ghost("adopt-all", &all_label, cx, |this, cx| {
+                        this.upstream_adopt_neighbors(cx)
+                    }))
+                    .child(pri(
+                        "adopt-done",
+                        "只导这条",
+                        cx,
+                        |this, cx| this.upstream_cancel_adopt(cx),
+                    )),
+            );
     } else {
         dialog = dialog.child(
             div()
@@ -7228,6 +7265,20 @@ mod tests {
         let miss = missing_neighbors(&[n("grill", false), n("tdd", true)]).unwrap();
         assert_eq!(miss.len(), 1, "在的不列，只列缺的");
         assert_eq!(miss[0].skill, "grill");
+    }
+
+    /// 确认层邻居滚动区的可见高度策略（真机教训：21 条缺失邻居把确认层撑出
+    /// 800px 窗口，两颗按钮全被顶出去）。渲染层照这个上限给滚动容器挂 `max_h`，
+    /// 表头和按钮区留在滚动区外。策略是编译期常量，直接用 `const` 块断言
+    ///（运行时 assert 会被 clippy 打 `assertions_on_constants`）。
+    #[test]
+    fn 邻居滚动区高度有上限且不掉到零() {
+        use super::ADOPT_NEIGHBORS_MAX_H;
+        const { assert!(ADOPT_NEIGHBORS_MAX_H > 0., "上限得是正数，否则清单永远看不见") };
+        // 上限得小到给表头 + 两颗按钮留出地：不撑破 800px 常见窗高。
+        const { assert!(ADOPT_NEIGHBORS_MAX_H <= 260., "上限 ≤ 260 逻辑像素：给表头和按钮区留位") };
+        // 测试体留一个对常量的真实使用，让这个 #[test] 不是空壳。
+        assert!(ADOPT_NEIGHBORS_MAX_H.is_finite());
     }
 
     /// #39：起步推荐的三条都得「一键就能订」—— 地址合法、名字过内核校验、互相不撞。
