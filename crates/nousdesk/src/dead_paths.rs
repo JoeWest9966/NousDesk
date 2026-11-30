@@ -230,6 +230,9 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("GET", "v1/trigger-projects/order"),
     ("PUT", "v1/trigger-projects/order"),
     ("POST", "v1/trigger-projects/sync"),
+    // Desk#36：发布历史 + 一键回滚（引擎半边 Nous#107，内核未并 main 时夹具是手加的）。
+    ("GET", "v1/trigger-projects/history"),
+    ("POST", "v1/trigger-projects/rollback"),
     ("GET", "v1/capabilities"),
     // stats（Nous#62）：recovery 分支真有这三条，客户端可以打，不进死路径白名单。
     ("GET", "v1/stats/usage"),
@@ -389,6 +392,9 @@ mod tests {
             ("GET", "v1/trigger-projects/order"),
             ("PUT", "v1/trigger-projects/order"),
             ("POST", "v1/trigger-projects/sync"),
+            // Desk#36：发布历史 + 一键回滚。
+            ("GET", "v1/trigger-projects/history"),
+            ("POST", "v1/trigger-projects/rollback"),
         ];
         for (method, path) in triggers {
             assert!(
@@ -424,11 +430,12 @@ mod tests {
         // 2026-12-04：并入 POST …/upstream/purge（Nous#100，172 → 173，Desk#31 换地址 / #29 删订阅）。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            173,
+            175,
             "0.1.21 真路由器整份重抓 167 条；\
              2026-12-02 并入 Nous#95 的 POST /v1/modules/{{name}}/enabled（Desk#25，手加，合并部署后复核，168）；\
              main 并入 skills/prompts 的 duplicate 2 条（169/170）；\
-             2026-12-03 并入上游 preview / states（170 → 172），再并入 purge（172 → 173），手加"
+             2026-12-03 并入上游 preview / states（170 → 172），再并入 purge（172 → 173），手加；\
+             2026-12-04 并入触发器历史 / 回滚 2 条（Desk#36 + 内核 Nous#107，173 → 175），手加"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }
