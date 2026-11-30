@@ -303,7 +303,7 @@ body {
 .f-empty { border: 1px dashed var(--line); border-radius: 7px; padding: 18px 12px; text-align: center;
   font-size: 10.5px; color: var(--faint); line-height: 1.8; }
 
-/* ══ E · 单栏宽层：C 的结构拉宽，行展开占满宽度 ═════════════ */
+/* ══ E · 宽层里把 C 的表摊成真表格（宽度换信息，不是放大）═══ */
 .e-wide .w-solo { flex: 1; min-height: 0; overflow: auto; padding: 14px 22px 18px; display: flex;
   flex-direction: column; }
 .e-wide .w-solo::-webkit-scrollbar { width: 0; }
@@ -311,12 +311,38 @@ body {
 .c-stat.big .s { padding: 9px 0 8px; }
 .c-stat.big .s .n { font-size: 19px; }
 .c-stat.big .s .l { font-size: 9.5px; }
-.a-r.wf { padding: 8px 12px; }
-.a-r.wf .who { width: 110px; flex: 0 0 110px; }
-.a-r.wf .ev { font-size: 10px; }
-.a-r.wf .t { width: 78px; flex: 0 0 78px; }
-.a-detail.wf { padding: 8px 12px 10px 30px; }
-.a-detail.wf .kv b { width: 64px; flex: 0 0 64px; }
+
+/* 真表格：820px 下把「参数」「结果」从点击展开里解放成列 */
+.e-tb { border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.e-tb .hh { display: flex; gap: 10px; padding: 7px 12px; background: var(--panel2);
+  border-bottom: 1px solid var(--line); font: 9px var(--mono); color: var(--faint); letter-spacing: .08em; }
+.e-tb .hh span, .e-r span { flex: 0 0 auto; }
+.c-st { width: 14px; flex: 0 0 14px; }
+.c-t   { width: 78px; flex: 0 0 78px; }
+.c-who { width: 104px; flex: 0 0 104px; }
+.c-ev  { width: 210px; flex: 0 0 210px; }
+.c-arg { flex: 1 1 auto; min-width: 0; }
+.c-res { width: 84px; flex: 0 0 84px; }
+.e-r { display: flex; align-items: center; gap: 10px; padding: 7px 12px;
+  border-bottom: 1px solid var(--line-soft); font-size: 10.5px; cursor: pointer; }
+.e-r:last-child { border-bottom: 0; }
+.e-r:hover { background: var(--hover); }
+.e-r.exp { background: #fbfcfb; }
+.e-r .dot2 { width: 7px; height: 7px; border-radius: 50%; display: block; }
+.e-r .t2 { font: 9.5px var(--mono); color: var(--faint); }
+.e-r .who2 { font: 10px var(--mono); color: var(--ink2); overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.e-r .ev2 { color: var(--muted); font-size: 10.5px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.e-r .arg2 { font: 9.5px var(--mono); color: var(--faint); overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.e-r .res2 { font: 9.5px var(--mono); }
+.e-exp { padding: 9px 12px 11px 26px; background: #fbfcfb; border-bottom: 1px solid var(--line-soft);
+  font: 9.5px/1.8 var(--mono); }
+.e-exp .kv { display: flex; gap: 10px; }
+.e-exp .kv b { color: var(--faint); font-weight: 400; width: 64px; flex: 0 0 64px; }
+.e-exp .kv span { color: var(--ink2); word-break: break-all; }
+.e-exp .kv span.bad { color: #a33; }
 
 /* 状态点文字版（宽层用） */
 .stw { display: inline-flex; align-items: center; gap: 5px; font: 9.5px var(--mono); }
@@ -359,9 +385,9 @@ const PLANS = [
   { id:'d', name:'专属宽层（820px 双栏）',
     why:'排障要对照参数和结果：左流水列表，右点选详情，像试跑层。',
     note:'<b>D · 宽层</b>头部「流水」按钮 → 820px 层（跟代码/试跑同一交互位）：左栏带筛选（全部/失败/pending）的流水表，右栏点选后的完整一条（参数整段 JSON、note 原文、requestId 可复制）。<em>优点</em>参数超长也不折行、失败排查信息全平铺；<em>代价</em>多一层进出，面板里只剩一个入口 + 概要。' },
-  { id:'e', name:'E · 统计头宽层（面板进层）',
-    why:'你要的组合：C 的统计头+紧凑表整体搬进 820px 宽层 —— 面板里那一节原样进层，多出宽度给长表。',
-    note:'<b>E · 统计头宽层</b>面板里先画 C（统计头四格 + 紧凑表几条 + 打开层按钮）当概要；点「流水 ›」滑出 820px 层，层里是**同一套结构拉宽**：FireCounts 四格放大、紧凑表可滚几十条、点行展开参数。<em>要点</em>：不是双栏！C 的单栏形状保留，只是宽了、能滚了 —— 和 C 的区别只在「容量」，不在「结构」。<em>代价</em>层与面板两处都长同一节，滚动位置不共享。' },
+  { id:'e', name:'E · 统计头宽层（宽度换信息）',
+    why:'C 的统计头 + 表放进 820px 宽层，但把 C 里要点开才见的「参数/结果」摊成真列。',
+    note:'<b>E · 统计头宽层</b>入口跟 D 一样（面板只留一行 + 打开层），层里是 C 的语义：顶部 FireCounts 四格当体检表，下面一张<b>带表头的真表格</b> —— 状态 / 时间 / 谁 / 事件 / 参数 / 结果六列对齐，<em>参数和结果不再是点开才有</em>，一眼能扫。只有完整 JSON、note 原文、requestId 留在点行展开里。<em>为什么不是放大版 C</em>：464px 时那两列只能藏着，820px 的宽度换来的正是「藏起来的东西摆出来」；点行展开的那些是真的长、真的低频。' },
 ];
 
 const ICON = {
@@ -411,15 +437,14 @@ const stColor = { done:'var(--ok)', pending:'var(--warn)', skipped:'#b8b8b8', or
 const stName = { done:'成', pending:'跑着', skipped:'跳过', orphaned:'坏' };
 
 /* ── A：紧凑表 + 行展开 ── */
-function aTable(fires, expandIdx, wideMode){
+function aTable(fires, expandIdx){
   const rows = fires.map((f,i)=>{
-    let s = `<div class="a-r ${expandIdx===i?'exp':''} ${wideMode?'wf':''}"><span class="st ${f.st}" style="background:${stColor[f.st]}"></span>
+    let s = `<div class="a-r ${expandIdx===i?'exp':''}"><span class="st ${f.st}" style="background:${stColor[f.st]}"></span>
       <span class="who">${f.who}</span><span class="ev">${f.ev}</span><span class="t">${f.t}</span></div>`;
-    if (expandIdx===i) s += `<div class="a-detail ${wideMode?'wf':''}">
+    if (expandIdx===i) s += `<div class="a-detail">
       <div class="kv"><b>参数</b><span>${f.params}</span></div>
       ${f.note?`<div class="kv"><b>note</b><span style="color:#a33">${f.note}</span></div>`:''}
-      <div class="kv"><b>requestId</b><span>${f.rid}</span></div>
-      ${wideMode?`<div class="kv"><b>回包</b><span>${f.st==='orphaned'?'orphaned：产物 target/debug/repo-watch 不存在，先发布':'{ "ok": true, "session": "s-1041", "entries": 1 }'}</span></div>`:''}</div>`;
+      <div class="kv"><b>requestId</b><span>${f.rid}</span></div></div>`;
     return s;
   }).join('');
   return `<div class="a-tb">${rows}</div><div class="a-more">最早 11-16 · 共 ${fires.length} 条</div>`;
@@ -516,6 +541,25 @@ function wide(fires, selIdx){
 function wideE(fires, expIdx){
   const c = {done:0,skipped:0,orphaned:0,pending:0};
   fires.forEach(f=>c[f.st]++);
+  /* 820px 的真表格：C 里要点开才见的「参数」「结果」，在这里直接成列。 */
+  const rows = fires.map((f,i)=>{
+    const arg = f.params.replace(/\s+/g,' ');
+    const res = f.st==='orphaned' ? '坏 · 产物缺' : f.st==='skipped' ? '跳过 · 空事件' : f.st==='pending' ? '跑着' : '成 · 1 条 entry';
+    let s = `<div class="e-r ${expIdx===i?'exp':''}">
+      <span class="c-st"><span class="dot2" style="background:${stColor[f.st]}"></span></span>
+      <span class="c-t t2">${f.t}</span>
+      <span class="c-who who2">${f.who}</span>
+      <span class="c-ev ev2">${f.ev}</span>
+      <span class="c-arg arg2">${arg}</span>
+      <span class="c-res res2" style="color:${stColor[f.st]}">${res}</span></div>`;
+    if (expIdx===i) s += `<div class="e-exp">
+      <div class="kv"><b>事件</b><span>${f.ev}</span></div>
+      <div class="kv"><b>参数</b><span>${f.params}</span></div>
+      ${f.note?`<div class="kv"><b>note</b><span class="bad">${f.note}</span></div>`:''}
+      <div class="kv"><b>回包</b><span class="${f.st==='orphaned'?'bad':''}">${f.st==='orphaned'?'orphaned：产物 target/debug/repo-watch 不存在，先发布':'{ "ok": true, "session": "s-1041", "entries": 1 }'}</span></div>
+      <div class="kv"><b>requestId</b><span>${f.rid}</span></div></div>`;
+    return s;
+  }).join('');
   return `
   <div class="wide e-wide">
     <div class="w-head">
@@ -533,9 +577,13 @@ function wideE(fires, expIdx){
       </div>
       <div class="w-tools" style="margin:12px 0 9px">
         <span class="seg"><button class="on">全部</button><button>失败</button><button>跳过</button></span>
-        <span class="cnt">${fires.length} 条</span>
+        <span class="cnt">${fires.length} 条 · 点一行看完整参数</span>
       </div>
-      ${aTable(fires, expIdx, true)}
+      <div class="e-tb">
+        <div class="hh"><span class="c-st"></span><span class="c-t">时间</span><span class="c-who">谁</span>
+          <span class="c-ev">事件</span><span class="c-arg">参数（一眼可读）</span><span class="c-res">结果</span></div>
+        ${rows}
+      </div>
       <div style="font:10px var(--mono);color:var(--faint);margin-top:8px">since=fire_at 游标 · 再拉更早的 20 条</div>
     </div>
   </div>`;
@@ -630,7 +678,7 @@ PLANS.forEach((p,i)=>{
   d.className = 'app' + (i===0?' on':'');
   d.id = 'app-' + p.id;
   d.innerHTML = shell();
-  if (p.id === 'd' || p.id === 'e') d.insertAdjacentHTML('beforeend','<div id="tv-wide" style="position:absolute;inset:0;pointer-events:none"></div>');
+  if (p.id === 'd' || p.id === 'e') d.insertAdjacentHTML('beforeend','<div id="tv-wide-'+p.id+'" style="position:absolute;inset:0;pointer-events:none"></div>');
   apps.appendChild(d);
 });
 
@@ -664,19 +712,12 @@ function paint(){
         <div class="d-row"><span class="k">最近</span><span class="v plain">14:32 · webhook:github · 成</span></div>
         <div class="d-row"><span class="k">坏了</span><span class="v plain" style="color:${st==='bad'?'var(--danger)':'var(--ink2)'}">${st==='bad'?'2 条（点开看）':'1 条（昨天的孤儿）'}</span></div>
         <div style="margin-top:7px"><button class="btn sm">${ICON.list}打开流水层 ›</button></div></div>`;
-    if (sel === 'd') {
-      document.querySelector('#app-d .d-body').innerHTML = panelBody(summary);
-    } else {
-      /* E：面板里就是 C 本身（统计头 + 表几条），层是它拉宽的副本 */
-      const sec = st === 'empty'
-        ? `<div class="d-sec hl"><h4>触发流水 <span class="n">0</span><span class="new">新</span></h4>
-            <div class="f-empty">这个触发器还没被敲过<br>发一次 webhook / 到点 tick，账本从第一条开始记</div></div>`
-        : `<div class="d-sec hl"><h4>触发流水 <span class="n">6</span><span class="new">新</span></h4>
-            ${statHead(fires)}${aTable(fires.slice(0,4), -1)}
-            <div style="margin-top:7px"><button class="btn sm">${ICON.list}看全部 · 打开流水层 ›</button></div></div>`;
-      document.querySelector('#app-e .d-body').innerHTML = panelBody(sec);
-    }
-    const host = document.getElementById('tv-wide');
+    const panelSec = st === 'empty'
+      ? `<div class="d-sec hl"><h4>触发流水 <span class="n">0</span><span class="new">新</span></h4>
+          <div class="f-empty">这个触发器还没被敲过<br>发一次 webhook / 到点 tick，账本从第一条开始记</div></div>`
+      : summary;
+    document.querySelector('#app-'+sel+' .d-body').innerHTML = panelBody(panelSec);
+    const host = document.getElementById('tv-wide-' + sel);
     if (st !== 'empty') { host.style.pointerEvents=''; host.innerHTML = sel==='e' ? wideE(fires, st==='bad'?2:0) : wide(fires, st==='bad'?2:0); }
     else { host.style.pointerEvents='none'; host.innerHTML=''; }
   }
