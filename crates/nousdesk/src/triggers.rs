@@ -450,6 +450,13 @@ impl Desktop {
         cx.notify();
     }
 
+    /// 只为验界面（`NOUS_DESKTOP_OPEN=triggers-fires`）：直接落到流水宽层，
+    /// 把四格 / 六列表 / 展开行截图对照 demo E（Desk#65）。
+    pub(crate) fn open_fires_for_verify(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.select_trigger(name, cx);
+        self.open_fires(name, cx);
+    }
+
     fn select_trigger(&mut self, name: &str, cx: &mut Context<Self>) {
         log::info!("触发器：选中 {name}");
         // 换了触发器：上一条的历史表不许挂在新触发器下面（`History::reset` 在回滚飞着时

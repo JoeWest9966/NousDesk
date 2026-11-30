@@ -446,6 +446,9 @@ pub struct Desktop {
     /// 启动时（`NOUS_DESKTOP_OPEN=triggers-validate`）落到代码层编辑态，把清单校验的
     /// chip / gutter 红点 / 红边保存按钮截图对照 demo C（Desk#66）。只为验界面。
     pub(crate) auto_trigger_code: bool,
+    /// 启动时（`NOUS_DESKTOP_OPEN=triggers-fires`）清单一到就打开第一条的**流水宽层**，
+    /// 把四格 / 六列表 / 展开行截图对照 demo E（Desk#65）。只为验界面。
+    pub(crate) auto_trigger_fires: bool,
     /// Template 页：正在跑的生命周期动作（归档 / 还原 / 彻底删）的一句话。
     ///
     /// 引擎那边要 commit + push，实测**几分钟**量级；这期间列表上必须常驻一行
@@ -1207,6 +1210,7 @@ impl Desktop {
             },
             auto_trigger_detail: open_at_start == "triggers-history",
             auto_trigger_code: open_at_start == "triggers-validate",
+            auto_trigger_fires: open_at_start == "triggers-fires",
             settings_tab: if open_at_start == "plugins" {
                 crate::settings::SettingsTab::About
             } else {
@@ -1285,7 +1289,7 @@ impl Desktop {
                 Tab::Templates
             } else if matches!(
                 open_at_start.as_str(),
-                "triggers" | "triggers-history" | "triggers-validate"
+                "triggers" | "triggers-history" | "triggers-validate" | "triggers-fires"
             ) {
                 Tab::Triggers
             } else if open_at_start == "data" {
@@ -5817,6 +5821,17 @@ impl Render for Desktop {
             let name = first.name.clone();
             self.auto_trigger_code = false;
             self.open_code_for_verify(&name, window, cx);
+        }
+
+        // `NOUS_DESKTOP_OPEN=triggers-fires`：清单一到就打开第一条的流水宽层，
+        // 让四格 / 六列表 / 展开行出现在屏幕上（只为验界面，Desk#65）。
+        if self.auto_trigger_fires
+            && self.triggers.layer == crate::triggers::Layer::Main
+            && let Some(first) = self.triggers.data.as_ref().and_then(|d| d.triggers.first())
+        {
+            let name = first.name.clone();
+            self.auto_trigger_fires = false;
+            self.open_fires_for_verify(&name, cx);
         }
 
         // `NOUS_DESKTOP_OPEN=newcat`：数据一到就把两步弹层拉起来（只为验界面）。
