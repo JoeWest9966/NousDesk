@@ -5530,7 +5530,8 @@ impl Desktop {
             }))
             .child(row);
 
-        // 右键菜单：打开 / 置顶 / ─── / 更多 › / 重命名 / 复制名字 / ─── / 新建分支。
+        // 右键菜单：打开 / 置顶 / ─── / 更多 › / 重命名 / 复制名字 / 导出 Markdown… /
+        // ─── / 新建分支。
         // 「更多」里的归档 / 撕原件是**独立一层**的子菜单（见 `archive_menu.rs`），
         // 条目顺序、文案、动作映射都在那个模块里；这里只把产出的动作送回 `Desktop`。
         //
@@ -5562,9 +5563,8 @@ impl Desktop {
     /// 会话行右键菜单的出口（票 #5 / #6）。
     ///
     /// 每一项点下去都必须有可见结果（AGENTS：「按钮点下去没反应…都算 bug」）：
-    /// 打开换会话、置顶写进内核、归档 / 撕原件走引擎、复制写剪贴板后弹确认。
-    /// 重命名是唯一还没端点的项（`wire.md` 里没有改名路由），点它给一句说明，
-    /// 不偷偷发请求、也不静默吞掉。
+    /// 打开换会话、置顶写进内核、归档 / 撕原件走引擎、复制写剪贴板后弹确认、
+    /// 导出拼一份 `.md` 落下载目录后弹路径。
     pub(crate) fn on_session_menu(
         &mut self,
         action: crate::archive_menu::SessionMenuAction,
@@ -5586,6 +5586,7 @@ impl Desktop {
                 log::info!("复制会话 id：{id}");
                 self.notify("已复制会话 id", NoticeKind::Info, cx);
             }
+            A::Export { id, name } => self.export_markdown(id, &name, cx),
             A::Archive { id, name } => self.archive_session(id, &name, cx),
             A::ArchiveAndPurge { id, name } => {
                 // 右键一步到位：先弹红框，确认后先归档、成功再撕（true）。
@@ -5595,6 +5596,77 @@ impl Desktop {
             A::Rename { id } => self.open_rename(id, cx),
             A::Fork { id } => self.fork_session(id, cx),
         }
+    }
+
+    /// `导出 Markdown…`（票 #64 / demo 09-A）：把这条会话的全部历史拼成一份 `.md`
+    /// 落进 `templates::export_dir()`（`~/下载` / `~/Downloads` / 家目录）。
+    ///
+    /// 右键的那条**可能不是当前打开的**，所以单独 `GET /v1/entries` 现拉，
+    /// 不先 `select_session` —— 那会当着用户的面把聊天区换掉（笔记 §6 09-A）。
+    ///
+    /// 文件名 `<会话名>-<日期>.md` 已存在就覆盖：同一条会话同一天导两次，
+    /// 下载目录里不该长出一串 `-1`、`-2`。
+    fn export_markdown(&mut self, id: i64, name: &str, cx: &mut Context<Self>) {
+        // 前置条件每一个都给出可见原因：没引擎 / 没后台线程 / 列表里找不到该会话，
+        // 全都 `notify` 红字，不静默返回（AGENTS：「点下去没反应算 bug」）。
+        let Some(engine) = self.engine.clone() else {
+            self.notify("还没连上引擎", NoticeKind::Error, cx);
+            return;
+        };
+        let Some(handle) = crate::TOKIO.get().cloned() else {
+            self.notify("导出任务起不来：后台线程没就绪", NoticeKind::Error, cx);
+            return;
+        };
+        let Some(session) = self.sessions.iter().find(|s| s.id == id).cloned() else {
+            self.notify(format!("找不到会话 #{id}，列表可能刚刷新过"), NoticeKind::Error, cx);
+            return;
+        };
+
+        log::info!("导出 Markdown：#{id} {name}");
+        self.notify(format!("正在导出「{name}」…"), NoticeKind::Info, cx);
+        cx.spawn(async move |this, cx| {
+            // 拉历史走 tokio（跟 `select_session_inner` 同一条路），不在 gpui 执行器里 await。
+            let fetched = handle.spawn(async move { engine.entries(id).await }).await;
+            let entries = match fetched {
+                Ok(Ok(entries)) => entries,
+                Ok(Err(e)) => {
+                    let _ = this.update(cx, |this, cx| {
+                        log::warn!("导出拉不到 #{id} 的 entries：{e}");
+                        this.notify_error(&e, cx);
+                    });
+                    return;
+                }
+                Err(e) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.notify(format!("导出任务挂了：{e}"), NoticeKind::Error, cx)
+                    });
+                    return;
+                }
+            };
+
+            // 引擎给的新的在前，文件里要旧的在上。拼 + 写都在后台，不占 UI 线程。
+            let mut items = entries.items;
+            items.reverse();
+            let opts = crate::export::Opts::now();
+            let doc = crate::export::export_markdown(&session, &items, opts.clone());
+            let path = crate::export::export_path(&session.name, &opts.stamp);
+            let res = std::fs::write(&path, doc.as_bytes());
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(()) => {
+                    log::info!("已导出 #{} 到 {}", session.id, path.display());
+                    this.notify(format!("已导出到 {}", path.display()), NoticeKind::Info, cx);
+                }
+                Err(e) => {
+                    log::warn!("导出写不进 {}：{e}", path.display());
+                    this.notify(
+                        format!("写不进 {}：{e}", path.display()),
+                        NoticeKind::Error,
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
     }
 
     /// `新建分支`：省掉 `entryId` / `name` 直接分叉 —— 引擎按「从最后一条」处理，
@@ -6232,36 +6304,17 @@ fn selectable(id: &str, text: &str, color: u32) -> TextView {
 /// 一段**可选中**的等宽文本（工具输出、代码）。
 ///
 /// 包成代码块：markdown 才不会把 `#`、`- `、`|` 这些当成标题/列表/表格去排版，
-/// 空白也原样保留。围栏长度跟着内容走，输出里本身有 ``` 也不会把块切断。
+/// 空白也原样保留。围栏长度跟着内容走（[`crate::export::fenced_code`]）——
+/// 那段纯逻辑搬去 export 了，导出工具输出用的也是同一个。
 fn selectable_code(id: &str, text: &str) -> TextView {
     TextView::markdown(
         ElementId::Name(format!("tc-{id}").into()),
-        fenced_code(text),
+        crate::export::fenced_code(text),
     )
     .selectable(true)
     .text_size(t().fs(11.5))
     .font_family("Consolas")
     .text_color(rgb(t().p.text_2))
-}
-
-/// 包成代码块（围栏比内容里最长的那串反引号还长）。
-fn fenced_code(text: &str) -> String {
-    let mut longest = 0;
-    let mut run = 0;
-    for ch in text.chars() {
-        if ch == '`' {
-            run += 1;
-            longest = longest.max(run);
-        } else {
-            run = 0;
-        }
-    }
-    let fence = "`".repeat((longest + 1).max(3));
-    format!(
-        "{fence}
-{text}
-{fence}"
-    )
 }
 
 /// 给人看的体积：`12 B` / `1.9 KB`。
@@ -7040,38 +7093,6 @@ b
         );
         // 空行不补（补了就是三个空格挂在那）
         assert_eq!(hard_breaks(""), "");
-    }
-
-    #[test]
-    fn 代码围栏跟着内容变长() {
-        use super::fenced_code;
-        assert_eq!(
-            fenced_code("ls"),
-            "```
-ls
-```"
-        );
-        // 输出里本身有三连反引号：围栏要更长，不然块会被提前切断
-        assert_eq!(
-            fenced_code(
-                "```
-x"
-            ),
-            "````
-```
-x
-````"
-        );
-        assert_eq!(
-            fenced_code(
-                "```
-x"
-            ),
-            r"````
-```
-x
-````"
-        );
     }
 
     #[test]
