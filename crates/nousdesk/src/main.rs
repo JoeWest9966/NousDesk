@@ -70,6 +70,7 @@ mod sync_state;
 mod templates;
 mod templates_graph;
 mod theme;
+mod trigger_history;
 mod triggers;
 mod upstream;
 mod window_state;

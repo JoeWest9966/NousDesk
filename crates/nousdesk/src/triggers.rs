@@ -31,6 +31,7 @@ use nous_engine::triggers::{
 
 use crate::app::Desktop;
 use crate::capability::{Feature, Gate};
+use crate::trigger_history::{History, request_id as rollback_request_id};
 
 const ARCHIVED: &str = "__archived__";
 const UNCATEGORIZED: &str = "∅";
@@ -193,6 +194,8 @@ pub(crate) struct State {
     pub pending_path: Option<String>,
     pub commit: Commit,
     pub conflict: Option<String>,
+    /// Desk#37：详情页「发布历史 + 一键回滚」。整节可静默收起，不影响别的节。
+    pub history: History,
     pub scroll: ScrollHandle,
 }
 
@@ -264,6 +267,7 @@ impl State {
             pending_path: None,
             commit: Commit::default(),
             conflict: None,
+            history: History::new(),
             scroll: ScrollHandle::new(),
         }
     }
@@ -409,15 +413,148 @@ impl Desktop {
         self.triggers.layer = layer;
         if layer != Layer::Detail {
             self.triggers.confirm.open = false;
+            // 关详情：历史这一节清干净（回滚飞着时不重置，见 `History::reset`）。
+            self.triggers.history.reset();
         }
         cx.notify();
     }
 
+    /// 只为验界面（`NOUS_DESKTOP_OPEN=triggers-history`）：把详情层拉起来。
+    pub(crate) fn select_trigger_for_verify(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.select_trigger(name, cx);
+    }
+
     fn select_trigger(&mut self, name: &str, cx: &mut Context<Self>) {
         log::info!("触发器：选中 {name}");
+        // 换了触发器：上一条的历史表不许挂在新触发器下面（`History::reset` 在回滚飞着时
+        // 故意不动 —— 那时详情页也不该换人）。
+        if self.triggers.selected.as_deref() != Some(name) {
+            self.triggers.history.reset();
+        }
         self.triggers.selected = Some(name.to_string());
         self.triggers.layer = Layer::Detail;
+        self.load_trigger_history(name, cx);
         cx.notify();
+    }
+
+    // ── 发布历史 + 一键回滚（Desk#37）─────────────────────
+
+    /// 惰性拉一次历史：详情页打开 / 切到这条时调。
+    ///
+    /// 拉不到就**静默收起这一节**（不灰整页）—— 历史是附加信息，没它照样能看参数和仓库。
+    /// 但拉失败也记下名字，别每帧重试成风暴（`History::should_load`）。
+    fn load_trigger_history(&mut self, name: &str, cx: &mut Context<Self>) {
+        if !self.triggers.history.should_load(name) {
+            return;
+        }
+        // 门控走同一个入口：模块没开就不发请求，这一节直接不画。
+        if self.trigger_write_gate("GET", "/v1/trigger-projects/history").is_some() {
+            return;
+        }
+        let Some(client) = self.triggers.client.clone() else {
+            return;
+        };
+        self.triggers.history.begin_load(name);
+        let wanted = name.to_string();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let n = wanted.clone();
+            let res = handle.spawn(async move { client.history(&n).await }).await;
+            let _ = this.update(cx, |this, cx| {
+                // 回来晚了一步（人已经切到别的触发器）：丢掉，别写错表。
+                if this.triggers.history.for_name.as_deref() != Some(wanted.as_str()) {
+                    return;
+                }
+                match res {
+                    Ok(Ok(data)) => this.triggers.history.loaded(&wanted, data),
+                    // 404 / 网络都走这里：整节收起。原文只进日志 —— 详情页不因此变灰。
+                    Ok(Err(e)) => {
+                        log::info!("触发器历史拉不到（{wanted}）：{e}");
+                        this.triggers.history.load_failed(&wanted);
+                    }
+                    Err(e) => {
+                        log::info!("触发器历史任务挂了（{wanted}）：{e}");
+                        this.triggers.history.load_failed(&wanted);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 点「确认回滚」：发 `POST .../rollback`（同步长请求，回包同 `publish`）。
+    fn rollback_trigger(&mut self, cx: &mut Context<Self>) {
+        // 门控拦了就别进 busy：确认屏留着，点一次给一次理由（notice）。
+        if let Some(reason) = self.trigger_write_gate("POST", "/v1/trigger-projects/rollback") {
+            self.notice(reason, true, cx);
+            return;
+        }
+        let (Some(client), Some(name)) = (
+            self.triggers.client.clone(),
+            self.triggers.selected.clone(),
+        ) else {
+            return;
+        };
+        let Some(target) = self.triggers.history.target().map(|e| e.version) else {
+            return;
+        };
+        self.triggers.history.start();
+        let rid = rollback_request_id(&name, target);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let n = name.clone();
+            let res = handle
+                .spawn(async move { client.rollback(&n, target, &rid).await })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(Ok(out)) => {
+                        this.triggers.history.finish();
+                        let head = out.head.clone().unwrap_or_default();
+                        let text = if !out.pushed {
+                            format!(
+                                "已回到 v{target} · {head}，但推送失败：{}",
+                                out.push_error
+                            )
+                        } else {
+                            format!("已回到 v{target} · {head}")
+                        };
+                        this.notice(text, !out.pushed, cx);
+                        // 清单跟着变（当前版 / 徽标 / 仓库状态），历史重拉一次。
+                        this.load_trigger_list(true, cx);
+                        this.triggers.history.for_name = None;
+                        this.load_trigger_history(&name, cx);
+                    }
+                    // 404（版本不存在）/ 409（正在发布）：**留在确认屏**贴引擎原文，
+                    // 表和版本号都不动 —— 人还得在原地看着那句话决定下一步。
+                    Ok(Err(e)) => this.triggers.history.fail(e.to_string()),
+                    Err(e) => this.triggers.history.fail(format!("任务挂了：{e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        // 一秒一下，只为让「已用 12s」真的在走（引擎同步长请求，没有进度可拿）。
+        cx.spawn(async move |this, cx| loop {
+            smol::Timer::after(std::time::Duration::from_secs(1)).await;
+            let alive = this
+                .update(cx, |this, cx| {
+                    if this.triggers.history.busy {
+                        cx.notify();
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if !alive {
+                break;
+            }
+        })
+        .detach();
     }
 
     /// 右键菜单的出口（`trigger_menu.rs` 只管长相，动作全在这儿落）。
@@ -557,6 +694,7 @@ impl Desktop {
 
     fn close_detail(&mut self, cx: &mut Context<Self>) {
         self.triggers.layer = Layer::Main;
+        self.triggers.history.reset();
         cx.notify();
     }
 
@@ -1004,7 +1142,14 @@ impl Desktop {
             },
             Layer::Detail => {
                 if key == "escape" {
-                    self.triggers.layer = Layer::Main;
+                    // 确认屏开着时 Esc 先取消它（跟「取消」按钮同一条路），
+                    // 而不是把整个详情页关掉 —— 那颗按钮离手很近，Esc 也该是。
+                    if self.triggers.history.confirm {
+                        self.triggers.history.cancel();
+                    } else {
+                        self.triggers.layer = Layer::Main;
+                        self.triggers.history.reset();
+                    }
                     cx.notify();
                     true
                 } else {
@@ -4443,6 +4588,9 @@ impl Desktop {
                             .into_any_element(),
                     ))
                     .child(detail_section("参数", div().flex().flex_col().gap(t().d(6.)).children(params).into_any_element()))
+                    // Desk#37：发布历史 + 一键回滚（demo B：紧凑表 + 底部操作条 + 确认屏）。
+                    // 拉不到 / 模块没开时 `history_block` 返回 None，这一节整块不画。
+                    .children(self.trigger_history_block(&item, cx))
                     .child(detail_section(
                         "仓库",
                         div()
@@ -4551,6 +4699,413 @@ impl Desktop {
                 }),
             )
             .into_any_element()
+    }
+
+    /// Desk#37 · 「发布历史」一节（demo B 原样：紧凑表 + 底部操作条 + 确认屏）。
+    ///
+    /// 三种态只占同一个位置：表 / 确认屏 / 回滚中 —— 切换时底下的表和版本号都不重置
+    /// （失败回到确认屏，人还得看着那句话决定下一步）。
+    /// 返回 `None` = 这一节现在不该存在（没拉到 / 拉失败 / 模块没开）—— 静默收起，
+    /// 不灰整页：历史是附加信息，没它照样能看参数和仓库。
+    fn trigger_history_block(
+        &self,
+        item: &TriggerItem,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let h = &self.triggers.history;
+        // 没拉到 / 拉失败 / 表还是上一个触发器的：这一节不画。
+        h.data.as_ref()?;
+        if h.for_name.as_deref() != Some(item.name.as_str()) {
+            return None;
+        }
+        let rows = h.rows(&item.version);
+        let title = format!("发布历史 · {}", rows.len());
+
+        // ── 回滚中：脉动 + 「已用 Ns」+ 那一行五步（不假装进度帧）。
+        if h.busy {
+            let secs = h.elapsed_secs().unwrap_or(0);
+            let target = h
+                .target()
+                .map(|e| format!("v{}", e.version))
+                .unwrap_or_default();
+            return Some(detail_section(
+                &title,
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(t().d(8.))
+                    .p(t().d(10.))
+                    .rounded(t().r(7.))
+                    .border(t().d(1.))
+                    .border_color(rgb(t().p.line))
+                    .child(
+                        // 「在等」这个信号必须有（否则看着像卡死）。GPUI 里没有现成的
+                        // spinner，就用一颗脉动的小方块：900ms 一轮，明暗 0.35–1.0。
+                        div()
+                            .flex_none()
+                            .size(t().d(7.))
+                            .rounded(t().r(3.5))
+                            .bg(rgb(t().p.accent))
+                            .with_animation(
+                                ElementId::Name("trigger-rollback-busy".into()),
+                                Animation::new(std::time::Duration::from_millis(900))
+                                    .repeat()
+                                    .with_easing(pulsating_between(0.35, 1.0)),
+                                |el, delta| el.opacity(delta),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(t().d(0.))
+                            .text_size(t().fs(10.5))
+                            .text_color(rgb(t().p.text_2))
+                            .whitespace_nowrap()
+                            .text_overflow(TextOverflow::Truncate("…".into()))
+                            .child(format!(
+                                "回滚到 {target} · cargo check → build → index → commit"
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(t().fs(10.5))
+                            .text_color(rgb(t().p.muted))
+                            .child(format!("已用 {secs}s")),
+                    )
+                    .into_any_element(),
+            ));
+        }
+
+        // ── 确认屏：标题 + 说明行（影响面全部来自引擎回包，客户端只拼句子）+ 两颗按钮。
+        if h.confirm {
+            let lines = h.confirm_lines(&item.version);
+            let name = item.name.clone();
+            let gated = self
+                .trigger_write_gate("POST", "/v1/trigger-projects/rollback")
+                .is_some();
+            return Some(detail_section(
+                &title,
+                div()
+                    .flex()
+                    .flex_col()
+                    .p(t().d(11.))
+                    .rounded(t().r(7.))
+                    .border(t().d(1.))
+                    .border_color(rgb(t().p.warn))
+                    .bg(rgb(t().p.warn_soft))
+                    .child(
+                        div()
+                            .text_size(t().fs(11.5))
+                            .text_color(rgb(t().p.warn))
+                            .child(h.confirm_title(&name, &item.version)),
+                    )
+                    .children(lines.into_iter().map(|l| {
+                        div()
+                            .mt(t().d(4.))
+                            .text_size(t().fs(10.5))
+                            .text_color(rgb(t().p.text_2))
+                            .child(l)
+                    }))
+                    // 引擎原文（404 / 409）：直接贴，不美化、不翻译。
+                    .children(h.err.clone().map(|e| {
+                        div()
+                            .mt(t().d(8.))
+                            .p(t().d(7.))
+                            .rounded(t().r(5.))
+                            .bg(rgb(t().p.danger_soft))
+                            .text_size(t().fs(10.5))
+                            .text_color(rgb(t().p.danger))
+                            .child(e)
+                    }))
+                    .child(
+                        div()
+                            .mt(t().d(9.))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(t().d(7.))
+                            .child(
+                                div()
+                                    .id("trigger-rollback-confirm")
+                                    .flex()
+                                    .items_center()
+                                    .gap(t().d(5.))
+                                    .h(t().d(22.))
+                                    .px(t().d(8.))
+                                    .rounded(t().r(4.))
+                                    .bg(rgb(if gated { t().p.disabled } else { t().p.accent }))
+                                    .when(!gated, |el| {
+                                        el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                            this.rollback_trigger(cx);
+                                        }))
+                                    })
+                                    .child(
+                                        Icon::new(IconName::RefreshCw)
+                                            .size(t().d(11.))
+                                            .text_color(rgb(t().p.on_accent)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(t().fs(10.5))
+                                            .text_color(rgb(t().p.on_accent))
+                                            .child("确认回滚（不可撤销）"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("trigger-rollback-cancel")
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .h(t().d(22.))
+                                    .px(t().d(8.))
+                                    .rounded(t().r(4.))
+                                    .border(t().d(1.))
+                                    .border_color(rgb(t().p.line))
+                                    .cursor_pointer()
+                                    .hover(|h| h.bg(rgb(t().p.hover)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.triggers.history.cancel();
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_size(t().fs(10.5))
+                                            .text_color(rgb(t().p.text_2))
+                                            .child("取消"),
+                                    ),
+                            ),
+                    )
+                    .into_any_element(),
+            ));
+        }
+
+        // ── 表：`VER | 摘要 | 提交 | 时间` 四列，点一行选中（不执行）。
+        let table = if rows.is_empty() {
+            div()
+                .py(t().d(8.))
+                .text_size(t().fs(10.5))
+                .text_color(rgb(t().p.faint))
+                .child("还没有发布过")
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .rounded(t().r(7.))
+                .border(t().d(1.))
+                .border_color(rgb(t().p.line))
+                .overflow_hidden()
+                .child(
+                    // 表头：小号、淡色 —— 只做对齐参照，不占眼睛。
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(t().d(8.))
+                        .px(t().d(10.))
+                        .py(t().d(6.))
+                        .bg(rgb(t().p.panel_alt))
+                        .border_b(t().d(1.))
+                        .border_color(rgb(t().p.line))
+                        .child(
+                            div()
+                                .w(t().d(34.))
+                                .flex_none()
+                                .text_size(t().fs(9.))
+                                .text_color(rgb(t().p.faint))
+                                .child("VER"),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(t().fs(9.))
+                                .text_color(rgb(t().p.faint))
+                                .child("摘要"),
+                        )
+                        .child(
+                            div()
+                                .w(t().d(42.))
+                                .flex_none()
+                                .text_size(t().fs(9.))
+                                .text_color(rgb(t().p.faint))
+                                .child("提交"),
+                        )
+                        .child(
+                            div()
+                                .w(t().d(56.))
+                                .flex_none()
+                                .text_size(t().fs(9.))
+                                .text_color(rgb(t().p.faint))
+                                .child("时间"),
+                        ),
+                )
+                .children(rows.iter().enumerate().map(|(i, r)| {
+                    let selected = h.sel == Some(i);
+                    let current = r.current;
+                    div()
+                        .id(ElementId::Name(format!("trigger-hist-{}", r.version).into()))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(t().d(8.))
+                        .px(t().d(10.))
+                        .py(t().d(7.))
+                        .border_b(t().d(1.))
+                        .border_color(rgb(t().p.line_soft))
+                        .cursor_pointer()
+                        .when(selected, |el| el.bg(rgb(t().p.accent_soft)))
+                        .when(!selected, |el| el.hover(|h| h.bg(rgb(t().p.hover))))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.triggers.history.select(i);
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .w(t().d(34.))
+                                .flex_none()
+                                .text_size(t().fs(10.5))
+                                .text_color(rgb(if current { t().p.accent_fg } else { t().p.text }))
+                                .child(r.label.clone()),
+                        )
+                        // 当前版徽标：白底 + accent 边，不抢版本号的位。
+                        .children(current.then(|| {
+                            div()
+                                .flex_none()
+                                .h(t().d(15.))
+                                .px(t().d(4.))
+                                .flex()
+                                .items_center()
+                                .rounded(t().r(3.))
+                                .bg(rgb(t().p.panel))
+                                .border(t().d(1.))
+                                .border_color(rgb(t().p.accent))
+                                .text_size(t().fs(8.5))
+                                .text_color(rgb(t().p.accent_fg))
+                                .child("当前")
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(t().d(0.))
+                                .flex()
+                                .flex_col()
+                                .gap(t().d(2.))
+                                .child(
+                                    div()
+                                        .text_size(t().fs(10.5))
+                                        .text_color(rgb(t().p.muted))
+                                        .whitespace_nowrap()
+                                        .text_overflow(TextOverflow::Truncate("…".into()))
+                                        .child(r.summary.clone()),
+                                )
+                                // 机器算的参数 diff：跟 summary 里人写的那句是两条证据。
+                                .children(r.delta.clone().map(|d| {
+                                    div()
+                                        .text_size(t().fs(9.))
+                                        .text_color(rgb(t().p.faint))
+                                        .child(d)
+                                })),
+                        )
+                        .child(
+                            div()
+                                .w(t().d(42.))
+                                .flex_none()
+                                .font_family("JetBrainsMono")
+                                .text_size(t().fs(9.5))
+                                .text_color(rgb(t().p.faint))
+                                .child(r.commit.clone()),
+                        )
+                        .child(
+                            div()
+                                .w(t().d(56.))
+                                .flex_none()
+                                .font_family("JetBrainsMono")
+                                .text_size(t().fs(9.5))
+                                .text_color(rgb(t().p.faint))
+                                .child(r.time.clone()),
+                        )
+                }))
+                .into_any_element()
+        };
+
+        // ── 底部操作条：选中才浮出（选中不执行）。
+        let bar = h.sel.and_then(|i| rows.get(i)).map(|r| {
+            // 选中的就是当前版 → 没有可退的（判定只有 `History::actionable` 一处）。
+            let actionable = h.actionable(&item.version);
+            let gated = self
+                .trigger_write_gate("POST", "/v1/trigger-projects/rollback")
+                .is_some();
+            let label = r.label.clone();
+            div()
+                .mt(t().d(9.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(t().d(8.))
+                .px(t().d(10.))
+                .py(t().d(8.))
+                .rounded(t().r(7.))
+                .border(t().d(1.))
+                .border_color(rgb(t().p.accent))
+                .bg(rgb(t().p.accent_soft))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(t().d(0.))
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(t().p.accent_fg))
+                        .whitespace_nowrap()
+                        .text_overflow(TextOverflow::Truncate("…".into()))
+                        .child(format!("已选 {label} · {}", r.summary)),
+                )
+                .when(actionable, |el| {
+                    el.child(
+                        div()
+                            .id("trigger-rollback-ask")
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .h(t().d(22.))
+                            .px(t().d(8.))
+                            .rounded(t().r(4.))
+                            .bg(rgb(if gated { t().p.disabled } else { t().p.accent }))
+                            .when(!gated, |el| {
+                                el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                                    this.triggers.history.ask();
+                                    cx.notify();
+                                }))
+                            })
+                            .child(
+                                div()
+                                    .text_size(t().fs(10.5))
+                                    .text_color(rgb(t().p.on_accent))
+                                    .child("回滚到这一版"),
+                            ),
+                    )
+                })
+                .when(!actionable, |el| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .text_size(t().fs(10.))
+                            .text_color(rgb(t().p.muted))
+                            .child("已经是当前版"),
+                    )
+                })
+        });
+
+        Some(detail_section(
+            &title,
+            div()
+                .flex()
+                .flex_col()
+                .child(table)
+                .children(bar)
+                .into_any_element(),
+        ))
     }
 }
 
