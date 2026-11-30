@@ -147,6 +147,52 @@ pub(crate) struct ImportView {
     pub(crate) confirming: bool,
 }
 
+/// #39：上游页空态的起步推荐 —— 硬编码在客户端（就是营销文案，不查不验），
+/// 将来换列表改这里即可。描述与 license 字样**写死**，内核不掺和。
+/// 「＋ 添加自己的…」不在表里：它是既有「添加订阅」入口的兑底，永远排在推荐块下面。
+pub(crate) struct Recommended {
+    pub(crate) name: &'static str,
+    pub(crate) url: &'static str,
+    pub(crate) desc: &'static str,
+}
+
+pub(crate) const RECOMMENDED: &[Recommended] = &[
+    Recommended {
+        name: "anthropics/skills",
+        url: "https://github.com/anthropics/skills",
+        desc: "Anthropic 官方技能仓（pdf-extract 等） · MIT",
+    },
+    Recommended {
+        name: "obra/superpowers",
+        url: "https://github.com/obra/superpowers",
+        desc: "严格 TDD / codemode 一路（tdd、wizard 等） · MIT",
+    },
+    Recommended {
+        name: "mattpocock/skills",
+        url: "https://github.com/mattpocock/skills",
+        desc: "调研 / 拷问 / 写作（research、grilling 等） · MIT",
+    },
+];
+
+/// 推荐行的行内状态：闲 → 忙 → 成（✓）/ 败（留话可重试）。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum RecRow {
+    Idle,
+    Busy,
+    Done,
+    Failed(String),
+}
+
+/// 推荐行按钮 id（`ghost` 要 `&'static str`，按索引取，不每次渲染泄露一个）。
+const REC_IDS: [&str; 3] = ["rec-0", "rec-1", "rec-2"];
+
+/// 一键订阅的那条订阅：**既有 write_sources 腿 + 默认配置**（不选分支、不选子目录），
+/// 名字从地址取、撞表自动退让 —— 和「添加订阅」同一套取名规则，不另造。
+pub(crate) fn recommended_source(idx: usize, taken: &[String]) -> Option<Source> {
+    let rec = RECOMMENDED.get(idx)?;
+    Some(Source::new(derive_name(rec.url, taken), rec.url, None, None))
+}
+
 /// 换地址（Desk#31）：只改 `sources.json` 那一行的 `url`。
 ///
 /// 名字 / 分支 / 子目录 / 认的版本（`version`）**都不动** —— 它们是「这条订阅是什么」，
@@ -191,6 +237,8 @@ pub(crate) struct UpstreamState {
     pub(crate) delete: Option<DeleteConfirm>,
     /// 逐条状态（`upstream/states`）：列表行 chip 的唯一依据。
     pub(crate) states: Option<Vec<nous_engine::upstream::SkillState>>,
+    /// #39：空态推荐块的行内状态（与 `RECOMMENDED` 等长），闲/忙/✓/败。
+    pub(crate) rec: Vec<RecRow>,
     pub(crate) loading: bool,
     pub(crate) busy: Option<String>,
     pub(crate) error: Option<String>,
@@ -219,6 +267,7 @@ impl UpstreamState {
             sel: HashSet::new(),
             delete: None,
             states: None,
+            rec: RECOMMENDED.iter().map(|_| RecRow::Idle).collect(),
             loading: false,
             busy: None,
             error: None,
@@ -1304,6 +1353,71 @@ impl Desktop {
         .detach();
     }
 
+    /// #39：空态推荐块的一键订阅 —— **既有 write_sources 腿 + 默认配置**，不造新调用、
+    /// 不开浮层、不看货（推荐源是我们自己选的，条数/体积不用先问）。整份替换，带上已有的那些；
+    /// 成功后行内变 ✓，重新拉列表 —— 列表非空了，推荐块自然消失。
+    pub(crate) fn upstream_subscribe_recommended(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if matches!(self.upstream.rec.get(idx), Some(RecRow::Busy)) {
+            return;
+        }
+        let taken: Vec<String> = self
+            .upstream
+            .sources
+            .as_ref()
+            .map(|v| v.iter().map(|s| s.name.clone()).collect())
+            .unwrap_or_default();
+        let Some(source) = recommended_source(idx, &taken) else { return };
+        let name = source.name.clone();
+        // 同一名字已在表里：不允许写第二次（write_sources 是替换写，重复名内核也不收）。
+        if self
+            .upstream
+            .sources
+            .as_ref()
+            .is_some_and(|v| v.iter().any(|s| s.name == name))
+        {
+            if let Some(row) = self.upstream.rec.get_mut(idx) {
+                *row = RecRow::Failed(format!("已经有叫「{name}」的源了"));
+            }
+            cx.notify();
+            return;
+        }
+        let mut all: Vec<Source> = self.upstream.sources.clone().unwrap_or_default();
+        all.push(source);
+        let Some(client) = self.up_client() else { return };
+        if let Some(row) = self.upstream.rec.get_mut(idx) {
+            *row = RecRow::Busy;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let res = handle.spawn(async move { client.write_sources(&all).await }).await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(Ok(_)) => {
+                        if let Some(row) = this.upstream.rec.get_mut(idx) {
+                            *row = RecRow::Done;
+                        }
+                        this.upstream.sub = Some(name.clone());
+                        this.notify(format!("订上了 {name} —— 还没拉镜像"), NoticeKind::Info, cx);
+                        this.upstream_load(cx);
+                    }
+                    Ok(Err(e)) => {
+                        if let Some(row) = this.upstream.rec.get_mut(idx) {
+                            *row = RecRow::Failed(format!("{e}"));
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(row) = this.upstream.rec.get_mut(idx) {
+                            *row = RecRow::Failed(format!("任务挂了：{e}"));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     // ── 导入 / 导出（F1 / F2）：一段文本同步全部订阅（含 pin 版本）──
 
     /// F1：导出 = 把当前订阅表变成一段可复制的文本（格式就是 sources.json）。
@@ -2326,8 +2440,174 @@ fn danger_btn(
     }
 }
 
-/// 删到 0 个源的空态：左边只剩「＋ 添加订阅」，中间一颗主按钮是唯一入口。
+/// 删到 0 个源 / 从没订过：起步推荐（#39）—— 三个口碑源 + 一键订阅，
+/// 下面永远兑底一行「＋ 添加自己的…」（既有「添加订阅」入口，原样）。
+/// 有任何一个订阅 → 这块永不出现（空态脚手架，不是常驻页）。
 fn empty_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let mut block = div()
+        .flex()
+        .flex_col()
+        .gap(t().d(6.))
+        .w(t().d(480.))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(t().d(2.))
+                .pb(t().d(2.))
+                .child(div().text_size(t().fs(14.)).child("还没有订阅源 —— 从这几个开始"))
+                .child(
+                    div()
+                        .text_size(t().fs(11.5))
+                        .text_color(rgb(muted()))
+                        .child(
+                            "订阅一个 GitHub 仓 = 多一个货源。订阅只写 sources.json，不 clone、不联网；\
+                             拉镜像那一步单独做。",
+                        ),
+                ),
+        );
+    for (idx, rec) in RECOMMENDED.iter().enumerate() {
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap(t().d(10.))
+            .px(t().d(10.))
+            .py(t().d(7.))
+            .rounded(t().r(6.))
+            .border(t().d(1.))
+            .border_color(rgb(t().p.line))
+            .child(
+                // 头像位：方形占位，和订阅行同一套形状，不新造控件。
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_none()
+                    .w(t().d(26.))
+                    .h(t().d(26.))
+                    .rounded(t().r(6.))
+                    .bg(rgb(t().p.faint))
+                    .text_size(t().fs(12.))
+                    .text_color(rgb(t().p.text_2))
+                    .child(rec.name.chars().next().unwrap_or('＋').to_string()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(t().d(1.))
+                    .flex_1()
+                    .min_w(t().d(0.))
+                    .child(
+                        div()
+                            .text_size(t().fs(12.5))
+                            .overflow_hidden()
+                            .child(rec.name.to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_size(t().fs(11.))
+                            .text_color(rgb(muted()))
+                            .child(rec.desc.to_string()),
+                    ),
+            );
+        match desk.upstream.rec.get(idx) {
+            Some(RecRow::Done) => {
+                row = row.child(
+                    div()
+                        .id(ElementId::Name(format!("up-rec-ok-{idx}").into()))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h(t().d(28.))
+                        .px(t().d(10.))
+                        .rounded(t().r(7.))
+                        .bg(rgb(t().p.accent_soft))
+                        .text_size(t().fs(11.5))
+                        .text_color(rgb(t().p.accent_fg))
+                        .child("✓ 订上了"),
+                );
+            }
+            Some(RecRow::Failed(err)) => {
+                row = row
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_end()
+                            .gap(t().d(2.))
+                            .child(ghost(
+                                REC_IDS[idx],
+                                "重试",
+                                cx,
+                                move |this, cx| this.upstream_subscribe_recommended(idx, cx),
+                            ))
+                            .child(
+                                div()
+                                    .text_size(t().fs(10.5))
+                                    .text_color(rgb(t().p.danger_fg))
+                                    .child(err.clone()),
+                            ),
+                    );
+            }
+            Some(RecRow::Busy) => {
+                row = row.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h(t().d(28.))
+                        .px(t().d(10.))
+                        .rounded(t().r(7.))
+                        .bg(rgb(t().p.disabled))
+                        .text_size(t().fs(11.5))
+                        .text_color(rgb(t().p.on_accent))
+                        .child("订阅中…"),
+                );
+            }
+            _ => {
+                row = row.child(ghost(
+                    REC_IDS[idx],
+                    "订阅",
+                    cx,
+                    move |this, cx| this.upstream_subscribe_recommended(idx, cx),
+                ));
+            }
+        }
+        block = block.child(row);
+    }
+    // 兑底入口：永远在推荐块下面，原样复用「添加订阅」那条腿。
+    let add_own = div()
+        .id("up-add-own")
+        .flex()
+        .items_center()
+        .gap(t().d(10.))
+        .px(t().d(10.))
+        .py(t().d(7.))
+        .rounded(t().r(6.))
+        .text_size(t().fs(12.5))
+        .text_color(rgb(t().p.text_2))
+        .hover(|el| el.bg(rgb(t().p.row_hover)))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_none()
+                .w(t().d(26.))
+                .h(t().d(26.))
+                .rounded(t().r(6.))
+                .border(t().d(1.))
+                .border_color(rgb(t().p.line))
+                .text_size(t().fs(13.))
+                .child("＋"),
+        )
+        .child("添加自己的…")
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.upstream_open_add(window, cx);
+        }));
+    block = block.child(add_own);
+
     let empty = div()
         .flex_1()
         .min_w(t().d(0.))
@@ -2336,38 +2616,8 @@ fn empty_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(t().d(8.))
-        .child(div().text_size(t().fs(14.)).child("还没有订阅源"))
-        .child(
-            div()
-                .w(t().d(360.))
-                .text_size(t().fs(11.5))
-                .line_height(t().d(18.))
-                .text_color(rgb(muted()))
-                .text_center()
-                .child(
-                    "订阅一个 GitHub 仓 = 多一个货源。订阅只写 sources.json，不 clone、不联网；\
-                     拉镜像那一步单独做。",
-                ),
-        )
-        .child(
-            div()
-                .id("up-add-empty")
-                .flex()
-                .items_center()
-                .justify_center()
-                .h(t().d(30.))
-                .px(t().d(16.))
-                .rounded(t().r(7.))
-                .bg(rgb(t().p.accent))
-                .text_size(t().fs(12.))
-                .text_color(rgb(t().p.on_accent))
-                .hover(|el| el.bg(rgb(t().p.accent_hover)))
-                .child("添加订阅")
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.upstream_open_add(window, cx);
-                })),
-        );
+        .p(t().d(16.))
+        .child(block);
     div()
         .flex()
         .flex_row()
@@ -4545,8 +4795,8 @@ pub(crate) fn detail_row(skill: &nous_engine::types::Skill, cx: &mut Context<Des
 mod tests {
     use super::{
         dead_copy, derive_name, export_text, feet_to_strip, license_line, name_problem, parse_import,
-        plan_import, remaining_sources, source_tail, strip_upstream, Story, UpstreamState,
-        LicenseLine, MergeVerdict,
+        plan_import, recommended_source, remaining_sources, source_tail, strip_upstream, Story,
+        UpstreamState, LicenseLine, MergeVerdict, RecRow, RECOMMENDED,
     };
     use nous_engine::upstream::{SkillState, Source, SourceVersion, UpstreamOverview, UpstreamStatus};
 
@@ -4661,6 +4911,50 @@ mod tests {
         );
         assert!(!old.is_dead("ok"));
         assert_eq!(old.story_of_foot("ok/research@7f3a1c2"), Some(Story::Newer));
+    }
+
+    /// #39：起步推荐的三条都得「一键就能订」—— 地址合法、名字过内核校验、互相不撞。
+    /// 文案写死在客户端（营销文案，不查不验），但名字是内核主键，撞了或非法就是订不上。
+    #[test]
+    fn 起步推荐三条都合法且名字互不撞() {
+        assert_eq!(RECOMMENDED.len(), 3);
+        let mut names: Vec<String> = Vec::new();
+        for r in RECOMMENDED {
+            assert!(r.url.starts_with("https://github.com/"), "{} 得是 GitHub 地址", r.url);
+            let name = derive_name(r.url, &names);
+            assert!(name_problem(&name).is_none(), "{name} 过不了内核校验");
+            names.push(name);
+        }
+        assert_eq!(names.len(), 3, "三条名字互相不撞");
+    }
+
+    /// #39：一键订阅 = 既有 write_sources 腿 + 默认配置（不选分支、不选子目录），
+    /// 名字从地址取、撞表自动退让 —— 和「添加订阅」同一套取名规则。
+    #[test]
+    fn 一键订阅走默认配置_名字撞表退让() {
+        let s = recommended_source(0, &[]).expect("第一条");
+        assert_eq!(s.url, "https://github.com/anthropics/skills");
+        assert_eq!(s.name, "skills");
+        assert!(s.branch.is_none() && s.prefix.is_none(), "默认配置：不选分支、不选子目录");
+
+        let s2 = recommended_source(0, &taken(&["skills"])).expect("撞名退让");
+        assert_eq!(s2.name, "anthropics-skills");
+    }
+
+    /// #39：推荐行的行内状态机 —— 默认闲、订上变 ✓、失败留话可重试。
+    #[test]
+    fn 推荐行状态机_闲_忙_成_败() {
+        let mut st = UpstreamState::new();
+        assert_eq!(st.rec.len(), RECOMMENDED.len());
+        assert!(matches!(st.rec[1], RecRow::Idle));
+        st.rec[1] = RecRow::Busy;
+        st.rec[1] = RecRow::Done;
+        assert!(matches!(st.rec[1], RecRow::Done));
+        st.rec[1] = RecRow::Failed(String::from("401 token 不对"));
+        match &st.rec[1] {
+            RecRow::Failed(msg) => assert_eq!(msg, "401 token 不对"),
+            _ => panic!("失败要留话"),
+        }
     }
 
     fn src(name: &str, url: &str, commit: Option<&str>) -> Source {
