@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>demo · 扩展三件套：引用检查 / 探针 / 草稿徽标</title>
+<style>
+:root {
+  --panel:#fff; --line:#e6e6e6; --line-soft:#eee;
+  --text:#1a1a1a; --text2:#333; --muted:#999; --faint:#aaa;
+  --accent:#07c160; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
+  --amber:#d97a00; --amber-soft:#fdf3e3; --amber-fg:#a35d00;
+  --danger:#e64340; --danger-soft:#fdecec; --danger-fg:#b02a28;
+  --hover:#f2f2f2;
+}
+* { box-sizing:border-box; }
+html, body { margin:0; padding:0; }
+body {
+  background:#fbfbfa; color:var(--text);
+  font-family: "Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC", system-ui, sans-serif;
+  font-size:14px; line-height:1.55; padding:36px 44px 90px;
+}
+header.page { max-width:1480px; margin:0 auto 30px; }
+header.page h1 { font-size:22px; font-weight:600; letter-spacing:-.02em; margin:0 0 8px; }
+header.page .lede { font-size:13px; color:#555; max-width:96ch; margin:0; }
+
+/* ── 方案切换条 ── */
+.ctrls { max-width:1480px; margin:0 auto 18px; display:flex; gap:26px; flex-wrap:wrap;
+  background:#fff; border:1px solid #e8e8e6; border-radius:12px; padding:12px 16px; }
+.ctrl h3 { margin:0 0 6px; font-size:11.5px; font-weight:600; color:#888; letter-spacing:.03em; }
+.ctrl .opts { display:flex; gap:5px; }
+.opt { height:26px; padding:0 10px; border:1px solid var(--line); border-radius:7px;
+  font-size:12px; color:var(--text2); background:#fff; cursor:pointer; white-space:nowrap; }
+.opt.on { background:#1a1a1a; color:#fff; border-color:#1a1a1a; }
+
+/* ── 窗口骨架（照资源页 03：树 248 / 列表 300 / 详情） ── */
+.win { max-width:1480px; margin:0 auto; display:flex; border:1px solid #dcdcda;
+  border-radius:10px; overflow:hidden; background:var(--panel); height:560px; position:relative; }
+.rail { width:60px; flex:none; background:#2e2e2e; display:flex; flex-direction:column;
+  align-items:center; padding:12px 0 10px; gap:19px; }
+.ri { width:18px; height:18px; border-radius:5px; background:#3f3f3f; }
+.ri.on { background:var(--accent); }
+.grow { flex:1; }
+
+.tree { width:248px; flex:none; border-right:1px solid var(--line); }
+.tree-hd { padding:12px 12px 8px; font-size:13px; color:var(--text); }
+.segs { margin:0 10px 6px; display:flex; gap:3px; background:var(--hover); border-radius:7px; }
+.seg { flex:1; text-align:center; padding:7px 0; font-size:12px; color:var(--muted); background:var(--panel); }
+.seg.on { background:var(--accent-soft); color:var(--accent-fg); }
+.tree-body { padding:6px 8px; display:flex; flex-direction:column; gap:1px; }
+.staterow { display:flex; align-items:center; gap:6px; padding:4px 8px; font-size:12px;
+  color:var(--text2); border-radius:5px; cursor:pointer; }
+.staterow:hover { background:var(--hover); }
+.staterow.on { background:var(--accent-soft); color:var(--accent-fg); }
+.staterow .n { color:var(--muted); font-size:12px; }
+
+.list { width:300px; flex:none; border-right:1px solid var(--line); display:flex; flex-direction:column; }
+.list-hd { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:10px 12px 0; }
+.sect { font-size:12px; color:var(--text); }
+.new { height:22px; padding:0 8px; border-radius:6px; background:var(--accent); color:#fff;
+  font-size:11px; display:flex; align-items:center; white-space:nowrap; }
+.search { margin:8px 12px; height:28px; border:1px solid var(--line); border-radius:6px;
+  display:flex; align-items:center; gap:6px; padding:0 8px; color:var(--muted); }
+.ph { font-size:12px; flex:1; }
+.sc { font-size:11px; color:var(--faint); }
+.rows { flex:1; overflow:auto; }
+.row { padding:7px 12px 8px; border-bottom:1px solid var(--line-soft); cursor:pointer; }
+.row:hover { background:#fafaf8; }
+.row.on { background:var(--accent-soft); }
+.rtop { display:flex; align-items:center; gap:8px; }
+.rname { font-size:12px; color:var(--text); }
+.chip { margin-left:auto; font-size:10.5px; color:var(--muted); }
+.sum { margin-top:3px; font-size:11.5px; color:var(--muted); line-height:1.45; }
+
+/* 9-A 草稿：行尾 amber 小 chip */
+.draft-chip { font-size:10.5px; color:var(--amber-fg); background:var(--amber-soft);
+  border-radius:4px; padding:0 5px; margin-left:auto; white-space:nowrap; }
+/* 9-B 草稿：名字前实心圆点 */
+.dot9 { width:7px; height:7px; border-radius:50%; background:var(--amber); flex:none; }
+.dot9.pulse { animation:pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity:.35; } }
+/* 9-C 草稿：行尾「N 处待发布 ›」链接样式 */
+.pending9 { margin-left:auto; font-size:11px; color:var(--amber-fg); white-space:nowrap; cursor:pointer; }
+
+/* ── 详情 ── */
+.detail { flex:1; display:flex; flex-direction:column; overflow:auto; background:var(--panel); }
+.d-hd { padding:14px 18px 10px; border-bottom:1px solid var(--line-soft); }
+.d-top { display:flex; align-items:center; gap:10px; }
+.d-name { font-size:15px; font-weight:600; }
+.d-chip { font-size:11px; color:var(--muted); border:1px solid var(--line); border-radius:5px; padding:1px 7px; }
+.d-acts { display:flex; gap:8px; margin-top:10px; }
+.act { height:26px; padding:0 11px; border-radius:7px; font-size:12px; display:flex;
+  align-items:center; gap:5px; cursor:pointer; border:1px solid var(--line); color:var(--text2); background:#fff; }
+.act.pri { background:var(--accent); border-color:var(--accent); color:#fff; }
+.act.warn { color:var(--danger-fg); border-color:#ecc; }
+.act.refb { position:relative; }
+.act .bub { position:absolute; top:-7px; right:-7px; min-width:16px; height:16px; border-radius:8px;
+  background:var(--danger); color:#fff; font-size:10px; display:flex; align-items:center;
+  justify-content:center; padding:0 4px; }
+.d-body { padding:14px 18px 20px; font-size:12.5px; color:var(--text2); }
+
+/* 9 详情横幅 */
+.banner9 { margin:12px 18px 0; padding:9px 12px; border-radius:8px; background:var(--amber-soft);
+  color:var(--amber-fg); font-size:12px; display:flex; align-items:center; gap:8px; }
+.banner9 a { color:var(--amber-fg); font-weight:600; cursor:pointer; text-decoration:underline; }
+
+/* 探针区（详情内嵌，2-A） */
+.probe { margin:14px 0 0; border:1px solid var(--line); border-radius:9px; overflow:hidden; }
+.probe-hd { display:flex; align-items:center; gap:8px; padding:9px 12px; background:#fafafa;
+  border-bottom:1px solid var(--line-soft); font-size:12px; color:var(--text2); }
+.probe-run { margin-left:auto; height:22px; padding:0 10px; border-radius:6px; font-size:11.5px;
+  background:var(--accent); color:#fff; display:flex; align-items:center; cursor:pointer; }
+.probe-log { padding:8px 12px 10px; font-family:ui-monospace, "JetBrains Mono", monospace;
+  font-size:11px; line-height:1.7; color:var(--text2); min-height:64px; }
+.pl-ok { color:var(--accent-fg); }
+.pl-bad { color:var(--danger-fg); }
+.pl-mut { color:var(--faint); }
+.pl-run { color:#888; }
+
+/* 确认层（照 render_confirm：420 宽 scrim） */
+.scrim { position:absolute; inset:0; background:rgba(0,0,0,.32); display:flex;
+  align-items:center; justify-content:center; z-index:5; }
+.confirm { width:430px; background:#fff; border-radius:12px; padding:16px 18px 14px;
+  box-shadow:0 18px 40px rgba(0,0,0,.22); }
+.confirm h3 { margin:0 0 4px; font-size:14.5px; font-weight:600; }
+.confirm .sub { font-size:12px; color:var(--muted); margin:0 0 10px; }
+.refs { border:1px solid #f0dccd; background:#fdf8f3; border-radius:9px; padding:9px 11px; margin:4px 0 10px; }
+.refs-hd { font-size:11.5px; color:var(--amber-fg); font-weight:600; margin-bottom:5px; }
+.ref-i { display:flex; align-items:center; gap:7px; font-size:12px; color:var(--text2); padding:2px 0; }
+.ref-i .k { font-size:10.5px; color:#fff; background:#c78; border-radius:4px; padding:0 5px; }
+.ref-i .k.trg { background:#8a7fc0; }
+.ref-i .k.ses { background:#5e93c9; }
+.ref-i a { color:#5e93c9; cursor:pointer; }
+.ref-i .m { margin-left:auto; font-size:11px; color:var(--faint); }
+.c-btns { display:flex; justify-content:flex-end; gap:8px; margin-top:4px; }
+.cb { height:27px; padding:0 14px; border-radius:7px; font-size:12.5px; cursor:pointer;
+  border:1px solid var(--line); background:#fff; color:var(--text2); }
+.cb.danger { background:var(--danger); border-color:var(--danger); color:#fff; }
+.cb.refb { border-color:#ecc; color:var(--danger-fg); }
+
+/* 1-B：详情里的「引用」段 */
+.refsec { margin-top:14px; border-top:1px solid var(--line-soft); padding-top:11px; }
+.refsec .h { font-size:12px; color:var(--text); font-weight:600; margin-bottom:6px; }
+
+/* toast */
+.toast { position:absolute; bottom:14px; left:50%; transform:translateX(-50%);
+  background:#1a1a1a; color:#fff; font-size:12px; border-radius:8px; padding:7px 14px;
+  z-index:6; opacity:0; transition:opacity .25s; pointer-events:none; }
+.toast.show { opacity:1; }
+
+/* 说明卡（镜头面板） */
+.lens { position:fixed; right:16px; top:16px; width:238px; background:#fff; border:1px solid #e0e0dc;
+  border-radius:11px; padding:11px 13px; z-index:20; box-shadow:0 8px 26px rgba(0,0,0,.09); font-size:12px; }
+.lens h4 { margin:0 0 7px; font-size:11.5px; color:#888; letter-spacing:.03em; }
+.lens .li { padding:4px 7px; border-radius:6px; color:var(--text2); cursor:pointer; }
+.lens .li:hover { background:var(--hover); }
+.lens .li b { color:var(--text); }
+.hint { max-width:1480px; margin:14px auto 0; font-size:12px; color:#888; }
+</style>
+</head>
+<body>
+<header class="page">
+  <h1>扩展三件套：卸载前引用检查 · 探针 · 草稿徽标</h1>
+  <p class="lede">三个功能都长在**现成的资源页 03 骨架**上（树 / 列表 / 详情不动），demo 只回答「形状放哪、长什么样」。每个功能几套摆法，上面的切换条换、下面直接变，都能真的点。</p>
+</header>
+
+<div class="ctrls">
+  <div class="ctrl">
+    <h3>① 卸载前引用检查</h3>
+    <div class="opts" id="c1">
+      <button class="opt on" data-v="a">A · 确认层内嵌清单</button>
+      <button class="opt" data-v="b">B · 详情常驻「引用」段</button>
+      <button class="opt" data-v="c">C · 按钮数字 + 确认层</button>
+    </div>
+  </div>
+  <div class="ctrl">
+    <h3>② 跑一次探针</h3>
+    <div class="opts" id="c2">
+      <button class="opt on" data-v="a">A · 详情内嵌卡片</button>
+      <button class="opt" data-v="b">B · 确认层式弹层</button>
+    </div>
+  </div>
+  <div class="ctrl">
+    <h3>③ 未发布草稿徽标</h3>
+    <div class="opts" id="c3">
+      <button class="opt" data-v="a">A · 行尾 amber chip</button>
+      <button class="opt" data-v="b">B · 名字前圆点</button>
+      <button class="opt" data-v="c">C · 行尾链接「N 处待发布 ›」</button>
+    </div>
+  </div>
+</div>
+
+<div class="win" id="win">
+  <div class="rail">
+    <div class="ri"></div><div class="ri"></div><div class="ri"></div>
+    <div class="ri on"></div><div class="ri"></div><div class="ri"></div>
+    <div class="grow"></div><div class="ri"></div>
+  </div>
+  <div class="tree">
+    <div class="tree-hd">资源</div>
+    <div class="segs">
+      <div class="seg">技能&nbsp;&nbsp;6</div>
+      <div class="seg">提示词&nbsp;&nbsp;7</div>
+      <div class="seg on">扩展&nbsp;&nbsp;6</div>
+    </div>
+    <div class="tree-body" id="tree-body"></div>
+  </div>
+  <div class="list">
+    <div class="list-hd"><div class="sect">扩展</div><div class="new">+ 新建</div></div>
+    <div class="search"><span class="ph">搜扩展：名字 / 摘要</span><span class="sc" id="cnt">6</span></div>
+    <div class="rows" id="rows"></div>
+  </div>
+  <div class="detail" id="detail"></div>
+  <div id="overlay"></div>
+  <div class="toast" id="toast"></div>
+</div>
+<p class="hint">镜头面板（右上）按场景跳；Esc 关弹层。③-A 的行尾 chip 和状态 chip 同一位置，靠颜色（amber ≠ 灰）区分；③-C 参考的是技能上游那页已有的「N 处待发布 ›」文案。</p>
+
+<div class="lens">
+  <h4>镜头</h4>
+  <div class="li" data-l="1"><b>干净卸载</b>：引用 0 条，确认层只留一句</div>
+  <div class="li" data-l="2"><b>带引用卸载</b>：2 触发器 + 1 会话还在用</div>
+  <div class="li" data-l="3"><b>探针失败</b>：第 3 步红，看得到卡在哪</div>
+  <div class="li" data-l="4"><b>草稿们</b>：两条改过没发布</div>
+</div>
+
+<script>
+// ── 数据（形状照真页：五类来源 + legacy + 草稿态） ──
+const exts = [
+  { name:"tool-journal", kind:"on",  draft:1, sum:"把每次工具调用写进会话日志（追加模式）",
+    refs:{triggers:["每日 09:00 汇总","盘满告警"], sessions:["11-30 修触发器"]} },
+  { name:"combo-panel",   kind:"on",  draft:2, sum:"组合技能的面板：一次带三个技能",
+    refs:{triggers:[], sessions:["12-02 猫线"]} },
+  { name:"nous",          kind:"builtin", draft:0, sum:"agent 在 Nous 里的自我介绍 + 当前工作目录", refs:{triggers:[],sessions:[]} },
+  { name:"evil",          kind:"failed", draft:0, sum:"沙盒逃逸探针（故意失败的样本）", refs:{triggers:[],sessions:[]} },
+  { name:"nameplate",     kind:"off",  draft:0, sum:"给会话挂名牌（本机没装）", refs:{triggers:[],sessions:[]} },
+  { name:"demo",          kind:"archived", draft:0, sum:"已归档（在 .archive/ 里）", refs:{triggers:[],sessions:[]} },
+];
+const kindLabel = { on:"启用中", off:"本机没装", failed:"加载失败", builtin:"内置", archived:"已归档", variant:"变体", legacy:"待重写（旧 JS）" };
+
+let sel = 0;                 // 选中行下标
+let opts = { c1:"a", c2:"a", c3:"a" };
+let overlay = null;          // 'uninstall' | 'probe'
+let probeState = null;       // {i, done, failAt}
+const PROBE_STEPS = [
+  ["manifest", "清单合法，capabilities 3 条"],
+  ["spawn", "进程起得来（80ms）"],
+  ["handshake", "帧协议握手：版本对上（0.3）"],
+  ["invoke", "echo 工具一去一回"],
+  ["teardown", "进程退干净，没留孤儿"],
+];
+let toastTimer = null;
+function toast(msg){ const t=document.getElementById('toast'); t.textContent=msg;
+  t.classList.add('show'); clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>t.classList.remove('show'),2200); }
+
+// ── 切换条 ──
+document.querySelectorAll('.ctrl').forEach(c=>{
+  const id=c.querySelector('.opts').id;
+  c.querySelectorAll('.opt').forEach(b=>b.onclick=()=>{
+    c.querySelectorAll('.opt').forEach(x=>x.classList.remove('on'));
+    b.classList.add('on'); opts[id]=b.dataset.v; render();
+  });
+});
+
+// ── 镜头 ──
+document.querySelectorAll('.lens .li').forEach(li=>li.onclick=()=>{
+  const l=li.dataset.l;
+  if(l==='1'||l==='2'){ sel=0; render(); openOverlay('uninstall'); }
+  if(l==='3'){ sel=3; render(); runProbe(2); }
+  if(l==='4'){ sel=0; render(); }
+});
+
+// ── 左树 ──
+const states = [["启用中",2],["加载失败",1],["内置",1],["本机没装",1],["已归档",1]];
+function renderTree(){
+  document.getElementById('tree-body').innerHTML =
+    states.map(([n,c])=>`<div class="staterow">${n}<span class="n">${c}</span></div>`).join('')
+    + `<div class="staterow" style="color:var(--muted)">垃圾站<span class="n">0</span></div>`;
+}
+
+// ── 列表 ──
+function draftBadge(e){
+  if(!e.draft) return '';
+  if(opts.c3==='a') return `<span class="draft-chip">草稿</span>`;
+  if(opts.c3==='b') return '';
+  return `<span class="pending9">${e.draft} 处待发布 ›</span>`;
+}
+function renderRows(){
+  const box=document.getElementById('rows');
+  box.innerHTML = exts.map((e,i)=>`
+    <div class="row ${i===sel?'on':''}" data-i="${i}">
+      <div class="rtop">
+        ${opts.c3==='b'&&e.draft?'<span class="dot9"></span>':''}
+        <span class="rname">${e.name}</span>
+        ${draftBadge(e)}
+        ${!(opts.c3==='a'&&e.draft)?`<span class="chip">${kindLabel[e.kind]}</span>`:''}
+      </div>
+      <div class="sum">${e.sum}</div>
+    </div>`).join('');
+  box.querySelectorAll('.row').forEach(r=>r.onclick=()=>{ sel=+r.dataset.i; probeState=null; render(); });
+}
+
+// ── 详情 ──
+function refCount(e){ return e.refs.triggers.length + e.refs.sessions.length; }
+function renderDetail(){
+  const e=exts[sel]; const d=document.getElementById('detail');
+  const uninstall = e.kind==='on' || e.kind==='off';
+  d.innerHTML = `
+    <div class="d-hd">
+      <div class="d-top">
+        <span class="d-name">${e.name}</span>
+        <span class="d-chip">${kindLabel[e.kind]}</span>
+      </div>
+      <div class="d-acts">
+        ${e.draft?`<div class="act pri" id="a-pub">发布（${e.draft} 处改动）</div>`:''}
+        <div class="act" id="a-edit">编辑</div>
+        ${uninstall?`<div class="act warn ${opts.c1==='c'?'refb':''}" id="a-un">
+          卸载${opts.c1==='c'&&refCount(e)?`<span class="bub">${refCount(e)}</span>`:''}</div>`:''}
+        ${e.kind==='archived'?`<div class="act" id="a-restore">恢复</div>`:''}
+        ${opts.c2==='a'?`<div class="act" id="a-probe">跑一次探针</div>`:''}
+      </div>
+    </div>
+    ${e.draft?`<div class="banner9">盘上比上次发布多了 <b>${e.draft}</b> 处改动 —— 引擎跑的还是旧版。 <a id="b9-pub">去发布 ›</a></div>`:''}
+    <div class="d-body">
+      <div>${e.sum}。详情区的类别、文件、发布流水线都照现状不动 —— 这份 demo 只添下面两块。</div>
+      ${refBlock(e)}
+      ${probeBlock(e)}
+    </div>`;
+  const un=d.querySelector('#a-un'); if(un) un.onclick=()=>openOverlay('uninstall');
+  const pub=d.querySelector('#a-pub'); if(pub) pub.onclick=()=>{e.draft=0; render(); toast('已发布，' + e.name + ' 的改动生效');};
+  const pb=d.querySelector('#b9-pub'); if(pb) pb.onclick=()=>{e.draft=0; render(); toast('已发布');};
+  const pr=d.querySelector('#a-probe'); if(pr) pr.onclick=()=>runProbe();
+}
+
+// ①-B：详情常驻「引用」段
+function refBlock(e){
+  if(opts.c1!=='b') return '';
+  const n=refCount(e);
+  if(!n) return `<div class="refsec"><div class="h">引用</div>
+    <div style="color:var(--muted);font-size:12px">没有会话或触发器在用它 —— 卸载是干净动作。</div></div>`;
+  return `<div class="refsec"><div class="h">引用 · ${n} 处</div>${refItems(e)}</div>`;
+}
+function refItems(e){
+  return e.refs.triggers.map(t=>`<div class="ref-i"><span class="k trg">触发器</span>${t}<span class="m">每 09:00</span></div>`).join('')
+    + e.refs.sessions.map(s=>`<div class="ref-i"><span class="k ses">会话</span><a>${s}</a><span class="m">今天</span></div>`).join('');
+}
+
+// ②-A：详情内嵌探针卡
+function probeBlock(e){
+  if(opts.c2!=='a') return '';
+  return `<div class="probe">
+    <div class="probe-hd">探针（ext-probe，只读 · 不进会话记录）
+      <div class="probe-run" id="pr-run">${probeState&&probeState.i>=0?'重跑':'跑一次'}</div>
+    </div>
+    <div class="probe-log" id="pr-log">${probeLogHtml()}</div>
+  </div>`;
+}
+function probeLogHtml(){
+  if(!probeState) return `<span class="pl-mut">— 还没跑过。发布前点一下：起不来就不用猜为什么。</span>`;
+  const {i,done,failAt}=probeState;
+  let h='';
+  PROBE_STEPS.forEach((s,k)=>{
+    if(k<i || (done && k<=PROBE_STEPS.length-1 && k<failAt)){
+      if(done && k===failAt) h+=`<div class="pl-bad">✗ ${s[0]} — ${s[1]}（${failAt===3?'握手超时 2000ms':'失败'}）</div>`;
+      else h+=`<div class="pl-ok">✓ ${s[0]} — ${s[1]}</div>`;
+    } else if(!done && k===i){
+      h+=`<div class="pl-run">… ${s[0]}</div>`;
+    }
+  });
+  if(done){
+    if(failAt<PROBE_STEPS.length) h+=`<div class="pl-bad">= 5 步挂在第 ${failAt+1} 步：${PROBE_STEPS[failAt][0]}</div>`;
+    else h+=`<div class="pl-ok">= 全绿，620ms</div>`;
+  }
+  return h;
+}
+function runProbe(failAt){
+  if(exts[sel].kind!=='on'){ toast('这条不在本机跑，探针没有对象'); return; }
+  probeState={i:0,done:false,failAt: failAt??PROBE_STEPS.length};
+  render();
+  const tick=()=>{
+    if(!probeState||probeState.done) return;
+    probeState.i++;
+    if(probeState.i>PROBE_STEPS.length || probeState.i>probeState.failAt+1){
+      probeState.done=true;
+    }
+    render();
+    if(!probeState.done) setTimeout(tick,420);
+  };
+  setTimeout(tick,380);
+}
+
+// ── 弹层（卸载确认 / ②-B 探针弹层） ──
+function openOverlay(kind){
+  overlay=kind; const e=exts[sel];
+  const o=document.getElementById('overlay');
+  if(kind==='uninstall'){
+    const n=refCount(e);
+    o.innerHTML=`<div class="scrim"><div class="confirm">
+      <h3>卸载 ${e.name}？</h3>
+      <p class="sub">源码目录搬进垃圾站（可恢复），清单从注册表摘掉。</p>
+      ${n?`<div class="refs"><div class="refs-hd">还有 ${n} 处在用它 —— 卸了它们会一起红</div>${refItems(e)}
+        <div style="font-size:11px;color:var(--faint);margin-top:5px">（1-C：数字就长在按钮上，这里只管摊开）</div></div>`
+        :`<div class="refs"><div class="refs-hd" style="color:var(--accent-fg)">干净：没有引用</div>
+        <div style="font-size:11.5px;color:var(--muted)">扫过触发器与进行中的会话，没人用它。</div></div>`}
+      <div class="c-btns">
+        <div class="cb" id="c-cancel">取消</div>
+        <div class="cb danger" id="c-ok">${n?'仍然卸载':'卸载'}</div>
+      </div>
+    </div></div>`;
+  } else if(kind==='probe'){
+    o.innerHTML=`<div class="scrim"><div class="confirm" style="width:480px">
+      <h3>探针 · ${e.name}</h3>
+      <p class="sub">只读，不进会话记录，跑完进程退干净。</p>
+      <div class="probe" style="margin:0">
+        <div class="probe-log" id="pr-log">${probeLogHtml()}</div>
+      </div>
+      <div class="c-btns"><div class="cb" id="c-cancel">关</div><div class="cb" id="c-ok" style="border:none">重跑</div></div>
+    </div></div>`;
+    o.querySelector('#c-ok').onclick=()=>runProbe();
+  }
+  const c=o.querySelector('#c-cancel'); if(c) c.onclick=closeOverlay;
+  const k=o.querySelector('#c-ok'); if(k && overlay==='uninstall') k.onclick=()=>{ closeOverlay(); toast('已卸载（demo 里不动数据）'); };
+}
+function closeOverlay(){ overlay=null; document.getElementById('overlay').innerHTML=''; }
+
+// ②-B：详情按钮改为开弹层
+document.getElementById('detail').addEventListener('click',ev=>{
+  const pr=ev.target.closest('#a-probe');
+  if(pr && opts.c2==='b' && overlay===null){ probeState=probeState??{i:0,done:false,failAt:2}; openOverlay('probe'); }
+}, true);
+
+document.addEventListener('keydown',e=>{ if(e.key==='Escape') closeOverlay(); });
+
+function render(){ renderTree(); renderRows(); renderDetail();
+  document.getElementById('cnt').textContent=exts.length; }
+render();
+</script>
+</body>
+</html>
