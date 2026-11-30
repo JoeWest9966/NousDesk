@@ -40,7 +40,7 @@ impl Recent {
 
     /// 记下「现在打开了 `id`」。已经记过就刷新时间。
     pub fn touch(&mut self, id: i64) {
-        self.remember(id, now_secs());
+        self.remember(id, crate::local_store::now_secs());
     }
 
     /// 指定时间记账。测试和 `touch` 共用一条路，免得测试碰真时钟。
@@ -105,13 +105,6 @@ impl Recent {
         let text = serde_json::to_string(&map).map_err(|e| format!("序列化失败：{e}"))?;
         std::fs::write(path, text).map_err(|e| format!("写不了 {}：{e}", path.display()))
     }
-}
-
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

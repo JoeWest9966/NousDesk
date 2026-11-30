@@ -9,6 +9,7 @@ mod app;
 mod archive_confirm;
 mod archive_menu;
 mod archive_page;
+mod attachments;
 mod board;
 mod board_art;
 mod capability;
@@ -25,6 +26,7 @@ mod data_console;
 mod dead_paths;
 #[cfg(test)]
 mod data_console_tests;
+mod draft_store;
 mod editor;
 mod editor_presets;
 // Desk#70 全文搜索：正文索引 / 词法 / 命中计算（UI 只做接线）。
@@ -40,14 +42,18 @@ mod elements_tests;
 mod ext_batch;
 #[cfg(test)]
 mod ext_batch_tests;
+mod export;
 mod fonts;
+mod link_bar;
 mod live;
 mod list_action_icons;
+mod local_store;
 mod md;
 mod nav_ui;
 #[cfg(test)]
 mod nav_toggle_tests;
 mod new_entry;
+mod outbox;
 mod perf;
 mod plugin_chain;
 mod plugin_doc;
@@ -68,6 +74,7 @@ mod recent;
 mod rename_box;
 mod resource_write;
 mod resources;
+mod retry;
 #[cfg(test)]
 mod resources_probe_tests;
 #[cfg(test)]
