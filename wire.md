@@ -869,6 +869,17 @@ UI 入口在 `resource_write.rs`，形状在 `resource.rs`。
 - **保存 ≠ 发布**：`PUT file` 只落盘；`POST publish` 是同步长请求
   （`cargo check → cargo build → index.json → commit → push`），中途没有进度帧。
   失败回 **422 + `stage`**（`check|build|index|commit`），后面的步骤不跑、不提交。
+- **publish / rollback 是同步长请求，客户端无总超时**（Desk#41）：`TriggerClient` 分两条通道 ——
+  清单等短请求照旧挂总超时，publish / rollback 走 `long`（只 `connect_timeout(15s)` +
+  `read_timeout(420s)` = 引擎 `BUILD_TIMEOUT` 180s/步 × 2 + 余量）。踩过：共用一个
+  `timeout(30s)` 的 client 时，30 秒后 reqwest 掐连接、界面报「任务挂了」，而引擎还在跑、
+  跑完照样 commit + push。**引擎同名互斥**（Nous#109）：正在发布中再打 publish / rollback →
+  **409 + `stage:"lock"`**，界面展示成「正在发布，等这一趟跑完」，不是红错、不当失败。
+- **`affected`（Nous#117，Desk#41 的补充）**：publish / rollback 回执里可带
+  `affected:[{combo, params, reason}]` —— 发 v12 前引擎先说「谁会坏」（改参数面）。
+  判定是**引擎算的**（publish / rollback 同一个函数），Desk 只渲染（`affected_rows` 一处实现、
+  发布 preflight / 发布结果 / 回滚确认屏三处用）。**字段缺席 = `None`**（老引擎 / 117 未落地）
+  → 这一节不画；`[]` = 引擎明确说没人受影响。两者不许混。
 - `base` 是保存的并发闸：它等于上次读到的 `etag`，不符 → **409**，盘上不动。
 - `sync` 只提交词表 / 清单（`categories.json`、`index.json`、各 `nous.json`），不碰 `.rs`。
 - 与 `GET /v1/triggers`（定义 + 调度 + 点火账）是**两层**：那边是库里的行，这边是盘上的项目。
@@ -882,8 +893,8 @@ UI 入口在 `resource_write.rs`，形状在 `resource.rs`。
   `POST .../rollback`（body `{name, toVersion, requestId}`）→ 与 `publish` **同形状**的回执。
   名字走 query / body，**不**做 `/:name/history` 路径段（与 `publish`/`archive` 同款拓扑）。
   `requestId` 必填、是幂等锚（语义照 pin：重放同一串回第一次的回执，证据看 `version` 不看 `changed`）。
-  错误：`toVersion` 不存在 → **404**；该触发器正在发布中 → **409**（Nous#109 的 busy 锁）；都不许当成功。
-  回滚本身也是同步长请求（复用发布那五步），超时口径同 `publish`（Desk#41）。
+  错误：`toVersion` 不存在 → **404**；该触发器正在发布中 → **409 + `stage:"lock"`**（Nous#109 的 busy 锁）；都不许当成功。
+  回滚本身也是同步长请求（复用发布那五步），超时口径同 `publish`（Desk#41）：同走无总超时的 `long` 通道。
 - **历史条目的参数快照**（Desk#37，功能 7 ④）：条目上可能带 `params`（参数快照：
   `[{name,...}]` 或 `["name"]` 两种形态都认）。客户端拿**相邻两条**相减得出
   `+1 参数 / −0 参数`（机器算，不靠 summary 人写）—— 这是客户端唯一自己算的 diff，
