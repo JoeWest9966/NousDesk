@@ -862,8 +862,8 @@ impl Desktop {
         .detach();
     }
 
-    fn publish_trigger(&mut self, cx: &mut Context<Self>) {
-        self.start_publish(None, cx);
+    fn publish_trigger(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_publish(None, window, cx);
     }
 
     /// 真正开跑的那一半。`resume = Some(out)` = 上一趟跑完了、这次只是「接着看结果」：
@@ -871,7 +871,12 @@ impl Desktop {
     ///
     /// 为什么要这条：409（正在发布）时上一趟还在跑，UI 已经提前把 `busy` 放下了；
     /// 人再点一下发布应该看到**上一趟的结果**，而不是又碰一次 409。
-    fn start_publish(&mut self, resume: Option<TriggerPublish>, cx: &mut Context<Self>) {
+    fn start_publish(
+        &mut self,
+        resume: Option<TriggerPublish>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(reason) = self.trigger_write_gate("POST", "/v1/trigger-projects/publish") {
             self.notice(reason, true, cx);
             return;
@@ -886,6 +891,14 @@ impl Desktop {
         ) else {
             return;
         };
+        // 规则 3 的锚点：**开始那一刻**人在不在看。中途切回来的不算 ——
+        // 他回来时 notice 已经在屏幕上了，再弹一条就是双份。
+        //
+        // `Window::is_window_active()` 就是 `WindowHandle::is_active()` 底下读的那个
+        // `active` 标志（gpui-pre `window.rs:3194` / `:7744`），手上已经有窗口，
+        // 不必再回查一次 handle。
+        let started_in_background = !window.is_window_active();
+        let notice_name = name.clone();
         self.triggers.code.busy = true;
         self.triggers.code.preflight = false;
         self.triggers.code.publish_started = Some(std::time::Instant::now());
@@ -895,7 +908,7 @@ impl Desktop {
         self.triggers.code.publish_busy = false;
         self.triggers.code.notice = Some(("发布中：cargo check → build → index → commit → push".into(), false));
         cx.notify();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let res = match resume {
                 Some(out) => Ok(Ok(out)),
                 None => {
@@ -904,7 +917,7 @@ impl Desktop {
                     handle.spawn(async move { client.publish(&n).await }).await
                 }
             };
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.triggers.code.busy = false;
                 this.triggers.code.publish_elapsed = this
                     .triggers
@@ -912,6 +925,14 @@ impl Desktop {
                     .publish_started
                     .take()
                     .map(|s| s.elapsed().as_secs());
+                // 通知的三条规则全在 `notifier::publish_notice` 里判（纯函数，好测）。
+                // 这里只负责把「开始时在不在前台 / 现在在不在前台 / 用了多久」量给它。
+                let facts = crate::notifier::Facts {
+                    started_in_background,
+                    active_now: window.is_window_active(),
+                    elapsed_secs: this.triggers.code.publish_elapsed,
+                };
+                let mut outcome = None;
                 match res {
                     Ok(Ok(out)) => {
                         if !out.pushed && out.committed {
@@ -919,6 +940,8 @@ impl Desktop {
                                 "本地已提交，但推送失败：{}（点发布再试一次）",
                                 out.push_error
                             ));
+                            // 推送失败也是「这一趟没成」：人不在场时同样得知道。
+                            outcome = Some(crate::notifier::Outcome::Failed(out.push_error.clone()));
                         } else if !out.committed {
                             this.triggers.code.notice = Some(("没有待提交的改动".into(), false));
                         }
@@ -930,21 +953,37 @@ impl Desktop {
                             ),
                             !out.pushed,
                         ));
+                        if outcome.is_none() {
+                            outcome = Some(crate::notifier::Outcome::Published {
+                                head: out.head.clone(),
+                            });
+                        }
                         this.triggers.code.publish = Some(out);
                     }
                     Ok(Err(e)) => {
                         // 409（Nous#109 的 busy 锁）= 「正在发布，等这一趟跑完」——
                         // 人要做的事就是等，不是修，所以不进红错栏（Desk#41）。
+                        // **也不是失败**，所以不出通知。
                         if let Some(busy) = publish_busy_text(&e) {
                             this.triggers.code.publish_busy = true;
                             this.triggers.code.notice = Some((busy, false));
                         } else {
+                            let original = crate::notifier::engine_original(&e);
                             this.triggers.code.publish_error = Some(format!("发布失败：{e}"));
+                            outcome = Some(crate::notifier::Outcome::Failed(original));
                         }
                     }
                     Err(e) => {
                         this.triggers.code.publish_error = Some(format!("任务挂了：{e}"));
+                        outcome = Some(crate::notifier::Outcome::Failed(e.to_string()));
                     }
+                }
+                if let Some(outcome) = outcome {
+                    crate::notifier::deliver(crate::notifier::publish_notice(
+                        &notice_name,
+                        outcome,
+                        facts,
+                    ));
                 }
                 cx.notify();
             });
@@ -1193,7 +1232,7 @@ impl Desktop {
                 true
             }
             "p" if matches!(self.triggers.layer, Layer::Code | Layer::Detail) => {
-                self.publish_trigger(cx);
+                self.publish_trigger(window, cx);
                 true
             }
             _ => false,
@@ -5500,9 +5539,9 @@ impl Desktop {
                             .rounded(t().r(5.))
                             .bg(rgb(if code.busy { t().p.disabled } else { t().p.accent }))
                             .cursor_pointer()
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 if !this.triggers.code.busy {
-                                    this.publish_trigger(cx);
+                                    this.publish_trigger(window, cx);
                                 }
                             }))
                             .child(
@@ -6272,8 +6311,8 @@ impl Desktop {
                                     .rounded(t().r(6.))
                                     .bg(rgb(t().p.accent))
                                     .cursor_pointer()
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.publish_trigger(cx);
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.publish_trigger(window, cx);
                                     }))
                                     .child(
                                         Icon::new(IconName::Upload)
