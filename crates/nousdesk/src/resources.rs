@@ -439,6 +439,10 @@ pub(crate) struct ResourceState {
     pub(crate) publish: crate::resource_write::PublishState,
     /// 归档 / 真删 / 丢掉改动 的确认层。不可逆的动作必须先过这一步。
     pub(crate) confirm: Option<crate::resource_write::Confirm>,
+    /// Desk#68 批量操作（选择模式 / 勾选集 / 结果面板 / 换类别弹层）。
+    /// 状态与渲染都在 `ext_batch.rs`，这里只留一个字段当接线口 —— #67 / #70 也在改
+    /// 这个文件，能少长一行就少一行冲突。
+    pub(crate) batch: crate::ext_batch::BatchState,
     /// 表单 / 编辑 / 发布这三个视图自己的输入订阅，跟着资源页一起活。
     pub(crate) write_subs: Vec<Subscription>,
 }
@@ -484,6 +488,7 @@ impl ResourceState {
             edit: None,
             publish: Default::default(),
             confirm: None,
+            batch: Default::default(),
             write_subs: Vec::new(),
         }
     }
@@ -1148,22 +1153,48 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) ->
         }
     };
 
-    // 确认层压在整页上面（归档 / 恢复 / 真删 / 丢掉改动）。
-    // 它要盖住整块内容，所以只在有确认时套一层壳 —— 平时不多一层 flex，少一个
-    // 「空的 flex_1 抢宽度」的机会（坑.md 64/94）。
-    if desk.resources.confirm.is_some() {
-        return div()
-            .relative()
-            .flex()
-            .flex_row()
-            .flex_1()
-            .h_full()
-            .min_w(t().d(0.))
-            .child(body)
-            .child(crate::resource_write::render_confirm(desk, cx))
-            .into_any_element();
+    // 浮层压在整页上面，从下往上：换类别弹层 → 确认层 → 结果面板。
+    // 只在真有浮层时套一层壳 —— 平时不多一层 flex，少一个「空的 flex_1 抢宽度」
+    // 的机会（坑.md 64/94）。批量那两块（Desk#68）与确认层同一套摆法。
+    let mut overlays: Vec<AnyElement> = Vec::new();
+    if desk.resources.batch.picker.is_some() {
+        overlays.push(scrim(crate::ext_batch::render_category_picker(desk, cx)));
     }
-    body
+    if desk.resources.confirm.is_some() {
+        overlays.push(crate::resource_write::render_confirm(desk, cx));
+    }
+    if desk.resources.batch.result.is_some() {
+        overlays.push(scrim(crate::ext_batch::render_result(desk, cx)));
+    }
+    if overlays.is_empty() {
+        return body;
+    }
+    let mut root = div()
+        .relative()
+        .flex()
+        .flex_row()
+        .flex_1()
+        .h_full()
+        .min_w(t().d(0.))
+        .child(body);
+    for layer in overlays {
+        root = root.child(layer);
+    }
+    root.into_any_element()
+}
+
+/// 浮层壳：整块盖住 + 居中 + 一层暗底。确认层自己带这层壳（`render_confirm`），
+/// 批量那两块共用这一份，别各写一遍 `absolute inset_0`。
+fn scrim(inner: AnyElement) -> AnyElement {
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgba(t().p.scrim))
+        .child(inner)
+        .into_any_element()
 }
 
 fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyElement {
@@ -1863,6 +1894,9 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                     .items_center()
                     .gap(t().d(4.))
                     .child(new_btn(cx))
+                    .when(r.section == Section::Extensions, |el| {
+                        el.child(crate::ext_batch::select_button(desk, cx))
+                    })
                     .child(div().flex_1())
                     .child(tools(cx)),
             )
@@ -1886,6 +1920,9 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                     .flex()
                     .items_center()
                     .gap(t().d(6.))
+                    .when(r.section == Section::Extensions, |el| {
+                        el.child(crate::ext_batch::select_button(desk, cx))
+                    })
                     .child(tools(cx))
                     .child(new_btn(cx)),
             )
@@ -2035,8 +2072,24 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
         }
         Section::Extensions => {
             if let Some(view) = r.ext_view() {
-                for row in ext_rows(view, cat, &q) {
+                let rows = ext_rows(view, cat, &q);
+                // Desk#68：选择模式与浏览态是**两套行**。浏览态那套（`row_btn`）点一下进详情；
+                // 选择态点一下只勾选 —— 一个元素两种语义最容易误选。
+                let batch = r.batch.mode;
+                for row in rows {
                     let (chip, chip_color, chip_danger) = row.chip();
+                    if batch {
+                        body = body.child(crate::ext_batch::row(
+                            &row.name,
+                            row.summary.as_deref().unwrap_or(""),
+                            (chip, chip_color, chip_danger),
+                            &row.category.join(" · "),
+                            row.kind,
+                            desk,
+                            cx,
+                        ));
+                        continue;
+                    }
                     // 9-C：草稿比档位更要紧 —— 同一右对齐槽位二选一，不画两个。
                     let tail = match pending_link_style(row.draft) {
                         Some((label, color)) => RowTail::pending(label, color),
@@ -2057,7 +2110,34 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
             }
         }
     }
+    // 选择模式的这三块**只在选择模式里出现**：浏览态零污染（票面钉的）。
+    if r.section == Section::Extensions {
+        let selectable = ext_selectable(r, cat, &q);
+        if r.batch.mode {
+            list = list.child(crate::ext_batch::select_bar(desk, selectable, cx));
+        }
+        return list
+            .child(body)
+            .when(r.batch.mode, |el| el.child(crate::ext_batch::bottom_bar(desk, false, cx)))
+            .child(repo_plaque(r, cx))
+            .into_any_element();
+    }
     list.child(body).child(repo_plaque(r, cx)).into_any_element()
+}
+
+/// 当前筛选下**能勾**的那些名字（全选三态与「全选」按钮共用这一份）。
+///
+/// 口径跟列表完全一致：先按同一套 `ext_rows` 摊平，再按 `row_selectable` 过滤 ——
+/// 另算一遍就会出现「全选勾上的比看得见的多一条」。
+pub(crate) fn ext_selectable(r: &ResourceState, cat: Option<&str>, q: &str) -> std::collections::BTreeSet<String> {
+    let Some(view) = r.ext_view() else {
+        return Default::default();
+    };
+    ext_rows(view, cat, q)
+        .into_iter()
+        .filter(|row| crate::ext_batch::row_selectable(&row.name, row.kind))
+        .map(|row| row.name)
+        .collect()
 }
 
 /// 哪一段在画占位（决定「在等什么」那句话）。

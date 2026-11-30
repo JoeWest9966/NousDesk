@@ -904,6 +904,42 @@ impl Desktop {
                     }
                 }
                 if key == "escape" {
+                    // Desk#68 批量：Esc 逐层退 —— 结果面板 → 换类别弹层 → 批量确认层 →
+                    // 选择模式。都不动数据（票面：Esc / 退出不动数据）。
+                    let closed = weak
+                        .update(app, |this, cx| {
+                            if this.tab != Tab::Resources {
+                                return false;
+                            }
+                            if this.resources.batch.result.take().is_some() {
+                                cx.notify();
+                                return true;
+                            }
+                            if this.resources.batch.picker.take().is_some() {
+                                cx.notify();
+                                return true;
+                            }
+                            if this
+                                .resources
+                                .confirm
+                                .as_ref()
+                                .is_some_and(|c| c.is_batch())
+                            {
+                                this.resources.confirm = None;
+                                cx.notify();
+                                return true;
+                            }
+                            if this.resources.batch.mode {
+                                this.ext_batch_exit(cx);
+                                return true;
+                            }
+                            false
+                        })
+                        .unwrap_or(false);
+                    if closed {
+                        app.stop_propagation();
+                        return;
+                    }
                     // 插件复制浮层比文档阅读列更上面：Esc 先收它。
                     if weak
                         .update(app, |this, cx| {
