@@ -1062,7 +1062,8 @@ impl Desktop {
                 let now = done.lock().map(|d| *d).unwrap_or(0);
                 let alive = this
                     .update(cx, |this, cx| {
-                        let slot = this.resources.section.slot();
+                        // 槽位**是这一趟出发时的**（`slot` 在闭包外捕获）：拉的过程中
+                        // 用户可能切了段，按当前段写会把正文塞进别人的缓存。
                         let alive = this.resources.bodies[slot].is_current(generation);
                         if alive && now != last {
                             this.resources.bodies[slot].progress(generation, now);
@@ -1080,8 +1081,8 @@ impl Desktop {
                 smol::Timer::after(std::time::Duration::from_millis(100)).await;
             };
             let _ = this.update(cx, |this, cx| {
-                let slot = this.resources.section.slot();
                 // 取消了 / 又开了一趟：这一趟的结果作废（不写缓存、不改进度）。
+                // 切段不算取消：那一趟拉的还是**原来那段**的正文，落回原槽位。
                 if !this.resources.bodies[slot].is_current(generation) {
                     return;
                 }
