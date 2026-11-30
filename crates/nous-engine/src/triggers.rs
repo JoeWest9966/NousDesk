@@ -249,6 +249,61 @@ pub struct TriggerHistory {
     pub extra: HashMap<String, serde_json::Value>,
 }
 
+/// 清单校验回的一条问题（引擎半边 Nous#115 的 `nous_repo::manifest_issues`）。
+///
+/// `field` 是清单里的位置（`params[1].type`），`problem` 是人话原文，`line` 是它在那份
+/// **草稿 JSON 文本**里的行号（1 起）。客户端**不算行号、不改写 `problem`** —— 行内标红
+/// 靠 `line`，气泡里的字就是引擎那句话。
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerIssue {
+    #[serde(default)]
+    pub field: String,
+    #[serde(default)]
+    pub problem: String,
+    /// 1 起。老引擎 / 字段缺席时是 0，界面据此不标行（只留头部计数）。
+    #[serde(default)]
+    pub line: usize,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `POST /v1/trigger-projects/validate` 的回包：`{ok, issues}`。
+///
+/// `ok` = `issues` 为空（引擎自己算的那一个布尔），客户端不重算 —— 两边算法分家就会
+/// 出现「chip 说没错、引擎发布时拦下」。
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerValidation {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub issues: Vec<TriggerIssue>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+impl TriggerValidation {
+    /// 头部 chip 上那个数字：**逐条问题**计数（不是去重后的行数）。
+    pub fn count(&self) -> usize {
+        self.issues.len()
+    }
+
+    /// 这一行要不要标红（`line` 1 起；0 表示引擎没给行号）。
+    pub fn line_of(&self, line: usize) -> Option<&TriggerIssue> {
+        if line == 0 {
+            return None;
+        }
+        self.issues.iter().find(|issue| issue.line == line)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ValidateBody<'a> {
+    name: &'a str,
+    manifest: &'a serde_json::Value,
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct SaveBody<'a> {
     name: &'a str,
@@ -414,6 +469,28 @@ impl TriggerClient {
             .http
             .put(self.url("v1/trigger-projects/file")?)
             .json(&SaveBody { name, path, text, base })
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
+    /// `POST /v1/trigger-projects/validate`：**只读校验**，毫秒级，不落盘、不编译。
+    ///
+    /// `manifest` 是**草稿**（还没保存的那份），所以不能拿 `?name=` 去读盘上旧值。
+    /// 传 [`serde_json::Value::String`] 时引擎按原文算行号 —— 编辑器要行内标红，
+    /// 所以 Desk 传原文；客户端**不解析、不算行号**（`wire.md` 的 validate 条目）。
+    ///
+    /// 老内核没有这条端点 → **404 变 `Err`**：调用方据此静默降级（不标红、不拦保存），
+    /// 不许把它折成「清单没问题」。
+    pub async fn validate(
+        &self,
+        name: &str,
+        manifest: &serde_json::Value,
+    ) -> Result<TriggerValidation, EngineError> {
+        let resp = self
+            .http
+            .post(self.url("v1/trigger-projects/validate")?)
+            .json(&ValidateBody { name, manifest })
             .send()
             .await?;
         self.json(resp).await
@@ -618,6 +695,42 @@ mod tests {
         assert_eq!(list.triggers[0].name, "single-shot");
         assert_eq!(list.triggers[0].params[0].kind, "epoch");
         assert_eq!(list.repo.unwrap().head.as_deref(), Some("8517477"));
+    }
+
+    #[test]
+    fn 清单问题能落下() {
+        let raw = serde_json::json!({
+            "ok": false,
+            "issues": [
+                { "field": "params[1].type", "problem": "不认识：date", "line": 9 },
+                { "field": "summary", "problem": "缺字段或为空：summary" }
+            ]
+        });
+        let got: TriggerValidation = serde_json::from_value(raw).unwrap();
+        assert!(!got.ok);
+        assert_eq!(got.count(), 2);
+        assert_eq!(got.issues[0].field, "params[1].type");
+        assert_eq!(got.issues[0].problem, "不认识：date");
+        assert_eq!(got.issues[0].line, 9);
+        assert_eq!(got.line_of(9).unwrap().field, "params[1].type");
+        // 缺 `line` 的老形状不炸：0 = 「引擎没给行号」，不标行。
+        assert_eq!(got.issues[1].line, 0);
+        assert!(got.line_of(0).is_none());
+        assert!(got.line_of(2).is_none());
+    }
+
+    #[test]
+    fn 校验请求体是驼峰字段() {
+        let manifest = serde_json::json!({ "name": "repo-watch" });
+        let body = serde_json::to_value(ValidateBody {
+            name: "repo-watch",
+            manifest: &manifest,
+        })
+        .unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({ "name": "repo-watch", "manifest": { "name": "repo-watch" } })
+        );
     }
 
     #[test]
