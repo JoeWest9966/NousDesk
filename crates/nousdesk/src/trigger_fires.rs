@@ -319,7 +319,7 @@ fn row_of(entry: FireEntry, now_ms: i64) -> Row {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "—".to_string());
     let res = match entry.note.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-        Some(note) => format!("{label} · {}", clip(note, 18)),
+        Some(note) => format!("{label} · {}", crate::text_clip::clip(note, 18)),
         None => label.to_string(),
     };
     Row {
@@ -384,7 +384,10 @@ fn day_label(at_ms: i64) -> String {
 }
 
 /// `5 分钟前`。时钟回拨（负数）说「刚刚」，不写「-3 分钟前」。
-fn ago(at_ms: i64, now_ms: i64) -> String {
+///
+/// **只此一份**：详情页底脚那句「最近一次读账 …」也调它（`triggers.rs`），
+/// 两处各写一遍已经差过口径（那边少了「天前」）。
+pub(crate) fn ago(at_ms: i64, now_ms: i64) -> String {
     let d = (now_ms - at_ms).max(0);
     if d < 60_000 {
         "刚刚".to_string()
@@ -400,19 +403,7 @@ fn ago(at_ms: i64, now_ms: i64) -> String {
 /// 参数列：压成一行（空白折成一个空格），过长截断加 `…`。
 fn one_line(text: &str, max: usize) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    clip(&flat, max)
-}
-
-fn clip(text: &str, max: usize) -> String {
-    let mut out = String::with_capacity(text.len().min(max * 4));
-    for (i, ch) in text.chars().enumerate() {
-        if i >= max {
-            out.push('…');
-            break;
-        }
-        out.push(ch);
-    }
-    out
+    crate::text_clip::clip(&flat, max)
 }
 
 #[cfg(test)]

@@ -217,10 +217,12 @@ pub(crate) fn rows(entries: &[TriggerHistoryEntry], item_version: &str) -> Vec<R
         .enumerate()
         .map(|(i, e)| {
             // 「这一版比上一版多了/少了几个参数」：拿它和更旧的那一条（i+1）比。
+            // **没变化就不画**（`None`），别编一行「+0 参数 / −0 参数」—— 那一行不携带
+            // 任何信息，还跟「缺快照」长得一样（`wire.md`：不编 +0/−0）。
             let delta = match (snapshots.get(i + 1), snapshots.get(i)) {
                 (Some(Some(older)), Some(Some(newer))) => {
                     let (added, removed) = param_delta(older, newer);
-                    Some(delta_label(added, removed))
+                    delta_label(added, removed)
                 }
                 _ => None,
             };
@@ -283,9 +285,16 @@ fn param_delta(older: &[String], newer: &[String]) -> (usize, usize) {
     (added, removed)
 }
 
-/// 表里那一小枚机器算的徽标：`+1 参数 / −0 参数`。
-fn delta_label(added: usize, removed: usize) -> String {
-    format!("+{added} 参数 / −{removed} 参数")
+/// 表里那一小枚机器算的徽标：`+1 参数` / `−1 参数`（两边都有就 `+1 参数 / −2 参数`）。
+///
+/// **零头不写**：`+0 参数 / −0 参数` 是噪声，且和「缺快照不画」混成同一个样子。
+fn delta_label(added: usize, removed: usize) -> Option<String> {
+    match (added, removed) {
+        (0, 0) => None,
+        (added, 0) => Some(format!("+{added} 参数")),
+        (0, removed) => Some(format!("−{removed} 参数")),
+        (added, removed) => Some(format!("+{added} 参数 / −{removed} 参数")),
+    }
 }
 
 fn confirm_lines(h: &History, item_version: &str) -> Vec<String> {
@@ -435,7 +444,7 @@ mod tests {
     #[test]
     fn param_delta_is_machine_computed_from_engine_snapshots() {
         let got = rows(&history().history, "v12");
-        assert_eq!(got[0].delta.as_deref(), Some("+1 参数 / −0 参数"), "v12 比 v11 多了 mode");
+        assert_eq!(got[0].delta.as_deref(), Some("+1 参数"), "v12 比 v11 多了 mode");
         assert_eq!(got[1].delta, None, "v10 没有快照 → 不编一个 0/0");
         assert_eq!(got[2].delta, None, "最旧那条没有更旧的可以比");
 
@@ -448,7 +457,29 @@ mod tests {
         }))
         .unwrap();
         let got = rows(&raw.history, "v2");
-        assert_eq!(got[0].delta.as_deref(), Some("+0 参数 / −1 参数"));
+        assert_eq!(got[0].delta.as_deref(), Some("−1 参数"));
+
+        // 参数没变：一行都不画（`+0 参数 / −0 参数` 是噪声，且和「缺快照」撞脸）。
+        let raw: TriggerHistory = serde_json::from_value(serde_json::json!({
+            "history": [
+                {"version": 2, "params": ["a", "b"]},
+                {"version": 1, "params": ["b", "a"]}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(rows(&raw.history, "v2")[0].delta, None);
+    }
+
+    /// 版本号即使是字符串写法，表也照画（引擎那边两种都收）。
+    #[test]
+    fn string_versions_parse_and_label_the_same() {
+        let raw: TriggerHistory = serde_json::from_value(serde_json::json!({
+            "history": [{"version": "12", "summary": "字符串版本"}]
+        }))
+        .unwrap();
+        let got = rows(&raw.history, "v12");
+        assert_eq!(got[0].label, "v12");
+        assert!(got[0].current);
     }
 
     /// 确认屏的说明行：版本号 / 提交号 / 文件数全来自引擎，客户端只拼句子。

@@ -218,7 +218,7 @@ pub struct NewTrigger {
 ///
 /// **判定全在引擎**：哪些组合的参数会因为这次发布 / 回滚失效，是引擎拿 combos 回包
 /// + 新旧 params schema 比出来的。客户端只渲染，不算 diff、不重排、不翻译 `reason`。
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TriggerAffected {
     /// 组合名（`GET /v1/combos/{section}` 那一行的 `name`）。
@@ -285,6 +285,10 @@ pub struct TriggerPublish {
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TriggerHistoryEntry {
+    /// **数字 / 字符串都收**（`12` / `"12"` / `"v12"`）：同一份清单里 `TriggerItem.version`
+    /// 是字符串（`"v12"`），引擎哪天把历史这格也对齐成字符串，整条 history 都会解析失败、
+    /// 详情页那一节静默收起 —— 一个类型写法变化换一整节消失，不值。
+    #[serde(deserialize_with = "de_version")]
     pub version: i64,
     #[serde(default)]
     pub commit: Option<String>,
@@ -298,6 +302,27 @@ pub struct TriggerHistoryEntry {
     pub params: Option<serde_json::Value>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// 版本号归一：数字照收，字符串去掉可选的 `v` 再按整数解析。
+fn de_version<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error as _;
+    match serde::Deserialize::deserialize(deserializer)? {
+        serde_json::Value::Number(n) => n
+            .as_i64()
+            .ok_or_else(|| D::Error::custom(format!("版本号不是整数：{n}"))),
+        serde_json::Value::String(s) => {
+            let text = s.trim();
+            let digits = text.strip_prefix(['v', 'V']).unwrap_or(text);
+            digits
+                .parse::<i64>()
+                .map_err(|_| D::Error::custom(format!("版本号读不出整数：{s}")))
+        }
+        other => Err(D::Error::custom(format!("版本号形状不认识：{other}"))),
+    }
 }
 
 /// `GET /v1/trigger-projects/history?name=`。引擎已按从新到旧排好，客户端**不许**再排一次。
@@ -1000,6 +1025,29 @@ mod tests {
         assert_eq!(got.history[1].commit, None);
         assert_eq!(got.history[1].summary, "");
         assert!(got.extra.contains_key("name"));
+    }
+
+    /// 版本号两种形状都要收：数字（现行回包）与字符串（`"12"` / `"v12"`，跟清单那格
+    /// `TriggerItem.version` 同一写法）。收到一半解析失败就是整条 history 静默消失。
+    #[test]
+    fn 发布历史的版本号数字字符串都收() {
+        let got: TriggerHistory = serde_json::from_value(serde_json::json!({
+            "history": [
+                { "version": 12, "summary": "数字" },
+                { "version": "11", "summary": "数字字符串" },
+                { "version": "v10", "summary": "带 v 的字符串" }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            got.history.iter().map(|e| e.version).collect::<Vec<_>>(),
+            vec![12, 11, 10]
+        );
+        // 认不出来才是错（不静默折成 0 —— 0 会让回滚打到不存在的版本）。
+        let bad: Result<TriggerHistory, _> = serde_json::from_value(serde_json::json!({
+            "history": [{ "version": "0.1.0" }]
+        }));
+        assert!(bad.is_err(), "非整数版本号必须报错，不能折成 0");
     }
 
     #[test]

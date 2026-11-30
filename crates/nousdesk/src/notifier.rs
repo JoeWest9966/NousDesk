@@ -105,35 +105,29 @@ pub(crate) fn one_line(text: &str) -> String {
 }
 
 /// 送出去。**发不出去不算错误** —— 只记一行日志。
+///
+/// **只有 Linux 这一条路**（AGENTS：平台只做 Linux）：不写「将来在别的平台怎么办」
+/// 的那种永不编译的分支 —— 它只会让人以为那里有实现。
 pub(crate) fn deliver(notice: Option<Notice>) {
     let Some(notice) = notice else { return };
-    #[cfg(target_os = "linux")]
-    {
-        let Some(handle) = crate::TOKIO.get().cloned() else {
-            log::info!("通知：没有运行时，跳过「{}」", notice.summary);
-            return;
-        };
-        // 不占 UI 线程：DBus 那边再怎么慢也不该拖住一次重绘。
-        handle.spawn(async move {
-            match send(&notice).await {
-                Ok(()) => log::info!("通知：已发「{}」", notice.summary),
-                Err(e) => log::info!("通知：发不出去（不当作错误）{e}"),
-            }
-        });
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        log::info!("通知：本平台不做桌面通知，跳过「{}」", notice.summary);
-    }
+    let Some(handle) = crate::TOKIO.get().cloned() else {
+        log::info!("通知：没有运行时，跳过「{}」", notice.summary);
+        return;
+    };
+    // 不占 UI 线程：DBus 那边再怎么慢也不该拖住一次重绘。
+    handle.spawn(async move {
+        match send(&notice).await {
+            Ok(()) => log::info!("通知：已发「{}」", notice.summary),
+            Err(e) => log::info!("通知：发不出去（不当作错误）{e}"),
+        }
+    });
 }
 
-#[cfg(target_os = "linux")]
 async fn send(notice: &Notice) -> Result<(), String> {
     send_at(zbus::Address::session().map_err(|e| e.to_string())?, notice).await
 }
 
 /// 指定总线地址发一条（测试用这个缝：给个不存在的 socket 就该 `Err`，不许 panic）。
-#[cfg(target_os = "linux")]
 async fn send_at(bus: zbus::Address, notice: &Notice) -> Result<(), String> {
     use std::collections::HashMap;
 
@@ -300,7 +294,6 @@ mod tests {
 
     /// 验收 3：DBus 不可用 → 静默降级（这里只钉「返回 Err 而不是 panic」，
     /// 调用方 `deliver` 把它记成一行日志）。
-    #[cfg(target_os = "linux")]
     #[test]
     fn unreachable_bus_returns_error_without_panicking() {
         let rt = tokio::runtime::Builder::new_current_thread()
