@@ -14,11 +14,12 @@
 //! - `pin` = 认这一版（决定了「比谁」）
 //! - `sync` = 拉 + 认最新（一步两件事，所以必须是一个显式按钮）
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -28,6 +29,7 @@ use nous_engine::upstream::{
     Compared, ComparedFile, Preview, Source, TreeItem, UpstreamClient, UpstreamError,
     UpstreamOverview, UpstreamStatus,
 };
+use nous_engine::Elements;
 
 use crate::app::{Desktop, NoticeKind};
 
@@ -61,8 +63,75 @@ pub(crate) struct AdoptConfirm {
     pub(crate) path: String,
     pub(crate) name: String,
     pub(crate) files: Vec<String>,
+    /// #35：这个源上游的协议判定（概览行透传）。`None` = 旧引擎 / 老数据没判过
+    /// → 确认层少这一行，一切照旧（能力判定走「字段有没有」，不猜）。
+    pub(crate) license: Option<String>,
+    /// #38：这条技能的导入历史（tree 回包透传，最近在前）。空 / 老引擎没字段
+    /// → 确认层少这一行（只是提醒不是警告，防重复导入不自知）。
+    pub(crate) history: Vec<nous_engine::upstream::AdoptHistoryRow>,
+    /// #38：adopt 回包里缺的邻居（`present:false`）。`None` = 还没 adopt / 全在 /
+    /// 老引擎没字段 → 邻居段不出现，零打扰。有值时确认层**不关**：第一条已落仓，
+    /// 追加「引用的邻居」段 + 「一起导入（N）」。
+    pub(crate) neighbors: Option<Vec<nous_engine::upstream::AdoptNeighbor>>,
+    /// 「一起导入」的逐条结果（复用 B2 逐条各自成败的口径）。
+    pub(crate) batch: Vec<BatchRow>,
+    /// 「一起导入」跑着中（按钮文案变「导入中…」且不可再点）。
+    pub(crate) batch_running: bool,
     pub(crate) busy: bool,
     pub(crate) err: Option<String>,
+}
+
+/// #35：adopt 确认层的协议一行长什么样。只说、不拦、不弹窗。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LicenseLine {
+    /// 认出的协议（值原样透传，如 `MIT`）—— 尾注「声明已随包拷入」。
+    Known(String),
+    /// `custom`：有声明但非标准。
+    Custom,
+    /// `none`：判过、上游无 LICENSE —— 黄字一行，不整框。
+    Warn,
+}
+
+/// #38：确认层邻居滚动区的可见高度上限（逻辑像素）。抽成常量是为了让策略
+/// 可单测：渲染层的 `max_h(t().d(…))` 从这里取值，缩放随皮走，策略不变。
+pub(crate) const ADOPT_NEIGHBORS_MAX_H: f32 = 240.;
+
+/// #38：确认层的历史一行（kv 的键 + 值文案）。
+/// 键固定「上次」，值如「11-02 adopt · 11-20 删除」—— muted 色，不黄不红
+/// （只是提醒不是警告，防重复导入不自知）。纯文案函数，不碰样式。
+fn adopt_history_copy(history: &[nous_engine::upstream::AdoptHistoryRow]) -> Option<(&'static str, String)> {
+    let first = history.first()?;
+    // 内核口径：最近在前。这里只负责把第一行翻译成一句中文，不猜不排序。
+    fn short(iso: &str) -> &str {
+        iso.get(..10).unwrap_or(iso).get(5..).unwrap_or(iso)
+    }
+    let mut text = format!("{} adopt", short(&first.adopted_at));
+    if let Some(removed) = first.removed_at.as_deref() {
+        text.push_str(&format!(" · {} 删除", short(removed)));
+    }
+    Some(("上次", text))
+}
+
+/// #38：确认层邻居段的判定：只列 `present:false` 的（在的不列）；
+/// 空 / 全在 / 老引擎没字段 → `None`（段不出现，零打扰）。
+fn missing_neighbors(
+    neighbors: &[nous_engine::upstream::AdoptNeighbor],
+) -> Option<Vec<nous_engine::upstream::AdoptNeighbor>> {
+    let miss: Vec<_> = neighbors
+        .iter()
+        .filter(|n| !n.present)
+        .cloned()
+        .collect();
+    (!miss.is_empty()).then_some(miss)
+}
+
+/// `license` 字段 → 确认层那一行。字段没有（旧引擎 / 没判过）→ 不画。
+fn license_line(license: Option<&str>) -> Option<LicenseLine> {
+    match license? {
+        "none" => Some(LicenseLine::Warn),
+        "custom" => Some(LicenseLine::Custom),
+        other => Some(LicenseLine::Known(other.to_string())),
+    }
 }
 
 /// 批量导入的一条结果（B2 结果单）。
@@ -96,11 +165,18 @@ pub(crate) struct DeleteConfirm {
 }
 
 /// 添加订阅（E2）：**先看货再订**。地址 → 解析 → 预览条数 / 体积 → 订阅。
+///
+/// Nous#33：多一格「凭证」—— 引用元素页里一颗 `kind:"credential"` 的包
+/// （`selected: None` = 匿名）。**没有输入框**：不在订阅页造第二个填 token 的地方，
+/// 值的家在元素页 + 内核的 0600 文件。下拉里过期 / 缺值的包露出来但灰掉；
+/// 想要新的去元素页「新建」（下拉尾行跳元素页）。
 pub(crate) struct AddForm {
     pub(crate) url: Entity<InputState>,
     pub(crate) name: Entity<InputState>,
     pub(crate) branch: Entity<InputState>,
     pub(crate) prefix: Entity<InputState>,
+    /// 选中的凭证包 id；`None` = 匿名（默认）。不存状态副本 —— 灰不灰每次照引擎现算。
+    pub(crate) credential: Option<String>,
     pub(crate) preview: Option<Preview>,
     pub(crate) busy: bool,
     pub(crate) err: Option<String>,
@@ -124,6 +200,194 @@ pub(crate) struct ImportView {
     pub(crate) confirming: bool,
 }
 
+/// #39：上游页空态的起步推荐 —— 硬编码在客户端（就是营销文案，不查不验），
+/// 将来换列表改这里即可。描述与 license 字样**写死**，内核不掺和。
+/// 「＋ 添加自己的…」不在表里：它是既有「添加订阅」入口的兑底，永远排在推荐块下面。
+pub(crate) struct Recommended {
+    pub(crate) name: &'static str,
+    pub(crate) url: &'static str,
+    pub(crate) desc: &'static str,
+}
+
+pub(crate) const RECOMMENDED: &[Recommended] = &[
+    Recommended {
+        name: "anthropics/skills",
+        url: "https://github.com/anthropics/skills",
+        desc: "Anthropic 官方技能仓（pdf-extract 等） · MIT",
+    },
+    Recommended {
+        name: "obra/superpowers",
+        url: "https://github.com/obra/superpowers",
+        desc: "严格 TDD / codemode 一路（tdd、wizard 等） · MIT",
+    },
+    Recommended {
+        name: "mattpocock/skills",
+        url: "https://github.com/mattpocock/skills",
+        desc: "调研 / 拷问 / 写作（research、grilling 等） · MIT",
+    },
+];
+
+/// 推荐行的行内状态：闲 → 忙 → 成（✓）/ 败（留话可重试）。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum RecRow {
+    Idle,
+    Busy,
+    Done,
+    Failed(String),
+}
+
+/// 推荐行按钮 id（`ghost` 要 `&'static str`，按索引取，不每次渲染泄露一个）。
+const REC_IDS: [&str; 3] = ["rec-0", "rec-1", "rec-2"];
+
+// ── #30：订阅源头像 ──────────────────────────────────────────────
+
+/// 一个 owner 的头像状态机：**占位先行，图到只换内容不重排**。
+/// `Pending` / `Fail` / 没这条 → 首字母方块；`Ok` → 真图。永远没有「空格」。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum AvatarCell {
+    /// 代理请求在路上（渲染上 = 首字母方块，尺寸一样所以不跳）。
+    Pending,
+    /// 解好的 BGRA 帧。
+    Ok(Arc<RenderImage>),
+    /// 取不到 / 解不动：会话内不再重试，永远首字母方块。
+    Fail,
+}
+
+/// 订阅表单里那份「凭证下拉」的一行（Nous#103 → Desk#33）。
+/// `id` 是元素库里 credential 包的 id；匿名那行不在表里 —— 它是缺省态，单独画。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum CredentialPick {
+    /// 匿名（默认）。引擎那边就是「不写 `credential` 键」。
+    Anonymous,
+    /// 一颗现成的凭证包（灰不灰由 `usable` 说，但**露出来**：过期/缺值的也要看得见）。
+    Package {
+        id: String,
+        /// `package_kind()` 那套映射翻出来的中文类型（HTTPS token / SSH key / …）。
+        label: String,
+        /// 引擎现算的就绪状态；老引擎没回 `credential` 块 = `None`（不猜，不灰）。
+        state: Option<String>,
+        /// 有值（`ready`）才可选；过期 / 缺值 / 未知状态 → 灰（露出但不挂点）。
+        usable: bool,
+    },
+}
+
+/// 订阅表单里那个凭证下拉的候选项：匿名永远是第一项，之后是元素库里全部
+/// `kind:"credential"` 的包（顺序照引擎回包，不重排）。
+///
+/// 纯函数，不碰 `Desktop` —— 元素页数据没拉到 / 引擎不带 credential 时表里只有匿名，
+/// 一切照旧（票面验收 1：faux 引擎不带 credential 时一切照旧）。
+pub(crate) fn credential_picks(data: Option<&Elements>) -> Vec<CredentialPick> {
+    let mut picks = vec![CredentialPick::Anonymous];
+    if let Some(data) = data {
+        for e in &data.packages {
+            if !e.is_credential() {
+                continue;
+            }
+            let state = e.credential().map(|c| c.state().to_string());
+            picks.push(CredentialPick::Package {
+                id: e.id.clone(),
+                label: credential_kind_label(e.ckind()),
+                usable: e.credential().is_some_and(|c| c.is_ready()),
+                state,
+            });
+        }
+    }
+    picks
+}
+
+/// 凭证类型的中文标签：行尾那一格 / 下拉里那一行共用一份映射
+/// （票面：`HTTPS token` / `SSH key` / `用户+密码` / `API key`，未知 `ckind` 照实透传）。
+pub(crate) fn credential_kind_label(ckind: Option<&str>) -> String {
+    match ckind {
+        Some("token") => "HTTPS token".into(),
+        Some("ssh-key") => "SSH key".into(),
+        Some("userpass") => "用户+密码".into(),
+        Some("api-key") => "API key".into(),
+        Some(other) => other.to_string(),
+        None => "凭证".into(),
+    }
+}
+
+/// 地址的域（订阅表单里「为这个域建组」的那句提示用）：
+/// `https://git.acme.local/scm/x.git` → `git.acme.local`。
+/// ssh / 裸路径 → `None`（提示不弹，不猜域）。
+pub(crate) fn host_of_url(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    let port = parsed.port();
+    Some(match port {
+        Some(p) => format!("{host}:{p}"),
+        None => host.to_string(),
+    })
+}
+
+/// owner 只从 http(s) 地址的**第一段**取；ssh 内网仓 / 裸路径 / 空路径 → `None`
+/// （意味着「不打代理端、直接首字母方块」，不是错误）。
+pub(crate) fn owner_of(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let seg = parsed.path_segments()?.next()?.trim();
+    if seg.is_empty() { None } else { Some(seg.to_string()) }
+}
+
+/// PNG 字节 → `RenderImage`（RGBA→BGRA，GPUI 要的字节序）。
+/// 解不动出 `None` —— 落首字母方块是调用方的事，这里不 panic。
+fn decode_png(bytes: Vec<u8>) -> Option<Arc<RenderImage>> {
+    let mut rgba = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    rgba.pixels_mut().for_each(|p| p.0.swap(0, 2));
+    let frame = image::Frame::new(rgba);
+    Some(Arc::new(RenderImage::new(smallvec::SmallVec::from_elem(
+        frame, 1,
+    ))))
+}
+
+/// 头像格（#30）：占位和真图**同尺寸同 flex-basis** —— 图到那一刻不许跳 24px。
+/// 圆角不写死，跟 `t().r()` 走（mono 皮 0 = 方图，ModelS 等皮自动变圆）。
+fn avatar_tile(desk: &Desktop, owner: Option<&str>, size: f32) -> AnyElement {
+    if let Some(AvatarCell::Ok(image)) =
+        owner.and_then(|o| desk.upstream.avatars.get(o))
+    {
+        return img(ImageSource::Render(image.clone()))
+            .w(t().d(size))
+            .h(t().d(size))
+            .flex_none()
+            .rounded(t().r(6.))
+            .into_any_element();
+    }
+    // 占位 = 首字母方块（accent_soft 底、1px 边），和真图同尺寸同 flex-basis。
+    let letter = owner
+        .and_then(|o| o.chars().next())
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".into());
+    div()
+        .w(t().d(size))
+        .h(t().d(size))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(t().r(6.))
+        .bg(rgb(t().p.accent_soft))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line_soft))
+        .text_size(t().fs(size * 0.45))
+        .text_color(rgb(t().p.text_2))
+        .child(letter)
+        .into_any_element()
+}
+
+/// 一键订阅的那条订阅：**既有 write_sources 腿 + 默认配置**（不选分支、不选子目录），
+/// 名字从地址取、撞表自动退让 —— 和「添加订阅」同一套取名规则，不另造。
+pub(crate) fn recommended_source(idx: usize, taken: &[String]) -> Option<Source> {
+    let rec = RECOMMENDED.get(idx)?;
+    Some(Source::new(derive_name(rec.url, taken), rec.url, None, None))
+}
+
 /// 换地址（Desk#31）：只改 `sources.json` 那一行的 `url`。
 ///
 /// 名字 / 分支 / 子目录 / 认的版本（`version`）**都不动** —— 它们是「这条订阅是什么」，
@@ -136,6 +400,51 @@ pub(crate) struct UrlForm {
     pub(crate) old: String,
     pub(crate) busy: bool,
     pub(crate) err: Option<String>,
+}
+
+/// 换凭证包（Desk#33 review）：auth-failed 死链的第三个出口改成换**已有**的包。
+/// 候选照订阅表单的 `credential_picks`（含过期/缺值灰显），选完走既有
+/// write_sources 腿改那一行的 `credential` —— 不跳元素页，不造新调用。
+pub(crate) struct SwitchCredForm {
+    /// 哪个源（`sources.json` 里的 `name`）。
+    pub(crate) name: String,
+    /// 选中的包 id；`None` = 匿名（把那行的 `credential` 摘掉）。
+    pub(crate) picked: Option<String>,
+    pub(crate) busy: bool,
+    pub(crate) err: Option<String>,
+}
+
+/// #34：版本选择器弹层（形式②）。打开时问一次 `GET …/upstream/:id/tags`。
+/// 无 tag 仓（`tags` 空）退化成「提交历史」提示 + 快照行，切换仍走同一条 pin 腿
+/// （钉 commit，只是没有门面）。
+pub(crate) struct VersionPicker {
+    /// 哪个源的选择器。
+    pub(crate) name: String,
+    /// tags 清单（tags 回包；`None` = 还在路上）。
+    pub(crate) tags: Option<Vec<PickerRow>>,
+    /// tags 端点挂了（老引擎 404 = 没这条腿，弹层退回「版本管理要新内核」提示）。
+    pub(crate) err: Option<String>,
+    /// 搜索框（纯本地过滤，敲字不发请求）。
+    pub(crate) query: Entity<InputState>,
+}
+
+/// #34：切版本确认层。**不可逆动作多走一步** —— 写影响不写「确定吗」。
+/// 影响三条都是本地推导：已导入不动 / 本地改过只标不覆盖 / 锚从旧换新。
+/// 400 BadTag 时 `bad_tags` 携带引擎回的现有清单，就地展示。
+pub(crate) struct SwitchConfirm {
+    pub(crate) source: String,
+    /// 目标门面 tag（无 tag 仓 = commit 短哈希展示）。
+    pub(crate) tag: String,
+    /// 目标锚（tags 清单里的 sha；无 tag 仓时是镜像里的 commit）。
+    pub(crate) pin: String,
+    /// 当前门面（可能没有）。
+    pub(crate) cur_tag: Option<String>,
+    /// 当前锚（可能没有）。
+    pub(crate) cur_sha: Option<String>,
+    pub(crate) busy: bool,
+    pub(crate) err: Option<String>,
+    /// 400 BadTag 的现有 tag 清单（就地展示，让人重选）。
+    pub(crate) bad_tags: Option<Vec<PickerRow>>,
 }
 
 pub(crate) struct UpstreamState {
@@ -161,6 +470,10 @@ pub(crate) struct UpstreamState {
     pub(crate) import: Option<ImportView>,
     /// 换地址（#31）：只改 url 一格。
     pub(crate) change_url: Option<UrlForm>,
+    /// 换凭证包（Desk#33 review）：auth-failed 死链的「换一个凭证包…」出口 ——
+    /// 从现有的 credential 包里挑一颗，选中后走既有 write_sources 腿改
+    /// `sources.json` 那行的 `credential`。`None` = 浮层关着。
+    pub(crate) switch_cred: Option<SwitchCredForm>,
     /// 多选态（M1）：左栏头变「已选 N · 全选 · 取消」，每行前长出方框。
     pub(crate) sel_mode: bool,
     pub(crate) sel: HashSet<String>,
@@ -168,6 +481,20 @@ pub(crate) struct UpstreamState {
     pub(crate) delete: Option<DeleteConfirm>,
     /// 逐条状态（`upstream/states`）：列表行 chip 的唯一依据。
     pub(crate) states: Option<Vec<nous_engine::upstream::SkillState>>,
+    /// #39：空态推荐块的行内状态（与 `RECOMMENDED` 等长），闲/忙/✓/败。
+    pub(crate) rec: Vec<RecRow>,
+    /// #30：owner → 头像状态（内存缓存，会话内不重复拉）。
+    pub(crate) avatars: HashMap<String, AvatarCell>,
+    /// #34：版本选择器弹层（形式②）。打开时拉一次 tags 清单。
+    pub(crate) picker: Option<VersionPicker>,
+    /// #34：切版本确认层（不可逆动作多走一步）。
+    pub(crate) switch_confirm: Option<SwitchConfirm>,
+    /// #34：「稍后」过的（源, 版本）—— 内存态，下次 check 再提。
+    pub(crate) dismissed: Vec<(String, String)>,
+    /// #34：跳过表（本地状态，不进内核）。启动时读一次。
+    pub(crate) skip: serde_json::Map<String, serde_json::Value>,
+    /// #34：定时 check 腿在跑（防重复点火；关页退出）。
+    pub(crate) check_loop_on: bool,
     pub(crate) loading: bool,
     pub(crate) busy: Option<String>,
     pub(crate) error: Option<String>,
@@ -192,10 +519,18 @@ impl UpstreamState {
             export: None,
             import: None,
             change_url: None,
+            switch_cred: None,
             sel_mode: false,
             sel: HashSet::new(),
             delete: None,
             states: None,
+            rec: RECOMMENDED.iter().map(|_| RecRow::Idle).collect(),
+            avatars: HashMap::new(),
+            picker: None,
+            switch_confirm: None,
+            dismissed: Vec::new(),
+            skip: serde_json::Map::new(),
+            check_loop_on: false,
             loading: false,
             busy: None,
             error: None,
@@ -304,11 +639,18 @@ impl Desktop {
     pub(crate) fn upstream_open(&mut self, mode: UpMode, cx: &mut Context<Self>) {
         self.resources.view = crate::resource_write::View::Upstream;
         self.upstream.mode = mode;
+        // #34：跳过表（本地）读一次 + 定时 check 腿起一圈（每 6 分钟，逐源只查不拉）。
+        if self.upstream.skip.is_empty() {
+            self.upstream.skip = SkipFile { path: skip_file_path() }.load();
+        }
+        self.upstream_start_check_loop(cx);
         self.upstream_load(cx);
     }
 
     pub(crate) fn upstream_close(&mut self, cx: &mut Context<Self>) {
         self.resources.view = crate::resource_write::View::Browse;
+        // #34：定时腿跟着页走（页关了就别再问远端）。
+        self.upstream_stop_check_loop(cx);
         cx.notify();
     }
 
@@ -354,6 +696,8 @@ impl Desktop {
                     Ok(Err(e)) => log::info!("上游概览读不到：{e}"),
                     Err(e) => log::info!("上游概览任务挂了：{e}"),
                 }
+                // #30：概览一到就把头像都拉上（渲染层只读缓存，不发请求）。
+                this.upstream_prefetch_avatars(cx);
                 let sub = this.upstream.sub.clone();
                 if let Some(sub) = sub {
                     this.upstream_load_tree(sub, cx);
@@ -451,6 +795,77 @@ impl Desktop {
         .detach();
     }
 
+    /// #30：拉一个 owner 的头像（内核代理 + 缓存）。**只拉一次**：
+    /// 状态机先记 `Pending`（渲染上已是首字母方块），回来才换 `Ok` / `Fail`，
+    /// `cx.notify()` 一次 —— 换的是内容不是布局，行高不动。
+    pub(crate) fn upstream_ensure_avatar(&mut self, owner: String, cx: &mut Context<Self>) {
+        if self.upstream.avatars.contains_key(&owner) {
+            return;
+        }
+        let Some(client) = self.up_client() else { return };
+        self.upstream.avatars.insert(owner.clone(), AvatarCell::Pending);
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let res = {
+                let c = client.clone();
+                let o = owner.clone();
+                handle.spawn(async move { c.avatar(&o).await }).await
+            };
+            let _ = this.update(cx, |this, cx| {
+                let cell = match res {
+                    Ok(Ok(bytes)) => match decode_png(bytes) {
+                        Some(image) => AvatarCell::Ok(image),
+                        // 解不动也兑底：不 panic、不弹窗，方块继续顶。
+                        None => {
+                            log::info!("头像解不动（落首字母方块）：{owner}");
+                            AvatarCell::Fail
+                        }
+                    },
+                    Ok(Err(e)) => {
+                        log::info!("头像取不到（落首字母方块）：{owner} {e}");
+                        AvatarCell::Fail
+                    }
+                    Err(e) => {
+                        log::info!("头像任务挂了：{owner} {e}");
+                        AvatarCell::Fail
+                    }
+                };
+                this.upstream.avatars.insert(owner, cell);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// #30：把当前知道的 owner 都过一遍 `ensure`：左栏 24、详情 40、技能页「上游」
+    /// 行 16 的图全靠它 —— 渲染层只读缓存，不在渲染里发请求。
+    pub(crate) fn upstream_prefetch_avatars(&mut self, cx: &mut Context<Self>) {
+        let mut owners: Vec<String> = self
+            .upstream
+            .overview
+            .as_ref()
+            .map(|o| o.sources.iter().filter_map(|s| owner_of(&s.url)))
+            .into_iter()
+            .flatten()
+            .collect();
+        // 技能详情「上游」行的 owner：脚标里的源名 → 概览行 → url 第一段。
+        // 概览没来 / 源已删 → 那行就永远是首字母方块（不是错误）。
+        if let Some(states) = self.upstream.states.as_ref() {
+            for state in states {
+                if let Some(row) = self.upstream.row_of(&state.source)
+                    && let Some(owner) = owner_of(&row.url)
+                {
+                    owners.push(owner);
+                }
+            }
+        }
+        owners.sort();
+        owners.dedup();
+        for owner in owners {
+            self.upstream_ensure_avatar(owner, cx);
+        }
+    }
+
     pub(crate) fn upstream_check(&mut self, cx: &mut Context<Self>) {
         let Some(client) = self.up_client() else { return };
         self.upstream.busy = Some("正在问远端…".into());
@@ -483,6 +898,8 @@ impl Desktop {
             let _ = this.update(cx, |this, cx| match res {
                 Ok(Ok(states)) => {
                     this.upstream.states = Some(states.skills);
+                    // #30：技能详情「上游」行的 16px 头像靠这份口径补拉。
+                    this.upstream_prefetch_avatars(cx);
                     cx.notify();
                 }
                 // 没订阅 / 没导入过 → 空表就是正确答案；读不到也别把技能页染红。
@@ -514,6 +931,7 @@ impl Desktop {
                 if let Ok(Ok(o)) = res {
                     this.upstream.overview = Some(o);
                 }
+                this.upstream_prefetch_avatars(cx);
                 cx.notify();
             });
         })
@@ -613,6 +1031,296 @@ impl Desktop {
             });
         })
         .detach();
+    }
+
+    // ── #34：版本管理（胶囊+选择器 / 切换确认 / 通知 / 定时 check 腿）──────────
+
+    /// 打开版本选择器（形式②）：问一次 `GET …/upstream/:id/tags`。
+    /// 要 `window`（`InputState::new`）。
+    pub(crate) fn upstream_open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.upstream.sub.clone() else { return };
+        let Some(client) = self.up_client() else { return };
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("搜版本号 / 说明"));
+        // 敲字要重画（搜索是纯本地过滤，不发请求）。
+        cx.subscribe_in(&query, window, |_, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        self.upstream.picker = Some(VersionPicker {
+            name: name.clone(),
+            tags: None,
+            err: None,
+            query,
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let res = handle.spawn(async move { client.tags(&name).await }).await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(picker) = this.upstream.picker.as_mut() else { return };
+                match res {
+                    Ok(Ok(list)) => {
+                        picker.tags = Some(
+                            list.tags
+                                .iter()
+                                .map(|t| PickerRow {
+                                    t: t.t.clone(),
+                                    sha: t.sha.clone(),
+                                    date: t.date.clone(),
+                                    note: None,
+                                    kind: Some(if t.t.contains("-rc") || t.t.contains("-beta") {
+                                        String::from("pre")
+                                    } else {
+                                        String::from("stable")
+                                    }),
+                                })
+                                .collect(),
+                        );
+                    }
+                    Ok(Err(e)) => picker.err = Some(format!("{e}")),
+                    Err(e) => picker.err = Some(format!("任务挂了：{e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn upstream_close_picker(&mut self, cx: &mut Context<Self>) {
+        self.upstream.picker = None;
+        cx.notify();
+    }
+
+    /// 选择器里选一行（tag + sha）→ 开确认层。当前行（`cur == t`）不进 —— 那行点不动。
+    pub(crate) fn upstream_pick_version(
+        &mut self,
+        t: String,
+        sha: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.upstream.row().cloned() else { return };
+        // 已在这版上：不进确认层（那是在浪费一次点击）。
+        if row.cur.as_deref() == Some(t.as_str()) {
+            self.notify("已经钉在这版上", NoticeKind::Info, cx);
+            return;
+        }
+        self.upstream.picker = None;
+        self.upstream.switch_confirm = Some(SwitchConfirm {
+            source: row.name.clone(),
+            tag: t,
+            pin: sha,
+            cur_tag: row.cur.clone(),
+            cur_sha: row.cur_sha.clone(),
+            busy: false,
+            err: None,
+            bad_tags: None,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn upstream_cancel_switch(&mut self, cx: &mut Context<Self>) {
+        self.upstream.switch_confirm = None;
+        cx.notify();
+    }
+
+    /// 确认了就切：`POST …/pin`（带 `pin` + `tag` + `requestId`）。
+    /// requestId = 同一目标态同锚（回包丢了再点一次不落第二条提交）。
+    pub(crate) fn upstream_do_switch(&mut self, cx: &mut Context<Self>) {
+        let Some(confirm) = self.upstream.switch_confirm.as_ref() else { return };
+        if confirm.busy {
+            return;
+        }
+        let (source, pin, tag) = (confirm.source.clone(), confirm.pin.clone(), confirm.tag.clone());
+        let request_id = switch_request_id(&source, &pin);
+        let Some(client) = self.up_client() else { return };
+        if let Some(confirm) = self.upstream.switch_confirm.as_mut() {
+            confirm.busy = true;
+            confirm.err = None;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let res = {
+                let c = client.clone();
+                let (source, pin, tag, request_id) = (
+                    source.clone(),
+                    pin.clone(),
+                    tag.clone(),
+                    request_id.clone(),
+                );
+                handle
+                    .spawn(async move {
+                        c.pin_version(&source, Some(&pin), Some(&tag), Some(&request_id)).await
+                    })
+                    .await
+            };
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(Ok(receipt)) => {
+                        this.upstream.switch_confirm = None;
+                        let anchor = receipt.pin.as_deref().unwrap_or(&pin);
+                        this.notify(
+                            format!("切到 {tag} · 锚 {anchor}（镜像已 checkout）"),
+                            NoticeKind::Info,
+                            cx,
+                        );
+                        // 切完刷新该行：cur/cur_sha/behind 都变了。
+                        this.upstream_refresh_overview(cx);
+                        this.upstream_refresh_states(cx);
+                        if this.upstream.sub.as_deref() == Some(source.as_str()) {
+                            this.upstream_load_tree(source.clone(), cx);
+                        }
+                        // 已导入技能不重拉（它们没动）。
+                    }
+                    Ok(Err(UpstreamError::BadTag { message, tags })) => {
+                        if let Some(confirm) = this.upstream.switch_confirm.as_mut() {
+                            confirm.busy = false;
+                            confirm.err = Some(format!("{message}（引擎回了现有清单）"));
+                            confirm.bad_tags = Some(
+                                tags.iter()
+                                    .map(|t| PickerRow {
+                                        t: t.t.clone(),
+                                        sha: t.sha.clone(),
+                                        date: t.date.clone(),
+                                        note: None,
+                                        kind: None,
+                                    })
+                                    .collect(),
+                            );
+                        }
+                    }
+                    Ok(Err(e)) => {
+                        if let Some(confirm) = this.upstream.switch_confirm.as_mut() {
+                            confirm.busy = false;
+                            confirm.err = Some(format!("{e}"));
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(confirm) = this.upstream.switch_confirm.as_mut() {
+                            confirm.busy = false;
+                            confirm.err = Some(format!("任务挂了：{e}"));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 横幅三出口之一「跳过此版」：这个版本不再提醒，下个版本再说。
+    /// **Desk 本地状态**（不进内核）—— 写 `~/.config/nousdesk/upstream-skip.json`。
+    pub(crate) fn upstream_skip_version(&mut self, cx: &mut Context<Self>) {
+        let Some(overview) = self.upstream.overview.as_ref() else { return };
+        let Some((source, latest, _)) =
+            pick_banner(&overview.sources, &self.upstream.skip, &self.upstream.dismissed)
+        else {
+            return;
+        };
+        let mut table = self.upstream.skip.clone();
+        let now = chrono::Local::now().format("%Y-%m-%d").to_string();
+        table.insert(
+            source.clone(),
+            serde_json::json!({ "version": latest, "at": now }),
+        );
+        let store = SkipFile { path: skip_file_path() };
+        if let Err(e) = store.save(&table) {
+            // 写不进也提示，但内存态照改（本次会话别再磨人）。
+            log::warn!("跳过表写不进：{e}");
+            self.notify(format!("跳过表写不进：{e}"), NoticeKind::Error, cx);
+        }
+        self.upstream.skip = table;
+        self.notify(format!("{source} 的 {latest} 不再提醒（下个版本再说）"), NoticeKind::Info, cx);
+        cx.notify();
+    }
+
+    /// 横幅三出口之二「稍后」：关横幅，下次 check 再提（内存态，不落盘）。
+    pub(crate) fn upstream_later_version(&mut self, cx: &mut Context<Self>) {
+        let Some(overview) = self.upstream.overview.as_ref() else { return };
+        let Some((source, latest, _)) =
+            pick_banner(&overview.sources, &self.upstream.skip, &self.upstream.dismissed)
+        else {
+            return;
+        };
+        self.upstream
+            .dismissed
+            .push((source.clone(), latest.clone()));
+        cx.notify();
+    }
+
+    /// #34 定时 check 腿：进上游工作台起一圈 + 每 6 分钟一圈，`GET …/:id/check`
+    /// **逐源**问（只查不拉）。回来了刷新概览（cur/behind 都在行里）。
+    /// unreachable → 静默（死链口径归 #31/#102，这票不抢）。
+    /// 与 SSE 合帧同款规矩：一个循环跑到底，不每秒重建。
+    pub(crate) fn upstream_start_check_loop(&mut self, cx: &mut Context<Self>) {
+        if self.upstream.check_loop_on {
+            return;
+        }
+        self.upstream.check_loop_on = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            loop {
+                let alive = this
+                    .update(cx, |this, _| this.upstream.check_loop_on)
+                    .unwrap_or(false);
+                if !alive {
+                    break;
+                }
+                let sources: Vec<String> = this
+                    .update(cx, |this, _| {
+                        this.upstream
+                            .overview
+                            .as_ref()
+                            .map(|o| o.sources.iter().map(|s| s.name.clone()).collect())
+                            .unwrap_or_default()
+                    })
+                    .unwrap_or_default();
+                for name in sources {
+                    let client = this
+                        .update(cx, |this, _| this.up_client())
+                        .ok()
+                        .flatten();
+                    let Some(client) = client else { break };
+                    let res = {
+                        let Some(handle) = crate::TOKIO.get().cloned() else { break };
+                        let n = name.clone();
+                        handle
+                            .spawn(async move { client.check_latest(&n).await })
+                            .await
+                    };
+                    let still = this
+                        .update(cx, |this, _| this.upstream.check_loop_on)
+                        .unwrap_or(false);
+                    if !still {
+                        break;
+                    }
+                    match res {
+                        Ok(Ok(check)) => {
+                            if check.unreachable != Some(true) {
+                                let _ = this.update(cx, |this, cx| {
+                                    this.upstream_refresh_overview(cx);
+                                    cx.notify();
+                                });
+                            }
+                        }
+                        Ok(Err(e)) => log::info!("版本 check 腿失败（{name}）：{e}"),
+                        Err(e) => log::info!("版本 check 腿任务挂了（{name}）：{e}"),
+                    }
+                    // 圈内歇 2s，别把引擎连着打。
+                    smol::Timer::after(std::time::Duration::from_secs(2)).await;
+                }
+                // 一圈 6 分钟（对齐 demo「跟拉镜像同一条腿」的节奏）。
+                smol::Timer::after(std::time::Duration::from_secs(360)).await;
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn upstream_stop_check_loop(&mut self, cx: &mut Context<Self>) {
+        self.upstream.check_loop_on = false;
+        cx.notify();
     }
 
     /// 进入 / 退出多选态（M1）。进去时清空篮子，出去时也清 ——
@@ -882,6 +1590,10 @@ impl Desktop {
             .row()
             .and_then(|r| r.prefix.clone())
             .unwrap_or_default();
+        let license = self
+            .upstream
+            .row()
+            .and_then(|r| r.license.clone());
         let path = if prefix.is_empty() {
             home.clone()
         } else {
@@ -897,6 +1609,13 @@ impl Desktop {
                 handle.spawn(async move { c.tree(&sub, &path).await }).await
             };
             let _ = this.update(cx, |this, cx| {
+                // #38：tree 回包顺手带回导入历史（内核 #106），确认层多一行；
+                // 老引擎没字段 = 空历史 = 那行不画。取不到 tree 时历史也拿不到，
+                // 文件清单都是「没拿到照样能导」的口径，这里同样不猜。
+                let history = match &files {
+                    Ok(Ok(t)) => t.history.clone(),
+                    _ => Vec::new(),
+                };
                 let list: Vec<String> = match &files {
                     Ok(Ok(t)) => t
                         .items
@@ -915,6 +1634,11 @@ impl Desktop {
                     path: path.clone(),
                     name: home.rsplit('/').next().unwrap_or(&home).to_string(),
                     files: list,
+                    license,
+                    history,
+                    neighbors: None,
+                    batch: Vec::new(),
+                    batch_running: false,
                     busy: false,
                     err: None,
                 });
@@ -925,11 +1649,38 @@ impl Desktop {
     }
 
     pub(crate) fn upstream_cancel_adopt(&mut self, cx: &mut Context<Self>) {
-        self.upstream.adopt = None;
+        // #38：邻居段出现过 = 第一条已落仓（adopt 成功后才亮段）。「只导这条」/
+        // 「一起导入」结束时得说一句，别让人以为没导成；列表也要重拉才看得见它。
+        // 票面：批量跑完仍可用「只导这条」关闭 —— 邻居段的按钮走的就是这里。
+        let Some(confirm) = self.upstream.adopt.take() else {
+            cx.notify();
+            return;
+        };
+        if confirm.neighbors.is_some() {
+            let oked = confirm
+                .batch
+                .iter()
+                .filter(|r| r.state == "ok" || r.state == "skip")
+                .count();
+            let failed = confirm.batch.iter().filter(|r| r.state == "fail").count();
+            let text = if confirm.batch.is_empty() {
+                format!("导入了 {} · 停在未发布", confirm.name)
+            } else if failed == 0 {
+                format!("导入了 {} + {oked} 个邻居 · 停在未发布", confirm.name)
+            } else {
+                format!("导入了 {} · 邻居 {failed} 个没成（确认层里看哪条）", confirm.name)
+            };
+            self.notify(text, NoticeKind::Info, cx);
+            self.load_resources(true, cx);
+            self.upstream_refresh_overview(cx);
+            self.upstream_refresh_states(cx);
+        }
         cx.notify();
     }
 
     /// 确认了就落盘：`upstream/adopt` 写 `upstream` 脚标，落在技能仓根，**停在未发布**。
+    /// #38：回包里缺邻居（`present:false`）时确认层**不关** —— 第一条已落仓，
+    /// 追加「引用的邻居」段 + 「一起导入（N）」；全在 / 老引擎没字段 → 照旧关层。
     pub(crate) fn upstream_do_adopt(&mut self, cx: &mut Context<Self>) {
         let Some(confirm) = self.upstream.adopt.as_mut() else { return };
         confirm.busy = true;
@@ -941,21 +1692,36 @@ impl Desktop {
             let _ = this.update(cx, |this, cx| {
                 match res {
                     Ok(Ok(r)) => {
-                        this.upstream.adopt = None;
                         let foot = r.foot.unwrap_or_default();
-                        this.notify(
-                            if foot.is_empty() {
-                                format!("导入了 {}", r.name)
-                            } else {
-                                format!("导入了 {} · 脚标 {}", r.name, foot)
-                            },
-                            NoticeKind::Info,
-                            cx,
-                        );
-                        // 落地后停在未发布：技能页要重拉一次才看得见它。
-                        this.load_resources(true, cx);
-                        this.upstream_refresh_overview(cx);
-                        this.upstream_refresh_states(cx);
+                        // #38：只报缺的那些（在的不列）；没有缺的 / 老引擎没字段 →
+                        // 一切照旧：关层 + 通知。
+                        match missing_neighbors(&r.neighbors) {
+                            Some(miss) => {
+                                if let Some(c) = this.upstream.adopt.as_mut() {
+                                    c.busy = false;
+                                    c.err = None;
+                                    c.neighbors = Some(miss);
+                                    c.batch = Vec::new();
+                                }
+                                cx.notify();
+                            }
+                            None => {
+                                this.upstream.adopt = None;
+                                this.notify(
+                                    if foot.is_empty() {
+                                        format!("导入了 {}", r.name)
+                                    } else {
+                                        format!("导入了 {} · 脚标 {}", r.name, foot)
+                                    },
+                                    NoticeKind::Info,
+                                    cx,
+                                );
+                                // 落地后停在未发布：技能页要重拉一次才看得见它。
+                                this.load_resources(true, cx);
+                                this.upstream_refresh_overview(cx);
+                                this.upstream_refresh_states(cx);
+                            }
+                        }
                     }
                     Ok(Err(e)) => {
                         if let Some(c) = this.upstream.adopt.as_mut() {
@@ -970,6 +1736,81 @@ impl Desktop {
                         }
                     }
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// #38：「一起导入（N）」：串行 adopt 缺的邻居（引擎没有批量端点，逐条走既有腿）。
+    /// 每条各自成败（复用 B2 的口径）：失败只标那一条，不整段回滚。
+    pub(crate) fn upstream_adopt_neighbors(&mut self, cx: &mut Context<Self>) {
+        let Some(confirm) = self.upstream.adopt.as_mut() else { return };
+        if confirm.batch_running {
+            return;
+        }
+        let Some(miss) = confirm.neighbors.clone() else { return };
+        if miss.is_empty() {
+            return;
+        }
+        confirm.batch = miss
+            .iter()
+            .map(|n| BatchRow {
+                home: n.skill.clone(),
+                state: "wait",
+                detail: String::from("等前面回来"),
+            })
+            .collect();
+        confirm.batch_running = true;
+        let source = confirm.source.clone();
+        let Some(client) = self.up_client() else { return };
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            for (index, neighbor) in miss.iter().enumerate() {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(c) = this.upstream.adopt.as_mut()
+                        && let Some(row) = c.batch.get_mut(index)
+                    {
+                        row.state = "now";
+                        row.detail = String::from("adopt 中…");
+                    }
+                    cx.notify();
+                });
+                let path = neighbor.skill.clone();
+                let res = {
+                    let c = client.clone();
+                    let sub = source.clone();
+                    handle
+                        .spawn(async move { c.adopt(&sub, &path, None).await })
+                        .await
+                };
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(c) = this.upstream.adopt.as_mut() {
+                        let outcome = match &res {
+                            Ok(Ok(r)) => ("ok", format!("已导入 {} · 未发布", r.name)),
+                            // 409 = 目标目录已经在了：是「跳过」，不是失败（B2 同款口径）。
+                            Ok(Err(UpstreamError::Engine { status: 409, .. })) => {
+                                ("skip", String::from("已经在了 · 没动它"))
+                            }
+                            Ok(Err(e)) => ("fail", format!("{e}")),
+                            Err(e) => ("fail", format!("任务挂了：{e}")),
+                        };
+                        if let Some(row) = c.batch.get_mut(index) {
+                            row.state = outcome.0;
+                            row.detail = outcome.1;
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+            let _ = this.update(cx, |this, cx| {
+                if let Some(c) = this.upstream.adopt.as_mut() {
+                    c.batch_running = false;
+                }
+                // 逐条结果就在确认层里（batch_line）；列表重拉让新技能进仓可见。
+                this.load_resources(true, cx);
+                this.upstream_refresh_overview(cx);
+                this.upstream_refresh_states(cx);
                 cx.notify();
             });
         })
@@ -1185,6 +2026,10 @@ impl Desktop {
                                 fill = Some(derive_name(&form.url.read(cx).value(), &taken));
                             }
                             form.preview = Some(p);
+                            // #30：看货区那颗 40 头像 —— 订之前就认出这是谁的仓。
+                            if let Some(owner) = owner_of(&url) {
+                                this.upstream_ensure_avatar(owner, cx);
+                            }
                         }
                         Ok(Err(e)) => form.err = Some(format!("{e}")),
                         Err(e) => form.err = Some(format!("任务挂了：{e}")),
@@ -1240,12 +2085,14 @@ impl Desktop {
             return;
         }
         let mut all: Vec<Source> = self.upstream.sources.clone().unwrap_or_default();
+        let credential = form.credential.clone();
         let source = Source::new(
             name.clone(),
             url,
             (!branch.is_empty()).then_some(branch.as_str()),
             (!prefix.is_empty()).then_some(prefix.as_str()),
-        );
+        )
+        .with_credential(credential.as_deref());
         all.push(source);
         let Some(client) = self.up_client() else { return };
         cx.spawn(async move |this, cx| {
@@ -1267,6 +2114,71 @@ impl Desktop {
                     Err(e) => {
                         if let Some(form) = this.upstream.add.as_mut() {
                             form.err = Some(format!("任务挂了：{e}"));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// #39：空态推荐块的一键订阅 —— **既有 write_sources 腿 + 默认配置**，不造新调用、
+    /// 不开浮层、不看货（推荐源是我们自己选的，条数/体积不用先问）。整份替换，带上已有的那些；
+    /// 成功后行内变 ✓，重新拉列表 —— 列表非空了，推荐块自然消失。
+    pub(crate) fn upstream_subscribe_recommended(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if matches!(self.upstream.rec.get(idx), Some(RecRow::Busy)) {
+            return;
+        }
+        let taken: Vec<String> = self
+            .upstream
+            .sources
+            .as_ref()
+            .map(|v| v.iter().map(|s| s.name.clone()).collect())
+            .unwrap_or_default();
+        let Some(source) = recommended_source(idx, &taken) else { return };
+        let name = source.name.clone();
+        // 同一名字已在表里：不允许写第二次（write_sources 是替换写，重复名内核也不收）。
+        if self
+            .upstream
+            .sources
+            .as_ref()
+            .is_some_and(|v| v.iter().any(|s| s.name == name))
+        {
+            if let Some(row) = self.upstream.rec.get_mut(idx) {
+                *row = RecRow::Failed(format!("已经有叫「{name}」的源了"));
+            }
+            cx.notify();
+            return;
+        }
+        let mut all: Vec<Source> = self.upstream.sources.clone().unwrap_or_default();
+        all.push(source);
+        let Some(client) = self.up_client() else { return };
+        if let Some(row) = self.upstream.rec.get_mut(idx) {
+            *row = RecRow::Busy;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let res = handle.spawn(async move { client.write_sources(&all).await }).await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(Ok(_)) => {
+                        if let Some(row) = this.upstream.rec.get_mut(idx) {
+                            *row = RecRow::Done;
+                        }
+                        this.upstream.sub = Some(name.clone());
+                        this.notify(format!("订上了 {name} —— 还没拉镜像"), NoticeKind::Info, cx);
+                        this.upstream_load(cx);
+                    }
+                    Ok(Err(e)) => {
+                        if let Some(row) = this.upstream.rec.get_mut(idx) {
+                            *row = RecRow::Failed(format!("{e}"));
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(row) = this.upstream.rec.get_mut(idx) {
+                            *row = RecRow::Failed(format!("任务挂了：{e}"));
                         }
                     }
                 }
@@ -1600,6 +2512,57 @@ fn kv(k: &str, v: &str) -> AnyElement {
         .into_any_element()
 }
 
+/// #35：确认层的协议一行。有协议 → kv（值 mono）+ 尾注「声明已随包拷入」；
+/// 无协议 → 同 warnbox 文案色的黄字一行，不整框。字段没有时根本不会到这（不猜）。
+fn license_row(line: &LicenseLine) -> AnyElement {
+    match line {
+        LicenseLine::Known(kind) => license_kv(kind.clone()),
+        LicenseLine::Custom => license_kv(String::from("有协议声明（非标准）")),
+        LicenseLine::Warn => div()
+            .text_size(t().fs(11.5))
+            .text_color(rgb(t().p.warn))
+            .child(String::from("上游无 LICENSE · 再分发前自行确认"))
+            .into_any_element(),
+    }
+}
+
+/// 协议 kv：键同 `kv`，值走 mono（和文件清单一个字体），后面跟淡色尾注。
+fn license_kv(value: String) -> AnyElement {
+    div()
+        .flex()
+        .gap(t().d(12.))
+        .text_size(t().fs(12.))
+        .child(
+            div()
+                .w(t().d(56.))
+                .flex_none()
+                .text_color(rgb(muted()))
+                .child(String::from("协议")),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(t().d(0.))
+                .flex()
+                .items_center()
+                .gap(t().d(8.))
+                .child(
+                    div()
+                        .font_family("JetBrainsMono")
+                        .text_size(t().fs(11.))
+                        .text_color(rgb(text_color()))
+                        .child(value),
+                )
+                .child(
+                    div()
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(t().p.faint))
+                        .child(String::from("声明已随包拷入（LICENSE.upstream）")),
+                ),
+        )
+        .into_any_element()
+}
+
 /// 订阅列头的 `⋯`：导出 / 导入全部订阅（同一段文本的两个方向）。
 /// Esc / 点外面 / 翻边都交给 gpui-kit 的 DropdownMenu，本文件不另造浮层。
 fn source_more_btn(cx: &mut Context<Desktop>) -> AnyElement {
@@ -1633,9 +2596,14 @@ fn source_more_btn(cx: &mut Context<Desktop>) -> AnyElement {
 /// 左栏行尾那一格。死链的文案压过「有新版 / 漂移 / 没镜像 / N 条」—— 常驻红标，
 /// 不是一闪而过的 toast（Desk#31）。镜像还在只说「远端失联」：死的是远端更新，
 /// 本地库存和导入不受影响。
+/// #34：有版本字段（cur/cur_sha）时优先显示 `v2.3.0 ↑1`（落后黄 / 最新灰 / 无tag 灰）
+/// —— 那比「有新版」多一层「钉在哪」的信息。死链仍压过一切。
 fn source_tail(row: &UpstreamStatus) -> String {
     if row.dead {
         return if row.mirror == "ready" { "远端失联" } else { "上游失联" }.to_string();
+    }
+    if let Some((text, _)) = row_tail_version(row) {
+        return text;
     }
     if row.mirror != "ready" {
         "没镜像".to_string()
@@ -1652,10 +2620,16 @@ fn source_tail(row: &UpstreamStatus) -> String {
 
 /// 行尾颜色：死链一律用 `danger_fg`（同技能 chip 那套文字红）。镜像还在只把**文案**
 /// 降一档（「远端失联」），颜色不跟着变浅 —— 常驻红标就是常驻，别让人以为没红。
-/// 其余按选中 / 灰。
+/// #34：版本行尾两档 —— 落后用 `warn`（黄），最新 / 无tag 用 faint（灰）；
+/// 没版本字段时照旧（选中 accent / 灰）。
 fn source_tail_color(row: &UpstreamStatus, on: bool) -> u32 {
     if row.dead {
         t().p.danger_fg
+    } else if let Some((_, kind)) = row_tail_version(row) {
+        match kind {
+            TailVer::Behind => t().p.warn,
+            TailVer::Current | TailVer::NoTag => t().p.faint,
+        }
     } else if on {
         t().p.accent_fg
     } else {
@@ -1717,6 +2691,232 @@ fn source_row_menu(menu: PopupMenu, name: String, this: gpui::WeakEntity<Desktop
                     .update(cx, |this, cx| this.upstream_ask_delete_named(n_delete.clone(), cx));
             }),
         )
+}
+
+// ── #34：版本管理四块 UI 的纯逻辑（好测，不碰 gpui、不碰 HTTP）────────────
+
+/// 胶囊文案（形式②：详情头一颗 `v2.3.0 ↓`）。`behind` = 落后（黄点 ↑N）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Capsule {
+    pub(crate) text: String,
+    pub(crate) behind: bool,
+}
+
+/// 概览行 → 胶囊文案。`None` = 老内核没版本字段，胶囊不显示（一切照旧）。
+/// 无 tag 仓退化成 commit 短哈希（前 7 位）；`tag_orphan` 降级「上游已移除」。
+pub(crate) fn capsule_copy(row: &UpstreamStatus) -> Option<Capsule> {
+    if row.tag_orphan {
+        // 门面还在但上游删了：降级显示，锚（cur_sha）没丢。
+        return row.cur.clone().map(|cur| Capsule {
+            text: format!("{cur}（上游已移除）"),
+            behind: false,
+        });
+    }
+    match (&row.cur, &row.cur_sha) {
+        (Some(cur), _) => Some(Capsule {
+            text: cur.clone(),
+            behind: row.behind > 0,
+        }),
+        // 无 tag 仓：cur 没有、只有 cur_sha → commit 短哈希。
+        (None, Some(sha)) => Some(Capsule {
+            text: sha.chars().take(7).collect(),
+            behind: false,
+        }),
+        // 老内核两个键都没有：不画。
+        (None, None) => None,
+    }
+}
+
+/// 左列行尾版本的档位（决定颜色：落后黄 / 最新灰 / 无tag 灰）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TailVer {
+    Behind,
+    Current,
+    NoTag,
+}
+
+/// 概览行 → 左列行尾 `v2.3.0 ↑1`。`None` = 没有版本字段（行尾照旧显示那套旧文案）。
+/// 无 tag 仓 = 灰「无tag」；`tag_orphan` = 黄（门面失效了得让人看见，`↯`）。
+/// 未钉 tag（cur=null 但镜像有 HEAD）且上游有 latest → 灰显示那个 tag（Current 档），
+/// 别把「没钉」误报成「上游没有 tag」。
+pub(crate) fn row_tail_version(row: &UpstreamStatus) -> Option<(String, TailVer)> {
+    if row.tag_orphan {
+        return row.cur.clone().map(|cur| (format!("{cur} ↯"), TailVer::Behind));
+    }
+    match (&row.cur, &row.cur_sha) {
+        (Some(cur), _) => Some((
+            if row.behind > 0 {
+                format!("{cur} ↑{}", row.behind)
+            } else {
+                cur.clone()
+            },
+            if row.behind > 0 { TailVer::Behind } else { TailVer::Current },
+        )),
+        // 未钉 tag：镜像有 HEAD（cur_sha）但门面还没钉。上游有 latest 就灰显示它，
+        // 别误导成「无tag」；latest 也空才是真·无 tag 仓。
+        (None, Some(_)) => match &row.latest {
+            Some(l) => Some((l.clone(), TailVer::Current)),
+            None => Some((String::from("无tag"), TailVer::NoTag)),
+        },
+        (None, None) => None,
+    }
+}
+
+/// 左列头部角标 = 有新版的源数（behind>0 且有门面/锚）。死链不算 ——
+/// 远端都问不着了，`behind` 是假情报。
+pub(crate) fn badge_count(rows: &[UpstreamStatus]) -> usize {
+    rows.iter()
+        .filter(|r| !r.dead && r.behind > 0 && (r.cur.is_some() || r.cur_sha.is_some()))
+        .count()
+}
+
+/// 胶囊按钮（形式②）：`v2.3.0 ↓`，落后时带黄点。点开版本选择器弹层
+/// （要 `window` 建 InputState，所以在 listener 里调 `upstream_open_picker`）。
+/// 胶囊是普通 div（有 hover / on_click），不是 gpui-kit Button —— 它的形状是
+/// 「标签」不是「按钮」，demo 里也是胶囊。
+fn version_capsule_btn(cap: Capsule, cx: &mut Context<Desktop>) -> AnyElement {
+    div()
+        .id("up-version-capsule")
+        .flex()
+        .items_center()
+        .gap(t().d(4.))
+        .flex_none()
+        .px(t().d(7.))
+        .h(t().d(18.))
+        .rounded(t().r(9.))
+        .border(t().d(1.))
+        .border_color(rgb(if cap.behind { t().p.warn } else { t().p.line }))
+        .bg(rgb(if cap.behind { t().p.warn_soft } else { t().p.panel }))
+        .text_size(t().fs(10.5))
+        .text_color(rgb(if cap.behind { t().p.warn } else { t().p.text_2 }))
+        .font_family("JetBrainsMono")
+        .hover(|el| el.border_color(rgb(t().p.line_strong)))
+        .child(cap.text)
+        .when(cap.behind, |el| {
+            el.child(
+                div()
+                    .w(t().d(5.))
+                    .h(t().d(5.))
+                    .rounded(t().r(2.5))
+                    .bg(rgb(t().p.warn))
+                    .flex_none(),
+            )
+        })
+        .child(
+            div()
+                .text_size(t().fs(8.))
+                .text_color(rgb(t().p.faint))
+                .child("▾"),
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.upstream_open_picker(window, cx);
+        }))
+        .into_any_element()
+}
+
+/// 「跳过此版」的本地表：`~/.config/nousdesk/upstream-skip.json`。
+/// **不进内核**（票面：Desk 本地状态）—— 源名 → `{version, at}`。
+/// 任何失败都静默兑底（读不到 = 空表，写不进 = 提示但不阻塞）。
+pub(crate) struct SkipFile {
+    pub(crate) path: std::path::PathBuf,
+}
+
+impl SkipFile {
+    pub(crate) fn load(&self) -> serde_json::Map<String, serde_json::Value> {
+        let Ok(text) = std::fs::read_to_string(&self.path) else {
+            return serde_json::Map::new();
+        };
+        serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn save(&self, table: &serde_json::Map<String, serde_json::Value>) -> std::io::Result<()> {
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&self.path, serde_json::to_string_pretty(table).unwrap_or_else(|_| "{}".into()))
+    }
+}
+
+/// 跳过表在哪儿：`~/.config/nousdesk/upstream-skip.json`（跟 theme.toml / sound.toml
+/// 同一个目录，不进 desktop.toml —— 那份是连接配置）。拿不到目录时退到空路径
+/// （SkipFile 的 load/save 兑底成空表 / 报错，不 panic）。
+pub(crate) fn skip_file_path() -> std::path::PathBuf {
+    dirs::config_dir()
+        .map(|dir| dir.join(crate::config::APP_DIR).join("upstream-skip.json"))
+        .unwrap_or_else(|| std::path::PathBuf::from("upstream-skip.json"))
+}
+
+/// 弹层里的一行（`tags` 回包的一行 + 客户端补的说明，搜索用）。
+/// 说明不在 `Tag` 里 —— 引擎只回 `t/sha/date`，note 是 UI 自己的拼写。
+#[derive(Debug, Clone)]
+pub(crate) struct PickerRow {
+    pub(crate) t: String,
+    pub(crate) sha: String,
+    pub(crate) date: Option<String>,
+    /// 一句话说明（当前搜不到 upstream 的说明源，暂用空 —— 结构先立住）。
+    pub(crate) note: Option<String>,
+    /// `stable` / `pre`（预发）/ `None`（快照不进 tags 清单，弹层单独画）。
+    pub(crate) kind: Option<String>,
+}
+
+/// 选择器搜索：版本号 / 说明都认，不区分大小写；空 query 全过。
+pub(crate) fn filter_picker_rows(query: &str, rows: &[PickerRow]) -> Vec<PickerRow> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return rows.to_vec();
+    }
+    rows.iter()
+        .filter(|r| {
+            r.t.to_lowercase().contains(&needle)
+                || r.note
+                    .as_deref()
+                    .is_some_and(|n| n.to_lowercase().contains(&needle))
+        })
+        .cloned()
+        .collect()
+}
+
+/// 横幅判定：概览行 + 跳过表 + dismissed（本轮「稍后」过的） → 该上横幅的那条
+/// （源名，新版本，落后数）。`None` = 不上横幅。**纯函数**，UI 只消费。
+///
+/// 规则：第一个「未死、behind>0、有新版本可指」的源；跳过表里写着这个源的
+/// `latest` = 跳过此版（下个版本再说）；dismissed 是内存态（稍后）。
+pub(crate) fn pick_banner(
+    rows: &[UpstreamStatus],
+    skip: &serde_json::Map<String, serde_json::Value>,
+    dismissed: &[(String, String)],
+) -> Option<(String, String, u64)> {
+    for row in rows {
+        if row.dead || row.behind == 0 {
+            continue;
+        }
+        let Some(latest) = row.latest.as_deref() else { continue };
+        let skipped = skip
+            .get(&row.name)
+            .and_then(|v| v.get("version"))
+            .and_then(|v| v.as_str())
+            .is_some_and(|ver| ver == latest);
+        if skipped {
+            continue;
+        }
+        if dismissed
+            .iter()
+            .any(|(source, version)| source == &row.name && version == latest)
+        {
+            continue;
+        }
+        return Some((row.name.clone(), latest.to_string(), row.behind));
+    }
+    None
+}
+
+/// 切版本的 requestId（幂等锚）：同一目标态（源 + 新锚）重试用同一个 ——
+/// 回包丢了再点一次不会落第二条提交（`version` 不涨）；切到别的版本就是新锚。
+pub(crate) fn switch_request_id(source: &str, pin: &str) -> String {
+    format!("desk-up-{source}-{pin}")
 }
 
 /// 订阅态的小焦点文字（「选择」/「全选」/「取消」）：不画按钮底，只有下划线。
@@ -1783,6 +2983,9 @@ fn source_column(desk: &Desktop, cx: &mut Context<Desktop>, width: f32) -> AnyEl
                 this.upstream_set_sel_mode(false, cx)
             }))
     } else {
+        // #34：左列头部角标 = 有新版的源数（demo 形式③ notify 屏同款）。
+        // 老内核没版本字段 → badge_count = 0 → 不画。
+        let badge = badge_count(&rows);
         div()
             .px(t().d(12.))
             .pt(t().d(12.))
@@ -1797,6 +3000,22 @@ fn source_column(desk: &Desktop, cx: &mut Context<Desktop>, width: f32) -> AnyEl
                     .text_color(rgb(muted()))
                     .child(format!("{}", rows.len())),
             )
+            .when(badge > 0, |el| {
+                el.child(
+                    div()
+                        .min_w(t().d(16.))
+                        .h(t().d(16.))
+                        .px(t().d(5.))
+                        .rounded(t().r(8.))
+                        .bg(rgb(t().p.warn))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(t().fs(10.))
+                        .text_color(rgb(t().p.on_accent))
+                        .child(if badge > 99 { "99+".to_string() } else { badge.to_string() })
+                )
+            })
             .child(div().flex_1())
             .when(!rows.is_empty(), |el| {
                 el.child(src_link("up-sel-on", "选择", cx, |this, cx| {
@@ -1827,6 +3046,8 @@ fn source_column(desk: &Desktop, cx: &mut Context<Desktop>, width: f32) -> AnyEl
         if sel_mode {
             let checked = desk.upstream.sel.contains(&name);
             let pick = name.clone();
+            // #30：多选行也带头像（同尺寸），取消多选时行不跳。
+            let owner = owner_of(&row.url);
             list = list.child(
                 div()
                     .id(ElementId::Name(format!("up-src-pick-{name}").into()))
@@ -1840,6 +3061,7 @@ fn source_column(desk: &Desktop, cx: &mut Context<Desktop>, width: f32) -> AnyEl
                     .when(on, |el| el.bg(rgb(t().p.accent_soft)))
                     .hover(|el| el.bg(rgb(t().p.row_hover)))
                     .child(tick_box(checked))
+                    .child(avatar_tile(desk, owner.as_deref(), 24.))
                     .child(
                         div()
                             .flex_1()
@@ -1867,6 +3089,8 @@ fn source_column(desk: &Desktop, cx: &mut Context<Desktop>, width: f32) -> AnyEl
         let menu_this = cx.entity().downgrade();
         let right_this = menu_this.clone();
         let pick = name.clone();
+        // #30（A1）：行首 24×24 原色头像；占位/失败都是同尺寸首字母方块，不跳行。
+        let owner = owner_of(&row.url);
         let row = div()
             .id(ElementId::Name(format!("up-src-{name}").into()))
             .group(group)
@@ -1882,7 +3106,8 @@ fn source_column(desk: &Desktop, cx: &mut Context<Desktop>, width: f32) -> AnyEl
                     .text_color(rgb(t().p.accent_fg))
             })
             .hover(|el| el.bg(rgb(t().p.row_hover)))
-            .child(div().flex_1().child(name.clone()))
+            .child(avatar_tile(desk, owner.as_deref(), 24.))
+            .child(div().flex_1().min_w(t().d(0.)).overflow_hidden().child(name.clone()))
             .child(
                 div()
                     .text_size(t().fs(11.))
@@ -1934,6 +3159,10 @@ fn source_column(desk: &Desktop, cx: &mut Context<Desktop>, width: f32) -> AnyEl
 }
 impl Desktop {
     /// 打开「添加订阅」：四个输入框 + 一个「先看货」。
+    ///
+    /// 凭证下拉候选项不在这里存一份 —— 渲染时照元素页现拉的数据现算（两份状态必然分叉）。
+    /// 但元素页还没拉过时得拉一次，不然下拉里只有匿名（列表页订个私有仓，
+    /// 得先看得见有哪几颗包才能选）。
     pub(crate) fn upstream_open_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.upstream.add.is_some() {
             return;
@@ -1946,10 +3175,15 @@ impl Desktop {
             name: box_for("小写 · ≤ 32 字"),
             branch: box_for("main"),
             prefix: box_for("skills/（可空）"),
+            credential: None,
             preview: None,
             busy: false,
             err: None,
         });
+        // 下拉要列凭证包：元素页还没拉过就拉一次（拉过就不重拉，`load_elements` 自己的口径）。
+        if !self.elements_state.hydrated() {
+            self.load_elements(false, cx);
+        }
         cx.notify();
     }
 
@@ -1989,6 +3223,103 @@ impl Desktop {
     pub(crate) fn upstream_close_change_url(&mut self, cx: &mut Context<Self>) {
         self.upstream.change_url = None;
         cx.notify();
+    }
+
+    /// 换凭证包（Desk#33 review）：打开选包浮层。候选项不在本地存一份 ——
+    /// 渲染时照元素页现拉的数据现算（同订阅表单那套，`credential_picks`）。
+    pub(crate) fn upstream_open_switch_cred(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.upstream.switch_cred.is_some() {
+            return;
+        }
+        // 现在那行引用的包当默认选中（没写 = 匿名）。
+        let current = self
+            .upstream
+            .sources
+            .as_ref()
+            .and_then(|list| list.iter().find(|s| s.name == name))
+            .and_then(|s| s.credential.clone());
+        self.upstream.switch_cred = Some(SwitchCredForm {
+            name,
+            picked: current,
+            busy: false,
+            err: None,
+        });
+        // 候选要列凭证包：元素页还没拉过就拉一次（同「添加订阅」的口径）。
+        if !self.elements_state.hydrated() {
+            self.load_elements(false, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn upstream_close_switch_cred(&mut self, cx: &mut Context<Self>) {
+        self.upstream.switch_cred = None;
+        cx.notify();
+    }
+
+    /// 存新选的凭证包：**整份替换** `sources.json`（内核不做增量合并），
+    /// 只改这一行的 `credential`（选「匿名」= 摘掉那个键）。存完 refresh 一次 ——
+    /// 死链是不是真修好了要看引擎下一次拉镜像，不在这里猜。
+    pub(crate) fn upstream_save_switch_cred(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = self.upstream.switch_cred.as_ref() else { return };
+        let name = form.name.clone();
+        let picked = form.picked.clone();
+        let fail = |this: &mut Self, why: String| {
+            if let Some(form) = this.upstream.switch_cred.as_mut() {
+                form.busy = false;
+                form.err = Some(why);
+            }
+        };
+        let mut all: Vec<Source> = self.upstream.sources.clone().unwrap_or_default();
+        let Some(pos) = all.iter().position(|s| s.name == name) else {
+            fail(self, "订阅表里没这个源了 —— 关掉重开".into());
+            cx.notify();
+            return;
+        };
+        // 没变就不发第二次写（write_sources 是整份替换，不必重放）。
+        if all[pos].credential == picked {
+            fail(self, "凭证包没变 —— 换一颗再存".into());
+            cx.notify();
+            return;
+        }
+        all[pos].credential = picked;
+        let Some(client) = self.up_client() else { return };
+        if let Some(form) = self.upstream.switch_cred.as_mut() {
+            form.busy = true;
+            form.err = None;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let res = handle.spawn(async move { client.write_sources(&all).await }).await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(Ok(_)) => {
+                        this.upstream.switch_cred = None;
+                        this.notify(
+                            format!("{name} 的凭证包换好了 —— 重拉镜像后再看死链转不转绿"),
+                            NoticeKind::Info,
+                            cx,
+                        );
+                        // 订阅表整份变了（credential 那一格），本地副本也要重读。
+                        this.upstream_load(cx);
+                    }
+                    Ok(Err(e)) => {
+                        if let Some(form) = this.upstream.switch_cred.as_mut() {
+                            form.busy = false;
+                            form.err = Some(format!("{e}"));
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(form) = this.upstream.switch_cred.as_mut() {
+                            form.busy = false;
+                            form.err = Some(format!("任务挂了：{e}"));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// 存新地址：**整份替换** `sources.json`（内核不做增量合并），只改这一行的 url。
@@ -2169,6 +3500,8 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         .min_w(t().d(0.))
         .bg(rgb(t().p.panel))
         .child(head)
+        // #34：新版本横幅（有未跳过的更新才画；「看看」跳到那个源）。
+        .child(version_banner(desk, cx))
         .child(body)
         .child(foot);
 
@@ -2187,13 +3520,20 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         );
     }
 
-    // 六块浮层：确认层（A2）/ 添加订阅（E2）/ 换地址（#31）/ 删除（#29）/
-    // 导出（F1）/ 导入（F2）。都挂在整页上面。
-    let overlay = if desk.upstream.adopt.is_some() {        Some(adopt_overlay(desk, cx))
+    // 九块浮层：切换确认层（#34）/ 版本选择器（#34）/ 确认层（A2）/ 添加订阅（E2）/
+    // 换地址（#31）/ 换凭证包（Desk#33 review）/ 删除（#29）/ 导出（F1）/ 导入（F2）。
+    // 都挂在整页上面。
+    let overlay = if desk.upstream.switch_confirm.is_some() {
+        Some(switch_confirm_overlay(desk, cx))
+    } else if desk.upstream.picker.is_some() {
+        Some(picker_overlay(desk, cx))
+    } else if desk.upstream.adopt.is_some() {        Some(adopt_overlay(desk, cx))
     } else if desk.upstream.add.is_some() {
         Some(add_overlay(desk, cx))
     } else if desk.upstream.change_url.is_some() {
         Some(change_url_overlay(desk, cx))
+    } else if desk.upstream.switch_cred.is_some() {
+        Some(switch_cred_overlay(desk, cx))
     } else if desk.upstream.delete.is_some() {
         Some(delete_overlay(desk, cx))
     } else if desk.upstream.export.is_some() {
@@ -2247,8 +3587,174 @@ fn danger_btn(
     }
 }
 
-/// 删到 0 个源的空态：左边只剩「＋ 添加订阅」，中间一颗主按钮是唯一入口。
+/// 删到 0 个源 / 从没订过：起步推荐（#39）—— 三个口碑源 + 一键订阅，
+/// 下面永远兑底一行「＋ 添加自己的…」（既有「添加订阅」入口，原样）。
+/// 有任何一个订阅 → 这块永不出现（空态脚手架，不是常驻页）。
 fn empty_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let mut block = div()
+        .flex()
+        .flex_col()
+        .gap(t().d(6.))
+        .w(t().d(480.))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(t().d(2.))
+                .pb(t().d(2.))
+                .child(div().text_size(t().fs(14.)).child("还没有订阅源 —— 从这几个开始"))
+                .child(
+                    div()
+                        .text_size(t().fs(11.5))
+                        .text_color(rgb(muted()))
+                        .child(
+                            "订阅一个 GitHub 仓 = 多一个货源。订阅只写 sources.json，不 clone、不联网；\
+                             拉镜像那一步单独做。",
+                        ),
+                ),
+        );
+    for (idx, rec) in RECOMMENDED.iter().enumerate() {
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap(t().d(10.))
+            .px(t().d(10.))
+            .py(t().d(7.))
+            .rounded(t().r(6.))
+            .border(t().d(1.))
+            .border_color(rgb(t().p.line))
+            .child(
+                // 头像位：方形占位，和订阅行同一套形状，不新造控件。
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_none()
+                    .w(t().d(26.))
+                    .h(t().d(26.))
+                    .rounded(t().r(6.))
+                    .bg(rgb(t().p.faint))
+                    .text_size(t().fs(12.))
+                    .text_color(rgb(t().p.text_2))
+                    .child(rec.name.chars().next().unwrap_or('＋').to_string()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(t().d(1.))
+                    .flex_1()
+                    .min_w(t().d(0.))
+                    .child(
+                        div()
+                            .text_size(t().fs(12.5))
+                            .overflow_hidden()
+                            .child(rec.name.to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_size(t().fs(11.))
+                            .text_color(rgb(muted()))
+                            .child(rec.desc.to_string()),
+                    ),
+            );
+        match desk.upstream.rec.get(idx) {
+            Some(RecRow::Done) => {
+                row = row.child(
+                    div()
+                        .id(ElementId::Name(format!("up-rec-ok-{idx}").into()))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h(t().d(28.))
+                        .px(t().d(10.))
+                        .rounded(t().r(7.))
+                        .bg(rgb(t().p.accent_soft))
+                        .text_size(t().fs(11.5))
+                        .text_color(rgb(t().p.accent_fg))
+                        .child("✓ 订上了"),
+                );
+            }
+            Some(RecRow::Failed(err)) => {
+                row = row
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_end()
+                            .gap(t().d(2.))
+                            .child(ghost(
+                                REC_IDS[idx],
+                                "重试",
+                                cx,
+                                move |this, cx| this.upstream_subscribe_recommended(idx, cx),
+                            ))
+                            .child(
+                                div()
+                                    .text_size(t().fs(10.5))
+                                    .text_color(rgb(t().p.danger_fg))
+                                    .child(err.clone()),
+                            ),
+                    );
+            }
+            Some(RecRow::Busy) => {
+                row = row.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h(t().d(28.))
+                        .px(t().d(10.))
+                        .rounded(t().r(7.))
+                        .bg(rgb(t().p.disabled))
+                        .text_size(t().fs(11.5))
+                        .text_color(rgb(t().p.on_accent))
+                        .child("订阅中…"),
+                );
+            }
+            _ => {
+                row = row.child(ghost(
+                    REC_IDS[idx],
+                    "订阅",
+                    cx,
+                    move |this, cx| this.upstream_subscribe_recommended(idx, cx),
+                ));
+            }
+        }
+        block = block.child(row);
+    }
+    // 兑底入口：永远在推荐块下面，原样复用「添加订阅」那条腿。
+    let add_own = div()
+        .id("up-add-own")
+        .flex()
+        .items_center()
+        .gap(t().d(10.))
+        .px(t().d(10.))
+        .py(t().d(7.))
+        .rounded(t().r(6.))
+        .text_size(t().fs(12.5))
+        .text_color(rgb(t().p.text_2))
+        .hover(|el| el.bg(rgb(t().p.row_hover)))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_none()
+                .w(t().d(26.))
+                .h(t().d(26.))
+                .rounded(t().r(6.))
+                .border(t().d(1.))
+                .border_color(rgb(t().p.line))
+                .text_size(t().fs(13.))
+                .child("＋"),
+        )
+        .child("添加自己的…")
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.upstream_open_add(window, cx);
+        }));
+    block = block.child(add_own);
+
     let empty = div()
         .flex_1()
         .min_w(t().d(0.))
@@ -2257,38 +3763,8 @@ fn empty_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(t().d(8.))
-        .child(div().text_size(t().fs(14.)).child("还没有订阅源"))
-        .child(
-            div()
-                .w(t().d(360.))
-                .text_size(t().fs(11.5))
-                .line_height(t().d(18.))
-                .text_color(rgb(muted()))
-                .text_center()
-                .child(
-                    "订阅一个 GitHub 仓 = 多一个货源。订阅只写 sources.json，不 clone、不联网；\
-                     拉镜像那一步单独做。",
-                ),
-        )
-        .child(
-            div()
-                .id("up-add-empty")
-                .flex()
-                .items_center()
-                .justify_center()
-                .h(t().d(30.))
-                .px(t().d(16.))
-                .rounded(t().r(7.))
-                .bg(rgb(t().p.accent))
-                .text_size(t().fs(12.))
-                .text_color(rgb(t().p.on_accent))
-                .hover(|el| el.bg(rgb(t().p.accent_hover)))
-                .child("添加订阅")
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.upstream_open_add(window, cx);
-                })),
-        );
+        .p(t().d(16.))
+        .child(block);
     div()
         .flex()
         .flex_row()
@@ -2737,6 +4213,41 @@ fn candidate_rows(desk: &Desktop, cx: &mut Context<Desktop>, pick: bool) -> Vec<
 
 fn browse_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     let rows = candidate_rows(desk, cx, false);
+    // #34：详情头的版本胶囊（形式②主入口）。老内核没版本字段 → 不画（kv 区照旧）。
+    let capsule = desk
+        .upstream
+        .row()
+        .and_then(capsule_copy);
+    let mut head = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(t().d(6.))
+        .px(t().d(12.))
+        .pt(t().d(10.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(t().d(6.))
+                .min_w(t().d(0.))
+                .child(
+                    div()
+                        .text_size(t().fs(12.))
+                        .overflow_hidden()
+                        .child(desk.upstream.sub.clone().unwrap_or_else(|| String::from("未选源"))),
+                )
+                .children(capsule.map(|cap| version_capsule_btn(cap, cx))),
+        )
+        .child(
+            div()
+                .text_size(t().fs(11.))
+                .text_color(rgb(muted()))
+                .child(format!("{} 条", desk.upstream.homes().len())),
+        );
+    if desk.upstream.sub.is_none() {
+        head = head.child(div());
+    }
     let list = div()
         .w(t().d(315.))
         .flex_none()
@@ -2746,26 +4257,7 @@ fn browse_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         .border_r(t().d(1.))
         .border_color(rgb(t().p.line))
         .bg(rgb(t().p.panel))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(t().d(6.))
-                .px(t().d(12.))
-                .pt(t().d(10.))
-                .child(
-                    div()
-                        .text_size(t().fs(12.))
-                        .child(desk.upstream.sub.clone().unwrap_or_else(|| String::from("未选源"))),
-                )
-                .child(
-                    div()
-                        .text_size(t().fs(11.))
-                        .text_color(rgb(muted()))
-                        .child(format!("{} 条", desk.upstream.homes().len())),
-                ),
-        )
+        .child(head)
         .child(div().flex().flex_col().flex_1().children(rows));
 
     div()
@@ -2793,6 +4285,19 @@ fn dead_box(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     let (why, what) = dead_copy(row.dead_reason.as_deref(), mirror_ready);
     // 标题与左栏行尾同一个口径：镜像还在只说「远端失联」。
     let label = if mirror_ready { "远端失联" } else { "上游失联" };
+    // Nous#33：auth-failed 的三个出口：去元素页补齐 / 换一个凭证包（review 后
+    // 不再跳元素页新建，而是就地从**现有**包里挑一颗换上）/ 删除这份订阅。
+    // 引用的包 id 在订阅表那行（`credential` 键）；没写 = 匿名（拉不动就是地址那头的事，不提凭证）。
+    let auth_failed = row.dead_reason.as_deref() == Some("auth-failed");
+    let cred_pkg = if auth_failed {
+        desk.upstream
+            .sources
+            .as_ref()
+            .and_then(|list| list.iter().find(|s| s.name == name))
+            .and_then(|s| s.credential.clone())
+    } else {
+        None
+    };
     let open = name.clone();
     div()
         .mx(t().d(22.))
@@ -2832,6 +4337,22 @@ fn dead_box(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                 .text_color(rgb(t().p.danger_fg))
                 .child(what),
         )
+        // auth-failed 多一句：这源引用的是哪颗包（没写 = 匿名，那是换地址的事）。
+        .when_some(
+            if auth_failed {
+                Some(cred_pkg.clone().unwrap_or_else(|| "（匿名 — 这源没挂凭证包）".into()))
+            } else {
+                None
+            },
+            |el, pkg| {
+                el.child(
+                    div()
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(t().p.danger_fg))
+                        .child(format!("引用的凭证包：{pkg}")),
+                )
+            },
+        )
         .child(
             div()
                 .mt(t().d(4.))
@@ -2839,6 +4360,57 @@ fn dead_box(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                 .items_center()
                 .gap(t().d(8.))
                 .child(div().flex_1())
+                // 401 的前两个出口（Nous#33）：补齐 / 换一颗 —— 都指回元素页，
+                // 不在订阅页造第二个填 token 的框。补齐后下一次 refresh 自动转绿（不自动重试）。
+                .when_some(
+                    cred_pkg.clone(),
+                    |el, pkg| {
+                        el.child(
+                            div()
+                                .id("up-dead-fix-cred")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .h(t().d(28.))
+                                .px(t().d(10.))
+                                .rounded(t().r(7.))
+                                .bg(rgb(t().p.danger))
+                                .text_size(t().fs(11.5))
+                                .text_color(rgb(t().p.on_accent))
+                                .hover(|h| h.bg(rgb(t().p.danger)))
+                                .child("去元素页补齐凭证")
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.go_elements_credential(&pkg, window, cx);
+                                }))
+                        )
+                    },
+                )
+                .when(
+                    auth_failed,
+                    |el| {
+                        el.child(
+                            div()
+                                .id("up-dead-new-cred")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .h(t().d(28.))
+                                .px(t().d(10.))
+                                .rounded(t().r(7.))
+                                .border(t().d(1.))
+                                .border_color(rgb(t().p.danger))
+                                .text_size(t().fs(11.5))
+                                .text_color(rgb(t().p.danger_fg))
+                                .hover(|h| h.bg(rgb(t().p.danger_soft)))
+                                .child("换一个凭证包…")
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    let Some(row) = this.upstream.row() else { return };
+                                    let name = row.name.clone();
+                                    this.upstream_open_switch_cred(name, cx);
+                                })),
+                        )
+                    },
+                )
                 .child(change_url_btn(open, cx))
                 .child(danger_ghost("ask-delete", "删除这份订阅…", cx, |this, cx| {
                     this.upstream_ask_delete(cx)
@@ -2885,6 +4457,8 @@ fn preview_column(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     let head_lines: String = text.lines().take(14).collect::<Vec<_>>().join("\n");
     let short = node.rsplit('/').next().unwrap_or(&node).to_string();
     let sub = desk.upstream.sub.clone().unwrap_or_default();
+    // #30：详情顶部 40 大图 —— 进哪份订阅看得清，左栏 24 之外的档。
+    let owner = owner_of(&row.url);
 
     let mut col = div()
         .id(ElementId::Name("up-preview-scroll".into()))
@@ -2903,6 +4477,7 @@ fn preview_column(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                 .gap(t().d(12.))
                 .px(t().d(22.))
                 .py(t().d(18.))
+                .child(avatar_tile(desk, owner.as_deref(), 40.))
                 .child(
                     div()
                         .flex()
@@ -3165,6 +4740,9 @@ fn govern_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                 .collect()
         })
         .unwrap_or_default();
+    // #34 缺口补：治理页也挂同一颗版本胶囊 —— 订阅了源但还没导入任何技能时，
+    // 用户只看得到这一屏，版本入口（选择器弹层）就在「变更」标题旁。没选中源不画。
+    let capsule = desk.upstream.row().and_then(capsule_copy);
     let mut changes = div()
         .w(t().d(420.))
         .flex_none()
@@ -3182,7 +4760,14 @@ fn govern_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                 .gap(t().d(8.))
                 .px(t().d(12.))
                 .pt(t().d(10.))
-                .child(div().text_size(t().fs(12.)).child("变更"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t().d(6.))
+                        .child(div().text_size(t().fs(12.)).child("变更"))
+                        .children(capsule.map(|cap| version_capsule_btn(cap, cx))),
+                )
                 .child(
                     div()
                         .text_size(t().fs(11.))
@@ -3350,8 +4935,506 @@ fn diff_hunk(item: &ComparedFile, _cx: &mut Context<Desktop>) -> AnyElement {
         .into_any_element()
 }
 
+// ── #34：版本选择器（形式②）/ 切换确认层 / 新版本横幅 ──────────────
+
+/// 选择器弹层：分组 稳定 / 预发 / 快照 + 搜索。每行 `{tag, 日期, sha}`，
+/// 当前行高亮「当前」、上游最新行标「上游最新」；快照行（main 实时跟着走）
+/// 标「不推荐钉」且不挂点击。无 tag 仓 → 退化成一句提示 + 快照行（demo notag 屏）。
+fn picker_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let Some(picker) = desk.upstream.picker.as_ref() else {
+        return div().into_any_element();
+    };
+    let row = desk.upstream.row().cloned();
+    let url = desk
+        .upstream
+        .row_of(&picker.name)
+        .map(|r| r.url.clone())
+        .unwrap_or_default();
+    let cur = row.as_ref().and_then(|r| r.cur.clone());
+    let latest = row.as_ref().and_then(|r| r.latest.clone());
+
+    let query = picker.query.read(cx).value().to_string();
+    let mut body = div().flex().flex_col().gap(t().d(2.));
+    match &picker.tags {
+        None => {
+            body = body.child(
+                div()
+                    .py(t().d(18.))
+                    .text_size(t().fs(11.5))
+                    .text_color(rgb(muted()))
+                    .child("tag 清单读着…"),
+            );
+        }
+        Some(tags) if tags.is_empty() => {
+            // 无 tag 仓（demo notag 屏）：胶囊已是短哈希；这里说清退路。
+            body = body
+                .child(
+                    div()
+                        .py(t().d(10.))
+                        .text_size(t().fs(11.5))
+                        .text_color(rgb(muted()))
+                        .child(
+                            "上游不打 tag —— 钉 commit 一样能回滚，只是少了人话门面。\n镜像里现查的提交历史还没进清单；拉镜像后再试。",
+                        ),
+                )
+                .child(snapshot_row());
+        }
+        Some(tags) => {
+            let shown = filter_picker_rows(&query, tags);
+            let stable: Vec<&PickerRow> =
+                shown.iter().filter(|r| r.kind.as_deref() != Some("pre")).collect();
+            let pre: Vec<&PickerRow> =
+                shown.iter().filter(|r| r.kind.as_deref() == Some("pre")).collect();
+            if shown.is_empty() {
+                body = body.child(
+                    div()
+                        .py(t().d(14.))
+                        .text_size(t().fs(11.5))
+                        .text_color(rgb(muted()))
+                        .child("没对上的版本 —— 换个词搜。"),
+                );
+            }
+            if !stable.is_empty() {
+                body = body.child(picker_group_head("稳定版"));
+                for t in stable {
+                    body = body.child(picker_row(t, cur.as_deref(), latest.as_deref(), cx));
+                }
+            }
+            if !pre.is_empty() {
+                body = body.child(picker_group_head("预发"));
+                for t in pre {
+                    body = body.child(picker_row(t, cur.as_deref(), latest.as_deref(), cx));
+                }
+            }
+            body = body.child(picker_group_head("快照"));
+            body = body.child(snapshot_row());
+        }
+    }
+
+    let err_line = picker.err.as_ref().map(|e| {
+        div()
+            .text_size(t().fs(11.))
+            .text_color(rgb(t().p.danger_fg))
+            .child(format!("tag 清单读不到：{e}（版本管理要新内核）"))
+    });
+
+    let dialog = div()
+        .flex()
+        .flex_col()
+        .gap(t().d(8.))
+        .w(t().d(560.))
+        .max_h(t().d(520.))
+        .p(t().d(18.))
+        .rounded(t().r(12.))
+        .bg(rgb(t().p.overlay))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .shadow_lg()
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(t().d(8.))
+                .child(div().text_size(t().fs(13.5)).child("选版本"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(t().d(0.))
+                        .overflow_hidden()
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(t().p.faint))
+                        .font_family("JetBrainsMono")
+                        .child(url),
+                )
+                .child(
+                    div()
+                        .id("up-picker-close")
+                        .text_size(t().fs(12.))
+                        .text_color(rgb(t().p.faint))
+                        .hover(|el| el.text_color(rgb(text_color())))
+                        .child("×")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.upstream_close_picker(cx);
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .h(t().d(28.))
+                .child(Input::new(&picker.query).appearance(true)),
+        )
+        .children(err_line)
+        .child(
+            div()
+                .id(ElementId::Name("up-picker-scroll".into()))
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(t().d(0.))
+                .overflow_y_scroll()
+                .child(body),
+        )
+        .child(
+            div()
+                .text_size(t().fs(10.5))
+                .text_color(rgb(t().p.faint))
+                .child("tag 是门面，commit 是锚 —— 切过去 = 镜像 checkout + sources.json 落两行"),
+        );
+    scrim(dialog)
+}
+
+fn picker_group_head(label: &str) -> Div {
+    div()
+        .pt(t().d(8.))
+        .pb(t().d(3.))
+        .text_size(t().fs(10.5))
+        .text_color(rgb(t().p.faint))
+        .child(label.to_string())
+}
+
+/// 选择器的一行：`{tag, 日期, sha}` + 当前 / 上游最新 标。当前行点不动。
+fn picker_row(
+    item: &PickerRow,
+    cur: Option<&str>,
+    latest: Option<&str>,
+    cx: &mut Context<Desktop>,
+) -> AnyElement {
+    let is_cur = Some(item.t.as_str()) == cur;
+    let is_latest = !is_cur && Some(item.t.as_str()) == latest;
+    let (tag, sha) = (item.t.clone(), item.sha.clone());
+    let row = div()
+        .id(ElementId::Name(format!("up-pick-{}", item.t).into()))
+        .flex()
+        .items_center()
+        .gap(t().d(8.))
+        .px(t().d(8.))
+        .py(t().d(6.))
+        .rounded(t().r(6.))
+        .text_size(t().fs(11.5))
+        .when(is_cur, |el| el.bg(rgb(t().p.accent_soft)))
+        .hover(|el| el.bg(rgb(t().p.row_hover)))
+        .child(
+            div()
+                .font_family("JetBrainsMono")
+                .text_size(t().fs(11.))
+                .min_w(t().d(86.))
+                .child(item.t.clone()),
+        )
+        .child(
+            div()
+                .text_size(t().fs(10.5))
+                .text_color(rgb(t().p.faint))
+                .min_w(t().d(40.))
+                .child(item.date.clone().unwrap_or_default()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(t().d(0.))
+                .text_size(t().fs(10.5))
+                .text_color(rgb(t().p.faint))
+                .font_family("JetBrainsMono")
+                .child(item.sha.chars().take(7).collect::<String>()),
+        )
+        .when(is_cur, |el| {
+            el.child(
+                div()
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(t().p.accent_fg))
+                    .child("当前 · 钉在这"),
+            )
+        })
+        .when(is_latest, |el| {
+            el.child(
+                div()
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(t().p.warn))
+                    .child("上游最新"),
+            )
+        });
+    if is_cur {
+        row.into_any_element()
+    } else {
+        row.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.upstream_pick_version(tag.clone(), sha.clone(), cx);
+        }))
+        .into_any_element()
+    }
+}
+
+/// 快照行（main 实时跟着走）：永远在清单末尾，标「不推荐钉」，不挂点击。
+fn snapshot_row() -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(t().d(8.))
+        .px(t().d(8.))
+        .py(t().d(6.))
+        .rounded(t().r(6.))
+        .text_size(t().fs(11.5))
+        .child(
+            div()
+                .font_family("JetBrainsMono")
+                .text_size(t().fs(11.))
+                .min_w(t().d(86.))
+                .text_color(rgb(t().p.faint))
+                .child("main"),
+        )
+        .child(
+            div()
+                .text_size(t().fs(10.5))
+                .text_color(rgb(t().p.faint))
+                .min_w(t().d(40.))
+                .child("实时"),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(t().d(0.))
+                .text_size(t().fs(10.5))
+                .text_color(rgb(t().p.faint))
+                .child("跟着上游走，不推荐钉"),
+        )
+}
+
+/// #34 切版本确认层：**不可逆动作多走一步** —— 写影响不写「确定吗」。
+/// 影响三条（都是本地推导的实话）：已导入不动 / 本地改过只标不覆盖 / 锚从旧换新。
+/// diff 摘要没做 —— 引擎没有「两个 tag 之间 diff」的端点，做不了真的就不做假的
+/// （decisions.md #34）。
+fn switch_confirm_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let Some(confirm) = desk.upstream.switch_confirm.as_ref() else {
+        return div().into_any_element();
+    };
+    let old_anchor = confirm
+        .cur_sha
+        .as_deref()
+        .map(|s| s.chars().take(7).collect::<String>())
+        .unwrap_or_else(|| "—".into());
+    let new_anchor: String = confirm.pin.chars().take(7).collect();
+    let face = confirm.cur_tag.clone().unwrap_or_else(|| "（无门面）".into());
+
+    let mut dialog = div()
+        .flex()
+        .flex_col()
+        .gap(t().d(9.))
+        .w(t().d(460.))
+        .p(t().d(20.))
+        .rounded(t().r(12.))
+        .bg(rgb(t().p.overlay))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .shadow_lg()
+        .child(div().text_size(t().fs(13.5)).child(format!("切到 {}", confirm.tag)))
+        .child(
+            div()
+                .text_size(t().fs(11.5))
+                .text_color(rgb(muted()))
+                .child("镜像 checkout 过去 —— 本地对话马上用这版。看清楚动了什么再切："),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(t().d(5.))
+                .px(t().d(10.))
+                .py(t().d(9.))
+                .rounded(t().r(7.))
+                .border(t().d(1.))
+                .border_color(rgb(t().p.line_soft))
+                .font_family("JetBrainsMono")
+                .text_size(t().fs(11.))
+                .child(
+                    div()
+                        .text_color(rgb(t().p.faint))
+                        .child(format!("门面 {face} → {}", confirm.tag)),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(t().p.faint))
+                        .child(format!("锚   {old_anchor} → {new_anchor}")),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(t().d(5.))
+                .text_size(t().fs(11.5))
+                .child(div().flex().gap(t().d(7.)).child("·").child(
+                    "已导入的技能不动（adopt 出来的已经是你的）",
+                ))
+                .child(div().flex().gap(t().d(7.)).child("·").child(
+                    "本地改过的技能只标「上游已变」，不自动覆盖",
+                ))
+                .child(div().flex().gap(t().d(7.)).child("·").child(format!(
+                    "钉的锚从 {old_anchor} 换 {new_anchor}（tag 还是门面）",
+                ))),
+        );
+
+    // 400 BadTag：引擎回的现有 tag 清单就地展示，让人重选。
+    if let Some(bad) = confirm.bad_tags.as_ref() {
+        let mut list = div().flex().flex_col().gap(t().d(2.));
+        for row in bad {
+            let (tag, sha) = (row.t.clone(), row.sha.clone());
+            list = list.child(
+                div()
+                    .id(ElementId::Name(format!("up-badtag-{}", row.t).into()))
+                    .flex()
+                    .items_center()
+                    .gap(t().d(8.))
+                    .px(t().d(6.))
+                    .py(t().d(4.))
+                    .rounded(t().r(5.))
+                    .text_size(t().fs(11.))
+                    .hover(|el| el.bg(rgb(t().p.row_hover)))
+                    .child(div().font_family("JetBrainsMono").child(row.t.clone()))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_size(t().fs(10.5))
+                            .text_color(rgb(t().p.faint))
+                            .font_family("JetBrainsMono")
+                            .child(row.sha.chars().take(7).collect::<String>()),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        // 就地换目标：拿清单里那行重进确认层。
+                        if let Some(confirm) = this.upstream.switch_confirm.take() {
+                            this.upstream.switch_confirm = Some(SwitchConfirm {
+                                source: confirm.source,
+                                tag: tag.clone(),
+                                pin: sha.clone(),
+                                cur_tag: confirm.cur_tag,
+                                cur_sha: confirm.cur_sha,
+                                busy: false,
+                                err: None,
+                                bad_tags: None,
+                            });
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        dialog = dialog
+            .child(
+                div()
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(t().p.warn))
+                    .child("引擎说这个 tag 不在清单里 —— 现有的这些，点一条换目标："),
+            )
+            .child(list);
+    }
+
+    if let Some(err) = confirm.err.as_ref() {
+        dialog = dialog.child(
+            div()
+                .text_size(t().fs(11.))
+                .text_color(rgb(t().p.danger_fg))
+                .child(err.clone()),
+        );
+    }
+
+    dialog = dialog.child(
+        div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(t().d(8.))
+            .mt(t().d(4.))
+            .child(ghost("up-switch-cancel", "取消", cx, |this, cx| {
+                this.upstream_cancel_switch(cx)
+            }))
+            .child(if confirm.busy {
+                pri_off("up-switch-go", "切换中…")
+            } else {
+                pri("up-switch-go", "切过去", cx, |this, cx| {
+                    this.upstream_do_switch(cx)
+                })
+            }),
+    );
+    scrim(dialog)
+}
+
+/// #34 新版本横幅（demo notify 屏）：`<源> 有新版本 <tag> · 落后 N` + 三出口。
+/// 看看（跳选择器）/ 稍后（下次 check 再提）/ 跳过此版（这个版本不再提醒）。
+fn version_banner(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let Some(overview) = desk.upstream.overview.as_ref() else {
+        return div().into_any_element();
+    };
+    let Some((source, latest, behind)) =
+        pick_banner(&overview.sources, &desk.upstream.skip, &desk.upstream.dismissed)
+    else {
+        return div().into_any_element();
+    };
+    let src = source.clone();
+    div()
+        .id("up-version-banner")
+        .mx(t().d(22.))
+        .mt(t().d(10.))
+        .px(t().d(12.))
+        .py(t().d(8.))
+        .rounded(t().r(8.))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.warn))
+        .bg(rgb(t().p.warn_soft))
+        .flex()
+        .items_center()
+        .gap(t().d(10.))
+        .child(
+            div()
+                .w(t().d(7.))
+                .h(t().d(7.))
+                .rounded(t().r(3.5))
+                .bg(rgb(t().p.warn))
+                .flex_none(),
+        )
+        .child(
+            div()
+                .text_size(t().fs(11.5))
+                .text_color(rgb(t().p.warn))
+                .child(format!("{src} 有新版本 {latest} · 落后 {behind}")),
+        )
+        .child(div().flex_1())
+        .child(
+            Button::new("up-banner-see")
+                .ghost()
+                .small()
+                .compact()
+                .label("看看")
+                .on_click({
+                    let src = source.clone();
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        // 看看 = 跳到那个源 + 开选择器（要看正文得再点；这里给最近的入口）。
+                        this.upstream_select_source(src.clone(), cx);
+                        cx.notify();
+                    })
+                }),
+        )
+        .child(
+            Button::new("up-banner-later")
+                .ghost()
+                .small()
+                .compact()
+                .label("稍后")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.upstream_later_version(cx);
+                })),
+        )
+        .child(
+            Button::new("up-banner-skip")
+                .ghost()
+                .small()
+                .compact()
+                .label("跳过此版")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.upstream_skip_version(cx);
+                })),
+        )
+        .into_any_element()
+}
+
 /// A2 的确认层：照 `render_confirm` 的 420 宽 + scrim + 右对齐两颗。
 /// 里面把「落到哪个目录、脚标是什么、会落几个文件」讲清楚。
+/// #38：多两块 —— 历史一行（tree 回包）与邻居段（adopt 回包，只报不代做）。
 fn adopt_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     let Some(adopt) = desk.upstream.adopt.as_ref() else {
         return div().into_any_element();
@@ -3361,11 +5444,20 @@ fn adopt_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     } else {
         adopt.files.join(" · ")
     };
+    // 整层最大高度 ≈ 视口的 86%（`AppContext::with_window` 拿当前窗口的视口尺寸；
+    // 拿不到 —— 单测 / headless —— 就按 800px 窗的常见值兑底，仍然有约束）。
+    // 没有这层约束时 21 条邻居能把按钮顶出窗口外（见本函数中部注释）。
+    let max_dialog_h = cx
+        .with_window(cx.entity_id(), |window, _| {
+            window.viewport_size().height.as_f32() * 0.86
+        })
+        .unwrap_or(688.);
     let mut dialog = div()
         .flex()
         .flex_col()
         .gap(t().d(10.))
         .w(t().d(420.))
+        .max_h(px(max_dialog_h))
         .p(t().d(20.))
         .rounded(t().r(12.))
         .bg(rgb(t().p.overlay))
@@ -3390,6 +5482,33 @@ fn adopt_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         )
         .child(kv("来源", &format!("{} · {}", adopt.source, adopt.path)))
         .child(kv("文件", &files));
+    if let Some(line) = license_line(adopt.license.as_deref()) {
+        dialog = dialog.child(license_row(&line));
+    }
+    // #38：历史一行。空历史 / 老引擎没字段 → 不画；muted 色，不黄不红
+    // （只是提醒不是警告，防重复导入不自知）。只在确认层出现，不向列表蔓延。
+    if let Some((key, value)) = adopt_history_copy(&adopt.history) {
+        dialog = dialog.child(
+            div()
+                .flex()
+                .gap(t().d(12.))
+                .text_size(t().fs(12.))
+                .child(
+                    div()
+                        .w(t().d(56.))
+                        .flex_none()
+                        .text_color(rgb(muted()))
+                        .child(key),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(t().d(0.))
+                        .text_color(rgb(muted()))
+                        .child(value),
+                ),
+        );
+    }
     if let Some(err) = adopt.err.as_ref() {
         dialog = dialog.child(
             div()
@@ -3398,19 +5517,114 @@ fn adopt_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                 .child(err.clone()),
         );
     }
-    dialog = dialog.child(
-        div()
+    // #38：邻居段 —— adopt 回包里有缺的（`present:false`）才出现，复用确认层影响
+    // 清单的形状。第一条已落仓；这里只报不代做，「一起导入（N）」逐条走既有腿，
+    // 失败就地标出哪条没成，不整段回滚。
+    //
+    // 真机教训（ask-matt，21 条缺失邻居）：邻居段逐条平铺会把确认层撑出窗口，
+    // 底下两颗按钮全被顶出去且窗口不可滚 —— 按钮谁都点不着。修法分三层：
+    // ① 对话框整体 max_h ≈ 视口 86%（见函数开头）；② 邻居行 + 批量结果行
+    // 收进一个 **有上限（≈240 逻辑像素）、可滚** 的容器，滚走的部分带稳定 id
+    //（`adopt-neighbors`）让滚动状态有处安放；③ 表头与按钮区留在滚动区外，
+    // 永远看得见、永远点得着。错误行也在滚动区内 —— 它和邻居一样是可变长内容。
+    if let Some(miss) = adopt.neighbors.as_ref() {
+        let n = miss.len();
+        let all_label = if adopt.batch_running {
+            String::from("导入中…")
+        } else {
+            format!("一起导入（{n}）")
+        };
+        let mut scroll = div()
+            .id(ElementId::Name("adopt-neighbors".into()))
             .flex()
-            .justify_end()
-            .gap(t().d(8.))
-            .child(ghost("adopt-no", "取消", cx, |this, cx| this.upstream_cancel_adopt(cx)))
-            .child(pri(
-                "adopt-yes",
-                if adopt.busy { "导入中…" } else { "导入" },
-                cx,
-                |this, cx| this.upstream_do_adopt(cx),
-            )),
-    );
+            .flex_col()
+            .flex_1()
+            .min_h(t().d(0.))
+            .max_h(t().d(ADOPT_NEIGHBORS_MAX_H))
+            .overflow_y_scroll()
+            .gap(t().d(4.));
+        if let Some(err) = adopt.err.as_ref() {
+            scroll = scroll.child(
+                div()
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(t().p.danger_fg))
+                    .child(err.clone()),
+            );
+        }
+        scroll = scroll
+            .children(miss.iter().map(|nb| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t().d(8.))
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(text_color()))
+                    .child(
+                        div()
+                            .font_family("JetBrainsMono")
+                            .text_size(t().fs(10.5))
+                            .child(nb.skill.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(t().d(0.))
+                            .text_color(rgb(muted()))
+                            .child(String::from("缺 · 正文里引用了它")),
+                    )
+            }))
+            .children(adopt.batch.iter().map(batch_line));
+        dialog = dialog
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(t().d(0.))
+                    .gap(t().d(4.))
+                    .p(t().d(10.))
+                    .rounded(t().r(6.))
+                    .bg(rgb(t().p.hover))
+                    .child(
+                        div()
+                            .text_size(t().fs(11.5))
+                            .text_color(rgb(text_color()))
+                            .child(String::from("这条引用的上游邻居（你的仓里还没有）")),
+                    )
+                    .child(scroll),
+            )
+            // 「只导这条」永远是主按钮（票面：默认主按钮不变 —— 只报不代做）：
+            // 关确认层收尾，批量跑完照样能关。次按钮 ghost 才是「一起导入（N）」。
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(t().d(8.))
+                    .child(ghost("adopt-all", &all_label, cx, |this, cx| {
+                        this.upstream_adopt_neighbors(cx)
+                    }))
+                    .child(pri(
+                        "adopt-done",
+                        "只导这条",
+                        cx,
+                        |this, cx| this.upstream_cancel_adopt(cx),
+                    )),
+            );
+    } else {
+        dialog = dialog.child(
+            div()
+                .flex()
+                .justify_end()
+                .gap(t().d(8.))
+                .child(ghost("adopt-no", "取消", cx, |this, cx| this.upstream_cancel_adopt(cx)))
+                .child(pri(
+                    "adopt-yes",
+                    if adopt.busy { "导入中…" } else { "导入" },
+                    cx,
+                    |this, cx| this.upstream_do_adopt(cx),
+                )),
+        );
+    }
     div()
         .absolute()
         .top_0()
@@ -3423,6 +5637,34 @@ fn adopt_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         .bg(rgba(0x00000066))
         .child(dialog)
         .into_any_element()
+}
+
+/// #38：邻居段里「一起导入」的逐条结果行（和 B2 结果单同一套口径，紧凑版：
+/// 状态色文字代替方框，确认层里不占两行）。
+fn batch_line(row: &BatchRow) -> Div {
+    let color = match row.state {
+        "fail" => t().p.danger,
+        "ok" => t().p.accent,
+        _ => t().p.muted,
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(t().d(8.))
+        .text_size(t().fs(10.5))
+        .child(
+            div()
+                .font_family("JetBrainsMono")
+                .text_color(rgb(text_color()))
+                .child(row.home.clone()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(t().d(0.))
+                .text_color(rgb(color))
+                .child(row.detail.clone()),
+        )
 }
 
 /// 名字的规矩和内核 `clean_name` 一条不差（小写字母开头、≤32、只认小写/数字/`.`/`_`/`-`）。
@@ -3660,6 +5902,195 @@ fn merge_sources(existing: &[Source], plan: &MergePlan) -> Vec<Source> {
 }
 
 /// E2 的「添加订阅」：先看货再订。表单在右栏，货在下面。
+/// 凭证那一格（Nous#33）：下拉 = 匿名（默认）/ 现有的 credential 包（过期、缺值的
+/// 露出来但灰掉）/ ＋ 新建一个凭证包…（跳元素页）。
+///
+/// **不是 `Input`**：填值的入口只有一个 —— 元素页。这里只挑现成的包，
+/// 不在订阅页造第二个填 token 的框（票面的红线）。
+///
+/// 选中一颗后，地址域在凭证库里没有组时就地提示「为 <host> 新建一组」→ 跳元素页
+/// （引擎按「组名 = 域」校验，挂错组 = mismatch 标红，不替用户搬）。
+fn credential_field(desk: &Desktop, form: &AddForm, cx: &mut Context<Desktop>) -> AnyElement {
+    let picks = credential_picks(desk.elements_state.data.as_ref());
+    let selected = form.credential.as_deref();
+    let mut col = div()
+        .flex()
+        .flex_col()
+        .gap(t().d(5.))
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(t().d(6.))
+                .text_size(t().fs(11.5))
+                .text_color(rgb(t().p.text_2))
+                .child("凭证")
+                .child(
+                    div()
+                        .text_size(t().fs(10.))
+                        .text_color(rgb(t().p.faint))
+                        .child("从元素页的凭证包里挑；不选 = 匿名"),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(t().d(6.))
+                .children(
+                    picks
+                        .iter()
+                        .map(|pick| {
+                            credential_chip(
+                                pick,
+                                selected,
+                                |this, cx| {
+                                    if let Some(form) = this.upstream.add.as_mut() {
+                                        form.credential = None;
+                                    }
+                                    cx.notify();
+                                },
+                                |id, this, cx| {
+                                    if let Some(form) = this.upstream.add.as_mut() {
+                                        form.credential = Some(id.to_string());
+                                    }
+                                    cx.notify();
+                                },
+                                cx,
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+        )
+        // 没有现成的可用（或库里干脆没有凭证包）时，尾行永远给一个
+        // 「＋ 新建一个凭证包…」——跳元素页新建，不在订阅页内嵌输入框。
+        .child(
+            div()
+                .id("up-cred-new")
+                .h(t().d(26.))
+                .flex()
+                .items_center()
+                .gap(t().d(4.))
+                .text_size(t().fs(11.))
+                .text_color(rgb(t().p.accent))
+                .hover(|el| el.text_color(rgb(text_color())))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.go_elements_new_credential(window, cx);
+                }))
+                .child("＋ 新建一个凭证包…"),
+        );
+    // 域提示：这颗包所在的域在元素库里还没有组时，就地给一条「建组」的口子。
+    // 组名 = 域是引擎校验的（挂错组 mismatch 标红），这里只看「有没有同名组」，不自己判对错。
+    // 票面：**地址的域**在凭证库里没有组时就地提示「为 <host> 新建一组」→ 跳元素页。
+    // 组名 = 域是引擎校验的；这里只看「有没有同名组」，不判对错。ssh / 裸路径没有域
+    //（`host_of_url` = None）就不提示 —— 不猜。
+    let url_host = host_of_url(form.url.read(cx).value().trim());
+    if let Some(host) = url_host {
+        let has_group = desk
+            .elements_state
+            .data
+            .as_ref()
+            .is_some_and(|d| d.groups.iter().any(|g| g.name() == host));
+        if !has_group {
+            col = col
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t().d(6.))
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(t().p.warn))
+                        .child(format!("为 {host} 新建一组？凭证库里还没有叫「{host}」的组"))
+                        .child(
+                            div()
+                                .id("up-add-cred-group")
+                                .text_color(rgb(t().p.accent))
+                                .hover(|el| el.text_color(rgb(text_color())))
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.go_elements_new_group(window, cx);
+                                }))
+                                .child("去元素页建一组 ›"),
+                        ),
+                );
+        }
+    }
+    col.into_any_element()
+}
+
+/// 一颗凭证 chip。选中 = 强调色底；过期 / 缺值（引擎现算）= 灰但露出（看得见才想得起来去补）
+///
+/// `set_anon` / `set_pkg` 是点下去的动作（拿 `cx` 的事交给调用方 —— 这里只摆形状）。
+fn credential_chip(
+    pick: &CredentialPick,
+    selected: Option<&str>,
+    set_anon: impl Fn(&mut Desktop, &mut Context<Desktop>) + Clone + 'static,
+    set_pkg: impl Fn(&str, &mut Desktop, &mut Context<Desktop>) + 'static,
+    cx: &mut Context<Desktop>,
+) -> AnyElement {
+    let CredentialPick::Package { id, label, state, usable } = pick else {
+        let on = selected.is_none();
+        let set_anon = set_anon.clone();
+        return div()
+            .id("up-cred-anon")
+            .px(t().d(9.))
+            .h(t().d(26.))
+            .flex()
+            .items_center()
+            .rounded(t().r(5.))
+            .text_size(t().fs(11.))
+            .text_color(rgb(if on { t().p.accent_fg } else { t().p.text_2 }))
+            .when(on, |el| el.bg(rgb(t().p.accent_soft)))
+            .hover(|el| el.bg(rgb(if on { t().p.accent_soft_hover } else { t().p.hover })))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| set_anon(this, cx)))
+            .child("匿名（默认）")
+            .into_any_element();
+    };
+    let on = selected == Some(id.as_str());
+    let dim = !*usable;
+    let mut chip = div()
+        .id(ElementId::Name(format!("up-cred-{id}").into()))
+        .px(t().d(9.))
+        .h(t().d(26.))
+        .flex()
+        .items_center()
+        .gap(t().d(6.))
+        .rounded(t().r(5.))
+        .text_size(t().fs(11.))
+        .text_color(rgb(if on {
+            t().p.accent_fg
+        } else if dim {
+            t().p.faint
+        } else {
+            t().p.text_2
+        }))
+        .when(on, |el| el.bg(rgb(t().p.accent_soft)))
+        .hover(|el| el.bg(rgb(if on { t().p.accent_soft_hover } else { t().p.hover })));
+    if !dim {
+        let id = id.clone();
+        let set_pkg = set_pkg;
+        chip = chip.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| set_pkg(&id, this, cx)));
+    }
+    chip = chip
+        .child(format!("{label}（{id}）"))
+        .when_some(
+            state
+                .as_ref()
+                .map(|s| cred_state_label(s))
+                .filter(|s| !s.is_empty()),
+            |el, s| el.child(div().text_size(t().fs(9.5)).text_color(rgb(t().p.faint)).child(s)),
+        );
+    chip.into_any_element()
+}
+
+/// 引擎给的就绪档位 → chip 尾巴上那一小字。没回 `credential` 块 = 空（不画不猜）。
+fn cred_state_label(state: &str) -> String {
+    match state {
+        "ready" => "就绪".into(),
+        "missing" => "缺值".into(),
+        other => other.to_string(),
+    }
+}
+
 fn add_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     let Some(form) = desk.upstream.add.as_ref() else {
         return div().into_any_element();
@@ -3744,18 +6175,32 @@ fn add_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                                 .into_any_element(),
                         )),
                 ),
-        );
+        )
+        // 凭证一格（Nous#33）：引用元素页里的一颗包，不在这里填值。
+        .child(credential_field(desk, form, cx));
     if let Some(preview) = form.preview.as_ref() {
+        // #30：看货区带 40 头像 —— 订之前就认出这是谁的仓（E2）。
+        let owner = owner_of(form.url.read(cx).value().trim());
         dialog = dialog
-            .child(kv(
-                "看货",
-                &format!(
-                    "{} 条含 SKILL.md 的目录 · {} · {}",
-                    preview.entries,
-                    format_bytes(preview.bytes),
-                    preview.head.get(..7).unwrap_or(&preview.head)
-                ),
-            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t().d(10.))
+                    .child(avatar_tile(desk, owner.as_deref(), 40.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(t().d(0.))
+                            .text_size(t().fs(12.))
+                            .child(format!(
+                                "看货 · {} 条含 SKILL.md 的目录 · {} · {}",
+                                preview.entries,
+                                format_bytes(preview.bytes),
+                                preview.head.get(..7).unwrap_or(&preview.head)
+                            )),
+                    ),
+            )
             .child(code_block(&preview.homes.iter().take(8).map(|h| {
                 format!("{}  ({} 个文件)", h.home, h.files)
             }).collect::<Vec<_>>().join("\n")));
@@ -4183,6 +6628,99 @@ fn change_url_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     scrim(dialog)
 }
 
+/// 换凭证包（Desk#33 review）：auth-failed 死链的「换一个凭证包…」浮层。
+/// 候选就是订阅表单那套 `credential_picks`（含过期/缺值灰显），选中后走
+/// 既有 write_sources 腿改那一行的 `credential`，不跳元素页。
+fn switch_cred_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let Some(form) = desk.upstream.switch_cred.as_ref() else {
+        return div().into_any_element();
+    };
+    let mut dialog = div()
+        .flex()
+        .flex_col()
+        .gap(t().d(10.))
+        .w(t().d(420.))
+        .p(t().d(20.))
+        .rounded(t().r(12.))
+        .bg(rgb(t().p.overlay))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .shadow_lg()
+        .child(div().text_size(t().fs(13.5)).child(format!(
+            "换凭证包 · {}",
+            form.name
+        )))
+        .child(
+            div()
+                .text_size(t().fs(11.5))
+                .line_height(t().d(18.))
+                .text_color(rgb(t().p.muted))
+                .child(
+                    "从元素页现有的凭证包里挑一颗换上：只改 sources.json 那行的 credential，
+                     别的都不动。过期 / 缺值的露出来但灰掉 —— 选了也挂不上点。",
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(t().d(6.))
+                .children(
+                    credential_picks(desk.elements_state.data.as_ref())
+                        .iter()
+                        .map(|pick| {
+                            credential_chip(
+                                pick,
+                                form.picked.as_deref(),
+                                |this, cx| {
+                                    if let Some(f) = this.upstream.switch_cred.as_mut() {
+                                        f.picked = None;
+                                    }
+                                    cx.notify();
+                                },
+                                |id, this, cx| {
+                                    if let Some(f) = this.upstream.switch_cred.as_mut() {
+                                        f.picked = Some(id.to_string());
+                                    }
+                                    cx.notify();
+                                },
+                                cx,
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+        );
+    if let Some(err) = form.err.as_ref() {
+        dialog = dialog.child(
+            div()
+                .text_size(t().fs(11.))
+                .text_color(rgb(t().p.danger_fg))
+                .child(err.clone()),
+        );
+    }
+    dialog = dialog.child(
+        div()
+            .flex()
+            .items_center()
+            .gap(t().d(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(t().d(0.))
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(t().p.muted))
+                    .child(if form.busy { "正在写订阅表…" } else { "" }),
+            )
+            .child(ghost("cred-no", "取消", cx, |this, cx| {
+                this.upstream_close_switch_cred(cx)
+            }))
+            .child(pri("cred-yes", "换上", cx, |this, cx| {
+                this.upstream_save_switch_cred(cx)
+            })),
+    );
+    scrim(dialog)
+}
+
 /// 浮层的共用外壳：铺满整块、灰色遮罩、居中放对话。
 fn scrim(dialog: impl IntoElement) -> AnyElement {
     div()
@@ -4410,7 +6948,17 @@ pub(crate) fn banner(newer: usize, drift: usize, cx: &mut Context<Desktop>) -> A
 ///
 /// 三态分开写：**有脚标**（可点）、**只抄过一次**（`copiedFrom`，不比差异）、
 /// **自建**（—）。把三种合成一句「没有上游」就分不出「我没抄过」和「我抄过但没追踪」。
-pub(crate) fn detail_row(skill: &nous_engine::types::Skill, cx: &mut Context<Desktop>) -> AnyElement {
+pub(crate) fn detail_row(
+    desk: &Desktop,
+    skill: &nous_engine::types::Skill,
+    cx: &mut Context<Desktop>,
+) -> AnyElement {
+    // #30（F，可砍档）：16px 小头像 —— owner 从脚标源名反查概览行再取 url；
+    // 概览没来 / 源已删就是首字母方块，不发请求。
+    let foot_owner = |foot: &str| -> Option<String> {
+        let source = foot.split('/').next()?;
+        desk.upstream.row_of(source).and_then(|r| owner_of(&r.url))
+    };
     let row = div()
         .flex()
         .gap(t().d(12.))
@@ -4423,22 +6971,33 @@ pub(crate) fn detail_row(skill: &nous_engine::types::Skill, cx: &mut Context<Des
                 .child("上游"),
         );
     match skill.upstream.as_deref() {
-        Some(foot) => row
-            .child(
+        Some(foot) => {
+            let owner = foot_owner(foot);
+            row.child(
                 div()
                     .flex_1()
                     .min_w(t().d(0.))
-                    .id("res-upstream-row")
-                    .font_family("JetBrainsMono")
-                    .text_size(t().fs(11.))
-                    .text_color(rgb(t().p.link))
-                    .hover(|el| el.underline())
-                    .child(format!("{foot} ›"))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.upstream_open(UpMode::Browse, cx);
-                    })),
+                    .flex()
+                    .items_center()
+                    .gap(t().d(6.))
+                    .child(avatar_tile(desk, owner.as_deref(), 16.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(t().d(0.))
+                            .id("res-upstream-row")
+                            .font_family("JetBrainsMono")
+                            .text_size(t().fs(11.))
+                            .text_color(rgb(t().p.link))
+                            .hover(|el| el.underline())
+                            .child(format!("{foot} ›"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.upstream_open(UpMode::Browse, cx);
+                            })),
+                    ),
             )
-            .into_any_element(),
+            .into_any_element()
+        }
         None => {
             let copied = skill
                 .extra
@@ -4462,11 +7021,57 @@ pub(crate) fn detail_row(skill: &nous_engine::types::Skill, cx: &mut Context<Des
 #[cfg(test)]
 mod tests {
     use super::{
-        dead_copy, derive_name, export_text, feet_to_strip, name_problem, parse_import,
-        plan_import, remaining_sources, source_tail, strip_upstream, Story, UpstreamState,
-        MergeVerdict,
+        dead_copy, derive_name, export_text, feet_to_strip, license_line, name_problem, parse_import,
+        plan_import, recommended_source, remaining_sources, source_tail, strip_upstream, Story,
+        UpstreamState, LicenseLine, MergeVerdict, RecRow, RECOMMENDED,
     };
     use nous_engine::upstream::{SkillState, Source, SourceVersion, UpstreamOverview, UpstreamStatus};
+
+    /// #30：owner 只从 http(s) 地址的第一段取；内网 ssh / 裸路径 → None，
+    /// 意味着「不打代理端、直接首字母方块」。
+    #[test]
+    fn owner_只认_http_s_地址的第一段() {
+        use super::owner_of;
+        assert_eq!(
+            owner_of("https://github.com/mattpocock/skills"),
+            Some("mattpocock".into())
+        );
+        assert_eq!(
+            owner_of("http://gitea.internal/owner/repo.git"),
+            Some("owner".into())
+        );
+        // ssh 形式的内网仓：不打代理，直接兑底。
+        assert_eq!(owner_of("git@host:owner/repo"), None);
+        assert_eq!(owner_of("owner/repo"), None);
+        assert_eq!(owner_of("https://github.com"), None);
+    }
+
+    /// #30：PNG 字节 → RenderImage（BGRA）。拿真编码器出一张 2×2 图回来解，
+    /// 不拿实现自己算的值当期望值。
+    #[test]
+    fn 解码_png_出一张能用的图() {
+        use image::{ImageBuffer, Rgba};
+        let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
+            ImageBuffer::from_pixel(2, 2, Rgba([10u8, 20, 30, 255]));
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .unwrap();
+        let decoded = super::decode_png(bytes).expect("能解就要出图");
+        let size = decoded.size(0);
+        assert_eq!(size.width.0, 2);
+        assert_eq!(size.height.0, 2);
+        // RGBA→BGRA：第一像素的 R 通道应落到第三字节。
+        let bgra = decoded.as_bytes(0).unwrap().to_vec();
+        assert_eq!(&bgra[..4], &[30, 20, 10, 255]);
+    }
+
+    /// #30：解不动（不是 PNG / 空字节）出 None —— UI 落首字母方块，不许 panic。
+    #[test]
+    fn 解不动就是_none() {
+        assert!(super::decode_png(Vec::new()).is_none());
+        assert!(super::decode_png(b"not a png".to_vec()).is_none());
+    }
 
     /// 概览的一行（只摆测试要看的那几格）。
     fn row(name: &str, mirror: &str, newer: bool, dead: bool, reason: Option<&str>) -> UpstreamStatus {
@@ -4475,6 +7080,7 @@ mod tests {
             url: format!("https://github.com/x/{name}"),
             branch: None,
             prefix: None,
+            avatar: None,
             version: None,
             mirror: mirror.into(),
             mirror_head: None,
@@ -4486,8 +7092,32 @@ mod tests {
             check: None,
             dead,
             dead_reason: reason.map(str::to_string),
+            license: None,
+            license_file: None,
+            cur: None,
+            cur_sha: None,
+            latest: None,
+            latest_sha: None,
+            behind: 0,
+            tag_orphan: false,
             extra: Default::default(),
         }
+    }
+
+    /// 带版本字段的行（#34）：`cur` 门面 + `behind` 落后数 + `latest`。
+    fn vrow(
+        name: &str,
+        cur: Option<&str>,
+        cur_sha: Option<&str>,
+        latest: Option<&str>,
+        behind: u64,
+    ) -> UpstreamStatus {
+        let mut base = row(name, "ready", false, false, None);
+        base.cur = cur.map(str::to_string);
+        base.cur_sha = cur_sha.map(str::to_string);
+        base.latest = latest.map(str::to_string);
+        base.behind = behind;
+        base
     }
 
     /// 一条已导入技能的逐条状态。
@@ -4521,6 +7151,22 @@ mod tests {
         // 没死时一切照旧。
         assert_eq!(source_tail(&row("a", "ready", true, false, None)), "有新版");
         assert_eq!(source_tail(&row("a", "missing", false, false, None)), "没镜像");
+    }
+
+    /// #35：adopt 确认层的协议一行。字段没有（旧引擎 / 老数据没判过）→ 不画，不猜。
+    #[test]
+    fn adopt协议行只认字段不猜() {
+        assert_eq!(license_line(None), None, "缺字段 = 这行不显示");
+        assert_eq!(license_line(Some("none")), Some(LicenseLine::Warn));
+        assert_eq!(license_line(Some("custom")), Some(LicenseLine::Custom));
+        assert_eq!(
+            license_line(Some("MIT")),
+            Some(LicenseLine::Known(String::from("MIT")))
+        );
+        assert_eq!(
+            license_line(Some("Apache-2.0")),
+            Some(LicenseLine::Known(String::from("Apache-2.0")))
+        );
     }
 
     /// 死因翻成人话；不认识的 enum 值不编具体原因。
@@ -4563,12 +7209,131 @@ mod tests {
         assert_eq!(old.story_of_foot("ok/research@7f3a1c2"), Some(Story::Newer));
     }
 
+    /// #38：确认层的历史一行。空历史 / 老引擎没字段 → None（不画）；
+    /// 有历史 → 一行 muted 文案，导过几次说几次、删了就说删了。
+    #[test]
+    fn 确认层历史行只认字段不猜() {
+        use super::adopt_history_copy;
+        use nous_engine::upstream::AdoptHistoryRow;
+        let hist = |adopted: &str, removed: Option<&str>| AdoptHistoryRow {
+            skill: String::from("demo"),
+            source: String::from("skills"),
+            sha: String::from("a1"),
+            adopted_at: adopted.into(),
+            removed_at: removed.map(Into::into),
+            extra: Default::default(),
+        };
+        // 空历史 / 老引擎没字段：这一行不显示，一切照旧。
+        assert_eq!(adopt_history_copy(&[]), None);
+        // 只导过还在：说“导过”，不说“删了”。
+        let copy = adopt_history_copy(&[hist("2026-11-02T10:00:00Z", None)]).unwrap();
+        assert_eq!(copy.0, "上次");
+        assert!(copy.1.contains("11-02"), "日期缩到月-日：{}", copy.1);
+        assert!(!copy.1.contains("删"), "还在仓里就不是删除口吻：{}", copy.1);
+        // 导过又删了：两个日子都在，提醒“防重复导入不自知”。
+        let gone = adopt_history_copy(&[hist("2026-11-02T10:00:00Z", Some("2026-11-20T09:00:00Z"))])
+            .unwrap();
+        assert!(gone.1.contains("11-02") && gone.1.contains("11-20"), "导过与删除两个日子都在：{}", gone.1);
+        assert!(gone.1.contains("删"), "删了要说删：{}", gone.1);
+        // 日期不认识（不是 RFC3339 形状）→ 原样照抬，不猜不吞。
+        let odd = adopt_history_copy(&[hist("前几天", None)]).unwrap();
+        assert!(odd.1.contains("前几天"), "认不出的日期原样透传：{}", odd.1);
+        // 多条历史：最近在前（内核口径），第一条就是“上次”。
+        let twice = adopt_history_copy(&[
+            hist("2026-11-28T10:00:00Z", None),
+            hist("2026-11-02T10:00:00Z", Some("2026-11-20T09:00:00Z")),
+        ])
+        .unwrap();
+        assert!(twice.1.contains("11-28"), "最近那条在前：{}", twice.1);
+        // 只看第一行（最近一次），老的不掺和。
+        assert!(!twice.1.contains("11-02"), "只说最近一次：{}", twice.1);
+    }
+
+    /// #38：确认层的邻居段判定 —— 只有 `present:false` 的才值得说；
+    /// 全在 / 空 / 老引擎没字段 → None（段不出现，零打扰）。
+    #[test]
+    fn 邻居段只列缺的那些() {
+        use super::missing_neighbors;
+        use nous_engine::upstream::AdoptNeighbor;
+        let n = |skill: &str, present: bool| AdoptNeighbor {
+            skill: skill.into(),
+            present,
+            extra: Default::default(),
+        };
+        assert!(missing_neighbors(&[]).is_none(), "空 → 段不出现");
+        assert!(missing_neighbors(&[n("grill", true)]).is_none(), "全在 → 段不出现");
+        let miss = missing_neighbors(&[n("grill", false), n("tdd", true)]).unwrap();
+        assert_eq!(miss.len(), 1, "在的不列，只列缺的");
+        assert_eq!(miss[0].skill, "grill");
+    }
+
+    /// 确认层邻居滚动区的可见高度策略（真机教训：21 条缺失邻居把确认层撑出
+    /// 800px 窗口，两颗按钮全被顶出去）。渲染层照这个上限给滚动容器挂 `max_h`，
+    /// 表头和按钮区留在滚动区外。策略是编译期常量，直接用 `const` 块断言
+    ///（运行时 assert 会被 clippy 打 `assertions_on_constants`）。
+    #[test]
+    fn 邻居滚动区高度有上限且不掉到零() {
+        use super::ADOPT_NEIGHBORS_MAX_H;
+        const { assert!(ADOPT_NEIGHBORS_MAX_H > 0., "上限得是正数，否则清单永远看不见") };
+        // 上限得小到给表头 + 两颗按钮留出地：不撑破 800px 常见窗高。
+        const { assert!(ADOPT_NEIGHBORS_MAX_H <= 260., "上限 ≤ 260 逻辑像素：给表头和按钮区留位") };
+        // 测试体留一个对常量的真实使用，让这个 #[test] 不是空壳。
+        assert!(ADOPT_NEIGHBORS_MAX_H.is_finite());
+    }
+
+    /// #39：起步推荐的三条都得「一键就能订」—— 地址合法、名字过内核校验、互相不撞。
+    /// 文案写死在客户端（营销文案，不查不验），但名字是内核主键，撞了或非法就是订不上。
+    #[test]
+    fn 起步推荐三条都合法且名字互不撞() {
+        assert_eq!(RECOMMENDED.len(), 3);
+        let mut names: Vec<String> = Vec::new();
+        for r in RECOMMENDED {
+            assert!(r.url.starts_with("https://github.com/"), "{} 得是 GitHub 地址", r.url);
+            let name = derive_name(r.url, &names);
+            assert!(name_problem(&name).is_none(), "{name} 过不了内核校验");
+            names.push(name);
+        }
+        assert_eq!(names.len(), 3, "三条名字互相不撞");
+    }
+
+    /// #39：一键订阅 = 既有 write_sources 腿 + 默认配置（不选分支、不选子目录），
+    /// 名字从地址取、撞表自动退让 —— 和「添加订阅」同一套取名规则。
+    #[test]
+    fn 一键订阅走默认配置_名字撞表退让() {
+        let s = recommended_source(0, &[]).expect("第一条");
+        assert_eq!(s.url, "https://github.com/anthropics/skills");
+        assert_eq!(s.name, "skills");
+        assert!(s.branch.is_none() && s.prefix.is_none(), "默认配置：不选分支、不选子目录");
+
+        let s2 = recommended_source(0, &taken(&["skills"])).expect("撞名退让");
+        assert_eq!(s2.name, "anthropics-skills");
+    }
+
+    /// #39：推荐行的行内状态机 —— 默认闲、订上变 ✓、失败留话可重试。
+    #[test]
+    fn 推荐行状态机_闲_忙_成_败() {
+        let mut st = UpstreamState::new();
+        assert_eq!(st.rec.len(), RECOMMENDED.len());
+        assert!(matches!(st.rec[1], RecRow::Idle));
+        st.rec[1] = RecRow::Busy;
+        st.rec[1] = RecRow::Done;
+        assert!(matches!(st.rec[1], RecRow::Done));
+        st.rec[1] = RecRow::Failed(String::from("401 token 不对"));
+        match &st.rec[1] {
+            RecRow::Failed(msg) => assert_eq!(msg, "401 token 不对"),
+            _ => panic!("失败要留话"),
+        }
+    }
+
     fn src(name: &str, url: &str, commit: Option<&str>) -> Source {
         Source {
             name: name.into(),
             url: url.into(),
             branch: None,
             prefix: None,
+            tag: None,
+            avatar: None,
+            credential: None,
             version: commit.map(|c| SourceVersion {
                 commit: c.into(),
                 at: String::new(),
@@ -4754,5 +7519,317 @@ mod tests {
         let without = r#"{"name":"mine","summary":""}"#;
         assert!(strip_upstream(without).is_none());
         assert!(strip_upstream("不是 JSON").is_none());
+    }
+
+    // ── #34：版本管理四块 UI 的纯逻辑 ──────────────────
+
+    use super::{badge_count, capsule_copy, row_tail_version, SkipFile};
+
+    /// #34 胶囊：有门面（cur）才有胶囊；落后带黄点；无 tag 退化成短哈希；
+    /// tag_orphan 降级「上游已移除」；老内核没字段 → 不画（None）。
+    #[test]
+    fn 胶囊文案四档() {
+        use super::Capsule;
+        // 老内核：cur/cur_sha 都没有 → 不画胶囊。
+        assert_eq!(capsule_copy(&vrow("m", None, None, None, 0)), None);
+        // 正常：钉在 tag 上，落后 → 黄点。
+        assert_eq!(
+            capsule_copy(&vrow("m", Some("v2.3.0"), Some("7f3a1c2"), Some("v2.4.0"), 1)),
+            Some(Capsule { text: "v2.3.0".into(), behind: true })
+        );
+        // 最新：没有黄点。
+        assert_eq!(
+            capsule_copy(&vrow("m", Some("v2.4.0"), Some("2d8cafe"), Some("v2.4.0"), 0)),
+            Some(Capsule { text: "v2.4.0".into(), behind: false })
+        );
+        // 无 tag 仓：cur 没有、只有 cur_sha → 退化成短哈希（前 7 位）。
+        assert_eq!(
+            capsule_copy(&vrow("m", None, Some("4c1de20aa"), None, 0)),
+            Some(Capsule { text: "4c1de20".into(), behind: false })
+        );
+        // tag_orphan：门面还在但上游删了。
+        let mut orphan = vrow("m", Some("v2.3.0"), Some("7f3a1c2"), None, 0);
+        orphan.tag_orphan = true;
+        assert_eq!(
+            capsule_copy(&orphan),
+            Some(Capsule { text: "v2.3.0（上游已移除）".into(), behind: false })
+        );
+    }
+
+    /// #34 左列行尾版本：落后黄 / 最新灰 / 无 tag 灰「无tag」/ 老内核不显示（回退原行为）。
+    #[test]
+    fn 行尾版本四档() {
+        use super::TailVer;
+        // 老内核：什么版本字段都没有 → None（行尾照旧显示「有新版」那套）。
+        assert_eq!(row_tail_version(&vrow("m", None, None, None, 0)), None);
+        // 落后：黄色。
+        assert_eq!(
+            row_tail_version(&vrow("m", Some("v2.3.0"), Some("7f3a1c2"), Some("v2.4.0"), 1)),
+            Some(("v2.3.0 ↑1".into(), TailVer::Behind))
+        );
+        // 最新：灰色。
+        assert_eq!(
+            row_tail_version(&vrow("m", Some("v2.4.0"), Some("2d8cafe"), Some("v2.4.0"), 0)),
+            Some(("v2.4.0".into(), TailVer::Current))
+        );
+        // 无 tag：灰「无tag」。
+        assert_eq!(
+            row_tail_version(&vrow("m", None, Some("4c1de20"), None, 0)),
+            Some(("无tag".into(), TailVer::NoTag))
+        );
+        // 未钉 tag：cur=null、cur_sha=镜像 HEAD，但上游有 latest —— 灰显示那个 tag，
+        // 不是「无tag」（真机实测 mattpocock/skills：cur=null / cur_sha=HEAD / latest=v1.3.2）。
+        assert_eq!(
+            row_tail_version(&vrow("m", None, Some("4c1de20"), Some("v1.3.2"), 0)),
+            Some(("v1.3.2".into(), TailVer::Current))
+        );
+        // tag_orphan：黄（门面失效了得让人看见）。
+        let mut orphan = vrow("m", Some("v2.3.0"), Some("7f3a1c2"), None, 0);
+        orphan.tag_orphan = true;
+        assert_eq!(
+            row_tail_version(&orphan),
+            Some(("v2.3.0 ↯".into(), TailVer::Behind))
+        );
+    }
+
+    /// #34 左列头部角标：有新版的源数（behind>0 且有门面/锚可钉）。死链不算。
+    #[test]
+    fn 角标数有新版的源() {
+        let rows = vec![
+            vrow("a", Some("v2.3.0"), Some("7f3a1c2"), Some("v2.4.0"), 1),
+            vrow("b", Some("v1.0.0"), Some("111"), Some("v1.0.0"), 0),
+            vrow("c", None, Some("4c1de20"), None, 0),
+            vrow("d", Some("v0.9.0"), Some("999"), Some("v1.0.0"), 2),
+        ];
+        assert_eq!(badge_count(&rows), 2);
+        // 死链不报新版本（远端都问不着了，behind 是假情报）。
+        let mut dead = vrow("e", Some("v0.9.0"), Some("999"), Some("v1.0.0"), 2);
+        dead.dead = true;
+        assert_eq!(badge_count(&[dead]), 0);
+    }
+
+    /// #34 跳过表（本地状态，不进内核）：load/save 的落盘形状，老文件 / 坏文件兑底。
+    #[test]
+    fn 跳过表读写兜底() {
+        let dir = std::env::temp_dir().join(format!("nousdesk-skip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("skipped.json");
+        let store = SkipFile { path: path.clone() };
+        // 没文件：空表。
+        assert_eq!(store.load(), serde_json::Map::new());
+        // 写 + 读回。
+        let mut table = serde_json::Map::new();
+        table.insert(
+            "mattpocock".into(),
+            serde_json::json!({ "version": "v2.4.0", "at": "2026-11-28" }),
+        );
+        store.save(&table).unwrap();
+        assert_eq!(store.load(), table);
+        // 坏文件：空表，不 panic。
+        std::fs::write(&path, "not json").unwrap();
+        assert_eq!(store.load(), serde_json::Map::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #34 选择器搜索：版本号 / 说明都认；空 query 全过；不区分大小写。
+    /// 说明（note）不在 `Tag` 里 —— 搜索拿的是弹层自己的行（`PickerRow`）。
+    #[test]
+    fn 选择器搜索认版本号和说明() {
+        use super::{filter_picker_rows, PickerRow};
+        let rows = vec![
+            PickerRow {
+                t: "v2.4.0".into(),
+                sha: "2d8cafe".into(),
+                date: Some("11-28".into()),
+                note: Some("research 重写：出处必须挂链接".into()),
+                kind: None,
+            },
+            PickerRow {
+                t: "v2.3.0".into(),
+                sha: "7f3a1c2".into(),
+                date: Some("11-12".into()),
+                note: Some("grilling 拷问三档强度".into()),
+                kind: None,
+            },
+            PickerRow {
+                t: "v2.4.0-rc1".into(),
+                sha: "1a9f3e2".into(),
+                date: None,
+                note: Some("预发：目录结构改版".into()),
+                kind: Some("pre".into()),
+            },
+        ];
+        assert_eq!(filter_picker_rows("", &rows).len(), 3, "空 query 全过");
+        assert_eq!(filter_picker_rows("2.4", &rows).len(), 2);
+        assert_eq!(filter_picker_rows("RC1", &rows).len(), 1, "大小写不敏感");
+        assert_eq!(filter_picker_rows("grilling", &rows).len(), 1, "说明也认");
+        assert_eq!(filter_picker_rows("不存在", &rows).len(), 0);
+    }
+
+    /// #34 横幅判定：第一个「有新版且没跳过」的源上横幅；跳过此版不再提，
+    /// 下个版本再提；「稍后」只是本轮不提（下次 check 再提）；check unreachable 不提。
+    /// 纯函数：概览行 + 跳过表 + dismissed → 该上横幅的那条。
+    #[test]
+    fn 横幅只认未跳过的源() {
+        use super::pick_banner;
+        let rows = vec![
+            vrow("a", Some("v2.3.0"), Some("7f3a1c2"), Some("v2.4.0"), 1),
+            vrow("b", Some("v1.0.0"), Some("111"), Some("v1.1.0"), 1),
+            vrow("c", Some("v0.9.0"), Some("222"), Some("v1.0.0"), 0), // 没落后，不提
+        ];
+        // 没跳过：第一个落后的源。
+        let banner = pick_banner(&rows, &serde_json::Map::new(), &[]).unwrap();
+        assert_eq!(banner, ("a".to_string(), "v2.4.0".to_string(), 1));
+        // 跳过 a 的 v2.4.0 → 下一个（b）。
+        let mut skip = serde_json::Map::new();
+        skip.insert(
+            "a".into(),
+            serde_json::json!({ "version": "v2.4.0", "at": "2026-11-28" }),
+        );
+        let banner = pick_banner(&rows, &skip, &[]).unwrap();
+        assert_eq!(banner.0, "b");
+        // a 出了 v2.5.0（没跳过）→ 又轮到 a。
+        let rows2 = vec![
+            vrow("a", Some("v2.3.0"), Some("7f3a1c2"), Some("v2.5.0"), 2),
+            vrow("b", Some("v1.0.0"), Some("111"), Some("v1.1.0"), 0),
+        ];
+        let banner = pick_banner(&rows2, &skip, &[]).unwrap();
+        assert_eq!(banner, ("a".to_string(), "v2.5.0".to_string(), 2));
+        // 「稍后」：dismissed 里写着（源, 版本），本轮不提。
+        let dismissed = vec![("a".to_string(), "v2.4.0".to_string())];
+        let banner = pick_banner(&rows, &serde_json::Map::new(), &dismissed).unwrap();
+        assert_eq!(banner.0, "b");
+        // 全跳过 / 全稍后 / 全最新 → 不上横幅。
+        let mut skip2 = serde_json::Map::new();
+        skip2.insert(
+            "a".into(),
+            serde_json::json!({ "version": "v2.4.0", "at": "x" }),
+        );
+        skip2.insert(
+            "b".into(),
+            serde_json::json!({ "version": "v1.1.0", "at": "x" }),
+        );
+        assert_eq!(pick_banner(&rows, &skip2, &[]), None);
+        // 死链不提（behind 是假情报）。
+        let mut dead = vrow("dead", Some("v0.9.0"), Some("999"), Some("v1.0.0"), 2);
+        dead.dead = true;
+        assert_eq!(pick_banner(&[dead], &serde_json::Map::new(), &[]), None);
+    }
+
+    /// #34 requestId：同一个目标态（源 + 新锚）重试用同一个锚 —— 回包丢了再点一次
+    /// 不会落第二条提交；切到别的版本就是新锚。与会话置顶同一套规矩。
+    #[test]
+    fn 切版本的_request_id_同目标态同锚() {
+        use super::switch_request_id;
+        assert_eq!(
+            switch_request_id("mattpocock", "2d8cafe"),
+            switch_request_id("mattpocock", "2d8cafe")
+        );
+        assert_ne!(
+            switch_request_id("mattpocock", "2d8cafe"),
+            switch_request_id("mattpocock", "7f3a1c2")
+        );
+        assert_ne!(
+            switch_request_id("mattpocock", "2d8cafe"),
+            switch_request_id("anthropic", "2d8cafe")
+        );
+        assert!(switch_request_id("mattpocock", "2d8cafe").starts_with("desk-up-"));
+    }
+}
+
+/// Nous#33：订阅表单凭证下拉 + 死链出口的纯逻辑。
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod credential_tests {
+    use super::{CredentialPick, credential_kind_label, credential_picks, host_of_url};
+    use nous_engine::Elements;
+
+    /// 一份最小回包：两颗凭证包（一颗就绪、一颗缺值）+ 一颗普通包 + 一个组。
+    fn elements() -> Elements {
+        serde_json::from_value(serde_json::json!({
+            "kind": "elements",
+            "repo": {"root": "/tmp/x", "present": true},
+            "groups": [{ "id": "github-com", "state": "ok",
+                "fields": {"id": "github-com", "name": "github.com", "packages": ["gh-pat", "gh-old"]} }],
+            "packages": [
+                { "kind": "packages", "id": "gh-pat", "etag": "e1", "state": "ok",
+                  "fields": {"id": "gh-pat", "name": "只读 PAT", "kind": "credential",
+                             "host": "github.com", "ckind": "token"},
+                  "credential": {"state": "ready", "ckind": "token", "host": "github.com"} },
+                { "kind": "packages", "id": "gh-old", "etag": "e2", "state": "ok",
+                  "fields": {"id": "gh-old", "name": "旧机器人的", "kind": "credential",
+                             "host": "github.com", "ckind": "ssh-key"} },
+                { "kind": "packages", "id": "react-rules", "etag": "e3", "state": "ok",
+                  "fields": {"id": "react-rules", "name": "React", "kind": "prompt" } },
+            ],
+            "resolved": {"groups": {}, "missing": []},
+        }))
+        .expect("形状")
+    }
+
+    /// 下拉的第一项永远是匿名；只有 credential 包进表（普通包不来）；
+    /// 引擎给了 `credential` 块的才能判 usable —— 没给的不猜、但照样露出来。
+    #[test]
+    fn 下拉第一项匿名_只有凭证包_灰不灰听引擎() {
+        let picks = credential_picks(Some(&elements()));
+        assert_eq!(picks.len(), 3, "匿名 + 两颗凭证包；普通包不进表");
+        assert!(matches!(picks[0], CredentialPick::Anonymous));
+        match &picks[1] {
+            CredentialPick::Package {
+                id, usable, state, ..
+            } => {
+                assert_eq!(id, "gh-pat");
+                assert!(*usable, "ready 才可选");
+                assert_eq!(state.as_deref(), Some("ready"));
+            }
+            other => panic!("第二项该是包：{other:?}"),
+        }
+        match &picks[2] {
+            CredentialPick::Package {
+                id, usable, ..
+            } => {
+                assert_eq!(id, "gh-old");
+                assert!(!*usable, "老引擎/没回状态块的不给选（缺值也会 401）");
+            }
+            other => panic!("第三项该是包：{other:?}"),
+        }
+    }
+
+    /// faux 引擎 / 元素页还没拉到 → 表里只有匿名那一项，订阅页一切照旧。
+    #[test]
+    fn 没有元素数据时表里只有匿名() {
+        assert_eq!(credential_picks(None).len(), 1);
+        assert!(matches!(
+            credential_picks(None)[0],
+            CredentialPick::Anonymous
+        ));
+    }
+
+    /// 凭证类型的中文标签：四个字面量翻成票面那四个词，未知照实透传，缺省「凭证」。
+    #[test]
+    fn 类型标签四档加兜底() {
+        assert_eq!(credential_kind_label(Some("token")), "HTTPS token");
+        assert_eq!(credential_kind_label(Some("ssh-key")), "SSH key");
+        assert_eq!(credential_kind_label(Some("userpass")), "用户+密码");
+        assert_eq!(credential_kind_label(Some("api-key")), "API key");
+        assert_eq!(credential_kind_label(Some("pat")), "pat");
+        assert_eq!(credential_kind_label(None), "凭证");
+    }
+
+    /// 地址 → 域（订阅表单「为这个域建组」提示的判定源）。
+    /// http(s) 才有域；ssh / 裸路径 → None（不猜）。
+    #[test]
+    fn 域只认_http_s_带端口() {
+        assert_eq!(
+            host_of_url("https://github.com/acme/genui.git"),
+            Some("github.com".into())
+        );
+        assert_eq!(
+            host_of_url("http://git.acme.local:8080/scm/x.git"),
+            Some("git.acme.local:8080".into())
+        );
+        assert_eq!(host_of_url("git@host:owner/repo"), None);
+        assert_eq!(host_of_url("owner/repo"), None);
+        assert_eq!(host_of_url(""), None);
     }
 }

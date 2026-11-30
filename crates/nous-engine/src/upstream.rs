@@ -26,6 +26,13 @@ pub enum UpstreamError {
     Url(#[from] url::ParseError),
     #[error("内核回 {status}：{message}")]
     Engine { status: u16, message: String },
+    /// #104：`POST …/pin` 400 BadTag —— 引擎把现有 tag 清单一起回了，
+    /// 确认层就地展示。`message` 是内核那句人话，`tags` 是清单原文。
+    #[error("tag 不对：{message}")]
+    BadTag {
+        message: String,
+        tags: Vec<Tag>,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -53,8 +60,21 @@ pub struct Source {
     pub branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,
+    /// #104：钉的是哪个门面版本（tag 名）。可选键：老文件没有、新文件没钉 tag 都不写。
+    /// 锚仍然是 [`SourceVersion::commit`] —— 上游删 tag / 改指向时锚还在退路就在。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<SourceVersion>,
+    /// #30：订阅时内核顺手取的 owner 头像锚（本地缓存路径或 owner 名）。可选键，
+    /// 老客户端忽略；客户端取图仍走 `upstream/avatar`（内核代理，字节缓存）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+    /// #103 → Desk#33：这条订阅用的凭证包 id（元素库里 `kind:"credential"` 那种包）。
+    /// 缺省 = 匿名（老数据不迁移）。**只发包 id，不收值** —— 值的家在内核的
+    /// `data/credentials.json`，订阅页不造第二个填 token 的框。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
@@ -67,16 +87,30 @@ pub struct SourceVersion {
 }
 
 impl Source {
-    /// 加一条订阅时用：只给引擎真正需要的三样，`version` 留空（首拉基线由引擎写）。
+    /// 加一条订阅时用：只给引擎真正需要的四样，`version` 留空（首拉基线由引擎写）。
+    /// `credential` 缺省 = 匿名（`None`）；要引用凭证包时用 [`Source::with_credential`]。
     pub fn new(name: impl Into<String>, url: impl Into<String>, branch: Option<&str>, prefix: Option<&str>) -> Self {
         Self {
             name: name.into(),
             url: url.into(),
             branch: branch.filter(|s| !s.trim().is_empty()).map(str::to_string),
             prefix: prefix.filter(|s| !s.trim().is_empty()).map(str::to_string),
+            tag: None,
             version: None,
+            avatar: None,
+            credential: None,
             extra: HashMap::new(),
         }
+    }
+
+    /// 引用一个凭证包（`sources.json` 那行落 `credential: <pkg-id>`）。
+    /// 空 / 纯空白当匿名（不写这个键）—— 下拉里选「匿名」就是它。
+    pub fn with_credential(mut self, pkg: Option<&str>) -> Self {
+        self.credential = pkg
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        self
     }
 }
 
@@ -89,6 +123,10 @@ pub struct UpstreamStatus {
     pub branch: Option<String>,
     #[serde(default)]
     pub prefix: Option<String>,
+    /// #30：这条订阅的 owner 头像锚（内核写入，可缺）。客户端不拿它当取图地址
+    /// —— 字节一律走 `upstream/avatar`；这里只是「订阅时已落盘」的标记与透传。
+    #[serde(default)]
+    pub avatar: Option<String>,
     #[serde(default)]
     pub version: Option<SourceVersion>,
     /// `ready` / `missing`。`missing` = 还没 clone 过（不是错误）。
@@ -120,6 +158,33 @@ pub struct UpstreamStatus {
     /// 内核以后多一档，老客户端只当未知原因显示，不崩、也不猜。
     #[serde(default)]
     pub dead_reason: Option<String>,
+    /// #105 → Desk#35：这条订阅上游的协议判定（`MIT` / `Apache-2.0` / `GPL-3.0` / … /
+    /// `custom` / `none`）。**按值透传，客户端不猜**：`null`（老数据没判过）和
+    /// 缺键（旧内核）都是 `None`，确认层靠「字段有没有」决定显不显示这一行。
+    #[serde(default)]
+    pub license: Option<String>,
+    /// 有协议文件时的文件名（`LICENSE` / `COPYING` / …）；`license:"none"` 时必然是
+    /// `None`，没判过也没键。
+    #[serde(default)]
+    pub license_file: Option<String>,
+    /// #104 → Desk#34：门面版本 = 钉的 tag（没 tag / 老内核 → `None`）。**按值透传**，
+    /// 胶囊只画它 + `cur_sha`；没这一对键就是「胶囊不显示、一切照旧」。
+    #[serde(default)]
+    pub cur: Option<String>,
+    /// #104：锚 = 钉的 commit（与老字段 `pinned` 同一件事，两边都认）。
+    #[serde(default)]
+    pub cur_sha: Option<String>,
+    /// #104：镜像 tag 清单里最新的那个 tag（没 tag / 没镜像 / 老内核 → `None`）。
+    #[serde(default)]
+    pub latest: Option<String>,
+    #[serde(default)]
+    pub latest_sha: Option<String>,
+    /// #104：认的这一版后面还有几个 tag（0 = 最新 / 算不出来）。老内核缺键 = 0。
+    #[serde(default)]
+    pub behind: u64,
+    /// #104：钉的 tag 已不在上游 tag 清单里（上游删了 / 改了名）。锚还在。
+    #[serde(default)]
+    pub tag_orphan: bool,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
@@ -131,7 +196,53 @@ pub struct CheckCache {
     pub at: String,
 }
 
-/// `GET …/upstream` 的整份回包。`errors[]` 是**逐源的**失败，不该让整页打不开。
+/// `POST /v1/repos/skills/upstream` 系列的 tag 清单（内核 #104）。
+#[derive(Debug, Clone, Deserialize)]
+pub struct Tag {
+    #[serde(default)]
+    pub t: String,
+    #[serde(default)]
+    pub sha: String,
+    /// 作者日期（`creatordate:short`，镜像里现查才有；`ls-remote` 不给 → `None`）。
+    #[serde(default)]
+    pub date: Option<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `GET …/upstream/:id/tags` 的回包：tag 清单 + 镜像状态（没镜像不是错误 → 空数组）。
+#[derive(Debug, Clone, Deserialize)]
+pub struct TagList {
+    #[serde(default)]
+    pub mirror: String,
+    #[serde(default)]
+    pub mirror_head: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<Tag>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `GET …/upstream/:id/check` 的回包（内核 #104）：轻量探测最新 tag，只查不拉。
+/// `unreachable:true` = 出网失败，只影响这一次探测，不在这一条腿上判死。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct VersionCheck {
+    #[serde(default)]
+    pub latest: Option<String>,
+    #[serde(default)]
+    pub latest_sha: Option<String>,
+    /// 认的这一版后面还有几个 tag（0 = 最新 / 算不出来）。
+    #[serde(default)]
+    pub behind: u64,
+    #[serde(default)]
+    pub checked_at: String,
+    #[serde(default)]
+    pub unreachable: Option<bool>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `POST /v1/repos/skills/upstream` 的整份回包。`errors[]` 是**逐源的**失败，不该让整页打不开。
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct UpstreamOverview {
     #[serde(default)]
@@ -169,10 +280,35 @@ pub struct TreeItem {
     pub size: usize,
 }
 
+/// `GET …/upstream/tree?name=&path=` 的回包：清单 + #38/内核#106 的导入历史
+/// （老引擎没这个键 = 空历史，确认层少一行，零打扰）。
 #[derive(Debug, Clone, Deserialize)]
 pub struct Tree {
     #[serde(default)]
     pub items: Vec<TreeItem>,
+    /// 这条技能（`path`）的导入历史，最近在前；空数组 = 没导过。
+    /// 账本在内核 `data/adopt_history.json`（不进用户技能仓），`removed_at` 补在
+    /// purge（真删除）时。**按值透传，客户端不猜**：日期字符串原样交给确认层。
+    #[serde(default)]
+    pub history: Vec<AdoptHistoryRow>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// tree 回包 `history[]` 的一行（内核 `AdoptRecord` 原样）。
+#[derive(Debug, Clone, Deserialize)]
+pub struct AdoptHistoryRow {
+    #[serde(default)]
+    pub skill: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub sha: String,
+    #[serde(default)]
+    pub adopted_at: String,
+    /// 删除（purge）时补；还在仓里就是 `None`。归档不算删。
+    #[serde(default)]
+    pub removed_at: Option<String>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
@@ -216,6 +352,32 @@ pub struct HeadReceipt {
     pub head: Option<String>,
     #[serde(default)]
     pub commit: Option<String>,
+    /// #104：pin 新形状 —— 锚（= commit）。
+    #[serde(default)]
+    pub pin: Option<String>,
+    /// #104：这次钉上的门面 tag（没对上 tag 就没有）。
+    #[serde(default)]
+    pub tag: Option<String>,
+    /// #104：钉版本序号（每次真的钉成功 +1；重放同一 `requestId` 不涨）。
+    #[serde(default)]
+    pub version: Option<u64>,
+    /// #104：这次真的把镜像 checkout 过去了（已在目标 commit 上就是 false）。
+    #[serde(default)]
+    pub checked_out: Option<bool>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// #104：`BadTag` 错误回包里带的现有 tag 清单（400 时引擎就地回给客户端展示）。
+/// 从 `UpstreamError::Engine` 的 `message` 里解不出来 —— 清单在 body 的 `tags` 键里。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct BadTagList {
+    #[serde(default)]
+    pub tags: Vec<Tag>,
+    #[serde(default)]
+    pub tag: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
@@ -317,6 +479,22 @@ pub struct AdoptResult {
     pub files: Vec<String>,
     #[serde(default)]
     pub foot: Option<String>,
+    /// #38/内核#106：正文里按词边界引用的同仓邻居，`present` = 用户仓里已有一条同名
+    /// 目录。**只报不代做**，批量导入由客户端逐条走这条腿（引擎没有批量端点）。
+    /// `copy` 不扫（`neighbors:[]`）；老引擎没这个键 = 空，不打扰。
+    #[serde(default)]
+    pub neighbors: Vec<AdoptNeighbor>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// adopt 回包 `neighbors[]` 的一行。
+#[derive(Debug, Clone, Deserialize)]
+pub struct AdoptNeighbor {
+    #[serde(default)]
+    pub skill: String,
+    #[serde(default)]
+    pub present: bool,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
@@ -336,6 +514,7 @@ const FILES_PATH: &str = "v1/repos/skills/upstream/files";
 const PREVIEW_PATH: &str = "v1/repos/skills/upstream/preview";
 const PURGE_PATH: &str = "v1/repos/skills/upstream/purge";
 const STATES_PATH: &str = "v1/repos/skills/upstream/states";
+const AVATAR_PATH: &str = "v1/repos/skills/upstream/avatar";
 
 #[derive(Debug, Clone)]
 pub struct UpstreamClient {
@@ -380,6 +559,28 @@ impl UpstreamClient {
         let status = resp.status();
         let text = resp.text().await?;
         if !status.is_success() {
+            // #104：pin 的 400 BadTag 带 `tags` 键（现有清单）—— 挑成专门变体，
+            // 确认层靠它就地展示，不用从 `message` 文本里猜。
+            // 判据是「body 里真有 `tags` 键」：BadTagList 满是 default 字段，
+            // 光解析成功区分不了普通 400（名字不合法那种）。
+            let has_tags_key = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| v.get("tags").cloned());
+            if status.as_u16() == 400
+                && let Some(serde_json::Value::Array(tags)) = has_tags_key
+                && !tags.is_empty()
+            {
+                let list = serde_json::from_str::<BadTagList>(&text).ok();
+                if let Some(list) = list {
+                    return Err(UpstreamError::BadTag {
+                        message: list
+                            .tag
+                            .map(|t| format!("tag「{t}」不在或不对"))
+                            .unwrap_or_else(|| "tag 不对".into()),
+                        tags: list.tags,
+                    });
+                }
+            }
             let message = serde_json::from_str::<serde_json::Value>(&text)
                 .ok()
                 .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
@@ -443,6 +644,51 @@ impl UpstreamClient {
             body["commit"] = serde_json::Value::String(commit.to_string());
         }
         self.post_head("pin", body).await
+    }
+
+    /// #104 → Desk#34：完整 pin —— `pin` 任意 tag/commit + `tag` 门面 + `requestId` 幂等锚。
+    /// 内核语义：`pin` 是锚（tag 名也认，镜像里现解）；`tag` 必须在镜像 tag 清单里且
+    /// 指向这个 commit，不在 → 400 带现有清单（[`UpstreamError::BadTag`]）。
+    pub async fn pin_version(
+        &self,
+        name: &str,
+        pin: Option<&str>,
+        tag: Option<&str>,
+        request_id: Option<&str>,
+    ) -> Result<HeadReceipt, UpstreamError> {
+        let mut body = serde_json::json!({ "name": name });
+        if let Some(pin) = pin {
+            body["pin"] = serde_json::Value::String(pin.to_string());
+        }
+        if let Some(tag) = tag {
+            body["tag"] = serde_json::Value::String(tag.to_string());
+        }
+        if let Some(rid) = request_id {
+            body["requestId"] = serde_json::Value::String(rid.to_string());
+        }
+        self.post_head("pin", body).await
+    }
+
+    /// #104 → Desk#34：`GET …/upstream/:id/tags` —— 镜像里 `git tag` 现查。
+    /// 没镜像 / 没 tag → 空数组，不是错误。
+    pub async fn tags(&self, name: &str) -> Result<TagList, UpstreamError> {
+        let resp = self
+            .http
+            .get(self.url(&format!("{UPSTREAM_ROOT}/{name}/tags"))?)
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
+    /// #104 → Desk#34：`GET …/upstream/:id/check` —— 轻量探测最新 tag
+    /// （`ls-remote`，只查不拉、不落盘）。出网失败回 `unreachable:true`，不判死。
+    pub async fn check_latest(&self, name: &str) -> Result<VersionCheck, UpstreamError> {
+        let resp = self
+            .http
+            .get(self.url(&format!("{UPSTREAM_ROOT}/{name}/check"))?)
+            .send()
+            .await?;
+        self.json(resp).await
     }
 
     /// `POST …/upstream/check`：问远端 HEAD（只写检查缓存，不动镜像、不动 `version`）。
@@ -562,6 +808,35 @@ impl UpstreamClient {
         self.post_result("adopt", name, path, to).await
     }
 
+    /// `GET …/upstream/avatar?owner=`：内核代理缓存兑底 —— 有缓存回缓存，没有就去
+    /// GitHub 取（固定模板 `github.com/<owner>.png`，防 SSRF 在内核侧）。回 `image/png`
+    /// 字节流。客户端**不解析**，只搬运：解码不了落首字母方块是 UI 层的事。
+    pub async fn avatar(&self, owner: &str) -> Result<Vec<u8>, UpstreamError> {
+        let resp = self
+            .http
+            .get(self.url(AVATAR_PATH)?)
+            .query(&[("owner", owner)])
+            .send()
+            .await?;
+        let status = resp.status();
+        let bytes = resp.bytes().await?;
+        if !status.is_success() {
+            let message = serde_json::from_slice::<serde_json::Value>(&bytes)
+                .ok()
+                .and_then(|v| {
+                    v.get("error").and_then(|e| e.as_str()).map(str::to_owned)
+                })
+                .unwrap_or_else(|| {
+                    String::from_utf8_lossy(&bytes).chars().take(200).collect()
+                });
+            return Err(UpstreamError::Engine {
+                status: status.as_u16(),
+                message,
+            });
+        }
+        Ok(bytes.to_vec())
+    }
+
     async fn post_head(
         &self,
         op: &str,
@@ -611,9 +886,13 @@ pub const UPSTREAM_PATHS: &[(&str, &str)] = &[
     ("GET", "v1/repos/skills/upstream/files"),
     ("POST", "v1/repos/skills/upstream/preview"),
     ("GET", "v1/repos/skills/upstream/states"),
+    ("GET", "v1/repos/skills/upstream/avatar"),
     ("POST", "v1/repos/skills/upstream/copy"),
     ("POST", "v1/repos/skills/upstream/adopt"),
     ("POST", "v1/repos/skills/upstream/purge"),
+    // #104 → Desk#34：tags 现查 / 轻量 check（只查不拉）。Desk 只消费不新开。
+    ("GET", "v1/repos/skills/upstream/{id}/tags"),
+    ("GET", "v1/repos/skills/upstream/{id}/check"),
 ];
 
 pub fn upstream_paths() -> &'static [(&'static str, &'static str)] {
@@ -685,10 +964,33 @@ mod tests {
         assert_eq!(parsed.bytes, 9000);
     }
 
-    /// 路径表白名单：15 条，一条不多一条不少（加端点要改这里，是刻意的摩擦）。
+    /// 路径表白名单：16 条，一条不多一条不少（加端点要改这里，是刻意的摩擦）。
+    /// #30：`avatar` 是可选键 —— 有就收、没有就是 `None`，未知键照旧透传。
     #[test]
-    fn 上游的路径表是_15_条且只挂_skills() {
-        assert_eq!(UPSTREAM_PATHS.len(), 15);
+    fn 头像键有就收_没有就是_none() {
+        let with = r#"{"name":"m","url":"https://github.com/m/skills",
+            "avatar":"m"}"#;
+        let parsed: Source = serde_json::from_str(with).unwrap();
+        assert_eq!(parsed.avatar.as_deref(), Some("m"));
+        assert!(parsed.extra.is_empty(), "avatar 收进类型后不该再留在 extra 里");
+
+        let without = r#"{"name":"m","url":"https://github.com/m/skills","zzz":1}"#;
+        let parsed: Source = serde_json::from_str(without).unwrap();
+        assert_eq!(parsed.avatar, None);
+        assert!(parsed.extra.contains_key("zzz"));
+
+        let row: UpstreamStatus =
+            serde_json::from_str(r#"{"name":"m","url":"https://github.com/m/skills","avatar":"m"}"#)
+                .unwrap();
+        assert_eq!(row.avatar.as_deref(), Some("m"));
+        let old: UpstreamStatus =
+            serde_json::from_str(r#"{"name":"m","url":"https://github.com/m/skills"}"#).unwrap();
+        assert_eq!(old.avatar, None);
+    }
+
+    #[test]
+    fn 上游的路径表是_18_条且只挂_skills() {
+        assert_eq!(UPSTREAM_PATHS.len(), 18);
         for (_, path) in UPSTREAM_PATHS {
             assert!(path.starts_with("v1/repos/skills/"), "上游只挂 skills：{path}");
         }
@@ -737,5 +1039,184 @@ mod tests {
         let none: PurgeResult =
             serde_json::from_str(r#"{"name":"gone","removed":false,"bytes":0}"#).unwrap();
         assert!(!none.removed);
+    }
+
+    /// #38 / 内核#106：tree 回包的 `history`（这条技能的导入历史，最近在前）。
+    /// 老引擎没这个键 = 空历史，确认层少一行，一切照旧。
+    #[test]
+    fn tree_回包的导入历史_缺键就是空() {
+        let raw = r#"{"items":[{"path":"demo/SKILL.md","sha":"a1","mode":"100644","size":10}],
+            "history":[{"skill":"demo","source":"skills","sha":"a1",
+                "adopted_at":"2026-11-02T10:00:00Z","removed_at":"2026-11-20T09:00:00Z"},
+                {"skill":"demo","source":"skills","sha":"b2",
+                    "adopted_at":"2026-11-28T10:00:00Z","removed_at":null}]}"#;
+        let parsed: Tree = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.items.len(), 1);
+        assert_eq!(parsed.history.len(), 2);
+        assert_eq!(parsed.history[0].source, "skills");
+        assert_eq!(parsed.history[0].removed_at.as_deref(), Some("2026-11-20T09:00:00Z"));
+        assert_eq!(parsed.history[1].removed_at, None);
+
+        let old: Tree = serde_json::from_str(
+            r#"{"items":[{"path":"demo/SKILL.md","sha":"a1","mode":"100644","size":10}]}"#,
+        )
+        .unwrap();
+        assert!(old.history.is_empty(), "老内核没 history 键 = 空历史，不是失败");
+    }
+
+    /// #38 / 内核#106：adopt 回包的 `neighbors`（正文引用的同仓邻居，只报不代做）。
+    /// `copy` 不扫邻居（`neighbors:[]`）；老引擎没这个键 = 空，不打扰。
+    #[test]
+    fn adopt_回包的邻居_缺键就是空() {
+        let raw = r#"{"name":"demo","files":["SKILL.md"],"foot":"skills/demo@a1",
+            "neighbors":[{"skill":"grill","present":false},{"skill":"tdd","present":true}]}"#;
+        let parsed: AdoptResult = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.neighbors.len(), 2);
+        assert_eq!(parsed.neighbors[0].skill, "grill");
+        assert!(!parsed.neighbors[0].present);
+        assert!(parsed.neighbors[1].present);
+
+        let old: AdoptResult =
+            serde_json::from_str(r#"{"name":"demo","files":["SKILL.md"]}"#).unwrap();
+        assert!(old.neighbors.is_empty(), "老内核没 neighbors 键 = 没提示");
+    }
+
+    /// #104 → Desk#34：概览行的新版本字段（cur / cur_sha / latest / latest_sha / behind /
+    /// tag_orphan）。老内核缺键 = 全部 None/false/0 —— 胶囊不显示，一切照旧。
+    #[test]
+    fn 概览行的版本字段_缺键就是门面没有() {
+        let raw = r#"{"sources":[{"name":"m","url":"https://github.com/m/skills",
+            "cur":"v2.3.0","cur_sha":"7f3a1c2","latest":"v2.4.0","latest_sha":"2d8cafe",
+            "behind":1,"tag_orphan":false,"zzz":1}]}"#;
+        let parsed: UpstreamOverview = serde_json::from_str(raw).unwrap();
+        let row = &parsed.sources[0];
+        assert_eq!(row.cur.as_deref(), Some("v2.3.0"));
+        assert_eq!(row.cur_sha.as_deref(), Some("7f3a1c2"));
+        assert_eq!(row.latest.as_deref(), Some("v2.4.0"));
+        assert_eq!(row.latest_sha.as_deref(), Some("2d8cafe"));
+        assert_eq!(row.behind, 1);
+        assert!(!row.tag_orphan);
+        // 未知键照旧透传，不 deny_unknown_fields。
+        assert!(row.extra.contains_key("zzz"), "zzz 不该被类型吞掉");
+
+        // 老内核：一个版本键都没有 → 胶囊/行尾都不显示。
+        let old: UpstreamOverview =
+            serde_json::from_str(r#"{"sources":[{"name":"m","url":"https://x"}]}"#).unwrap();
+        let row = &old.sources[0];
+        assert!(row.cur.is_none() && row.cur_sha.is_none() && row.latest.is_none());
+        assert_eq!(row.behind, 0);
+        assert!(!row.tag_orphan);
+
+        // tag_orphan = 上游删了 tag：门面降级显示，锚还在。
+        let orphan: UpstreamOverview = serde_json::from_str(
+            r#"{"sources":[{"name":"m","url":"https://x","cur":"v2.3.0","cur_sha":"7f3a1c2","tag_orphan":true}]}"#,
+        )
+        .unwrap();
+        assert!(orphan.sources[0].tag_orphan);
+    }
+
+    /// #104 → Desk#34：`sources.json` 的可选 `tag` 键（门面）。老文件没这个键照常读。
+    #[test]
+    fn sources_的可选_tag_键_老文件没有也读得动() {
+        let with: Source =
+            serde_json::from_str(r#"{"name":"m","url":"https://x","tag":"v2.3.0","version":{"commit":"7f3a1c2","at":""}}"#).unwrap();
+        assert_eq!(with.tag.as_deref(), Some("v2.3.0"));
+        assert_eq!(with.version.as_ref().unwrap().commit, "7f3a1c2");
+
+        let old: Source = serde_json::from_str(r#"{"name":"m","url":"https://x"}"#).unwrap();
+        assert_eq!(old.tag, None);
+        assert!(old.version.is_none());
+    }
+
+    /// #104 → Desk#34：`GET …/upstream/:id/tags` 与 `:id/check` 的回包形状。
+    #[test]
+    fn tags_与_check_的回包形状() {
+        let list: TagList = serde_json::from_str(
+            r#"{"mirror":"ready","mirror_head":"2d8cafe",
+               "tags":[{"t":"v2.4.0","sha":"2d8cafe","date":"2026-11-28"},
+                        {"t":"v2.3.0","sha":"7f3a1c2"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(list.mirror, "ready");
+        assert_eq!(list.mirror_head.as_deref(), Some("2d8cafe"));
+        assert_eq!(list.tags.len(), 2);
+        assert_eq!(list.tags[0].t, "v2.4.0");
+        assert_eq!(list.tags[0].date.as_deref(), Some("2026-11-28"));
+        assert_eq!(list.tags[1].date, None, "镜像现查才有日期，缺了就是没有");
+
+        // 没镜像不是错误：空数组。
+        let missing: TagList =
+            serde_json::from_str(r#"{"mirror":"missing","mirror_head":null,"tags":[]}"#).unwrap();
+        assert_eq!(missing.mirror, "missing");
+        assert!(missing.tags.is_empty());
+
+        let check: VersionCheck = serde_json::from_str(
+            r#"{"latest":"v2.4.0","latest_sha":"2d8cafe","behind":1,"checked_at":"2026-11-28T10:00:00Z"}"#,
+        )
+        .unwrap();
+        assert_eq!(check.latest.as_deref(), Some("v2.4.0"));
+        assert_eq!(check.behind, 1);
+        assert_eq!(check.unreachable, None);
+
+        // 出网失败：unreachable:true —— 不在这条腿上判死。
+        let down: VersionCheck = serde_json::from_str(
+            r#"{"latest":null,"latest_sha":null,"behind":0,"checked_at":"x","unreachable":true}"#,
+        )
+        .unwrap();
+        assert_eq!(down.unreachable, Some(true));
+        assert_eq!(down.latest, None);
+    }
+
+    /// #104 → Desk#34：pin 新形状回执（pin/tag/version/checked_out）与 400 BadTag。
+    #[test]
+    fn pin_回执的_104_形状读得出来() {
+        let raw = r#"{"ok":true,"name":"m","commit":"2d8cafe","pin":"2d8cafe",
+            "tag":"v2.4.0","version":3,"checked_out":true,"requestId":"desk-34-1"}"#;
+        let receipt: HeadReceipt = serde_json::from_str(raw).unwrap();
+        assert_eq!(receipt.commit.as_deref(), Some("2d8cafe"));
+        assert_eq!(receipt.pin.as_deref(), Some("2d8cafe"));
+        assert_eq!(receipt.tag.as_deref(), Some("v2.4.0"));
+        assert_eq!(receipt.version, Some(3));
+        assert_eq!(receipt.checked_out, Some(true));
+
+        // 老形状（只有 head/commit）也照常读 —— refresh/sync 一直用这个形状。
+        let old: HeadReceipt = serde_json::from_str(r#"{"head":"2d8cafe"}"#).unwrap();
+        assert_eq!(old.head.as_deref(), Some("2d8cafe"));
+        assert!(old.tag.is_none() && old.version.is_none());
+    }
+}
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod credential_source_tests {
+    use super::*;
+
+    /// Nous#103 → Desk#33：`sources.json` 那行的可选键 `credential` ——
+    /// 收：有就进类型；写：空 / 纯白当匿名（不写这个键，老内核照旧）。
+    #[test]
+    fn 订阅行的credential键有就收没有就不写() {
+        let with = r#"{"name":"genui","url":"https://github.com/acme/genui",
+            "credential":"gh-pat-readonly"}"#;
+        let s: Source = serde_json::from_str(with).unwrap();
+        assert_eq!(s.credential.as_deref(), Some("gh-pat-readonly"));
+        assert!(s.extra.is_empty(), "credential 收进类型后不该留在 extra");
+
+        let anon: Source =
+            serde_json::from_str(r#"{"name":"x","url":"https://github.com/x/y"}"#).unwrap();
+        assert!(anon.credential.is_none());
+    }
+
+    /// 建一条带凭证引用的订阅：`with_credential` 只写 id，匿名/空白就是匿名。
+    /// 序列化后 `skip_serializing_if` 保证匿名那条不冒出一个 `"credential": null`。
+    #[test]
+    fn with_credential_写id_空当匿名() {
+        let base = Source::new("genui", "https://github.com/acme/genui", Some("main"), None);
+        let s = base.clone().with_credential(Some(" gh-pat "));
+        assert_eq!(s.credential.as_deref(), Some("gh-pat"), "顺手 trim");
+        assert_eq!(s.url, base.url, "别的格一个不动");
+
+        let anon = base.with_credential(Some("   "));
+        assert!(anon.credential.is_none());
+        let text = serde_json::to_string(&anon).unwrap();
+        assert!(!text.contains("credential"), "匿名不写这个键（老内核不认多余键）");
     }
 }

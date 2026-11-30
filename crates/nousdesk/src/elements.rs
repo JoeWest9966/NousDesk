@@ -78,6 +78,10 @@ pub(crate) struct Detail {
     pub creating: bool,
     /// 盘上那份锁没锁。**只读** —— 改它只能走 `/lock`（`toggle_lock`）。
     pub locked: bool,
+    /// Nous#33：这颗包是不是凭证包（`kind:"credential"`）—— 表单换一副字段。
+    pub credential: bool,
+    /// Nous#33：引擎回包里「引用它的订阅源」清单（`Some` 才画，`None` = 引擎没给）。
+    pub credential_refs: Option<Vec<String>>,
 }
 
 /// 右栏画什么。两个视图看的是同一份 `draft`。
@@ -171,6 +175,14 @@ pub(crate) struct ElementState {
     pub form_refs: Entity<InputState>,
     /// 包的标签（`tags`），逗号分隔一行。
     pub form_tags: Entity<InputState>,
+    /// 凭证包的 HOST（Nous#33；空 = 不是凭证包，不用这几个框）。
+    pub form_host: Entity<InputState>,
+    /// 凭证包的类型（`ckind`：token / ssh-key / userpass / api-key）。
+    pub form_ckind: Entity<InputState>,
+    /// 凭证包的值 —— **只写**：新建时输真值，保存后这格变成「已保存」提示，不回读。
+    pub form_value: Entity<TextareaState>,
+    /// 凭证包的作用域（`scope`）。
+    pub form_scope: Entity<InputState>,
     pub json: Entity<TextareaState>,
 }
 
@@ -199,6 +211,10 @@ impl ElementState {
             form_body: cx.new(|cx| TextareaState::new(window, cx)),
             form_refs: cx.new(|cx| InputState::new(window, cx)),
             form_tags: cx.new(|cx| InputState::new(window, cx)),
+            form_host: cx.new(|cx| InputState::new(window, cx).placeholder("github.com / git.acme.local")),
+            form_ckind: cx.new(|cx| InputState::new(window, cx).placeholder("token / ssh-key / userpass / api-key")),
+            form_value: cx.new(|cx| TextareaState::new(window, cx)),
+            form_scope: cx.new(|cx| InputState::new(window, cx)),
             json: cx.new(|cx| TextareaState::new(window, cx)),
         }
     }
@@ -231,6 +247,9 @@ impl ElementState {
                 broken: false,
                 creating: true,
                 locked: false,
+                credential: draft.get("kind").and_then(serde_json::Value::as_str)
+                    == Some("credential"),
+                credential_refs: None,
             });
         }
         let element = self.data.as_ref()?.find(*kind, id)?;
@@ -244,8 +263,12 @@ impl ElementState {
             broken: element.broken(),
             creating: false,
             locked: element.locked(),
+            credential: element.is_credential(),
+            // 引用清单不在这一层填（这里拿不到订阅表）：`Desktop::element_detail` 组装。
+            credential_refs: None,
         })
     }
+
 
     /// 搜索词。唯一真相是这个 `InputState`，不另存一份。
     fn query(&self, cx: &App) -> String {
@@ -256,6 +279,21 @@ impl ElementState {
 // ── 拉取 ───────────────────────────────────────────────────────────────
 
 impl Desktop {
+    /// Nous#33：右栏那份详情 + 凭证引用清单（从上游页那份订阅表数 —— 引擎 GET
+    /// `sources.json` 的镜像，客户端不另存一份真相）。没拉过订阅表 = `None`（不画那段）。
+    pub(crate) fn element_detail(&self) -> Option<Detail> {
+        let mut detail = self.elements_state.detail()?;
+        if detail.credential && !detail.creating {
+            detail.credential_refs = self.upstream.sources.as_ref().map(|list| {
+                list.iter()
+                    .filter(|s| s.credential.as_deref() == Some(detail.id.as_str()))
+                    .map(|s| s.name.clone())
+                    .collect()
+            });
+        }
+        Some(detail)
+    }
+
     /// 切进元素库页：一份 GET 拉两段（引擎一次给全）。
     ///
     /// `force = true` 是「同一条的刷新」（写完 / 手动点刷新 / 写失败后重读）：
@@ -384,23 +422,45 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         self.sync_forms(policy, cx);
+        let creating_draft = self.elements_state.creating;
         let id_value = self
             .elements_state
             .selected
             .as_ref()
             .map(|(_, id)| id.clone())
             .unwrap_or_default();
-        let (name, desc, body, refs, tags, json) = match self.elements_state.draft.as_ref() {
-            None => (String::new(), String::new(), String::new(), String::new(), String::new(), "{}".into()),
-            Some(fields) => (
-                str_field(fields, "name"),
-                str_field(fields, "desc"),
-                str_field(fields, "body"),
-                list_field(fields, "packages"),
-                list_field(fields, "tags"),
-                serde_json::to_string_pretty(fields).unwrap_or_else(|_| "{}".into()),
-            ),
-        };
+        let (name, desc, body, refs, tags, host, ckind, value, scope, json) =
+            match self.elements_state.draft.as_ref() {
+                None => (
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    "{}".into(),
+                ),
+                Some(fields) => (
+                    str_field(fields, "name"),
+                    str_field(fields, "desc"),
+                    str_field(fields, "body"),
+                    list_field(fields, "packages"),
+                    list_field(fields, "tags"),
+                    str_field(fields, "host"),
+                    str_field(fields, "ckind"),
+                    // 回读永远拿到 `***`（引擎打码）：这格**只写** —— 输入框里照实显示
+                    // 那个哨兵，用户重贴真值时 `on_scalar` 就把它换掉。草稿里的真值不回显。
+                    str_field(fields, "value"),
+                    str_field(fields, "scope"),
+                    serde_json::to_string_pretty(fields).unwrap_or_else(|_| "{}".into()),
+                ),
+            };
+        // VALUE 只写：保存前已落盘的包不回填输入框 —— 那格显示「已保存 · 值在内核」。
+        // 新建草稿才回填（用户正在输的那一份）。
+        let value_fill = if creating_draft { value } else { String::new() };
         let st = &mut self.elements_state;
         st.form_id.update(cx, |s, cx| s.set_value(&id_value, window, cx));
         st.form_name.update(cx, |s, cx| s.set_value(&name, window, cx));
@@ -408,6 +468,10 @@ impl Desktop {
         st.form_body.update(cx, |s, cx| s.set_value(&body, window, cx));
         st.form_refs.update(cx, |s, cx| s.set_value(&refs, window, cx));
         st.form_tags.update(cx, |s, cx| s.set_value(&tags, window, cx));
+        st.form_host.update(cx, |s, cx| s.set_value(&host, window, cx));
+        st.form_ckind.update(cx, |s, cx| s.set_value(&ckind, window, cx));
+        st.form_value.update(cx, |s, cx| s.set_value(&value_fill, window, cx));
+        st.form_scope.update(cx, |s, cx| s.set_value(&scope, window, cx));
         st.json.update(cx, |s, cx| s.set_value(&json, window, cx));
         cx.notify();
     }
@@ -559,6 +623,42 @@ impl Desktop {
                 "tags": [],
             }),
         };
+        self.begin_draft(kind, id, fields, window, cx);
+    }
+
+    /// Nous#33：从订阅表单跳过来新建一颗**凭证包**草稿（`kind:"credential"`）。
+    /// 与 [`Self::new_element`] 同一条路，只是 seed 是凭证的：`value` 留空 ——
+    /// 保存前引擎试探（5s，探不过停在这页显示 400 原因），存进去后值永远不回读。
+    /// `host` / `ckind` 先给骨架，用户自己改。
+    pub(crate) fn new_credential_package(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut id = format!(
+            "{}-credential",
+            unused_id(ElementKind::Packages, self.elements_state.data.as_ref())
+        );
+        id.truncate(64); // 引擎的 id 上限；占位太长就截，真名用户自己起
+        let fields = serde_json::json!({
+            "id": id,
+            "name": "",
+            "kind": "credential",
+            "desc": "",
+            "host": "",
+            "ckind": "token",
+            "scope": "",
+            "tags": [],
+            "value": "",
+        });
+        self.begin_draft(ElementKind::Packages, id, fields, window, cx);
+    }
+
+    /// 三条新建路共用的落地动作：选中那份草稿、表单对齐到它。
+    fn begin_draft(
+        &mut self,
+        kind: ElementKind,
+        id: String,
+        fields: serde_json::Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let st = &mut self.elements_state;
         st.selected = Some((kind, id));
         st.draft = Some(fields);
@@ -648,6 +748,50 @@ impl Desktop {
             });
         })
         .detach();
+    }
+
+    /// Nous#33：从别页（订阅表单 / 死链红框）跳去元素页新建一颗凭证包。
+    /// 元素页没拉过就先拉一次（草稿要占一行，拉过列表才看得见）。
+    pub(crate) fn go_elements_new_credential(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_tab(crate::app::Tab::Elements, cx);
+        if !self.elements_state.hydrated() {
+            self.load_elements(false, cx);
+        }
+        self.new_credential_package(window, cx);
+    }
+
+    /// Nous#33：从订阅表单跳去元素页新建一个**组**（组名 = 域，凭证包要挂进去）。
+    pub(crate) fn go_elements_new_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_tab(crate::app::Tab::Elements, cx);
+        if !self.elements_state.hydrated() {
+            self.load_elements(false, cx);
+        }
+        self.new_element(window, cx);
+    }
+
+    /// Nous#33：从死链红框（`auth-failed`）跳去元素页看/补那颗凭证包。
+    /// 包不在库里（被删了）就落到普通打开 —— 元素页自己会说「不在了」。
+    pub(crate) fn go_elements_credential(
+        &mut self,
+        pkg: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.switch_tab(crate::app::Tab::Elements, cx);
+        if !self.elements_state.hydrated() {
+            self.load_elements(false, cx);
+        }
+        // 在库里就直选那一条；不在就开一颗同名草稿（补一颗新的）。
+        let known = self
+            .elements_state
+            .data
+            .as_ref()
+            .is_some_and(|d| d.find(ElementKind::Packages, pkg).is_some());
+        if known {
+            self.select_element(ElementKind::Packages, pkg.to_string(), window, cx);
+        } else {
+            self.new_credential_package(window, cx);
+        }
     }
 
     /// 上锁 / 解锁。
@@ -807,6 +951,7 @@ pub(crate) fn apply_written(
         state: "ok".to_string(),
         detail: None,
         path: None,
+        cred: None,
         extra: Default::default(),
     };
     let section = match kind {
@@ -1328,7 +1473,17 @@ fn element_row(
             .map(|d| !d.resolved.missing_in(&e.id).is_empty())
             .unwrap_or(false);
 
-    let name_color = if broken || dangling {
+    // Nous#33：组名 ≠ 包 host 的凭证包挂在这组里（引擎判的 `mismatched`）。
+    // Desk 只消费不自己判；和断链同款红，行尾多一句说明（形状照断链的红字）。
+    let mismatched = kind == ElementKind::Groups
+        && desk
+            .elements_state
+            .data
+            .as_ref()
+            .map(|d| !d.resolved.mismatched_in(&e.id).is_empty())
+            .unwrap_or(false);
+
+    let name_color = if broken || dangling || mismatched {
         t().p.danger
     } else if on {
         t().p.accent
@@ -1338,15 +1493,37 @@ fn element_row(
         t().p.text_2
     };
 
-    // 行尾：组给「引用数」，包给类型标签（`提示词` / `清单` / …）。
+    // 状态灯（Nous#33）：凭证包行首那颗点，引擎现算（不进 JSON）。
+    // 回包里没有 `credential` 块（老引擎 / faux）= 不画 —— 不在客户端猜 ready/expired。
+    let cred_dot = if kind == ElementKind::Packages && e.is_credential() {
+        e.credential().map(|c| {
+            let color = if c.is_ready() { t().p.ok } else { t().p.warn };
+            div()
+                .w(t().d(6.))
+                .h(t().d(6.))
+                .rounded(t().r(3.))
+                .flex_none()
+                .bg(rgb(color))
+        })
+    } else {
+        None
+    };
+
+    // 行尾：组给「引用数」，包给类型标签（`提示词` / `清单` / 凭证类型，…）。
     let tail = match kind {
         ElementKind::Groups => format!("{}", e.packages().len()),
-        ElementKind::Packages => match e.package_kind() {
-            Some("prompt") => "提示词".to_string(),
-            Some("checklist") => "清单".to_string(),
-            Some(other) => other.to_string(),
-            None => String::new(),
-        },
+        ElementKind::Packages => {
+            if e.is_credential() {
+                crate::upstream::credential_kind_label(e.ckind())
+            } else {
+                match e.package_kind() {
+                    Some("prompt") => "提示词".to_string(),
+                    Some("checklist") => "清单".to_string(),
+                    Some(other) => other.to_string(),
+                    None => String::new(),
+                }
+            }
+        }
     };
 
     let id = e.id.clone();
@@ -1378,6 +1555,8 @@ fn element_row(
                     .bg(rgb(t().p.accent)),
             )
         })
+        // 状态灯在名字前面（凭证包专属；别的包不占这位）。
+        .when_some(cred_dot, |el, dot| el.child(dot))
         .child(
             div()
                 .flex_1()
@@ -1400,8 +1579,17 @@ fn element_row(
             div()
                 .flex_none()
                 .text_size(t().fs(10.))
-                .text_color(rgb(if broken || dangling { t().p.danger } else { t().p.faint }))
-                .child(if broken { "坏 JSON".to_string() } else { tail }),
+                .text_color(
+                    rgb(if broken || dangling || mismatched { t().p.danger } else { t().p.faint }),
+                )
+                .child(if broken {
+                    "坏 JSON".to_string()
+                } else if mismatched {
+                    // 一行说明，照断链那行的口径：引擎判的，只报不代做。
+                    String::from("凭证包组名 ≠ 域")
+                } else {
+                    tail
+                }),
         )
         .into_any_element()
 }
@@ -1470,7 +1658,7 @@ fn render_repo_foot(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
 /// 右栏：顶条（表单 / JSON + 动作） + 正文。
 fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     let st = &desk.elements_state;
-    let Some(detail) = st.detail() else {
+    let Some(detail) = desk.element_detail() else {
         return div()
             .flex()
             .flex_col()
@@ -1863,50 +2051,170 @@ fn render_form(desk: &Desktop, detail: &Detail) -> AnyElement {
             }
         }
         ElementKind::Packages => {
-            doc = doc.child(
-                div()
-                    .mt(t().d(22.))
-                    .child(field_label("正文 · BODY")),
-            );
-            doc = doc.child(
-                div()
-                    .mt(t().d(6.))
-                    .max_w(t().d(680.))
-                    .h(t().d(160.))
-                    .child(
-                        Textarea::new(&st.form_body)
-                            .size_full()
-                            .font_family(mono())
-                            .disabled(locked),
-                    ),
-            );
-            doc = doc.child(div().mt(t().d(22.)).child(field_label("TAGS · 逗号分隔")));
-            doc = doc.child(
-                div()
-                    .mt(t().d(6.))
-                    .max_w(t().d(620.))
-                    .child(Input::new(&st.form_tags).small().disabled(locked)),
-            );
-            // 属于哪些组：引用是「组 → 包」单向的，这里只是把它反过来画一眼。
-            if let Some(data) = st.data.as_ref() {
-                let owners: Vec<String> = data
-                    .groups
-                    .iter()
-                    .filter(|g| g.packages().iter().any(|p| *p == detail.id))
-                    .map(|g| g.name().to_string())
-                    .collect();
-                doc = doc.child(div().mt(t().d(22.)).child(field_label("属于")));
+            // 凭证包（Nous#33）：另一套字段 —— HOST / 凭证类型 / VALUE（只写）/ SCOPE，
+            // 没有 BODY（凭证没有正文），多一块「引用它的」订阅源清单。
+            let is_credential = detail.credential;
+            if is_credential {
+                doc = doc.child(div().mt(t().d(22.)).child(field_label("HOST · 域（组名即域）")));
                 doc = doc.child(
                     div()
                         .mt(t().d(6.))
-                        .text_size(t().fs(12.))
-                        .text_color(rgb(if owners.is_empty() { muted() } else { t().p.text_2 }))
-                        .child(if owners.is_empty() {
-                            "未归组".to_string()
-                        } else {
-                            owners.join(" · ")
-                        }),
+                        .max_w(t().d(620.))
+                        .child(Input::new(&st.form_host).small().disabled(locked)),
                 );
+                doc = doc.child(
+                    div()
+                        .mt(t().d(22.))
+                        .child(field_label("KIND · 凭证类型")),
+                );
+                doc = doc.child(
+                    div()
+                        .mt(t().d(6.))
+                        .max_w(t().d(620.))
+                        .child(Input::new(&st.form_ckind).small().disabled(locked)),
+                );
+                // VALUE 只写：新建可输（真值，只发这一次），保存后永远显示「已保存 · 值在内核」。
+                // **没有「查看」按钮** —— 引擎不回值，做不出；想换值就重贴（JSON 里改 value 同理）。
+                doc = doc.child(div().mt(t().d(22.)).child(field_label(if detail.creating {
+                    "VALUE · 只写不读；保存时引擎会试探一次（5s）"
+                } else {
+                    "VALUE · 只写不读（换值就重贴一份）"
+                })));
+                let saved = !detail.creating
+                    && desk
+                        .elements_state
+                        .data
+                        .as_ref()
+                        .and_then(|d| d.find(ElementKind::Packages, &detail.id))
+                        .map(|e| e.credential().is_some_and(|c| c.is_ready()))
+                        .unwrap_or(true);
+                if detail.creating {
+                    doc = doc.child(
+                        div()
+                            .mt(t().d(6.))
+                            .max_w(t().d(620.))
+                            .h(t().d(76.))
+                            .child(
+                                Textarea::new(&st.form_value)
+                                    .size_full()
+                                    .font_family(mono())
+                                    .disabled(locked),
+                            ),
+                    );
+                } else {
+                    doc = doc.child(
+                        div()
+                            .mt(t().d(6.))
+                            .max_w(t().d(620.))
+                            .p(t().d(10.))
+                            .rounded(t().r(7.))
+                            .bg(rgb(t().p.selected))
+                            .text_size(t().fs(11.5))
+                            .text_color(rgb(if saved {
+                                t().p.text_2
+                            } else {
+                                t().p.warn
+                            }))
+                            .child(if saved {
+                                "已保存 · 值在内核 data/credentials.json（0600），这页看不到也不会回传".to_string()
+                            } else {
+                                "还没存过值（引擎说 missing）—— 重贴一份再保存".to_string()
+                            }),
+                    );
+                }
+                doc = doc.child(div().mt(t().d(22.)).child(field_label("SCOPE · 作用域")));
+                doc = doc.child(
+                    div()
+                        .mt(t().d(6.))
+                        .max_w(t().d(620.))
+                        .child(Input::new(&st.form_scope).small().disabled(locked)),
+                );
+                doc = doc.child(div().mt(t().d(22.)).child(field_label("TAGS · 逗号分隔")));
+                doc = doc.child(
+                    div()
+                        .mt(t().d(6.))
+                        .max_w(t().d(620.))
+                        .child(Input::new(&st.form_tags).small().disabled(locked)),
+                );
+                // 引用它的订阅源：**引擎回包给什么画什么**（sources.json 里 `credential`
+                // 那一格），客户端不自己数 —— 两份真相必然分叉。
+                if let Some(refs) = &detail.credential_refs {
+                    doc = doc.child(
+                        div()
+                            .mt(t().d(22.))
+                            .child(field_label(&format!("引用它的（{}）", refs.len()))),
+                    );
+                    if refs.is_empty() {
+                        doc = doc.child(
+                            div()
+                                .mt(t().d(6.))
+                                .text_size(t().fs(12.))
+                                .text_color(rgb(muted()))
+                                .child("还没有订阅源用这颗包"),
+                        );
+                    } else {
+                        doc = doc.child(
+                            div()
+                                .mt(t().d(6.))
+                                .flex()
+                                .flex_col()
+                                .gap(t().d(4.))
+                                .children(refs.iter().map(|name| {
+                                    div()
+                                        .text_size(t().fs(12.))
+                                        .text_color(rgb(t().p.text_2))
+                                        .child(format!("订阅源 {name}"))
+                                        .into_any_element()
+                                })),
+                        );
+                    }
+                }
+            } else {
+                doc = doc.child(
+                    div()
+                        .mt(t().d(22.))
+                        .child(field_label("正文 · BODY")),
+                );
+                doc = doc.child(
+                    div()
+                        .mt(t().d(6.))
+                        .max_w(t().d(680.))
+                        .h(t().d(160.))
+                        .child(
+                            Textarea::new(&st.form_body)
+                                .size_full()
+                                .font_family(mono())
+                                .disabled(locked),
+                        ),
+                );
+                doc = doc.child(div().mt(t().d(22.)).child(field_label("TAGS · 逗号分隔")));
+                doc = doc.child(
+                    div()
+                        .mt(t().d(6.))
+                        .max_w(t().d(620.))
+                        .child(Input::new(&st.form_tags).small().disabled(locked)),
+                );
+                // 属于哪些组：引用是「组 → 包」单向的，这里只是把它反过来画一眼。
+                if let Some(data) = st.data.as_ref() {
+                    let owners: Vec<String> = data
+                        .groups
+                        .iter()
+                        .filter(|g| g.packages().iter().any(|p| *p == detail.id))
+                        .map(|g| g.name().to_string())
+                        .collect();
+                    doc = doc.child(div().mt(t().d(22.)).child(field_label("属于")));
+                    doc = doc.child(
+                        div()
+                            .mt(t().d(6.))
+                            .text_size(t().fs(12.))
+                            .text_color(rgb(if owners.is_empty() { muted() } else { t().p.text_2 }))
+                            .child(if owners.is_empty() {
+                                "未归组".to_string()
+                            } else {
+                                owners.join(" · ")
+                            }),
+                    );
+                }
             }
         }
     }
@@ -1998,19 +2306,88 @@ fn render_json(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                     } else {
                         "保存会提交一条 · push 尽力而为"
                     },
-                )),
+                ))
+                // 凭证包的一句提示（Nous#33）：value 那格回读永远是 ***，
+                // 在 JSON 里改它照常提交（写入收真值）—— 提示一句就够，不加新机制。
+                .when(
+                    desk.element_detail().is_some_and(|d| d.credential),
+                    |el| {
+                        el.child(
+                            div()
+                                .text_size(t().fs(10.5))
+                                .text_color(rgb(t().p.warn))
+                                .child("value 只写：回读永远 ***，改它就重贴一份真值"),
+                        )
+                    },
+                ),
         )
         .into_any_element()
 }
 
 /// 删除的二次确认。盖在整页上，**不给**「回车就删」—— 不可逆的动作要多走一步。
 fn render_delete_confirm(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
-    let id = desk
+    let (kind, id) = desk
         .elements_state
         .selected
         .as_ref()
-        .map(|(_, id)| id.clone())
-        .unwrap_or_default();
+        .cloned()
+        .unwrap_or((ElementKind::Groups, String::new()));
+    // Nous#33：删凭证包时多列一段「被谁引用」—— 这些源下次 refresh 会 401
+    //（镜像和技能不动）。**引擎回包给才列**（老引擎没有这段时一句话也不多说，
+    // 不是「没人用」）。
+    let cred_refs = if kind == ElementKind::Packages
+        && desk
+            .elements_state
+            .data
+            .as_ref()
+            .and_then(|d| d.find(ElementKind::Packages, &id))
+            .is_some_and(nous_engine::Element::is_credential)
+    {
+        desk.upstream
+            .sources
+            .as_ref()
+            .map(|list| {
+                list.iter()
+                    .filter(|s| s.credential.as_deref() == Some(id.as_str()))
+                    .map(|s| s.name.clone())
+                    .collect::<Vec<_>>()
+            })
+    } else {
+        None
+    };
+    let cred_block = cred_refs.map(|refs| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(t().d(4.))
+            .p(t().d(10.))
+            .rounded(t().r(7.))
+            .bg(rgb(t().p.warn_soft))
+            .text_size(t().fs(11.))
+            .text_color(rgb(t().p.text_2))
+            .child(
+                div()
+                    .text_color(rgb(t().p.warn))
+                    .child(if refs.is_empty() {
+                        "没有订阅源引用这颗包".to_string()
+                    } else {
+                        format!("{} 个订阅源在用它", refs.len())
+                    }),
+            )
+            .when(!refs.is_empty(), |el| {
+                el.child(
+                    div()
+                        .line_height(t().d(16.))
+                        .child(refs.iter().map(|n| format!("{n} 失去凭证 → 下次 refresh 401")).collect::<Vec<_>>().join("\n")),
+                )
+                .child(
+                    div()
+                        .text_size(t().fs(10.))
+                        .text_color(rgb(muted()))
+                        .child("镜像和已导入的技能不动 —— 只是拉不动新的"),
+                )
+            })
+    });
     div()
         .absolute()
         .top_0()
@@ -2045,6 +2422,7 @@ fn render_delete_confirm(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElemen
                         .text_color(rgb(muted()))
                         .child("文件会从私库里删掉，并且提交一条。历史还在 git 里，但这页上看不到了。"),
                 )
+                .when_some(cred_block, |el, block| el.child(block))
                 .child(
                     div()
                         .flex()
