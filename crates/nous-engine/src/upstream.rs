@@ -111,6 +111,15 @@ pub struct UpstreamStatus {
     pub entries: usize,
     #[serde(default)]
     pub check: Option<CheckCache>,
+    /// #102：这条订阅的远端是不是已经死了。镜像还在也照常 `dead:true` ——
+    /// 死的是「远端更新」，不是本地库存（`tree` / `adopt` 照旧能走）。
+    /// 老内核不回这个键 = 没死。
+    #[serde(default)]
+    pub dead: bool,
+    /// `repo-gone` / `auth-failed` / `unreachable` / `moved`。**按字符串透传**：
+    /// 内核以后多一档，老客户端只当未知原因显示，不崩、也不猜。
+    #[serde(default)]
+    pub dead_reason: Option<String>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
@@ -135,10 +144,16 @@ pub struct UpstreamOverview {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct UpstreamErrorRow {
-    #[serde(default)]
+    /// 内核这条键叫 `source`（早先的文档写 `name`）；两个都收，别让逐源错误
+    /// 因为键名对不上而丢了名字。
+    #[serde(default, alias = "source")]
     pub name: String,
     #[serde(default)]
     pub error: String,
+    /// #102：这一次失败属于哪一类（`repo-gone` / `auth-failed` / `unreachable`）。
+    /// 老内核没有这个键 —— 缺了 = 原因不明，不等于「没死」。
+    #[serde(default)]
+    pub kind: Option<String>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
@@ -247,6 +262,22 @@ pub struct PreviewHome {
     pub extra: HashMap<String, serde_json::Value>,
 }
 
+/// `POST …/upstream/purge` 的回包：删掉镜像目录之后还剩什么。
+/// `removed=false` 也是成功（本来就没镜像），别把它当失败。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct PurgeResult {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub removed: bool,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
 /// `GET …/upstream/states` 的一行：**逐条**技能的上游状态。
 ///
 /// 这是列表行挂 chip 的唯一依据。「源有新提交」不等于「这条变了」——
@@ -304,6 +335,7 @@ const FILE_PATH: &str = "v1/repos/skills/upstream/file";
 const FILES_PATH: &str = "v1/repos/skills/upstream/files";
 const PREVIEW_PATH: &str = "v1/repos/skills/upstream/preview";
 const STATES_PATH: &str = "v1/repos/skills/upstream/states";
+const PURGE_PATH: &str = "v1/repos/skills/upstream/purge";
 
 #[derive(Debug, Clone)]
 pub struct UpstreamClient {
@@ -432,6 +464,19 @@ impl UpstreamClient {
     pub async fn sync(&self, name: &str) -> Result<HeadReceipt, UpstreamError> {
         self.post_head("sync", serde_json::json!({ "name": name }))
             .await
+    }
+
+    /// `POST …/upstream/purge`：删镜像目录（`data/upstream/<name>`）。
+    /// **不动订阅表、不动已导入技能** —— 名字还在表里才删得掉，所以调用顺序是
+    /// 「先 purge，再写表」。源不在表里回 404（和 pin 同款语义）。
+    pub async fn purge(&self, name: &str) -> Result<PurgeResult, UpstreamError> {
+        let resp = self
+            .http
+            .post(self.url(PURGE_PATH)?)
+            .json(&serde_json::json!({ "name": name }))
+            .send()
+            .await?;
+        self.json(resp).await
     }
 
     /// `GET …/upstream/tree?name=&path=`：镜像里某个子目录的清单。
@@ -568,6 +613,7 @@ pub const UPSTREAM_PATHS: &[(&str, &str)] = &[
     ("GET", "v1/repos/skills/upstream/states"),
     ("POST", "v1/repos/skills/upstream/copy"),
     ("POST", "v1/repos/skills/upstream/adopt"),
+    ("POST", "v1/repos/skills/upstream/purge"),
 ];
 
 pub fn upstream_paths() -> &'static [(&'static str, &'static str)] {
@@ -639,12 +685,57 @@ mod tests {
         assert_eq!(parsed.bytes, 9000);
     }
 
-    /// 路径表白名单：14 条，一条不多一条不少（加端点要改这里，是刻意的摩擦）。
+    /// 路径表白名单：15 条，一条不多一条不少（加端点要改这里，是刻意的摩擦）。
     #[test]
-    fn 上游的路径表是_14_条且只挂_skills() {
-        assert_eq!(UPSTREAM_PATHS.len(), 14);
+    fn 上游的路径表是_15_条且只挂_skills() {
+        assert_eq!(UPSTREAM_PATHS.len(), 15);
         for (_, path) in UPSTREAM_PATHS {
             assert!(path.starts_with("v1/repos/skills/"), "上游只挂 skills：{path}");
         }
+    }
+
+    /// #102：死了的源带 `dead` + `dead_reason`；老内核没这两个键 = 没死。
+    #[test]
+    fn 死链字段缺了就是没死_不猜() {
+        let old = r#"{"sources":[{"name":"old","url":"https://x/y","mirror":"ready"}]}"#;
+        let parsed: UpstreamOverview = serde_json::from_str(old).unwrap();
+        assert!(!parsed.sources[0].dead);
+        assert_eq!(parsed.sources[0].dead_reason, None);
+
+        let dead = r#"{"sources":[{"name":"gone","url":"https://x/y","mirror":"ready",
+            "dead":true,"dead_reason":"repo-gone"}]}"#;
+        let parsed: UpstreamOverview = serde_json::from_str(dead).unwrap();
+        assert!(parsed.sources[0].dead);
+        assert_eq!(parsed.sources[0].dead_reason.as_deref(), Some("repo-gone"));
+        // 镜像还在照常报 ready —— 死的是远端，不是库存。
+        assert_eq!(parsed.sources[0].mirror, "ready");
+    }
+
+    /// 内核逐源错误的键是 `source`（#102 起还带 `kind`）；旧的 `name` 也得认。
+    #[test]
+    fn 逐源错误同时认_source_和_name_并透传_kind() {
+        let raw = r#"{"sources":[],"errors":[
+            {"source":"gone","error":"404","kind":"repo-gone"},
+            {"name":"old","error":"超时"}]}"#;
+        let parsed: UpstreamOverview = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.errors[0].name, "gone");
+        assert_eq!(parsed.errors[0].kind.as_deref(), Some("repo-gone"));
+        assert_eq!(parsed.errors[1].name, "old");
+        assert_eq!(parsed.errors[1].kind, None);
+    }
+
+    /// purge 回包：`removed=false` 也是成功，不是失败。
+    #[test]
+    fn purge_回包原样读出来() {
+        let parsed: PurgeResult =
+            serde_json::from_str(r#"{"ok":true,"name":"gone","removed":true,"bytes":900}"#)
+                .unwrap();
+        assert!(parsed.ok && parsed.removed);
+        assert_eq!(parsed.name, "gone");
+        assert_eq!(parsed.bytes, 900);
+
+        let none: PurgeResult =
+            serde_json::from_str(r#"{"name":"gone","removed":false,"bytes":0}"#).unwrap();
+        assert!(!none.removed);
     }
 }

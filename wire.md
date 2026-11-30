@@ -377,7 +377,7 @@ body `{"gen":"YYYYMMDD"}`（哪一份复印件，取自 `GET /v1/archive`）。
 
 ### 上游追踪（只挂 `skills`）
 
-12 条既有 + 1 条本票加的，全在 `/v1/repos/skills/`：
+15 条，全在 `/v1/repos/skills/`：
 
 ```
 GET  /sources                      订阅表 { v, sources[] }
@@ -392,13 +392,40 @@ GET  /upstream/file?name=&path=    单文件正文 { path, text }
 GET  /upstream/files?name=&path=   逐文件三态 { files: [{ path, state, size }] }   ← 注意是 files
 POST /upstream/copy                抄一次（写 copiedFrom，不写脚标）
 POST /upstream/adopt               导入并追踪（写 nous.json 的 upstream 脚标）
+POST /upstream/purge               删镜像目录（**不动 sources.json、不动已导入技能**）
+                                   body { name } → { ok, name, removed, bytes }；
+                                   源不在订阅表 = 404；重复 purge = removed:false（幂等）
 POST /upstream/preview             **订之前先看货** { url, branch?, prefix? }
                                    → { url, branch, head, prefix, entries, bytes, homes[] }
                                    不订阅、不写 sources.json、不留镜像
 GET  /upstream/states              **逐条**状态 { skills: [{ name, source, path, local, remote }] }
                                    local  = same|drift|unknown（本地 vs 镜像）
-                                   remote = same|changed|unknown（本地 vs 远端最新，读 check 缓存）
+                                   remote = same|changed|unknown|orphan（本地 vs 远端最新，读 check 缓存）
 ```
+
+### 死链（内核 #102，Desk#31）
+
+`GET /upstream` 的 `sources[]` 多两个键 —— **老内核不回就是没死**，客户端不猜：
+
+```json
+{ "dead": true, "dead_reason": "repo-gone" }
+```
+
+- `dead_reason` 是封闭枚举：`repo-gone`（404 / 仓删了 / 改私有）、`auth-failed`（401/403 /
+  ssh 拒认，一次就判）、`unreachable`（超时 / DNS / 连不上，**连续 3 次**才判）、
+  `moved`。客户端按字符串透传，认不出的只显示「上游失联」，不编具体原因。
+- 镜像还在也照常 `mirror:"ready"` —— 死的是「远端更新」，不是库存（`tree` / `adopt`
+  照旧能走）。
+- 逐源错误 `errors[]` 的键是 `source`（老文档写的 `name` 也认），#102 起带
+  `kind`（同上枚举，可选）。
+- 死链源下已导入技能的 `states.remote` 一律 `unknown`（不知道远端是哪版了，**不许**
+  拿上次 check 缓存冒充 `same`）。
+
+### 换地址为什么还要 purge
+
+镜像是 `clone` 时记住 `origin` 的；只改 `sources.json` 的 url，`refresh` 仍会 fetch
+旧地址。所以「换地址」的顺序是：写表 → `check` 新地址（不通就不动旧镜像）→
+`purge` 旧镜像 → 用户再 `refresh` 按新地址重新 clone（`坑.md` 2026-12-04）。
 
 `preview` 只认 `http(s)://` / `ssh://` / `git://` / `git@host:` 的地址 —— 它会真的执行
 `git clone`，放开本地路径等于开一个任意目录读取口子（内核里就是这条判断）。
