@@ -195,6 +195,16 @@ impl Validate {
         now: Instant,
         got: TriggerValidation,
     ) -> bool {
+        // 已经没人等这个答案了（切了文件 / 降级 / 网络错已经收摊）：整条丢掉，
+        // 连 phase 都不碰 —— 否则切到别的文件后 chip 会停在一个无主的「校验中」。
+        if self.in_flight.is_none() {
+            return false;
+        }
+        // 回来的是**上一趟**（人又改了、新请求已经飞出去了）：别把新那趟的登记抹了，
+        // 否则新那趟的回包会被当成「没人等」直接丢。
+        if self.in_flight.as_deref() != Some(draft) {
+            return false;
+        }
         self.in_flight = None;
         if draft != current {
             // 旧答案：别拿它标行号（行号已经对不上了），但「校验中」也别一直转。
@@ -542,6 +552,34 @@ mod tests {
         assert_eq!(v.marks().len(), 4);
         v.start("改");
         assert!(v.marks().is_empty(), "重新校验的窗口里先不标");
+    }
+
+    /// 连着改两次、两个请求都在飞：先回来的那个（旧草稿）不许把新的登记抹了。
+    #[test]
+    fn 旧请求先回来不抹新请求() {
+        let mut v = Validate::new();
+        v.reset_for(Some("nous.json"));
+        v.start("a");
+        v.start("b"); // 第二次起飞（第一次还在路上）
+        assert!(!v.loaded("a", "b", t0(), bad()), "旧答案不落");
+        assert_eq!(v.phase(), Phase::Validating);
+        // 新那趟的回包必须还能落下来。
+        assert!(v.loaded("b", "b", t0(), bad()));
+        assert_eq!(v.phase(), Phase::Err);
+        assert_eq!(v.count(), 4);
+    }
+
+    /// 飞着的时候切了文件：那个回包回来时没人等它，phase 不许被拉回「校验中」。
+    #[test]
+    fn 切文件后迟到的回包什么都不改() {
+        let mut v = Validate::new();
+        v.reset_for(Some("nous.json"));
+        v.start("old");
+        v.reset_for(Some("Cargo.toml"));
+        assert!(!v.loaded("old", "old", t0(), bad()));
+        assert_eq!(v.phase(), Phase::Idle, "新文件不该被旧请求拉成「校验中」");
+        assert_eq!(v.count(), 0);
+        assert!(v.chip(t0()).is_none());
     }
 
     /// 气泡写 `field: problem`，长的截到行宽；点一下看全文，点 chip 全部展开。

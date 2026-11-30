@@ -859,7 +859,7 @@ impl Desktop {
             && self.triggers.code.check.needs_check(&text)
             && self.validate_available()
         {
-            self.save_after_validate(force, text, window, cx);
+            self.save_after_validate(force, text, 0, window, cx);
             return;
         }
         self.do_save_trigger_file(force, window, cx);
@@ -869,10 +869,13 @@ impl Desktop {
     ///
     /// 失败口径跟防抖那条一致：404/405 = 老内核（降级、照常保存）；别的错也不拦保存 ——
     /// 校验没回话不该让人存不了文件。
+    /// `round` 是「人一边等一边还在打字」的兜底次数：回包对不上现在的原文时，
+    /// 拿最新那份再校验一次（最多 2 轮），而不是拿旧答案放行或干脆不保存。
     fn save_after_validate(
         &mut self,
         force: bool,
         draft: String,
+        round: u8,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -899,11 +902,20 @@ impl Desktop {
                 match res {
                     Ok(Ok(got)) => {
                         let current = this.triggers.code.text.read(cx).value().to_string();
-                        this.triggers
-                            .code
-                            .check
-                            .loaded(&draft, &current, std::time::Instant::now(), got);
+                        let landed = this.triggers.code.check.loaded(
+                            &draft,
+                            &current,
+                            std::time::Instant::now(),
+                            got,
+                        );
                         this.schedule_ok_expiry(cx);
+                        // 等结果的时候人又改了：这份答案对不上现在的原文，
+                        // 拿最新那份再校验一次（别拿旧答案放行）。
+                        if !landed && round < 2 {
+                            this.triggers.code.busy = false;
+                            this.save_after_validate(force, current, round + 1, window, cx);
+                            return;
+                        }
                         if let Some(message) = this
                             .triggers
                             .code
