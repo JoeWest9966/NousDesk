@@ -42,6 +42,8 @@ pub(crate) enum Layer {
     Main,
     Detail,
     Code,
+    /// Desk#65：触发流水宽层（820px，和代码层同一个交互位）。
+    Fires,
     Wizard,
 }
 
@@ -199,6 +201,8 @@ pub(crate) struct State {
     pub conflict: Option<String>,
     /// Desk#37：详情页「发布历史 + 一键回滚」。整节可静默收起，不影响别的节。
     pub history: History,
+    /// Desk#65：触发流水宽层（FireCounts 四格 + 六列真表格 + 点行展开 + since 翻页）。
+    pub fires: crate::trigger_fires::Fires,
     /// 代码层那个 `Textarea` 的订阅（Desk#66 的防抖靠它）。
     /// 掉了就收不到 `InputEvent::Change`，校验永远不会被触发 —— 必须留字段。
     pub code_subs: Vec<Subscription>,
@@ -275,6 +279,7 @@ impl State {
             commit: Commit::default(),
             conflict: None,
             history: History::new(),
+            fires: crate::trigger_fires::Fires::new(),
             code_subs: Vec::new(),
             scroll: ScrollHandle::new(),
         }
@@ -445,16 +450,31 @@ impl Desktop {
         cx.notify();
     }
 
+    /// 只为验界面（`NOUS_DESKTOP_OPEN=triggers-fires`）：直接落到流水宽层，
+    /// 把四格 / 六列表 / 展开行截图对照 demo E（Desk#65）。
+    pub(crate) fn open_fires_for_verify(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.select_trigger(name, cx);
+        self.open_fires(name, cx);
+    }
+
     fn select_trigger(&mut self, name: &str, cx: &mut Context<Self>) {
         log::info!("触发器：选中 {name}");
         // 换了触发器：上一条的历史表不许挂在新触发器下面（`History::reset` 在回滚飞着时
         // 故意不动 —— 那时详情页也不该换人）。
         if self.triggers.selected.as_deref() != Some(name) {
             self.triggers.history.reset();
+            // 流水也换人：上一条的账不许挂在新触发器下面。
+            self.triggers.fires.reset();
+            if self.triggers.layer == Layer::Fires {
+                self.triggers.layer = Layer::Detail;
+            }
         }
         self.triggers.selected = Some(name.to_string());
         self.triggers.layer = Layer::Detail;
         self.load_trigger_history(name, cx);
+        // 面板里那行「最近 14:32 · webhook:github · 成」得有一页账才画得出来：
+        // 惰性拉一次（同一条拉过 / 拉失败都不再自动重试，与历史同一套规矩）。
+        self.load_fires_preview(name, cx);
         cx.notify();
     }
 
@@ -598,6 +618,96 @@ impl Desktop {
         }
     }
 
+    // ── 触发流水（Desk#65）：打开宽层 / 再拉更早 20 条 ─────────
+
+    /// 详情面板打开时惰性拉一页：面板里那行概要要有账才画得出来。
+    /// 同一条拉过 / 拉失败都不再自动重试（`Fires::should_load`），否则每帧一个请求。
+    fn load_fires_preview(&mut self, name: &str, cx: &mut Context<Self>) {
+        if !self.triggers.fires.should_load(name) {
+            return;
+        }
+        if self
+            .trigger_write_gate("GET", "/v1/triggers/{code}/fires")
+            .is_some()
+        {
+            return;
+        }
+        self.triggers.fires.begin(name);
+        cx.notify();
+        self.load_trigger_fires(name, None, cx);
+    }
+
+    /// 详情头点「流水 ›」：先查门控（**只读不灰** —— 只读端点能打就开），再起第一页。
+    fn open_fires(&mut self, name: &str, cx: &mut Context<Self>) {
+        if let Some(reason) = self.trigger_write_gate("GET", "/v1/triggers/{code}/fires") {
+            self.notice(reason, true, cx);
+            return;
+        }
+        log::info!("触发器：打开流水层 {name}");
+        // 同一条再打开：旧行留着、旧错清掉，拉回来再整表换（不让表先空一下）。
+        if self.triggers.fires.should_load(name) {
+            self.triggers.fires.begin(name);
+        } else {
+            self.triggers.fires.reload();
+        }
+        self.triggers.layer = Layer::Fires;
+        cx.notify();
+        self.load_trigger_fires(name, None, cx);
+    }
+
+    /// 再拉更早 20 条：游标是**已拉到的最旧那一行**的 `fire_at`（不是 offset）。
+    fn load_more_fires(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.triggers.fires.name.clone() else { return };
+        if !self.triggers.fires.begin_more() {
+            return;
+        }
+        let cursor = self.triggers.fires.cursor();
+        cx.notify();
+        self.load_trigger_fires(&name, cursor, cx);
+    }
+
+    /// 拉一页账。`since = None` = 第一页（整表换掉）；`Some(at)` = 往后追加。
+    ///
+    /// 回包来晚了一步（人已经切到别的触发器 / 关层）就丢掉 —— 与历史那节同一条规矩。
+    fn load_trigger_fires(&mut self, name: &str, since: Option<i64>, cx: &mut Context<Self>) {
+        let Some(client) = self.triggers.client.clone() else { return };
+        let wanted = name.to_string();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let n = wanted.clone();
+            let res = handle
+                .spawn(async move {
+                    client
+                        .fires(&n, crate::trigger_fires::PAGE, since)
+                        .await
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // 回来晚了一步（人已经切到别的触发器 / 关了层）：丢掉，别写错表。
+                if this.triggers.fires.name.as_deref() != Some(wanted.as_str()) {
+                    return;
+                }
+                match res {
+                    Ok(Ok(page)) => this
+                        .triggers
+                        .fires
+                        .absorb(page, crate::trigger_fires::now_ms()),
+                    // 404 / 网络：原文贴出来（第一页就不画表，翻页则已有行留着）。
+                    Ok(Err(e)) => {
+                        log::info!("触发流水拉不到（{wanted}）：{e}");
+                        this.triggers.fires.failed(e.to_string());
+                    }
+                    Err(e) => {
+                        log::info!("触发流水任务挂了（{wanted}）：{e}");
+                        this.triggers.fires.failed(format!("任务挂了：{e}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     // ── 排序（拖拽 + ↑↓，落 `order.json`）─────────────────────
 
     /// 盘上那份顺序，也是屏幕上那份（引擎已经把 list 排好了）。
@@ -716,6 +826,7 @@ impl Desktop {
     fn close_detail(&mut self, cx: &mut Context<Self>) {
         self.triggers.layer = Layer::Main;
         self.triggers.history.reset();
+        self.triggers.fires.reset();
         cx.notify();
     }
 
@@ -1347,6 +1458,15 @@ impl Desktop {
                     } else {
                         self.triggers.layer = Layer::Detail;
                     }
+                    cx.notify();
+                    true
+                } else {
+                    false
+                }
+            }
+            Layer::Fires => {
+                if key == "escape" {
+                    self.triggers.layer = Layer::Detail;
                     cx.notify();
                     true
                 } else {
@@ -3021,6 +3141,9 @@ impl Desktop {
         if layer == Layer::Code {
             root = root.child(self.trigger_code(cx));
         }
+        if layer == Layer::Fires {
+            root = root.child(self.trigger_fires(cx));
+        }
         if layer == Layer::Wizard {
             root = root.child(self.trigger_wizard(cx));
         }
@@ -3857,7 +3980,20 @@ impl Desktop {
                                     .text_color(rgb(t().p.warn))
                                     .whitespace_nowrap()
                                     .child(format!("{dirty} 个文件"))
-                            })),
+                            }))
+                            // Desk#65：清单回包带 `counts` 才画 —— 不进面板就知道有没有事；
+                            // 不带（老引擎）就不画，不拿别的数凑一个「大概」。
+                            .children(
+                                crate::trigger_fires::Fires::counts_of(item)
+                                    .and_then(|c| crate::trigger_fires::Fires::card_line(&c))
+                                    .map(|line| {
+                                        div()
+                                            .text_size(t().fs(10.))
+                                            .text_color(rgb(t().p.muted))
+                                            .whitespace_nowrap()
+                                            .child(line)
+                                    }),
+                            ),
                     ),
             )
             // 排序：悬停那行露两个箭头（透明占位，不跳行）。拖拽的兜底 ——
@@ -4515,6 +4651,7 @@ impl Desktop {
         let (label, bg, fg) = status_of(&item);
         let name = item.name.clone();
         let archive_name = item.name.clone();
+        let fires_name = item.name.clone();
         let params: Vec<AnyElement> = item
             .params
             .iter()
@@ -4668,6 +4805,35 @@ impl Desktop {
                                             .child("代码 ›"),
                                     ),
                             )
+                            .child(
+                                // Desk#65：流水层入口（和「代码 ›」同款小按钮，图标用 list）。
+                                div()
+                                    .id("trigger-detail-fires")
+                                    .flex()
+                                    .items_center()
+                                    .gap(t().d(5.))
+                                    .h(t().d(26.))
+                                    .px(t().d(9.))
+                                    .rounded(t().r(5.))
+                                    .border(t().d(1.))
+                                    .border_color(rgb(t().p.line))
+                                    .cursor_pointer()
+                                    .hover(|h| h.bg(rgb(t().p.hover)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_fires(&fires_name.clone(), cx);
+                                    }))
+                                    .child(
+                                        Icon::new(IconName::List)
+                                            .size(t().d(13.))
+                                            .text_color(rgb(t().p.muted)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(t().fs(11.))
+                                            .text_color(rgb(t().p.text_2))
+                                            .child("流水 ›"),
+                                    ),
+                            )
                             .child(div().flex_1())
                             .child(
                                 div()
@@ -4772,6 +4938,9 @@ impl Desktop {
                             .into_any_element(),
                     ))
                     .child(detail_section("参数", div().flex().flex_col().gap(t().d(6.)).children(params).into_any_element()))
+                    // Desk#65：流水只在面板里留**一行概要** + 打开层，不长第二份表
+                    // （二稿被否的教训：两处同构、滚动位置不共享）。
+                    .child(self.trigger_fires_summary(&item, cx))
                     // Desk#37：发布历史 + 一键回滚（demo B：紧凑表 + 底部操作条 + 确认屏）。
                     // 拉不到 / 模块没开时 `history_block` 返回 None，这一节整块不画。
                     .children(self.trigger_history_block(&item, cx))
@@ -5398,6 +5567,74 @@ fn detail_section_action(title: &str, action: AnyElement, body: AnyElement) -> A
         .into_any_element()
 }
 
+/// 流水表格的一列（`fixed` 给宽度，`flex` 占剩下的 —— 参数列就是它）。
+fn fires_col(label: &str, width: f32, fixed: bool) -> AnyElement {
+    let mut cell = div()
+        .flex_none()
+        .text_size(t().fs(9.))
+        .text_color(rgb(t().p.faint))
+        .child(label.to_string());
+    if fixed {
+        cell = cell.w(t().d(width));
+    } else {
+        cell = cell.flex_1().min_w(t().d(0.));
+    }
+    cell.into_any_element()
+}
+
+/// 展开块里的一行 `key  value`：key 固定宽度对齐，value 整段平铺。
+fn fires_kv(key: &str, value: String, bad: bool) -> AnyElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_start()
+        .gap(t().d(10.))
+        .child(
+            div()
+                .w(t().d(64.))
+                .flex_none()
+                .text_size(t().fs(9.5))
+                .text_color(rgb(t().p.faint))
+                .child(key.to_string()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(t().d(0.))
+                .text_size(t().fs(9.5))
+                .line_height(t().d(17.))
+                .text_color(rgb(if bad { t().p.danger } else { t().p.text_2 }))
+                .child(value),
+        )
+        .into_any_element()
+}
+
+/// 状态点的颜色：与状态机共用一套语义（成 / 跳过 / 坏 / 跑着）。
+fn fires_state_color(state: &str) -> u32 {
+    match state {
+        "done" => t().p.ok_fg,
+        "skipped" => t().p.muted,
+        "orphaned" => t().p.danger,
+        "pending" => t().p.warn,
+        _ => t().p.faint,
+    }
+}
+
+/// 层底那句「最近一次读账 …」：与 `trigger_fires::ago` 同一套口径。
+fn fires_ago(at_ms: i64, now_ms: i64) -> String {
+    if at_ms == 0 {
+        return "—".to_string();
+    }
+    let d = (now_ms - at_ms).max(0);
+    if d < 60_000 {
+        "刚刚".to_string()
+    } else if d < 3_600_000 {
+        format!("{} 分钟前", d / 60_000)
+    } else {
+        format!("{} 小时前", d / 3_600_000)
+    }
+}
+
 fn kv(key: &str, value: String) -> AnyElement {
     div()
         .flex()
@@ -5423,6 +5660,678 @@ fn kv(key: &str, value: String) -> AnyElement {
 }
 
 impl Desktop {
+    // ── 触发流水（Desk#65，demo E）──────────────────────────
+
+    /// 详情面板里那一节：**只有一行概要 + 打开层**，不长第二份表。
+    ///
+    /// 数据不一定拉过（人还没点过「流水 ›」）：那就先显示「去看看」——
+    /// 不在面板里另发一个请求（进面板就为一行概要拉一页账，不值）。
+    fn trigger_fires_summary(&self, item: &TriggerItem, cx: &mut Context<Self>) -> AnyElement {
+        let f = &self.triggers.fires;
+        let mine = f.name.as_deref() == Some(item.name.as_str());
+        let body: AnyElement = if !mine {
+            div()
+                .text_size(t().fs(10.5))
+                .line_height(t().d(16.))
+                .text_color(rgb(t().p.muted))
+                .child("账本在引擎 fires 表 · 点开看这条被敲过几次")
+                .into_any_element()
+        } else if f.loading {
+            div()
+                .text_size(t().fs(10.5))
+                .text_color(rgb(t().p.muted))
+                .child("正在读账本…")
+                .into_any_element()
+        } else if let Some(err) = &f.error {
+            div()
+                .text_size(t().fs(10.5))
+                .line_height(t().d(16.))
+                .text_color(rgb(t().p.danger))
+                .child(err.clone())
+                .into_any_element()
+        } else if let Some(line) = f.latest_line() {
+            let broken = f.counts.orphaned > 0;
+            div()
+                .flex()
+                .flex_col()
+                .gap(t().d(2.))
+                .child(
+                    div()
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(t().p.text_2))
+                        .whitespace_nowrap()
+                        .text_overflow(TextOverflow::Truncate("…".into()))
+                        .child(line),
+                )
+                .child(
+                    div()
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(if broken { t().p.danger } else { t().p.muted }))
+                        .child(if broken {
+                            format!("{}（共 {} 条）", f.broken_line(), f.counts.total())
+                        } else {
+                            format!("共 {} 条 · 没有坏的", f.counts.total())
+                        }),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .text_size(t().fs(10.5))
+                .line_height(t().d(16.))
+                .text_color(rgb(t().p.faint))
+                .child(crate::trigger_fires::EMPTY_TEXT)
+                .into_any_element()
+        };
+        let name = item.name.clone();
+        let gated = self
+            .trigger_write_gate("GET", "/v1/triggers/{code}/fires")
+            .is_some();
+        detail_section(
+            "触发流水",
+            div()
+                .flex()
+                .flex_col()
+                .gap(t().d(7.))
+                .child(body)
+                .child(
+                    div()
+                        .id("trigger-fires-open")
+                        .flex()
+                        .items_center()
+                        .gap(t().d(4.))
+                        .h(t().d(22.))
+                        .px(t().d(8.))
+                        .rounded(t().r(4.))
+                        .border(t().d(1.))
+                        .border_color(rgb(t().p.line))
+                        .when(!gated, |el| {
+                            el.cursor_pointer()
+                                .hover(|h| h.bg(rgb(t().p.hover)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_fires(&name.clone(), cx);
+                                }))
+                        })
+                        .child(
+                            Icon::new(IconName::List)
+                                .size(t().d(11.))
+                                .text_color(rgb(if gated { t().p.disabled } else { t().p.muted })),
+                        )
+                        .child(
+                            div()
+                                .text_size(t().fs(10.5))
+                                .text_color(rgb(if gated { t().p.disabled } else { t().p.text_2 }))
+                                .child("打开流水层 ›"),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// 820px 宽层（`top(56)`，和代码 / 试跑同一个交互位）：
+    /// 头部一行 + FireCounts 四格 + 筛选段 + 六列真表格 + 点行就地展开 + since 翻页。
+    fn trigger_fires(&self, cx: &mut Context<Self>) -> AnyElement {
+        let f = &self.triggers.fires;
+        let now = crate::trigger_fires::now_ms();
+        let name = f
+            .name
+            .clone()
+            .or_else(|| self.triggers.selected.clone())
+            .unwrap_or_default();
+
+        // 头部左侧：`‹ 详情  流水 <name>  fires · 11-16 起`；右侧：`失败 2 · 最近 5 分钟前`。
+        let head = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(t().d(9.))
+            .h(t().d(46.))
+            .px(t().d(18.))
+            .border_b(t().d(1.))
+            .border_color(rgb(t().p.line_soft))
+            .child(
+                div()
+                    .id("trigger-fires-back")
+                    .flex()
+                    .items_center()
+                    .gap(t().d(4.))
+                    .h(t().d(26.))
+                    .px(t().d(8.))
+                    .rounded(t().r(6.))
+                    .border(t().d(1.))
+                    .border_color(rgb(t().p.line))
+                    .cursor_pointer()
+                    .hover(|h| h.bg(rgb(t().p.hover)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.fires_back_to_detail(cx);
+                    }))
+                    .child(
+                        Icon::new(IconName::ChevronLeft)
+                            .size(t().d(13.))
+                            .text_color(rgb(t().p.muted)),
+                    )
+                    .child(
+                        div()
+                            .text_size(t().fs(11.))
+                            .text_color(rgb(t().p.text_2))
+                            .child("详情"),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(t().fs(12.5))
+                    .text_color(rgb(t().p.text))
+                    .child(format!("流水 {name}")),
+            )
+            .child(
+                div()
+                    .text_size(t().fs(9.5))
+                    .text_color(rgb(t().p.faint))
+                    .child(f.range_line()),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .text_size(t().fs(9.5))
+                    .text_color(rgb(if f.counts.orphaned > 0 { t().p.danger } else { t().p.faint }))
+                    .child(f.head_note(now)),
+            );
+
+        let body: AnyElement = if f.loading && f.rows.is_empty() {
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(t().fs(11.5))
+                .text_color(rgb(t().p.muted))
+                .child("正在读账本…")
+                .into_any_element()
+        } else if let Some(err) = f.error.clone().filter(|_| f.rows.is_empty()) {
+            // 第一页拉不到：原文照贴（404 / 网络），不折成「没被敲过」。
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(t().d(8.))
+                .px(t().d(40.))
+                .child(
+                    div()
+                        .text_size(t().fs(11.5))
+                        .text_color(rgb(t().p.danger))
+                        .child(err),
+                )
+                .child(
+                    div()
+                        .id("trigger-fires-retry")
+                        .flex()
+                        .items_center()
+                        .h(t().d(24.))
+                        .px(t().d(9.))
+                        .rounded(t().r(5.))
+                        .border(t().d(1.))
+                        .border_color(rgb(t().p.line))
+                        .cursor_pointer()
+                        .hover(|h| h.bg(rgb(t().p.hover)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.load_more_fires_after_error(cx);
+                        }))
+                        .child(
+                            div()
+                                .text_size(t().fs(11.))
+                                .text_color(rgb(t().p.text_2))
+                                .child("重新拉一次"),
+                        ),
+                )
+                .into_any_element()
+        } else if f.rows.is_empty() {
+            // 空态：面板与层同一句文案（票面钉死）。
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(t().d(60.))
+                .child(
+                    div()
+                        .text_size(t().fs(11.5))
+                        .line_height(t().d(19.))
+                        .text_color(rgb(t().p.faint))
+                        .child(crate::trigger_fires::EMPTY_TEXT),
+                )
+                .into_any_element()
+        } else {
+            self.fires_table(cx)
+        };
+
+        div()
+            .absolute()
+            .top(t().d(56.))
+            .right_0()
+            .bottom_0()
+            .w(t().d(820.))
+            // 浮层要挡住下层：层里的空白没有 hitbox，不加这行点击会穿到卡片（坑.md 59）。
+            .block_mouse_except_scroll()
+            .flex()
+            .flex_col()
+            .bg(rgb(t().p.panel))
+            .border_l(t().d(1.))
+            .border_color(rgb(t().p.line))
+            .shadow_lg()
+            .child(head)
+            .child(body)
+            .child(
+                // 常驻 hint：账本是引擎的，这一层只读。
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(t().d(6.))
+                    .h(t().d(30.))
+                    .px(t().d(18.))
+                    .border_t(t().d(1.))
+                    .border_color(rgb(t().p.line_soft))
+                    .child(
+                        div()
+                            .text_size(t().fs(9.5))
+                            .text_color(rgb(t().p.faint))
+                            .child(crate::trigger_fires::HINT_TEXT),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// 失败那一屏的「重新拉一次」：把这一条当第一页重拉。
+    fn load_more_fires_after_error(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.triggers.fires.name.clone() else { return };
+        self.triggers.fires.begin(&name);
+        cx.notify();
+        self.load_trigger_fires(&name, None, cx);
+    }
+
+    /// 层主体：四格 + 筛选段 + 六列表 + 翻页 / 底脚。
+    fn fires_table(&self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::trigger_fires::{FireFilter, PAGE};
+        let f = &self.triggers.fires;
+        let now = crate::trigger_fires::now_ms();
+        let visible = f.visible();
+        let shown = visible.len();
+
+        // FireCounts 四格：色点语义与状态机共用（成 / 跳过 / 坏 / 跑着）。
+        let tiles = [
+            ("成", f.counts.done, t().p.ok_fg),
+            ("跳过", f.counts.skipped, t().p.muted),
+            ("坏", f.counts.orphaned, t().p.danger),
+            ("跑着", f.counts.pending, t().p.warn),
+        ];
+        let stats = div()
+            .flex()
+            .flex_row()
+            .gap(t().d(6.))
+            .children(tiles.into_iter().map(|(label, n, color)| {
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .pt(t().d(9.))
+                    .pb(t().d(8.))
+                    .rounded(t().r(7.))
+                    .border(t().d(1.))
+                    .border_color(rgb(t().p.line))
+                    .child(
+                        div()
+                            .text_size(t().fs(19.))
+                            .text_color(rgb(color))
+                            .child(n.to_string()),
+                    )
+                    .child(
+                        div()
+                            .mt(t().d(1.))
+                            .text_size(t().fs(9.5))
+                            .text_color(rgb(t().p.faint))
+                            .child(label),
+                    )
+            }));
+
+        // 筛选段（全部 / 失败 / 跳过）+ 计数。**只筛已拉到的行**，不重新请求。
+        let seg = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .rounded(t().r(5.))
+            .border(t().d(1.))
+            .border_color(rgb(t().p.line))
+            .overflow_hidden()
+            .children([FireFilter::All, FireFilter::Failed, FireFilter::Skipped].into_iter().map(
+                |filter| {
+                    let on = f.filter == filter;
+                    div()
+                        .id(ElementId::Name(format!("fires-filter-{filter:?}").into()))
+                        .h(t().d(22.))
+                        .px(t().d(9.))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .when(on, |el| el.bg(rgb(t().p.surface)))
+                        .hover(|h| h.bg(rgb(t().p.hover)))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.triggers.fires.filter = filter;
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .text_size(t().fs(10.5))
+                                .text_color(rgb(if on { t().p.text } else { t().p.muted }))
+                                .child(filter.label()),
+                        )
+                },
+            ));
+
+        let tools = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(t().d(6.))
+            .mt(t().d(12.))
+            .mb(t().d(9.))
+            .child(seg)
+            .child(div().flex_1())
+            .child(
+                div()
+                    .text_size(t().fs(9.5))
+                    .text_color(rgb(t().p.faint))
+                    .child(f.tools_note()),
+            );
+
+        // 六列：状态 14 / 时间 78 / 谁 104 / 事件 210 / 参数 flex / 结果 84（照 demo E）。
+        let header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(t().d(10.))
+            .px(t().d(12.))
+            .py(t().d(7.))
+            .bg(rgb(t().p.panel_alt))
+            .border_b(t().d(1.))
+            .border_color(rgb(t().p.line))
+            .child(fires_col("", 14., true))
+            .child(fires_col("时间", 78., true))
+            .child(fires_col("谁", 104., true))
+            .child(fires_col("事件", 210., true))
+            .child(fires_col("参数（一眼可读）", 0., false))
+            .child(fires_col("结果", 84., true));
+
+        let rows: Vec<AnyElement> = visible
+            .iter()
+            .map(|row| {
+                // 展开的是哪一行：筛选把它挡掉时不画展开块（否则看不见行、却看见它的详情）。
+                let open_at = f.expanded_row().map(|r| r.at);
+                let open = open_at == Some(row.at);
+                let at = row.at;
+                let color = fires_state_color(&row.state);
+                let line = div()
+                    .id(ElementId::Name(format!("fires-row-{at}").into()))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(t().d(10.))
+                    .px(t().d(12.))
+                    .py(t().d(7.))
+                    .border_b(t().d(1.))
+                    .border_color(rgb(t().p.line_soft))
+                    .cursor_pointer()
+                    .when(open, |el| el.bg(rgb(t().p.panel_alt)))
+                    .when(!open, |el| el.hover(|h| h.bg(rgb(t().p.hover))))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.triggers.fires.toggle(at);
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .w(t().d(14.))
+                            .flex_none()
+                            .child(
+                                div()
+                                    .size(t().d(7.))
+                                    .rounded(t().r(3.5))
+                                    .bg(rgb(color)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(t().d(78.))
+                            .flex_none()
+                            .text_size(t().fs(9.5))
+                            .text_color(rgb(t().p.faint))
+                            .whitespace_nowrap()
+                            .child(row.time.clone()),
+                    )
+                    .child(
+                        div()
+                            .w(t().d(104.))
+                            .flex_none()
+                            .text_size(t().fs(10.))
+                            .text_color(rgb(t().p.text_2))
+                            .whitespace_nowrap()
+                            .text_overflow(TextOverflow::Truncate("…".into()))
+                            .child(row.who.clone()),
+                    )
+                    .child(
+                        div()
+                            .w(t().d(210.))
+                            .flex_none()
+                            .text_size(t().fs(10.5))
+                            .text_color(rgb(t().p.muted))
+                            .whitespace_nowrap()
+                            .text_overflow(TextOverflow::Truncate("…".into()))
+                            .child(row.event.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(t().d(0.))
+                            .text_size(t().fs(9.5))
+                            .text_color(rgb(t().p.faint))
+                            .whitespace_nowrap()
+                            .text_overflow(TextOverflow::Truncate("…".into()))
+                            .child(row.arg.clone()),
+                    )
+                    .child(
+                        div()
+                            .w(t().d(84.))
+                            .flex_none()
+                            .text_size(t().fs(9.5))
+                            .text_color(rgb(color))
+                            .whitespace_nowrap()
+                            .text_overflow(TextOverflow::Truncate("…".into()))
+                            .child(row.res.clone()),
+                    );
+                let expanded = open.then(|| self.fires_expanded(row));
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(line)
+                    .children(expanded)
+                    .into_any_element()
+            })
+            .collect();
+
+        let table = div()
+            .flex()
+            .flex_col()
+            .rounded(t().r(7.))
+            .border(t().d(1.))
+            .border_color(rgb(t().p.line))
+            .overflow_hidden()
+            .child(header)
+            .children(rows)
+            .when(shown == 0, |el| {
+                el.child(
+                    div()
+                        .py(t().d(14.))
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(t().p.faint))
+                        .child(format!("这一页没有{}的账", f.filter.label())),
+                )
+            });
+
+        // 底部：还能拉就画按钮（带游标说明）；到头了就一行 muted 的「最早到 … · 共 N 条」。
+        let footer: AnyElement = if let Some(note) = f.footer_note() {
+            div()
+                .mt(t().d(8.))
+                .text_size(t().fs(10.))
+                .text_color(rgb(t().p.faint))
+                .child(note)
+                .into_any_element()
+        } else if f.more {
+            div()
+                .mt(t().d(8.))
+                .text_size(t().fs(10.))
+                .text_color(rgb(t().p.muted))
+                .child("正在拉更早的…")
+                .into_any_element()
+        } else {
+            let busy = f.loading;
+            div()
+                .mt(t().d(8.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(t().d(8.))
+                .child(
+                    div()
+                        .id("fires-more")
+                        .flex()
+                        .items_center()
+                        .h(t().d(24.))
+                        .px(t().d(9.))
+                        .rounded(t().r(5.))
+                        .border(t().d(1.))
+                        .border_color(rgb(t().p.line))
+                        .when(!busy, |el| {
+                            el.cursor_pointer()
+                                .hover(|h| h.bg(rgb(t().p.hover)))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.load_more_fires(cx);
+                                }))
+                        })
+                        .child(
+                            div()
+                                .text_size(t().fs(10.5))
+                                .text_color(rgb(if busy { t().p.disabled } else { t().p.text_2 }))
+                                .child(format!("再拉更早 {PAGE} 条")),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(t().fs(9.5))
+                        .text_color(rgb(t().p.faint))
+                        .child("since=fire_at 游标 · 翻页不重不漏"),
+                )
+                .into_any_element()
+        };
+
+        // 翻页失败：已有行留着，这句话贴在表下面（第一页失败走的是另一屏）。
+        let warn = f
+            .error
+            .clone()
+            .filter(|_| !f.rows.is_empty())
+            .map(|e| {
+                div()
+                    .mt(t().d(8.))
+                    .p(t().d(7.))
+                    .rounded(t().r(5.))
+                    .bg(rgb(t().p.danger_soft))
+                    .text_size(t().fs(10.5))
+                    .text_color(rgb(t().p.danger))
+                    .child(e)
+            });
+
+        div()
+            .id("trigger-fires-scroll")
+            .flex_1()
+            .min_h(t().d(0.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .px(t().d(22.))
+            .pt(t().d(14.))
+            .pb(t().d(18.))
+            .child(stats)
+            .child(tools)
+            .child(table)
+            .children(warn)
+            .child(footer)
+            .child(
+                div()
+                    .mt(t().d(6.))
+                    .text_size(t().fs(9.5))
+                    .text_color(rgb(t().p.faint))
+                    .child(format!("最近一次读账 {}", fires_ago(f.loaded_at, now))),
+            )
+            .into_any_element()
+    }
+
+    /// 点行就地展开：完整事件、参数整段 JSON、note 原文（红）、回包 / requestId。
+    /// **占满层宽不折行** —— 折行的是 JSON 里的空格，不是我们加的。
+    fn fires_expanded(&self, row: &crate::trigger_fires::Row) -> AnyElement {
+        let entry = &row.entry;
+        let bad = row.state == "orphaned";
+        let mut lines: Vec<AnyElement> = Vec::new();
+        lines.push(fires_kv("事件", row.event.clone(), false));
+        match entry.params.as_deref() {
+            Some(params) => {
+                lines.push(fires_kv("参数", params.to_string(), false));
+                if entry.params_truncated {
+                    lines.push(fires_kv(
+                        "",
+                        "（引擎落库时砍过尾巴，只有前 4KB）".to_string(),
+                        true,
+                    ));
+                }
+            }
+            None => lines.push(fires_kv("参数", "—".to_string(), false)),
+        }
+        if let Some(note) = entry.note.as_deref().filter(|n| !n.trim().is_empty()) {
+            lines.push(fires_kv("note", note.to_string(), true));
+        }
+        // 「回包」这一格引擎还没给：状态与 note 就是它能说的全部，不编一份 JSON。
+        lines.push(fires_kv(
+            "状态",
+            format!(
+                "{}（{}）{}",
+                row.label,
+                row.state,
+                if bad { "· 产物没跑起来" } else { "" }
+            ),
+            bad,
+        ));
+        lines.push(fires_kv(
+            "requestId",
+            entry
+                .request_id
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "—".to_string()),
+            false,
+        ));
+        div()
+            .flex()
+            .flex_col()
+            .gap(t().d(2.))
+            .px(t().d(12.))
+            .pt(t().d(9.))
+            .pb(t().d(11.))
+            .pl(t().d(36.))
+            .bg(rgb(t().p.panel_alt))
+            .border_b(t().d(1.))
+            .border_color(rgb(t().p.line_soft))
+            .children(lines)
+            .into_any_element()
+    }
+
     fn trigger_code(&self, cx: &mut Context<Self>) -> AnyElement {
         let code = &self.triggers.code;
         // 2B：选中态升级成「左竖条 + 底色」；diff 增删右对齐成一列；
@@ -5960,6 +6869,12 @@ impl Desktop {
     }
 
     fn trigger_back_to_detail(&mut self, cx: &mut Context<Self>) {
+        self.triggers.layer = Layer::Detail;
+        cx.notify();
+    }
+
+    /// 从流水宽层退回详情：层关掉、账留着（下次打开重拉一页就是最新的）。
+    fn fires_back_to_detail(&mut self, cx: &mut Context<Self>) {
         self.triggers.layer = Layer::Detail;
         cx.notify();
     }

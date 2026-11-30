@@ -314,12 +314,16 @@ pub fn feature_for_path(method: &str, path: &str) -> Option<Feature> {
     let path = normalize_path(path);
     let path = path.as_str();
     // 先查唯一真相表：活路由与死路径账本都在其中登记过。
+    //
+    // 两边都按**模板**比（`same_route`）：调用方有时拿的是模板（`/v1/triggers/{code}/fires`），
+    // 有时拿的是已经拼好的具体路径（`/v1/triggers/repo-watch/fires`，日志里、
+    // 出错回放里就是这个形），两者都得归到同一个功能面 —— 否则同一件事两个答案。
     let known = crate::dead_paths::ENGINE_ROUTES
         .iter()
-        .any(|(m, p)| *m == method && normalize_path(p) == path)
+        .any(|(m, p)| *m == method && same_route(&normalize_path(p), path))
         || crate::dead_paths::DEAD_PATHS
             .iter()
-            .any(|e| e.method == method && normalize_path(e.path) == path);
+            .any(|e| e.method == method && same_route(&normalize_path(e.path), path));
     if !known {
         return None;
     }
@@ -1372,6 +1376,9 @@ mod tests {
         for (method, path) in [
             ("GET", "/v1/trigger-projects/history"),
             ("POST", "/v1/trigger-projects/rollback"),
+            // Desk#65：流水账本走的是定义面老路径（`/v1/triggers/{code}/fires`），
+            // 前缀是 `v1/triggers` 而不是 `v1/trigger-projects` —— 两个前缀都得盖住。
+            ("GET", "/v1/triggers/repo-watch/fires"),
         ] {
             assert_eq!(
                 feature_for_path(method, path),

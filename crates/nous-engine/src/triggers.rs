@@ -298,6 +298,78 @@ impl TriggerValidation {
     }
 }
 
+/// 账本四态各有多少条（`GET /v1/triggers/{code}/fires` 的 `counts`）。
+///
+/// 引擎是拿库里的 `GROUP BY` 算好下发的，客户端**不重数**：这一页只有 20 行，
+/// 数出来的「成 N」跟「共 N 条」会打架。缺键 / 老引擎没有 `counts` → 全 0。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FireCounts {
+    #[serde(default)]
+    pub done: i64,
+    #[serde(default)]
+    pub skipped: i64,
+    #[serde(default)]
+    pub orphaned: i64,
+    #[serde(default)]
+    pub pending: i64,
+}
+
+impl FireCounts {
+    /// 整个账本一共多少条（四态相加）。**不是**这一页的行数。
+    pub fn total(&self) -> i64 {
+        self.done + self.skipped + self.orphaned + self.pending
+    }
+}
+
+/// 账本里的一行（`fires` 数组的元素）。
+///
+/// `fired_by` / `event` / `params` 是 Nous#114 才补的列：**老引擎回 null**，所以三个都是
+/// `Option`。`params` 是**引擎落库的 JSON 原文串**（不是对象）：客户端原样显示，
+/// 不解析、不美化 —— 排障要的是引擎当时收到的那一份。
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FireEntry {
+    /// 点火时刻（epoch ms）。也是 `since` 游标的取值。
+    #[serde(default)]
+    pub fire_at: i64,
+    /// `done` / `skipped` / `orphaned` / `pending` —— 引擎的原文，客户端只认这四个。
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub fired_by: Option<String>,
+    #[serde(default)]
+    pub event: Option<String>,
+    #[serde(default)]
+    pub params: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    /// `params` 落库时被砍过尾巴。**`false` 不等于「没参数」** —— 那看 `params` 是不是 null。
+    #[serde(default)]
+    pub params_truncated: bool,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `GET /v1/triggers/{code}/fires?limit=&since=` 的整页回包。
+///
+/// `counts` 是**整个账本**的（不随游标缩水）：否则「共 N 条」会跟着翻页变，
+/// 读的人没法判断翻到头了没有。
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FiresPage {
+    #[serde(default)]
+    pub code: String,
+    #[serde(default)]
+    pub counts: FireCounts,
+    #[serde(default)]
+    pub fires: Vec<FireEntry>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct ValidateBody<'a> {
     name: &'a str,
@@ -531,6 +603,40 @@ impl TriggerClient {
             ))?)
             .send()
             .await?;
+        self.json(resp).await
+    }
+
+    /// `GET /v1/triggers/{code}/fires?limit=&since=`：这个触发器的账本（时间倒序）。
+    ///
+    /// **老端点、新回包**（Nous#114 在**同一路径**上扩了 `firedBy` / `event` / `params`
+    /// + `counts` + `since` 游标）—— 不新增路径，所以这里也不新增路径登记。
+    ///
+    /// `since` 是 `fire_at` 的**严格上界**（`fire_at < since`），不是 offset：翻页期间账本
+    /// 还在长（新的触发不断插到最前面），offset 会让第二页漏行或重复。
+    /// `None` = 从头拉（老端点语义）。
+    ///
+    /// 不存在的 code → **404 变 `Err`**：调用方据此收起这一节，不许折成空账本
+    /// （那等于告诉人「这触发器还没被敲过」）。
+    pub async fn fires(
+        &self,
+        name: &str,
+        limit: u32,
+        since: Option<i64>,
+    ) -> Result<FiresPage, EngineError> {
+        // 字面量用 `{code}` 命名占位：Desk#14 的路径台账按源码字面量对夹具，
+        // 写成匿名的 `{}` 会被归一成 `{op}` 而与真路由 `{code}` 对不上。
+        let code = urlencoding(name);
+        let mut url = self.url(&format!("v1/triggers/{code}/fires"))?;
+        {
+            let mut query = url.query_pairs_mut();
+            query.append_pair("limit", &limit.to_string());
+            // 没有游标就不发这个键：发 `since=`（空串）或 `since=0` 都会被当成
+            // 「比 0 小」的游标，翻出空页而界面以为「到头了」。
+            if let Some(since) = since {
+                query.append_pair("since", &since.to_string());
+            }
+        }
+        let resp = self.http.get(url).send().await?;
         self.json(resp).await
     }
 
