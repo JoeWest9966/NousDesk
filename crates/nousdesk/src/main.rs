@@ -78,6 +78,8 @@ mod trigger_fires;
 // 触发器「引用」宽层（Desk#69）：纯逻辑那一半（反向投影 / 概览 / 影响面三列）。
 mod trigger_refs;
 mod trigger_validate;
+// 触发器「试跑」宽层（Desk#40）：纯逻辑那一半（取值行 / 请求体 / 事件校验 / 显示行）。
+mod trigger_test;
 mod triggers;
 mod upstream;
 mod window_state;

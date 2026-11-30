@@ -44,6 +44,9 @@ pub(crate) enum Layer {
     Code,
     /// Desk#65：触发流水宽层（820px，和代码层同一个交互位）。
     Fires,
+    /// Desk#40：试跑宽层（820px，与代码 / 流水同一个交互位）。左栏事件 + 参数 + 运行，
+    /// 右栏 STDOUT / STDERR / RESULT 常驻。
+    Test,
     /// Desk#69：引用宽层（820px，左正向 / 右反向）。
     Refs,
     Wizard,
@@ -205,6 +208,29 @@ pub(crate) struct State {
     pub history: History,
     /// Desk#65：触发流水宽层（FireCounts 四格 + 六列真表格 + 点行展开 + since 翻页）。
     pub fires: crate::trigger_fires::Fires,
+    /// Desk#40：试跑宽层开着没有（`layer == Layer::Test` 的真相仍是 `layer`，这个是给
+    /// 「关掉时要不要清输入」判的）。
+    pub test_open: bool,
+    /// 这一层是谁的（换触发器 / 关层时据此清）。
+    pub test_name: Option<String>,
+    /// 事件框（假的，喂进去就完）。文本跨次保留：改完再跑是这一层的主张。
+    pub test_event: Entity<TextareaState>,
+    /// 参数取值行（名字 / 类型 / 必填 / 选项 / 取值）：顺序照清单，不重排。
+    pub test_params: Vec<crate::trigger_test::Row>,
+    /// 与 `test_params` 同长、同下标的输入框（`select` 行是 `None`：那行走下拉）。
+    pub test_inputs: Vec<Option<Entity<InputState>>>,
+    /// 跑着（引擎一次跑完才回话，中间只有「已用 Ns」）。
+    pub test_busy: bool,
+    /// 开跑那一刻（算「已用 Ns」）。
+    pub test_started: Option<std::time::Instant>,
+    /// 最近一次的回包（六格；`ok:false` 也是它，那是结果不是错误）。
+    pub test_out: Option<nous_engine::triggers::TriggerTestOut>,
+    /// 协议层的错（404 / 409 / 网络）：引擎原文，不美化。
+    pub test_err: Option<String>,
+    /// 事件框的**本地**校验（不是合法 JSON 时一句话，框边标红）。
+    pub test_event_err: Option<String>,
+    /// 哪个 `select` 行的下拉开着。
+    pub test_select_open: Option<usize>,
     /// Desk#69：引用宽层的数据（反向清单 = combos 回包的投影，缓存到下一次清单刷新）。
     pub refs: crate::trigger_refs::Refs,
     /// 代码层那个 `Textarea` 的订阅（Desk#66 的防抖靠它）。
@@ -222,6 +248,11 @@ impl State {
         });
         let category = cx.new(|cx| InputState::new(window, cx).placeholder("日常/复盘"));
         let code_text = cx.new(|cx| TextareaState::new(window, cx));
+        // Desk#40：试跑的事件框。初值一段示例事件 —— 空态给模板比空白好。
+        let test_event = cx.new(|cx| TextareaState::new(window, cx));
+        test_event.update(cx, |s, cx| {
+            s.set_value(crate::trigger_test::EVENT_TEMPLATE, window, cx)
+        });
         let confirm_input = cx.new(|cx| InputState::new(window, cx).placeholder("手输名字"));
         Self {
             client: None,
@@ -284,6 +315,17 @@ impl State {
             conflict: None,
             history: History::new(),
             fires: crate::trigger_fires::Fires::new(),
+            test_open: false,
+            test_name: None,
+            test_event,
+            test_params: Vec::new(),
+            test_inputs: Vec::new(),
+            test_busy: false,
+            test_started: None,
+            test_out: None,
+            test_err: None,
+            test_event_err: None,
+            test_select_open: None,
             refs: crate::trigger_refs::Refs::new(),
             code_subs: Vec::new(),
             scroll: ScrollHandle::new(),
@@ -484,7 +526,9 @@ impl Desktop {
             self.triggers.history.reset();
             // 流水也换人：上一条的账不许挂在新触发器下面。
             self.triggers.fires.reset();
-            if self.triggers.layer == Layer::Fires {
+            // 试跑的草稿也跟着换人：上一条的参数行 / 事件不能跑到这一条下面去。
+            self.reset_test();
+            if self.triggers.layer == Layer::Fires || self.triggers.layer == Layer::Test {
                 self.triggers.layer = Layer::Detail;
             }
             if self.triggers.layer == Layer::Refs {
@@ -783,6 +827,187 @@ impl Desktop {
         .detach();
     }
 
+    // ── 试跑（Desk#40）：开宽层 / 跑一次 ────────────────────
+
+    /// 只为验界面（`NOUS_DESKTOP_OPEN=triggers-test`）：直接落到试跑宽层，
+    /// 把双栅 / 空态 / 跑中 / 结果截下来对照 demo C（Desk#40）。
+    pub(crate) fn open_test_for_verify(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_trigger_for_verify(name, cx);
+        self.open_test(name, window, cx);
+    }
+
+    /// 详情头点「试跑 ›」：先查门控（等票 / 模块没开就不发请求），再把这条的参数
+    /// 铺成取值行。事件文本不重置（改完再跑是这个层的主张）；参数行只在**清单声明变了**
+    /// 的时候重铺（`trigger_test::same_shape`）—— 关一次层再打开，草稿不该丢。
+    fn open_test(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(reason) = self.trigger_write_gate("POST", "/v1/trigger-projects/test") {
+            self.notice(reason, true, cx);
+            return;
+        }
+        log::info!("触发器：打开试跑层 {name}");
+        let params = {
+            let Some(item) = self.triggers.current() else { return };
+            item.params.clone()
+        };
+        // 同一条触发器、清单声明也没动：**不重铺** —— 改过的取值与建好的输入框都留着
+        // （关一次层再打开，草稿不该丢）；声明变了才重建，否则框和参数对不上号。
+        let keep_draft = self.triggers.test_name.as_deref() == Some(name)
+            && crate::trigger_test::same_shape(&self.triggers.test_params, &params);
+        if !keep_draft {
+            let rows = crate::trigger_test::rows(&params);
+            let mut inputs: Vec<Option<Entity<InputState>>> = Vec::with_capacity(rows.len());
+            for row in &rows {
+                // `select` 行走下拉（点选项就定值），不开输入框。
+                if row.kind == "select" {
+                    inputs.push(None);
+                    continue;
+                }
+                let hint: &'static str = if row.required { "必填" } else { "值" };
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
+                input.update(cx, |s, cx| s.set_value(&row.value, window, cx));
+                inputs.push(Some(input));
+            }
+            self.triggers.test_params = rows;
+            self.triggers.test_inputs = inputs;
+        }
+        self.triggers.test_name = Some(name.to_string());
+        self.triggers.test_open = true;
+        self.triggers.test_busy = false;
+        self.triggers.test_started = None;
+        self.triggers.test_out = None;
+        self.triggers.test_err = None;
+        self.triggers.test_event_err = None;
+        self.triggers.test_select_open = None;
+        self.triggers.layer = Layer::Test;
+        cx.notify();
+    }
+
+    /// 回详情。输入全留着（再点「试跑」还是那几行）—— 关一次不该丢一次草稿。
+    fn close_test(&mut self, cx: &mut Context<Self>) {
+        self.triggers.test_open = false;
+        self.triggers.test_select_open = None;
+        self.triggers.layer = Layer::Detail;
+        cx.notify();
+    }
+
+    /// 换掉这一层的全部草稿（切到别的触发器 / 关掉详情时）。
+    fn reset_test(&mut self) {
+        self.triggers.test_open = false;
+        self.triggers.test_name = None;
+        self.triggers.test_params.clear();
+        self.triggers.test_inputs.clear();
+        self.triggers.test_busy = false;
+        self.triggers.test_started = None;
+        self.triggers.test_out = None;
+        self.triggers.test_err = None;
+        self.triggers.test_event_err = None;
+        self.triggers.test_select_open = None;
+    }
+
+    /// 跑一次。**同步长请求**（引擎那边真跑一遍产物、第一次可能还要编译），
+    /// 所以走 `long` 通道、界面只转圈 + 「已用 Ns」，不装进度帧（与 publish / rollback 同规矩）。
+    fn run_trigger_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.triggers.test_busy {
+            return;
+        }
+        if let Some(reason) = self.trigger_write_gate("POST", "/v1/trigger-projects/test") {
+            self.notice(reason, true, cx);
+            return;
+        }
+        let (Some(client), Some(name)) = (
+            self.triggers.client.clone(),
+            self.triggers
+                .test_name
+                .clone()
+                .or_else(|| self.triggers.selected.clone()),
+        ) else {
+            return;
+        };
+        // 事件：本地只问「这是不是一个 JSON 对象」——不合法的 JSON 根本发不出去。
+        let event_text = self.triggers.test_event.read(cx).value().to_string();
+        let event = match crate::trigger_test::parse_event(&event_text) {
+            Ok(v) => {
+                self.triggers.test_event_err = None;
+                v
+            }
+            Err(message) => {
+                self.triggers.test_event_err = Some(message);
+                cx.notify();
+                return;
+            }
+        };
+        // 参数取值以输入框为准（行里的 `value` 只在开层时写过一次）。
+        for (i, slot) in self.triggers.test_inputs.iter().enumerate() {
+            let Some(input) = slot else { continue };
+            let text = input.read(cx).value().to_string();
+            if let Some(row) = self.triggers.test_params.get_mut(i) {
+                row.value = text;
+            }
+        }
+        let params = crate::trigger_test::params_json(&self.triggers.test_params);
+        self.triggers.test_busy = true;
+        self.triggers.test_started = Some(std::time::Instant::now());
+        self.triggers.test_out = None;
+        self.triggers.test_err = None;
+        self.triggers.test_select_open = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = {
+                let Some(handle) = crate::TOKIO.get().cloned() else { return };
+                let n = name.clone();
+                handle
+                    .spawn(async move { client.test(&n, &event, &params).await })
+                    .await
+            };
+            let _ = this.update_in(cx, |this, _, cx| {
+                // 回来晚了一步（人已经关层 / 换了触发器）：丢掉，别把结果挂错人。
+                if this.triggers.test_name.as_deref() != Some(name.as_str()) {
+                    return;
+                }
+                this.triggers.test_busy = false;
+                this.triggers.test_started = None;
+                match res {
+                    // `ok:false` 也走这条：那是**结果**，stderr / stdout 都在回包里。
+                    Ok(Ok(out)) => this.triggers.test_out = Some(out),
+                    // 404 / 409 / 网络：引擎原文照贴，不美化（404 当成功就是撒谎）。
+                    Ok(Err(e)) => {
+                        log::info!("试跑没跑成（{name}）：{e}");
+                        this.triggers.test_err = Some(e.to_string());
+                    }
+                    Err(e) => {
+                        log::info!("试跑任务挂了（{name}）：{e}");
+                        this.triggers.test_err = Some(format!("任务挂了：{e}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        // 一秒一下，只为让「已用 Ns」真的在走 —— 引擎一次跑完才回话，没有进度可拿。
+        cx.spawn(async move |this, cx| loop {
+            smol::Timer::after(std::time::Duration::from_secs(1)).await;
+            let alive = this
+                .update(cx, |this, cx| {
+                    if this.triggers.test_busy {
+                        cx.notify();
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if !alive {
+                break;
+            }
+        })
+        .detach();
+    }
+
     // ── 排序（拖拽 + ↑↓，落 `order.json`）─────────────────────
 
     /// 盘上那份顺序，也是屏幕上那份（引擎已经把 list 排好了）。
@@ -902,6 +1127,7 @@ impl Desktop {
         self.triggers.layer = Layer::Main;
         self.triggers.history.reset();
         self.triggers.fires.reset();
+        self.reset_test();
         cx.notify();
     }
 
@@ -1543,6 +1769,19 @@ impl Desktop {
                 if key == "escape" {
                     self.triggers.layer = Layer::Detail;
                     cx.notify();
+                    true
+                } else {
+                    false
+                }
+            }
+            Layer::Test => {
+                if key == "escape" {
+                    // 先收下拉（它也是「一层」），再退层 —— 与右键菜单同一条手感。
+                    if self.triggers.test_select_open.take().is_some() {
+                        cx.notify();
+                    } else {
+                        self.close_test(cx);
+                    }
                     true
                 } else {
                     false
@@ -3243,6 +3482,9 @@ impl Desktop {
         if layer == Layer::Fires {
             root = root.child(self.trigger_fires(cx));
         }
+        if layer == Layer::Test {
+            root = root.child(self.trigger_test(cx));
+        }
         if layer == Layer::Refs {
             root = root.child(self.trigger_refs(cx));
         }
@@ -4769,6 +5011,7 @@ impl Desktop {
         let name = item.name.clone();
         let archive_name = item.name.clone();
         let fires_name = item.name.clone();
+        let test_name = item.name.clone();
         let refs_name = item.name.clone();
         let params: Vec<AnyElement> = item
             .params
@@ -4921,6 +5164,36 @@ impl Desktop {
                                             .text_size(t().fs(11.))
                                             .text_color(rgb(t().p.text_2))
                                             .child("代码 ›"),
+                                    ),
+                            )
+                            .child(
+                                // Desk#40：试跑入口（与「代码 ›」同一排、同一个交互位；
+                                // 图标是 play，因为这一颗真是「把它跑一次」而不是「看」。
+                                div()
+                                    .id("trigger-detail-test")
+                                    .flex()
+                                    .items_center()
+                                    .gap(t().d(5.))
+                                    .h(t().d(26.))
+                                    .px(t().d(9.))
+                                    .rounded(t().r(5.))
+                                    .border(t().d(1.))
+                                    .border_color(rgb(t().p.line))
+                                    .cursor_pointer()
+                                    .hover(|h| h.bg(rgb(t().p.hover)))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_test(&test_name.clone(), window, cx);
+                                    }))
+                                    .child(
+                                        Icon::new(IconName::Play)
+                                            .size(t().d(13.))
+                                            .text_color(rgb(t().p.muted)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(t().fs(11.))
+                                            .text_color(rgb(t().p.text_2))
+                                            .child("试跑 ›"),
                                     ),
                             )
                             .child(
@@ -5804,6 +6077,93 @@ fn fires_ago(at_ms: i64, now_ms: i64) -> String {
     }
 }
 
+/// 试跑层的段标签（`事件` / `参数` / `输出`）：小字、淡、不抢视线。
+fn test_label(text: &str) -> AnyElement {
+    div()
+        .text_size(t().fs(9.5))
+        .text_color(rgb(t().p.faint))
+        .child(text.to_string())
+        .into_any_element()
+}
+
+/// 试跑右栏的一格：`STDOUT` / `STDERR` / `RESULT` + 右上角元信息 + 等宽正文。
+///
+/// `bad` = 失败那一格（红边 / 红标题 / 淡红底），不是「红就代表错」—— STDOUT 里
+/// 出现 `error` 字样也是正常的。
+fn test_box(title: &str, meta: Option<String>, body: String, bad: bool) -> AnyElement {
+    let fg = if bad { t().p.danger } else { t().p.muted };
+    let body = if body.trim().is_empty() {
+        "（空）".to_string()
+    } else {
+        body
+    };
+    div()
+        .flex()
+        .flex_col()
+        .rounded(t().r(7.))
+        .border(t().d(1.))
+        .border_color(rgb(if bad { t().p.danger_soft } else { t().p.line }))
+        .overflow_hidden()
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(t().d(7.))
+                .h(t().d(24.))
+                .px(t().d(10.))
+                .bg(rgb(t().p.surface))
+                .border_b(t().d(1.))
+                .border_color(rgb(t().p.line_soft))
+                .child(
+                    div()
+                        .font_family("JetBrainsMono")
+                        .text_size(t().fs(9.))
+                        .text_color(rgb(fg))
+                        .child(title.to_string()),
+                )
+                .children(meta.map(|meta| {
+                    div()
+                        .ml_auto()
+                        .font_family("JetBrainsMono")
+                        .text_size(t().fs(9.))
+                        .text_color(rgb(if bad { t().p.danger } else { t().p.ok_fg }))
+                        .child(meta)
+                        .into_any_element()
+                })),
+        )
+        .child(
+            div()
+                .p(t().d(9.))
+                .font_family("JetBrainsMono")
+                .text_size(t().fs(10.))
+                .line_height(t().d(17.))
+                .text_color(rgb(if bad { t().p.danger } else { t().p.text_2 }))
+                .whitespace_normal()
+                .child(body),
+        )
+        .into_any_element()
+}
+
+/// 结果那一行：成 = 淡绿底，败 / 没跑成 = 淡红底。
+fn test_verdict(ok: bool, text: &str) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(t().d(6.))
+        .h(t().d(22.))
+        .px(t().d(8.))
+        .rounded(t().r(5.))
+        .bg(rgb(if ok { t().p.accent_soft } else { t().p.danger_soft }))
+        .child(
+            div()
+                .text_size(t().fs(9.5))
+                .text_color(rgb(if ok { t().p.ok_fg } else { t().p.danger }))
+                .child(text.to_string()),
+        )
+        .into_any_element()
+}
+
 fn kv(key: &str, value: String) -> AnyElement {
     div()
         .flex()
@@ -6679,6 +7039,512 @@ impl Desktop {
                             .text_color(rgb(t().p.faint))
                             .child(crate::trigger_fires::HINT_TEXT),
                     ),
+            )
+            .into_any_element()
+    }
+
+    /// 820px 试跑宽层（`top(56)`，与代码 / 流水同一个交互位）：左栏事件 + 参数 + 运行，
+    /// 右栏 STDOUT / STDERR / RESULT 常驻（demo C，`decisions.md` 2026-12-04 钉死）。
+    ///
+    /// 一句话分工：**左边改、右边看**。左栏不折叠（参数改完直接再跑），右栏三种态
+    /// 只占同一块地方：空盒 / 跑中 / 结果 —— 来回调的时候眼不用找。
+    fn trigger_test(&self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::trigger_test::{EMPTY, HINT, RUNNING, SUBTITLE};
+
+        let name = self
+            .triggers
+            .test_name
+            .clone()
+            .or_else(|| self.triggers.selected.clone())
+            .unwrap_or_default();
+        let version = self
+            .triggers
+            .current()
+            .map(|i| i.version.clone())
+            .unwrap_or_else(|| "—".into());
+        let gated = self
+            .trigger_write_gate("POST", "/v1/trigger-projects/test")
+            .is_some();
+        let busy = self.triggers.test_busy;
+        let used = self
+            .triggers
+            .test_started
+            .map(|s| s.elapsed().as_secs())
+            .unwrap_or(0);
+
+        // ── 头部：`‹ 详情  试跑 <name>  v12 · 工作区版（不是 HEAD）`。
+        let head = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(t().d(9.))
+            .h(t().d(46.))
+            .px(t().d(18.))
+            .border_b(t().d(1.))
+            .border_color(rgb(t().p.line_soft))
+            .child(
+                div()
+                    .id("trigger-test-back")
+                    .flex()
+                    .items_center()
+                    .gap(t().d(4.))
+                    .h(t().d(26.))
+                    .px(t().d(8.))
+                    .rounded(t().r(6.))
+                    .border(t().d(1.))
+                    .border_color(rgb(t().p.line))
+                    .cursor_pointer()
+                    .hover(|h| h.bg(rgb(t().p.hover)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.close_test(cx);
+                    }))
+                    .child(
+                        Icon::new(IconName::ChevronLeft)
+                            .size(t().d(13.))
+                            .text_color(rgb(t().p.muted)),
+                    )
+                    .child(
+                        div()
+                            .text_size(t().fs(11.))
+                            .text_color(rgb(t().p.text_2))
+                            .child("详情"),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(t().fs(12.5))
+                    .text_color(rgb(t().p.text))
+                    .child(format!("试跑 {name}")),
+            )
+            // 副标题写死「工作区版（不是 HEAD）」：跟发布那条 HEAD 语义对齐 ——
+            // 这一层跑的是盘上刚改完的那一版，不是已发布的那一版。
+            .child(
+                div()
+                    .font_family("JetBrainsMono")
+                    .text_size(t().fs(9.5))
+                    .text_color(rgb(t().p.faint))
+                    .child(format!("v{version} · {SUBTITLE}")),
+            )
+            .child(div().flex_1());
+
+        // ── 左栏：事件 JSON（假的）+ 参数取值 + 运行 + 常驻 hint。
+        let event_err = self.triggers.test_event_err.clone();
+        let event_block = div()
+            .h(t().d(166.))
+            .rounded(t().r(7.))
+            .border(t().d(1.))
+            .border_color(rgb(if event_err.is_some() { t().p.danger } else { t().p.line }))
+            .bg(rgb(t().p.panel))
+            .p(t().d(7.))
+            .child(
+                Textarea::new(&self.triggers.test_event)
+                    .size_full()
+                    .font_family("JetBrainsMono"),
+            );
+
+        let mut param_rows: Vec<AnyElement> = Vec::with_capacity(self.triggers.test_params.len());
+        for (i, row) in self.triggers.test_params.iter().enumerate() {
+            let mut line = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(t().d(8.))
+                .py(t().d(3.))
+                .child(
+                    div()
+                        .w(t().d(76.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(t().d(3.))
+                        .child(
+                            div()
+                                .font_family("JetBrainsMono")
+                                .text_size(t().fs(10.))
+                                .text_color(rgb(t().p.text))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(row.name.clone()),
+                        )
+                        // 必填给一个小点（跟向导里的参数清单同一个记号）。
+                        .when(row.required, |el| {
+                            el.child(
+                                div()
+                                    .size(t().d(4.))
+                                    .flex_none()
+                                    .rounded(t().r(2.))
+                                    .bg(rgb(t().p.warn)),
+                            )
+                        }),
+                );
+            if row.kind == "select" {
+                // 闭集：点开下拉选一项（demo 里的 `<select>`）。
+                let options = row.options.clone();
+                let open = self.triggers.test_select_open == Some(i);
+                let face = div()
+                    .id(ElementId::Name(format!("test-select-{i}").into()))
+                    .w_full()
+                    .h(t().d(24.))
+                    .px(t().d(7.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .rounded(t().r(6.))
+                    .border(t().d(1.))
+                    .border_color(rgb(t().p.line))
+                    .bg(rgb(t().p.panel))
+                    .cursor_pointer()
+                    .hover(|h| h.bg(rgb(t().p.hover)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.triggers.test_select_open = if open { None } else { Some(i) };
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .text_size(t().fs(10.5))
+                            .text_color(rgb(t().p.text_2))
+                            .child(row.value.clone()),
+                    )
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .size(t().d(11.))
+                            .text_color(rgb(t().p.muted)),
+                    );
+                let mut cell = div().relative().flex_1().min_w(t().d(0.)).child(face);
+                if open && !options.is_empty() {
+                    let mut items: Vec<AnyElement> = Vec::with_capacity(options.len());
+                    for option in options {
+                        let picked = row.value == option;
+                        let face = option.clone();
+                        items.push(
+                            div()
+                                .id(ElementId::Name(
+                                    format!("test-opt-{i}-{option}").into(),
+                                ))
+                                .flex()
+                                .items_center()
+                                .h(t().d(22.))
+                                .px(t().d(6.))
+                                .rounded(t().r(4.))
+                                .cursor_pointer()
+                                .hover(|h| h.bg(rgb(t().p.hover)))
+                                .when(picked, |el| el.bg(rgb(t().p.accent_soft)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(row) = this.triggers.test_params.get_mut(i) {
+                                        row.value = face.clone();
+                                    }
+                                    this.triggers.test_select_open = None;
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .text_size(t().fs(10.5))
+                                        .text_color(rgb(t().p.text_2))
+                                        .child(option),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                    cell = cell.child(
+                        div()
+                            .absolute()
+                            .top(t().d(26.))
+                            .left_0()
+                            .right_0()
+                            .p(t().d(3.))
+                            .rounded(t().r(6.))
+                            .border(t().d(1.))
+                            .border_color(rgb(t().p.line))
+                            .bg(rgb(t().p.overlay))
+                            .shadow_lg()
+                            .flex()
+                            .flex_col()
+                            .children(items),
+                    );
+                }
+                line = line.child(cell);
+            } else if let Some(input) = self.triggers.test_inputs.get(i).and_then(|s| s.as_ref())
+            {
+                line = line.child(
+                    div()
+                        .flex_1()
+                        .min_w(t().d(0.))
+                        .h(t().d(24.))
+                        .child(Input::new(input)),
+                );
+            } else {
+                line = line.child(div().flex_1());
+            }
+            if !row.note.is_empty() {
+                line = line.child(
+                    div()
+                        .flex_none()
+                        .text_size(t().fs(9.))
+                        .text_color(rgb(t().p.faint))
+                        .child(row.note.clone()),
+                );
+            }
+            param_rows.push(line.into_any_element());
+        }
+
+        let run_button = div()
+            .id("trigger-test-run")
+            .flex()
+            .items_center()
+            .gap(t().d(5.))
+            .h(t().d(26.))
+            .px(t().d(11.))
+            .rounded(t().r(6.))
+            .when(!gated, |el| {
+                el.bg(rgb(t().p.accent))
+                    .cursor_pointer()
+                    .hover(|h| h.opacity(0.88))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.run_trigger_test(window, cx);
+                    }))
+            })
+            .when(gated, |el| el.bg(rgb(t().p.surface)))
+            .when(busy, |el| el.opacity(0.55))
+            .child(
+                Icon::new(IconName::Play)
+                    .size(t().d(11.))
+                    .text_color(rgb(if gated { t().p.disabled } else { t().p.on_accent })),
+            )
+            .child(
+                div()
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(if gated { t().p.disabled } else { t().p.on_accent }))
+                    .child(if busy { "跑中…" } else { "运行" }),
+            );
+
+        let left = div()
+            .id("trigger-test-left")
+            .flex_1()
+            .min_w(t().d(0.))
+            .flex()
+            .flex_col()
+            .p(t().d(14.))
+            .gap(t().d(7.))
+            .overflow_y_scroll()
+            .border_r(t().d(1.))
+            .border_color(rgb(t().p.line_soft))
+            .child(test_label("事件 · 假的，喂进去就完"))
+            .child(event_block)
+            .children(event_err.map(|message| {
+                div()
+                    .text_size(t().fs(9.5))
+                    .text_color(rgb(t().p.danger))
+                    .child(message)
+                    .into_any_element()
+            }))
+            .child(test_label("参数"))
+            .children(param_rows)
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(t().d(9.))
+                    .pt(t().d(4.))
+                    .child(run_button)
+                    .child(
+                        div()
+                            .text_size(t().fs(9.5))
+                            .text_color(rgb(t().p.faint))
+                            .child(HINT),
+                    ),
+            );
+
+        // ── 右栏：未跑 / 跑中 / 结果 三态只占同一块地方。
+        let focus_input = cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.triggers
+                .test_event
+                .update(cx, |s, cx| s.focus(window, cx));
+        });
+        let back_to_input = div()
+            .id("trigger-test-back-to-input")
+            .flex()
+            .items_center()
+            .h(t().d(22.))
+            .px(t().d(8.))
+            .rounded(t().r(5.))
+            .border(t().d(1.))
+            .border_color(rgb(t().p.line))
+            .cursor_pointer()
+            .hover(|h| h.bg(rgb(t().p.hover)))
+            .on_click(focus_input)
+            .child(
+                div()
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(t().p.text_2))
+                    .child("回输入改"),
+            );
+
+        let right: AnyElement = if busy {
+            // 跑中：**不装进度帧**（引擎一次跑完才回话）—— 脉动 + 「已用 Ns」。
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(t().d(8.))
+                .p(t().d(10.))
+                .rounded(t().r(7.))
+                .border(t().d(1.))
+                .border_color(rgb(t().p.line))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(t().d(7.))
+                        .rounded(t().r(3.5))
+                        .bg(rgb(t().p.accent))
+                        .with_animation(
+                            ElementId::Name("trigger-test-busy".into()),
+                            Animation::new(std::time::Duration::from_millis(900))
+                                .repeat()
+                                .with_easing(pulsating_between(0.35, 1.0)),
+                            |el, delta| el.opacity(delta),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(t().d(0.))
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(t().p.text_2))
+                        .whitespace_nowrap()
+                        .text_overflow(TextOverflow::Truncate("…".into()))
+                        .child(RUNNING),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(t().p.muted))
+                        .child(crate::trigger_test::used_text(used)),
+                )
+                .into_any_element()
+        } else if let Some(err) = self.triggers.test_err.clone() {
+            // 协议层的错（404 / 409 / 网络）：引擎原文照贴，不美化。
+            div()
+                .flex()
+                .flex_col()
+                .gap(t().d(8.))
+                .child(test_box("STDERR", None, err, true))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t().d(8.))
+                        .child(test_verdict(false, "✗ 这一趟没跑成 · 引擎原文在上面"))
+                        .child(div().flex_1())
+                        .child(back_to_input),
+                )
+                .into_any_element()
+        } else if let Some(out) = self.triggers.test_out.clone() {
+            let (verdict, ok) = crate::trigger_test::verdict_line(&out);
+            let mut col = div().flex().flex_col().gap(t().d(8.));
+            if ok {
+                col = col.child(test_box(
+                    "STDOUT",
+                    Some(crate::trigger_test::exit_line(&out)),
+                    out.stdout.clone(),
+                    false,
+                ));
+                // RESULT 盒有才画（`result: null` / 缺席 = 不画）。
+                if let Some(result) = &out.result {
+                    col = col.child(test_box(
+                        "RESULT",
+                        Some("JSON".into()),
+                        crate::trigger_test::result_text(result),
+                        false,
+                    ));
+                }
+            } else {
+                // 失败：STDERR 红盒（产物没写 stderr 就贴 stdout，别让人对着空白猜）。
+                let body = if out.stderr.trim().is_empty() {
+                    out.stdout.clone()
+                } else {
+                    out.stderr.clone()
+                };
+                col = col.child(test_box(
+                    "STDERR",
+                    Some(crate::trigger_test::exit_line(&out)),
+                    body,
+                    true,
+                ));
+            }
+            div()
+                .flex()
+                .flex_col()
+                .gap(t().d(8.))
+                .child(col)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t().d(8.))
+                        .child(test_verdict(ok, verdict))
+                        .child(div().flex_1())
+                        .when(!ok, |el| el.child(back_to_input)),
+                )
+                .into_any_element()
+        } else {
+            // 未跑：虚线空盒 + 一句「还没跑」（票面钉死）。
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(t().d(22.))
+                .rounded(t().r(7.))
+                // 虚线：这是「还没有东西」的占位，不是一格输出（demo C 的空盒）。
+                .border_dashed()
+                .border(t().d(1.))
+                .border_color(rgb(t().p.line))
+                .child(
+                    div()
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(t().p.faint))
+                        .child(EMPTY),
+                )
+                .into_any_element()
+        };
+
+        let right_col = div()
+            .id("trigger-test-right")
+            .flex_1()
+            .min_w(t().d(0.))
+            .flex()
+            .flex_col()
+            .p(t().d(14.))
+            .gap(t().d(7.))
+            .overflow_y_scroll()
+            .child(test_label("输出"))
+            .child(right);
+
+        div()
+            .absolute()
+            .top(t().d(56.))
+            .right_0()
+            .bottom_0()
+            .w(t().d(820.))
+            // 浮层要挡住下层：层里的空白没有 hitbox，不加这行点击会穿到卡片（坑.md 59）。
+            .block_mouse_except_scroll()
+            .flex()
+            .flex_col()
+            .bg(rgb(t().p.panel))
+            .border_l(t().d(1.))
+            .border_color(rgb(t().p.line))
+            .shadow_lg()
+            .child(head)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h(t().d(0.))
+                    .child(left)
+                    .child(right_col),
             )
             .into_any_element()
     }

@@ -449,6 +449,9 @@ pub struct Desktop {
     /// 启动时（`NOUS_DESKTOP_OPEN=triggers-fires`）清单一到就打开第一条的**流水宽层**，
     /// 把四格 / 六列表 / 展开行截图对照 demo E（Desk#65）。只为验界面。
     pub(crate) auto_trigger_fires: bool,
+    /// 启动时（`NOUS_DESKTOP_OPEN=triggers-test`）清单一到就打开第一条的**试跑宽层**，
+    /// 把双栏 / 空态 / 跑中 / 结果截图对照 demo C（Desk#40）。只为验界面。
+    pub(crate) auto_trigger_test: bool,
     /// 启动时（`NOUS_DESKTOP_OPEN=triggers-refs`）清单一到就打开第一条的**引用宽层**，
     /// 把左右双栏（左正向 / 右反向）截图对照 demo B（Desk#69）。只为验界面。
     pub(crate) auto_trigger_refs: bool,
@@ -1214,6 +1217,7 @@ impl Desktop {
             auto_trigger_detail: open_at_start == "triggers-history",
             auto_trigger_code: open_at_start == "triggers-validate",
             auto_trigger_fires: open_at_start == "triggers-fires",
+            auto_trigger_test: open_at_start == "triggers-test",
             auto_trigger_refs: open_at_start == "triggers-refs",
             settings_tab: if open_at_start == "plugins" {
                 crate::settings::SettingsTab::About
@@ -1297,6 +1301,7 @@ impl Desktop {
                     | "triggers-history"
                     | "triggers-validate"
                     | "triggers-fires"
+                    | "triggers-test"
                     | "triggers-refs"
             ) {
                 Tab::Triggers
@@ -5840,6 +5845,17 @@ impl Render for Desktop {
             let name = first.name.clone();
             self.auto_trigger_fires = false;
             self.open_fires_for_verify(&name, cx);
+        }
+
+        // `NOUS_DESKTOP_OPEN=triggers-test`：清单一到就打开第一条的试跑宽层，
+        // 让左栏事件 / 参数 / 运行 + 右栏三态出现在屏幕上（只为验界面，Desk#40）。
+        if self.auto_trigger_test
+            && self.triggers.layer == crate::triggers::Layer::Main
+            && let Some(first) = self.triggers.data.as_ref().and_then(|d| d.triggers.first())
+        {
+            let name = first.name.clone();
+            self.auto_trigger_test = false;
+            self.open_test_for_verify(&name, window, cx);
         }
 
         // `NOUS_DESKTOP_OPEN=triggers-refs`：清单一到就打开第一条的引用宽层，

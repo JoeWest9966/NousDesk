@@ -857,10 +857,10 @@ diff 由 Desk 对「当前原文 vs 第 n 版原文」做文本计算（`crates/
 （body `{message?}`），以及三仓 `/{op}` 旧拓扑化石（不可再调用）。
 UI 入口在 `resource_write.rs`，形状在 `resource.rs`。
 
-### 触发器工程面（19；Nous#95 + 排序 + 历史/回滚 + 清单校验 + 发布前 preflight）
+### 触发器工程面（20；Nous#95 + 排序 + 历史/回滚 + 清单校验 + 试跑 + 发布前 preflight）
 
 `GET /v1/trigger-projects`、`GET .../{files,file}`、`PUT .../file`、
-`POST .../create|publish|validate|archive|restore|purge|category|categories|sync`、
+`POST .../create|publish|validate|test|archive|restore|purge|category|categories|sync`、
 `GET|PUT .../order`、`GET .../history`、`POST .../rollback`、
 `GET .../{name}/preflight`。
 请求/回包类型在 `triggers.rs`（`TriggerClient`），页面在 `triggers.rs`。
@@ -960,6 +960,32 @@ body  { name, manifest }        // manifest 是**草稿**：对象或原文串�
   `nous.json`）+ 保存前强制一次；坏行 **gutter 红点**（编辑态 `Textarea` 不支持行内着色）
   / 淡红底 + 行尾气泡（只读回看）；头部 chip `N 错` / `校验中` / `清单没问题`；红态点保存
   **不发 PUT**，notice 说「清单不合法，先修 N 处（发布也会拦）」。
+
+#### 试跑 `POST /v1/trigger-projects/test`（Desk#40，引擎半边 Nous#108）
+
+```
+body  { name, event, params }        // event 是对象；params 是名 → 值
+→     { ok, exitCode, stdout, stderr, result, elapsedMs }
+```
+
+- **跑的是工作区那一版，不是 HEAD** —— 所以发布前能先问一句「改完会怎样」。不落盘、
+  不提交、不触发真事件；产物真跑，第一次可能还要编译，所以走 `publish` 那条
+  **无总超时的 `long` 通道**（只掐连不上和一直不来数据）。
+- **产物自己失败是 200 + `ok:false`**：那是「跑完了、它退了非 0」这个**结果**，不是协议错。
+  客户端拿它当成功解析（`stdout` / `stderr` / `exitCode` 都在回包里），红盒由 `ok` 决定，
+  不拿 `exitCode == 0` 再算一遍（两处各算一次就会出现「绿勾 + exit 2」）。
+- `result` 是产物打印的服务端结果（JSON）。**字段缺席 / `null` 都是 `None`** → 界面不画
+  RESULT 盒；`Some({})` 会画一个空对象（那是引擎明确给了一个空结果，两者不许混）。
+- 错误只有两类，都是 `Err`、原文透出、不美化：
+  - trigger 不存在 → **404**；
+  - 同名触发器正在发布 → **409 + `stage:"lock"`**（Nous#109 的 busy 锁）。
+- `event` 的**本地**校验只有一条：必须是一个 JSON 对象（不然请求发不出去）。`type` 合不
+  合法、`params` 必填 / 类型 / 枚举对不对，全在引擎 —— 试跑本来就是去问它「这样传对不对」。
+- 未知字段（回包顶层与将来加的格）用 `extra` 收着透传；不加 `deny_unknown_fields`。
+- Desk 侧交互（`decisions.md` 2026-12-04 钉死，demo C）：详情头「试跑 ›」→ 820px 宽层
+  （`top(56)`，与代码 / 流水同一交互位）；左栏事件 JSON + 参数取值 + 运行常驻（不折叠），
+  右栏 STDOUT / STDERR / RESULT 常驻；头部副标题写死「工作区版（不是 HEAD）」；跑中只
+  脉动 + 「已用 Ns」，**不装进度帧**（引擎一次跑完才回话）。
 
 #### 触发流水 `GET /v1/triggers/{code}/fires`（Desk#65，引擎半边 Nous#114）
 
