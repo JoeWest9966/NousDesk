@@ -665,6 +665,11 @@ pub struct Desktop {
     pub(crate) preset_hover: Option<String>,
     /// 拖拽中悬停到哪一条上（落点线画在它上面）。
     pub(crate) preset_drop: Option<String>,
+    /// 拖类别中悬停到哪条类别行上（整行高亮 + 「成为子类别」小标）。
+    /// 跟 `preset_drop` 分开：拖预设 / 拖类别是两件不同的事，混一个槽会互相抹掉。
+    pub(crate) cat_drop: Option<String>,
+    /// 正在飞的那次「挪层级」：`(老路径, 新路径)`。同一时刻只许一个。
+    pub(crate) cat_moving: Option<(String, String)>,
     /// 正在飞的那个排序请求（同一时刻只许一个）。
     pub(crate) preset_order_flying: Option<Vec<String>>,
     /// 飞着的时候又拖了一下 —— 排在这儿，回来再发。
@@ -1491,6 +1496,8 @@ impl Desktop {
             preset_rename: None,
             preset_hover: None,
             preset_drop: None,
+            cat_drop: None,
+            cat_moving: None,
             preset_order_flying: None,
             preset_order_next: None,
             preset_closed: std::collections::HashSet::new(),

@@ -671,7 +671,8 @@ pub struct CategoriesResult {
     /// 拿到 `categories` 之后重拉一次那一段，别拿半份名册覆盖本地完整数据。
     #[serde(default)]
     pub presets: Vec<serde_json::Value>,
-    /// 引擎说碰了几个文件。**是数字**（不是文件名数组），当 `Value` 收着最稳。
+    /// 引擎说改了几条预设的清单（每改一条写一次文件）。**是数字**（不是文件名数组），
+    /// 当 `Value` 收着最稳。挪类别层级时它就是 toast 里那个「n 条预设跟着改了类别」。
     #[serde(default)]
     pub touched: serde_json::Value,
     #[serde(default)]
