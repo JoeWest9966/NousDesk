@@ -2184,3 +2184,21 @@ HEAD —— demo 里那几行是从源码树抄的，不是 `/v1/*` 回包，贴
 - 描述与 license 字样写死在客户端（营销文案，内核不掺和）。
 
 **反悔点**：将来要在线目录 / 分类 / 搜索，这个常量表整块删掉换接口，别在它上面加层。
+
+## 2026-12-06 · 订阅源头像（#30）：A1 24 原色 + ③落盘键透传/②代理取图/首字母方块兜底
+
+**决定**（demo `preview4.html` 用户拍板 A1，照抄不再问）：
+
+- **尺寸三档**：左栏订阅源行 24 · 工作台详情 / 添加订阅看货区 40 · 技能详情「上游」行 16。
+  占位 = 首字母方块（owner 首字母、`accent_soft` 底、1px `line_soft` 边），与真图**同尺寸
+  同 flex-basis** —— 图到了只换内容不重排。圆角跟 `t().r()`（mono 皮 0 = 方图）。
+- **取图一条腿**：`GET /v1/repos/skills/upstream/avatar?owner=`（内核代理 + 缓存）。
+  ③ 的 `sources.json` 可选 `avatar` 键只**透传**不解释；① 客户端直连 GitHub 被否决。
+- **owner 推导**在客户端一处：url（http/https）第一段；ssh / 裸路径 → 不发请求、直接方块。
+  取不到 / 解不动 / 空字节都静默落方块，不 toast 不弹窗，会话内不重试（内存
+  `HashMap<owner, AvatarCell>`）。
+- **渲染层不发请求**：概览 / states / 看货回来时由 `upstream_prefetch_avatars` 预取，
+  渲染只读缓存 —— 渲染帧里 spawn 会每帧打一次 HTTP。
+
+**反悔点**：内核若哪天把 `avatar` 键变成「可直接 GET 的资源路径」，`owner_of` 与代理端点
+可以一起删；PNG 解码只开了 `image` crate 的 png feature，要 webp 时再开。

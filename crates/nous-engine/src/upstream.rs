@@ -55,6 +55,10 @@ pub struct Source {
     pub prefix: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<SourceVersion>,
+    /// #30：订阅时内核顺手取的 owner 头像锚（本地缓存路径或 owner 名）。可选键，
+    /// 老客户端忽略；客户端取图仍走 `upstream/avatar`（内核代理，字节缓存）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
@@ -75,6 +79,7 @@ impl Source {
             branch: branch.filter(|s| !s.trim().is_empty()).map(str::to_string),
             prefix: prefix.filter(|s| !s.trim().is_empty()).map(str::to_string),
             version: None,
+            avatar: None,
             extra: HashMap::new(),
         }
     }
@@ -89,6 +94,10 @@ pub struct UpstreamStatus {
     pub branch: Option<String>,
     #[serde(default)]
     pub prefix: Option<String>,
+    /// #30：这条订阅的 owner 头像锚（内核写入，可缺）。客户端不拿它当取图地址
+    /// —— 字节一律走 `upstream/avatar`；这里只是「订阅时已落盘」的标记与透传。
+    #[serde(default)]
+    pub avatar: Option<String>,
     #[serde(default)]
     pub version: Option<SourceVersion>,
     /// `ready` / `missing`。`missing` = 还没 clone 过（不是错误）。
@@ -345,6 +354,7 @@ const FILES_PATH: &str = "v1/repos/skills/upstream/files";
 const PREVIEW_PATH: &str = "v1/repos/skills/upstream/preview";
 const PURGE_PATH: &str = "v1/repos/skills/upstream/purge";
 const STATES_PATH: &str = "v1/repos/skills/upstream/states";
+const AVATAR_PATH: &str = "v1/repos/skills/upstream/avatar";
 
 #[derive(Debug, Clone)]
 pub struct UpstreamClient {
@@ -571,6 +581,35 @@ impl UpstreamClient {
         self.post_result("adopt", name, path, to).await
     }
 
+    /// `GET …/upstream/avatar?owner=`：内核代理缓存兑底 —— 有缓存回缓存，没有就去
+    /// GitHub 取（固定模板 `github.com/<owner>.png`，防 SSRF 在内核侧）。回 `image/png`
+    /// 字节流。客户端**不解析**，只搬运：解码不了落首字母方块是 UI 层的事。
+    pub async fn avatar(&self, owner: &str) -> Result<Vec<u8>, UpstreamError> {
+        let resp = self
+            .http
+            .get(self.url(AVATAR_PATH)?)
+            .query(&[("owner", owner)])
+            .send()
+            .await?;
+        let status = resp.status();
+        let bytes = resp.bytes().await?;
+        if !status.is_success() {
+            let message = serde_json::from_slice::<serde_json::Value>(&bytes)
+                .ok()
+                .and_then(|v| {
+                    v.get("error").and_then(|e| e.as_str()).map(str::to_owned)
+                })
+                .unwrap_or_else(|| {
+                    String::from_utf8_lossy(&bytes).chars().take(200).collect()
+                });
+            return Err(UpstreamError::Engine {
+                status: status.as_u16(),
+                message,
+            });
+        }
+        Ok(bytes.to_vec())
+    }
+
     async fn post_head(
         &self,
         op: &str,
@@ -620,6 +659,7 @@ pub const UPSTREAM_PATHS: &[(&str, &str)] = &[
     ("GET", "v1/repos/skills/upstream/files"),
     ("POST", "v1/repos/skills/upstream/preview"),
     ("GET", "v1/repos/skills/upstream/states"),
+    ("GET", "v1/repos/skills/upstream/avatar"),
     ("POST", "v1/repos/skills/upstream/copy"),
     ("POST", "v1/repos/skills/upstream/adopt"),
     ("POST", "v1/repos/skills/upstream/purge"),
@@ -694,10 +734,33 @@ mod tests {
         assert_eq!(parsed.bytes, 9000);
     }
 
-    /// 路径表白名单：15 条，一条不多一条不少（加端点要改这里，是刻意的摩擦）。
+    /// 路径表白名单：16 条，一条不多一条不少（加端点要改这里，是刻意的摩擦）。
+    /// #30：`avatar` 是可选键 —— 有就收、没有就是 `None`，未知键照旧透传。
     #[test]
-    fn 上游的路径表是_15_条且只挂_skills() {
-        assert_eq!(UPSTREAM_PATHS.len(), 15);
+    fn 头像键有就收_没有就是_none() {
+        let with = r#"{"name":"m","url":"https://github.com/m/skills",
+            "avatar":"m"}"#;
+        let parsed: Source = serde_json::from_str(with).unwrap();
+        assert_eq!(parsed.avatar.as_deref(), Some("m"));
+        assert!(parsed.extra.is_empty(), "avatar 收进类型后不该再留在 extra 里");
+
+        let without = r#"{"name":"m","url":"https://github.com/m/skills","zzz":1}"#;
+        let parsed: Source = serde_json::from_str(without).unwrap();
+        assert_eq!(parsed.avatar, None);
+        assert!(parsed.extra.contains_key("zzz"));
+
+        let row: UpstreamStatus =
+            serde_json::from_str(r#"{"name":"m","url":"https://github.com/m/skills","avatar":"m"}"#)
+                .unwrap();
+        assert_eq!(row.avatar.as_deref(), Some("m"));
+        let old: UpstreamStatus =
+            serde_json::from_str(r#"{"name":"m","url":"https://github.com/m/skills"}"#).unwrap();
+        assert_eq!(old.avatar, None);
+    }
+
+    #[test]
+    fn 上游的路径表是_16_条且只挂_skills() {
+        assert_eq!(UPSTREAM_PATHS.len(), 16);
         for (_, path) in UPSTREAM_PATHS {
             assert!(path.starts_with("v1/repos/skills/"), "上游只挂 skills：{path}");
         }

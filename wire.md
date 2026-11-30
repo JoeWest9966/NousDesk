@@ -403,7 +403,18 @@ GET  /upstream/states              **逐条**状态 { skills: [{ name, source, p
                                    remote = same|changed|unknown|orphan（本地 vs 远端最新，读 check 缓存）
                                    orphan = 脚标指向的源已不在 sources.json（Nous#100）；
                                             这条技能照常出现在 skills[] 里，不静默蒸发
+GET  /upstream/avatar?owner=       订阅源头像（Desk#30）：内核代理 + 缓存，回 image/png 字节流。
+                                   客户端只搬字节不解协议；解不动 / 取不到 → 首字母方块（不弹窗）。
+                                   `sources.json` 每行可多一个可选 `avatar` 键（内核写入，
+                                   缓存路径或 owner 名）—— 老客户端忽略，客户端取图仍走本端点
 ```
+
+### 订阅源头像（Desk#30）
+
+取图只有一条腿：`GET /v1/repos/skills/upstream/avatar?owner=<owner>`（内核代理，
+有缓存回缓存，没有才去 GitHub，固定模板防 SSRF）。客户端**不直连 GitHub**。
+owner 从订阅的 url（http/https）第一段推导；ssh 内网仓 / 裸路径 → 不发请求、
+首字母方块。`avatar` 可选键只透传不解释。
 
 ### 协议判定（内核 #105，Desk#35）
 
