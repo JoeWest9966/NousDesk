@@ -25,6 +25,7 @@ mod data_console;
 mod dead_paths;
 #[cfg(test)]
 mod data_console_tests;
+mod draft_store;
 mod editor;
 mod editor_presets;
 mod elements;
