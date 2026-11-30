@@ -876,6 +876,12 @@ UI 入口在 `resource_write.rs`，形状在 `resource.rs`。
 - 确认层点名的草稿路径来自既有的 `GET /v1/repos/extend/pending`（`units[].paths[]`），
   客户端只筛出这个扩展那一条 —— **不新开端点、不自动 stash**。
 
+**`files` / `file` 也喂全文搜索**（Desk#70）：搜索框非空时对可见条目并发这两个端点
+（`GET /v1/{kind}/files?name=` 列目录，`GET /v1/{kind}/file?name=&path=` 取正文 + `etag`），
+按 `etag` 缓存正文、之后纯本地搜。**没有新端点** —— 客户端这条路上不依赖 `files` 之外的任何东西。
+`files` 自己会跳过点开头的文件与 >512KB 的单文件，所以「某些文件搜不到」是引擎侧同一件事实，
+客户端不另做过滤、也不在界面上解释成「搜不到就是没有」。
+
 ### 触发器工程面（15；Nous#95 + 排序）
 
 `GET /v1/trigger-projects`、`GET .../{files,file}`、`PUT .../file`、

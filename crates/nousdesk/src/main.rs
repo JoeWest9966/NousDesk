@@ -27,6 +27,10 @@ mod dead_paths;
 mod data_console_tests;
 mod editor;
 mod editor_presets;
+// Desk#70 全文搜索：正文索引 / 词法 / 命中计算（UI 只做接线）。
+mod ext_search;
+#[cfg(test)]
+mod ext_search_tests;
 mod elements;
 mod ext_history;
 #[cfg(test)]

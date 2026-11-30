@@ -57,6 +57,18 @@ impl Kind {
         }
     }
 
+    /// 三段的槽位（搜索框 / 类别筛选 / 正文索引共用）。下标只在
+    /// `resources::Section::slot` 里排一次，这里转一手，不自己数。
+    pub(crate) fn slot(self) -> usize {
+        use crate::resources::Section;
+        let section = match self {
+            Self::Skill => Section::Skills,
+            Self::Prompt => Section::Prompts,
+            Self::Ext => Section::Extensions,
+        };
+        section.slot()
+    }
+
     /// 编辑器打开的第一个文件：正文优先，不是先看清单。
     fn primary_file(self) -> &'static str {
         match self {
@@ -1321,6 +1333,8 @@ impl Desktop {
             let repo = kind.repo().key();
             let (n, p, base) = (name.clone(), path.clone(), etag.clone());
             let (txt, txt2) = (text.clone(), text.clone());
+            let (cache_name, cache_path, cache_text) =
+                (name.clone(), path.clone(), text.clone());
             let res = handle
                 .spawn(async move {
                     engine
@@ -1333,21 +1347,35 @@ impl Desktop {
                 .await;
 
             let _ = this.update(cx, |this, cx| {
-                let Some(e) = this.resources.edit.as_mut() else { return };
-                e.busy = false;
-                match res {
-                    Ok(Ok(v)) => {
-                        e.saved = txt2;
-                        // 引擎回 `{etag}` 就换上；没回就留着旧的（下次写会 409，比静默覆盖好）。
-                        if let Some(new_etag) = v.get("etag").and_then(|x| x.as_str()) {
-                            e.etag = new_etag.to_string();
+                // Desk#70：正文索引跟着换 —— 写端点回的新 etag 顺手当缓存锚，
+                // 不主动重校验（写的人就是本页）。拿不到新 etag 就整条失效，下次搜再拉。
+                let mut cache_etag: Option<String> = None;
+                if let Some(e) = this.resources.edit.as_mut() {
+                    e.busy = false;
+                    match res {
+                        Ok(Ok(v)) => {
+                            e.saved = txt2.clone();
+                            // 引擎回 `{etag}` 就换上；没回就留着旧的（下次写会 409，比静默覆盖好）。
+                            if let Some(new_etag) = v.get("etag").and_then(|x| x.as_str()) {
+                                e.etag = new_etag.to_string();
+                                cache_etag = Some(new_etag.to_string());
+                            }
+                            e.err = None;
+                            this.notify("存好了（只写盘，还没提交）", NoticeKind::Info, cx);
                         }
-                        e.err = None;
-                        this.notify("存好了（只写盘，还没提交）", NoticeKind::Info, cx);
+                        Ok(Err(err)) => e.err = Some(format!("{err}")),
+                        Err(err) => e.err = Some(format!("任务挂了：{err}")),
                     }
-                    Ok(Err(err)) => e.err = Some(format!("{err}")),
-                    Err(err) => e.err = Some(format!("任务挂了：{err}")),
                 }
+                // 槽位按**编辑的这一条**算（不是按当前段）：缓存是按段存的，
+                // 拿错段写进去等于给别人的索引塞一份不属于它的正文。
+                let slot = kind.slot();
+                this.resources.bodies[slot].after_write(
+                    &cache_name,
+                    &cache_path,
+                    &cache_text,
+                    cache_etag.as_deref(),
+                );
                 cx.notify();
             });
         })
