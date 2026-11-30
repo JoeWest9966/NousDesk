@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NousDesk · 触发器清单校验（validate）· 3 套</title>
+<style>
+@font-face { font-family: Inter; src: url(fonts/inter-400.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: JBMono; src: url(fonts/jetbrainsmono-400.woff2) format("woff2"); font-display: swap; }
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+body {
+  background: #0a0b0c; color: #e7e9ea;
+  font: 400 12.5px/1.5 Inter, "Noto Sans CJK SC", "Source Han Sans SC", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased; display: flex; overflow: hidden;
+}
+:root {
+  --sidebar: #2e2e2e; --sidebar-idle: #9a9a9a;
+  --panel: #fff; --panel2: #fafafa; --surface: #f6f6f6; --panel-alt: #f7f7f6;
+  --ink: #1a1a1a; --ink2: #333; --muted: #999; --faint: #aaa;
+  --line: #e6e6e6; --line-soft: #eee;
+  --accent: #07c160; --accent-soft: #e8f7ee; --accent-fg: #0a7a3f;
+  --danger: #d32f2f; --danger-soft: #fff1f0; --danger-line: #f0c9c6;
+  --warn: #c77700; --warn-soft: #fff8ee;
+  --ok: #079c50; --ok-fg: #2e7d32; --hover: #f2f2f2;
+  --mono: JBMono, ui-monospace, monospace;
+}
+
+/* ── picker ─────────────────────────────────────────────── */
+.picker { width: 262px; flex: 0 0 262px; height: 100vh; overflow: auto; background: #111315;
+  border-right: 1px solid #202428; padding: 22px 16px 18px; }
+.picker::-webkit-scrollbar { width: 0; }
+.picker h1 { font-size: 13px; font-weight: 600; }
+.picker .sub { font-size: 10.5px; line-height: 1.75; color: #7c848a; margin: 7px 0 16px; }
+.plist { display: flex; flex-direction: column; gap: 1px; }
+.plist button { display: flex; align-items: baseline; gap: 9px; padding: 6px 8px; border: 0;
+  border-left: 2px solid transparent; background: transparent; color: #98a0a6; font: inherit;
+  text-align: left; cursor: pointer; }
+.plist button:hover { color: #e7e9ea; background: #171a1d; }
+.plist button.on { border-left-color: var(--accent); color: #fff; background: #1b1f22; }
+.plist b { font: 500 9.5px/1 var(--mono); color: #5f676d; min-width: 18px; }
+.plist button.on b { color: var(--accent); }
+.plist span { font-size: 11px; }
+.states { display: flex; flex-direction: column; gap: 4px; margin-top: 14px; padding-top: 13px;
+  border-top: 1px solid #22262a; }
+.states .lb { font-size: 9.5px; letter-spacing: .14em; text-transform: uppercase; color: #5f676d;
+  margin-bottom: 5px; }
+.states button { border: 1px solid #202428; background: #15181a; color: #8a9298; font: inherit;
+  font-size: 10.5px; text-align: left; padding: 5px 9px; border-radius: 5px; cursor: pointer; }
+.states button:hover { color: #e7e9ea; }
+.states button.on { border-color: #2f4a3a; background: #16211b; color: #cfe9da; }
+.pnote { margin-top: 16px; padding-top: 14px; border-top: 1px solid #22262a;
+  font-size: 10.5px; line-height: 1.85; color: #8a9298; }
+.pnote b { display: block; color: #e7e9ea; font-weight: 600; margin-bottom: 5px; }
+.pnote em { font-style: normal; color: #b9c0c5; }
+.pfoot { margin-top: 16px; padding-top: 12px; border-top: 1px solid #22262a;
+  font-size: 9.5px; line-height: 1.9; color: #5f676d; }
+.pfoot code { font-family: var(--mono); color: #8a9298; }
+
+/* ── stage ──────────────────────────────────────────────── */
+.stage { flex: 1; height: 100vh; display: grid; place-items: center; overflow: hidden;
+  background: radial-gradient(1300px 760px at 58% 42%, #15181a 0%, #0a0b0c 72%); padding: 22px; }
+.scaler { position: relative; }
+.app { position: absolute; top: 0; left: 0; width: 1280px; height: 800px; display: none;
+  overflow: hidden; background: var(--panel); color: var(--ink); transform-origin: top left;
+  box-shadow: 0 34px 100px rgba(0,0,0,.65), 0 0 0 1px rgba(255,255,255,.05); }
+.app.on { display: flex; }
+
+.rail { width: 60px; flex: 0 0 60px; height: 100%; background: var(--sidebar);
+  display: flex; flex-direction: column; align-items: center; padding: 10px 0; gap: 6px; }
+.rbtn { width: 40px; height: 40px; display: grid; place-items: center; border: 0; border-radius: 8px;
+  background: transparent; color: var(--sidebar-idle); flex: 0 0 40px; }
+.rbtn.on { color: var(--accent); }
+.ic { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7;
+  stroke-linecap: round; stroke-linejoin: round; }
+.rail .ic { width: 22px; height: 22px; }
+.rsp { flex: 1; }
+
+.v1 { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
+.v1-top { height: 56px; flex: 0 0 56px; display: flex; align-items: center; gap: 10px;
+  padding: 0 20px; border-bottom: 1px solid var(--line); background: #fff; }
+.brand { display: flex; align-items: center; gap: 9px; }
+.brand .mark { width: 26px; height: 26px; border-radius: 7px; background: #f3f3f1; display: grid;
+  place-items: center; color: var(--ink2); }
+.brand .mark .ic { width: 15px; height: 15px; }
+.brand h1 { font-size: 13.5px; font-weight: 600; }
+.brand p { font-size: 10px; color: var(--faint); margin-top: 1px; font-family: var(--mono); }
+.sync-chip { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; height: 26px;
+  padding: 0 9px; border: 1px solid var(--line); border-radius: 13px; font: 10.5px var(--mono);
+  color: var(--ink2); }
+.dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex: 0 0 6px; }
+
+/* ── 代码层（真骨架：顶 50 / 左 194 / 编辑器） ─────────── */
+.code { position: absolute; inset: 56px 0 0 0; display: flex; flex-direction: column;
+  background: var(--panel); }
+.c-head { height: 50px; flex: 0 0 50px; display: flex; align-items: center; gap: 8px; padding: 0 12px;
+  border-bottom: 1px solid var(--line); }
+.btn { height: 26px; padding: 0 9px; border: 1px solid var(--line); background: #fff; color: var(--ink2);
+  font: inherit; font-size: 11px; border-radius: 5px; display: inline-flex; align-items: center; gap: 5px;
+  white-space: nowrap; cursor: pointer; }
+.btn .ic { width: 12px; height: 12px; color: var(--muted); }
+.btn.sm { height: 22px; padding: 0 7px; font-size: 10.5px; border-radius: 4px; }
+.btn.sm .ic { width: 11px; height: 11px; }
+.btn.pri { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 500; }
+.btn.pri .ic { color: #fff; }
+.btn.bad { border-color: var(--danger-line); color: var(--danger); }
+.btn.bad .ic { color: var(--danger); }
+.crumb { font: 10px var(--mono); color: var(--muted); }
+.crumb b { color: var(--ink2); font-weight: 500; }
+.sp { flex: 1; }
+.c-body { flex: 1; display: flex; min-height: 0; }
+.files { width: 194px; flex: 0 0 194px; background: var(--panel-alt); border-right: 1px solid var(--line);
+  padding: 8px; display: flex; flex-direction: column; gap: 1px; }
+.files .fl { padding: 4px 6px; font-size: 9px; color: var(--muted); }
+.frow { display: flex; align-items: center; gap: 6px; height: 27px; padding: 0 6px; border-radius: 5px;
+  font: 10px var(--mono); color: var(--ink2); }
+.frow.on { background: #ececeb; box-shadow: inset 2px 0 0 var(--accent); font-weight: 500; }
+.frow .n { margin-left: auto; font-size: 9px; color: var(--faint); }
+.frow .d { width: 5px; height: 5px; border-radius: 50%; background: var(--warn); }
+.editor { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
+.ed-top { height: 28px; flex: 0 0 28px; display: flex; align-items: center; gap: 8px; padding: 0 12px;
+  border-bottom: 1px solid var(--line-soft); font: 9.5px var(--mono); color: var(--faint); }
+.ed-top .bad { color: var(--danger); }
+.code-scroll { flex: 1; min-height: 0; overflow: auto; padding: 8px 0 14px; position: relative; }
+.code-scroll::-webkit-scrollbar { width: 0; }
+.cl { display: flex; font: 11px/1.85 var(--mono); }
+.cl .ln { width: 44px; flex: 0 0 44px; text-align: right; padding-right: 12px; color: #ccc;
+  user-select: none; }
+.cl .tx { white-space: pre; color: var(--ink2); }
+.cl .k { color: #8a6a33; }
+.cl .s { color: #0a7a3f; }
+.cl.errline { background: #fff7f6; }
+.cl.errline .ln { color: var(--danger); font-weight: 600; }
+.cl .gutter { width: 12px; flex: 0 0 12px; display: grid; place-items: center; }
+.cl .gdot { width: 5px; height: 5px; border-radius: 50%; background: var(--danger); }
+
+/* ── A：顶部横幅 ────────────────────────────────────────── */
+.a-bar { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 7px 12px;
+  background: var(--danger-soft); border-bottom: 1px solid var(--danger-line);
+  font-size: 10.5px; color: #8a2b26; }
+.a-bar .ic { width: 12px; height: 12px; color: var(--danger); }
+.a-bar b { font-family: var(--mono); font-weight: 500; }
+.a-list { border-bottom: 1px solid var(--danger-line); background: #fffdfc; }
+.a-item { display: flex; gap: 8px; padding: 5px 12px 5px 30px; font: 10px var(--mono); color: #8a2b26; }
+.a-item .f { color: var(--danger); width: 130px; flex: 0 0 130px; }
+.a-item .p { color: #a86661; }
+
+/* ── B：底部问题面板 ────────────────────────────────────── */
+.b-panel { flex: 0 0 auto; border-top: 1px solid var(--line); background: var(--panel2); }
+.b-ph { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 10.5px;
+  color: var(--ink2); border-bottom: 1px solid var(--line-soft); }
+.b-ph .cnt { font: 9.5px var(--mono); color: var(--danger); }
+.b-ph .sp2 { margin-left: auto; font: 9.5px var(--mono); color: var(--faint); }
+.b-rows { max-height: 104px; overflow: auto; }
+.b-row { display: flex; align-items: baseline; gap: 8px; padding: 5px 12px; font: 10px var(--mono);
+  border-bottom: 1px solid var(--line-soft); cursor: pointer; }
+.b-row:hover { background: var(--hover); }
+.b-row .sev { width: 10px; flex: 0 0 10px; color: var(--danger); }
+.b-row .f { color: var(--ink2); width: 150px; flex: 0 0 150px; }
+.b-row .p { color: var(--muted); flex: 1; }
+.b-row .loc { color: var(--faint); }
+
+/* ── C：行内气泡 ────────────────────────────────────────── */
+.c-bubble { position: absolute; left: 520px; display: flex; align-items: center; gap: 6px;
+  height: 20px; padding: 0 7px; border-radius: 4px; background: var(--danger); color: #fff;
+  font: 9.5px var(--mono); box-shadow: 0 2px 8px rgba(211,47,47,.28); z-index: 2; }
+.c-bubble:before { content: ""; position: absolute; left: -4px; top: 8px; width: 7px; height: 7px;
+  background: var(--danger); transform: rotate(45deg); }
+.c-chip { display: inline-flex; align-items: center; gap: 4px; height: 19px; padding: 0 6px;
+  border-radius: 4px; background: var(--danger-soft); color: var(--danger); font: 9.5px var(--mono); }
+.c-chip i { width: 5px; height: 5px; border-radius: 50%; background: var(--danger); }
+.ok-chip { display: inline-flex; align-items: center; gap: 4px; height: 19px; padding: 0 6px;
+  border-radius: 4px; background: var(--accent-soft); color: var(--accent-fg); font: 9.5px var(--mono); }
+.spin { width: 10px; height: 10px; border: 1.5px solid var(--line); border-top-color: var(--muted);
+  border-radius: 50%; animation: sp .7s linear infinite; flex: none; }
+@keyframes sp { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+
+<nav class="picker">
+  <h1>触发器 · 清单校验（validate）</h1>
+  <p class="sub">编辑 nous.json 时就地标红：字段缺、name≠目录名、参数 type 不在词表。毫秒级，不编译。3 套摆放方式。</p>
+  <div class="plist" id="plist"></div>
+  <div class="states" id="states">
+    <div class="lb">状态</div>
+    <button data-st="validate" class="on">1 · 校验中</button>
+    <button data-st="err">2 · 3 处问题</button>
+    <button data-st="ok">3 · 通过</button>
+  </div>
+  <div class="pnote" id="pnote"></div>
+  <div class="pfoot">
+    数据源（待引擎实现）<br>
+    <code>POST /v1/trigger-projects/validate</code><br>
+    body <code>{name, manifest}</code>（草稿，不读盘）<br>
+    → <code>{ok, issues:[{field, problem, line}]}</code><br>
+    复用 <code>nous_repo::validate_manifest</code> —— 跟发布同一份判据
+  </div>
+</nav>
+
+<main class="stage"><div class="scaler"><div id="apps"></div></div></main>
+
+<script>
+const PLANS = [
+  { id:'a', name:'顶部横幅 + 可展开清单',
+    why:'最省地方：一行红条说清「几处问题」，点开才列全。',
+    note:'<b>A · 顶部横幅</b>编辑器上方贴一条红条（「3 处问题 · 保存会拦」），点一下展开问题清单，点某条跳到对应行。<em>优点</em>平时只占 30px，不挤压编辑器；<em>代价</em>全展开时清单占掉 4 行高，且行内没有视觉标记 —— 滚到别处就看不见哪行坏了。' },
+  { id:'b', name:'底部问题面板（IDE 式）',
+    why:'像 VS Code 的问题面板：底部常驻，逐条列，点一条跳一行。',
+    note:'<b>B · 底部面板</b>编辑器底部固定一块问题面板（可折叠），行内同时有红标记 + 行号变红。<em>优点</em>问题多也不遮正文、能一直看到「还有几条」、点条即跳；<em>代价</em>吃掉 ~110px 编辑高度，无问题时要收起（否则空白一条）。' },
+  { id:'c', name:'行内气泡 + 头部计数',
+    why:'最贴近编辑器习惯：坏的那行右边挂红气泡，头部只剩一个计数。',
+    note:'<b>C · 行内气泡</b>坏行整行淡红底 + 行号红 + 行尾一个红气泡写原因，头部一枚「3 错」chip。<em>优点</em>眼睛在哪错就在哪、零额外占高；<em>代价</em>气泡会压住行尾代码（长行要横滚），问题多时容易变成一片红。' },
+];
+
+const ICON = {
+  bolt:'<svg class="ic" viewBox="0 0 24 24"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8Z"/></svg>',
+  chat:'<svg class="ic" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8Z"/></svg>',
+  search:'<svg class="ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+  file:'<svg class="ic" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/></svg>',
+  archive:'<svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11h14V8"/><path d="M10 12h4"/></svg>',
+  back:'<svg class="ic" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>',
+  save:'<svg class="ic" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg>',
+  upload:'<svg class="ic" viewBox="0 0 24 24"><path d="M12 16V4m0 0L7 9m5-5 5 5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>',
+  warn:'<svg class="ic" viewBox="0 0 24 24"><path d="M12 3 2 21h20L12 3Z"/><path d="M12 10v5M12 18h.01"/></svg>',
+  down:'<svg class="ic" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>',
+};
+
+/* nous.json 草稿（真内容，真行号） */
+const LINES = [
+  ['{'],
+  ['  "name": ', '"repo-watch"', ','],
+  ['  "version": ', '"0.1.13"', ','],
+  ['  "summary": ', '"仓库有新 commit 时开会话"', ','],
+  ['  "category": ', '["事件", "git"]', ','],
+  ['  "binary": ', '"repo-watch"', ','],
+  ['  "params": ['],
+  ['    { '] ,
+  ['      "name": ', '"repo"', ','],
+  ['      "type": ', '"string"', ','],
+  ['      "required": ', 'true'],
+  ['    },'],
+  ['    {'],
+  ['      "name": ', '"mode"', ','],
+  ['      "type": ', '"enum"', ','],           /* 13 — 错：type 不认识 */
+  ['      "options": ', '["single-shot", "持续"]'],
+  ['    },'],
+  ['    {'],
+  ['      "name": ', '"max_events"', ','],       /* 18 */
+  ['      "type": ', '"number"', ','],           /* 19 — 错：可选参数缺 default？(演示第二个) */
+  ['      "default": ', '10'],
+  ['    }'],
+  ['  ],'],
+  ['  "retries": ', '3', ''],                    /* 23 — 错：参数写成了顶层键 */
+  ['}'],
+];
+
+const ISSUES = [
+  { line: 15, field: 'params[1].type', problem: '不认识：enum（词表：epoch/number/string/text/boolean/select）' },
+  { line: 20, field: 'params[2].default', problem: 'number 类型的默认值必须是数字，这里是字符串 "10"' },
+  { line: 24, field: 'retries', problem: '不是 nous.json 认识的键 —— 参数要写在 params 数组里' },
+];
+
+const shell = body => `
+<div class="rail">
+  <button class="rbtn">${ICON.chat}</button>
+  <button class="rbtn">${ICON.search}</button>
+  <button class="rbtn on">${ICON.bolt}</button>
+  <button class="rbtn">${ICON.file}</button>
+  <div class="rsp"></div>
+  <button class="rbtn">${ICON.archive}</button>
+</div>
+<div class="v1">
+  <div class="v1-top">
+    <div class="brand"><div class="mark">${ICON.bolt}</div>
+      <div><h1>触发器</h1><p>12 个项目 · HEAD a91f3c2</p></div></div>
+    <div class="sync-chip"><i class="dot"></i>清单已同步 · 8s</div>
+  </div>
+  ${body}
+</div>`;
+
+/* 代码层骨架；slot 由各方案填 */
+function codeLayer(slot){
+  const lines = LINES.map((parts, i)=>{
+    const n = i+1;
+    const isErr = ISSUES.some(x=>x.line===n);
+    const html = parts.map(p=>{
+      const t = p.trim();
+      if (!t) return p;
+      if (/^".*"$/.test(t)) return `<span class="s">${p}</span>`;
+      if (/^"[a-zA-Z_]+":$/.test(t)) return `<span class="k">${p}</span>`;
+      return p;
+    }).join('');
+    return `<div class="cl ${isErr?'errline':''}"><span class="ln">${n}</span>
+      <span class="gutter">${isErr?'<span class="gdot"></span>':''}</span>
+      <span class="tx">${html}</span></div>`;
+  }).join('');
+  return `
+  <div class="code">
+    <div class="c-head">
+      <button class="btn">${ICON.back}触发器</button>
+      <span class="crumb"><b>repo-watch</b> / nous.json</span>
+      <span id="chip"></span>
+      <span class="sp"></span>
+      <button class="btn">只读</button>
+      <button class="btn" id="savebtn">${ICON.save}保存</button>
+      <button class="btn pri">${ICON.upload}发布</button>
+    </div>
+    <div class="c-body">
+      <div class="files">
+        <div class="fl">文件</div>
+        <div class="frow">Cargo.toml<span class="n">412 B</span></div>
+        <div class="frow on">nous.json<span class="d"></span><span class="n">1.1 KB</span></div>
+        <div class="frow">src/main.rs<span class="n">3.8 KB</span></div>
+      </div>
+      <div class="editor">
+        <div class="ed-top">nous.json · 编辑中 · 仓里是 7bd0e41 那一版</div>
+        <div class="code-scroll" id="scroll">${lines}</div>
+        ${slot}
+      </div>
+    </div>
+  </div>`;
+}
+
+const apps = document.getElementById('apps');
+document.getElementById('plist').innerHTML = PLANS.map((p,i)=>
+  `<button data-p="${p.id}" class="${i===0?'on':''}"><b>${String.fromCharCode(65+i)}</b><span>${p.name}</span></button>`).join('');
+PLANS.forEach((p,i)=>{
+  const d = document.createElement('div');
+  d.className = 'app' + (i===0?' on':'');
+  d.id = 'app-'+p.id;
+  d.innerHTML = shell(codeLayer(({a:'<div id="slot"></div>',b:'<div id="slot"></div>',c:'<div id="slot"></div>'})[p.id]));
+  apps.appendChild(d);
+});
+
+const Q = new URLSearchParams(location.search);
+let sel = Q.get('plan') || 'a', st = Q.get('st') || 'validate';
+
+function listRows(compact){
+  return ISSUES.map(x=>compact
+    ? `<div class="a-item"><span class="f">${x.field}</span><span class="p">${x.problem}</span></div>`
+    : `<div class="b-row"><span class="sev">●</span><span class="f">${x.field}</span>
+        <span class="p">${x.problem}</span><span class="loc">L${x.line}</span></div>`).join('');
+}
+
+function paint(){
+  PLANS.forEach(p=>document.getElementById('app-'+p.id).classList.toggle('on', p.id===sel));
+  document.getElementById('pnote').innerHTML = PLANS.find(p=>p.id===sel).note;
+  document.querySelectorAll('#plist button').forEach(b=>b.classList.toggle('on', b.dataset.p===sel));
+  document.querySelectorAll('#states button').forEach(b=>b.classList.toggle('on', b.dataset.st===st));
+
+  const app = document.getElementById('app-'+sel);
+  const slot = app.querySelector('#slot');
+  const chip = app.querySelector('#chip');
+  const save = app.querySelector('#savebtn');
+
+  /* 头部 chip（三套共用语言） */
+  chip.innerHTML = st === 'validate' ? `<span class="ok-chip"><span class="spin"></span>校验中</span>`
+    : st === 'err' ? `<span class="c-chip"><i></i>3 处问题</span>`
+    : `<span class="ok-chip">清单没问题</span>`;
+  save.className = 'btn' + (st==='err' ? ' bad' : '');
+
+  if (sel === 'a') {
+    slot.innerHTML = st === 'validate' ? ''
+      : st === 'err' ? `<div class="a-bar"><span>${ICON.warn}</span>
+          <span><b>3</b> 处问题 · 保存会拦（不是编译错，是清单不合法）</span>
+          <span class="sp"></span><button class="btn sm">展开 <span style="font-family:var(--mono)">▾</span></button></div>
+        <div class="a-list">${listRows(true)}</div>`
+      : `<div class="a-bar" style="background:var(--accent-soft);border-bottom-color:#cfe9da;color:var(--accent-fg)">
+          <span><b>清单没问题</b> · 可以保存</span></div>`;
+  } else if (sel === 'b') {
+    slot.innerHTML = st === 'validate'
+      ? `<div class="b-panel"><div class="b-ph"><span class="spin"></span>校验中…<span class="sp2">POST validate · 毫秒级</span></div></div>`
+      : st === 'err' ? `<div class="b-panel">
+          <div class="b-ph"><span style="color:var(--danger)">问题</span><span class="cnt">3</span>
+            <span class="sp2">点一条跳到那一行 · 保存会拦</span></div>
+          <div class="b-rows">${listRows(false)}</div></div>`
+      : `<div class="b-panel"><div class="b-ph"><span style="color:var(--accent-fg)">问题</span>
+          <span class="cnt" style="color:var(--muted)">0</span><span class="sp2">清单没问题</span></div></div>`;
+  } else {
+    /* C：行内气泡挂在错行上 */
+    const scroll = app.querySelector('#scroll');
+    scroll.querySelectorAll('.c-bubble').forEach(el=>el.remove());
+    if (st === 'err') {
+      ISSUES.forEach((x,i)=>{
+        const el = scroll.querySelectorAll('.cl')[x.line-1];
+        if (!el) return;
+        const b = document.createElement('span');
+        b.className = 'c-bubble';
+        b.style.top = (8 + (x.line-1)*20.35 + 1) + 'px';
+        b.textContent = x.problem.split('（')[0];
+        scroll.appendChild(b);
+      });
+    }
+    slot.innerHTML = '';
+  }
+}
+document.getElementById('plist').addEventListener('click', e=>{
+  const b = e.target.closest('button'); if(!b) return; sel = b.dataset.p; paint();
+});
+document.getElementById('states').addEventListener('click', e=>{
+  const b = e.target.closest('button'); if(!b) return; st = b.dataset.st; paint();
+});
+paint();
+
+function fit(){
+  const st = document.querySelector('.stage'), sc = document.querySelector('.scaler');
+  const k = Math.min((st.clientWidth-44)/1280, (st.clientHeight-44)/800);
+  sc.style.width = 1280*k+'px'; sc.style.height = 800*k+'px';
+  document.querySelectorAll('.app').forEach(a=>a.style.transform = `scale(${k})`);
+}
+addEventListener('resize', fit); fit();
+</script>
+</body>
+</html>
