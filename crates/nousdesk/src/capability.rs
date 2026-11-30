@@ -1361,6 +1361,28 @@ mod tests {
         assert!(drift.is_empty(), "探针失败 = 没抓到，不当成「引擎零路由」");
     }
 
+    /// Desk#37：发布历史 / 回滚这两条新路径归 `Feature::Triggers`。
+    ///
+    /// 前缀判定本来就盖住了它们（`v1/trigger-projects`），这条是**防漂移**：将来有人
+    /// 把前缀改窄、或者在 `dead_paths` 里挪了行，回滚按钮会变成「未声明这个功能」
+    /// 而灰掉 —— 那时这一条先红。
+    #[test]
+    fn history_and_rollback_paths_belong_to_triggers() {
+        let c = caps();
+        for (method, path) in [
+            ("GET", "/v1/trigger-projects/history"),
+            ("POST", "/v1/trigger-projects/rollback"),
+        ] {
+            assert_eq!(
+                feature_for_path(method, path),
+                Some(Feature::Triggers),
+                "{method} {path} 归属跑偏"
+            );
+            // 灰/不灰跟 Triggers 这整个功能面一致：模块没开就一起灰。
+            assert_eq!(gate_for_path(&c, method, path), gate(&c, Feature::Triggers));
+        }
+    }
+
     /// Desk#14：`feature_for_path` 的路径表必须从 `dead_paths.rs` 的活路由 +
     /// 死路径账本派生，不再维护第二份真相。
     #[test]
