@@ -2237,6 +2237,9 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
         Section::Skills => {
             if let Some(skills) = r.skills.as_ref() {
                 if cat == Some("@hidden") {
+                    // 隐藏档不搜（那一档本来就只列隐藏的），画了几行就记几行 ——
+                    // 否则搜着词切到这一档会冒出「名字、摘要、正文里都没有」。
+                    painted = hidden_skills(skills).len();
                     for s in hidden_skills(skills) {
                         body = body.child(row_btn(
                             RowArgs {
