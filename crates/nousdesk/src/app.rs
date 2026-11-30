@@ -27,6 +27,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 // `on_hover` / `on_click` 这些不是 Div 自带的方法，是这条 trait 给的，得显式拿进来。
 use gpui_kit::prelude::StatefulInteractiveElement as _;
 use gpui_kit::*;
+use nous_engine::link::Link;
 use nous_engine::pins::PinClient;
 use nous_engine::types::{ConfigPatch, Entry, Session, Unread};
 use nous_engine::{EngineClient, EngineError};
@@ -43,6 +44,15 @@ pub(crate) mod scrollbar;
 /// 图标条 60 + 会话列表 253 + 目录列 240 + 聊天区：960 时聊天区还剩 400 出头，
 /// 再窄就只剩一格，不如把目录列收起来（抽屉里照样能跳）。
 pub(crate) const NAV_COLUMN_MIN_W: f32 = 960.;
+
+/// 「↻ 已重连」那条绿条在场多久（Desk#62）。一闪即隐，别让它变成常驻状态栏。
+const LINK_FLASH: Duration = Duration::from_millis(1200);
+
+/// 断线退避时「等一片」的长度。
+///
+/// 250ms 而不是一整段 `Timer::after(backoff)`：**「立即重试」得在人能感觉到的
+/// 时间里生效**（点下去最多 250ms 就去连），倒计时也才有一秒一格的余地。
+const LINK_SLICE: Duration = Duration::from_millis(250);
 
 /// 窗口窄到这个宽度以下，Template 页的**类别树**就从常驻一栏收进「类别」抽屉。
 ///
@@ -292,6 +302,31 @@ struct Pending {
     anchor: String,
 }
 
+/// 重连等待里的一片之后，循环该干什么（`start_stream` 那条循环用）。
+enum LinkStep {
+    /// 还没到点，继续等。
+    Wait,
+    /// 到点了（退避走完 / 点了「立即重试」）：去连。
+    Connect,
+    /// 会话已经换掉 / 窗口没了：干净退场。
+    Leave,
+}
+
+/// 等下一次重连：一片一片地喂状态机，直到「到点了」或「这条会话不归我们了」。
+///
+/// 返回 `true` = 可以再去连一次；`false` = 该退场。
+async fn wait_link(this: &gpui::WeakEntity<Desktop>, cx: &mut gpui::AsyncApp, id: i64) -> bool {
+    loop {
+        Timer::after(LINK_SLICE).await;
+        match this.update(cx, |this, cx| this.link_wait_step(id, LINK_SLICE, cx)) {
+            Ok(LinkStep::Wait) => {}
+            Ok(LinkStep::Connect) => return true,
+            // `Leave`，或者实体没了（窗口关了）：都别再去连。
+            _ => return false,
+        }
+    }
+}
+
 pub struct Desktop {
     pub(crate) engine: Option<Arc<EngineClient>>,
     /// 上游工作台的状态（订阅 / 概览 / 挑选篮 / 结果单）。**不存订阅真相** ——
@@ -489,6 +524,15 @@ pub struct Desktop {
     input_focused: bool,
     /// 当前常连着 SSE 的会话。`None` = 没连。切会话就换一个，不叠加。
     stream_for: Option<i64>,
+    /// SSE 这条订阅连上没有 / 下次重连还有多久（Desk#62）。
+    ///
+    /// 状态机在协议层（`nous_engine::link`：纯函数、不碰 IO、不读墙钟），
+    /// 这里只存**驱动出来的那一份结果**给渲染读。为什么不塞进 `EngineClient`：
+    /// 谁能拿到「切没切会话 / 该 notify 谁」谁才该驱动它，而那是 `start_stream`
+    /// （`decisions.md` 里「重连状态机放协议层、驱动力留在 app.rs」）。
+    link: Link,
+    /// 「↻ 已重连」那条绿条还在不在（`Some(token)` = 在场，定时器到号自己收）。
+    link_flash: Option<u64>,
     /// 展开了的工具卡片，按 entry id 记。**纯内存**：它不是事实，是「我眼下想看哪块」。
     pub(crate) open_tools: std::collections::HashSet<String>,
     /// 正在生成的这一轮里调过的工具。只有实时流里有名字（历史里的 `pi.tool-result`
@@ -1308,6 +1352,8 @@ impl Desktop {
             focused: true,
             input_focused: false,
             stream_for: None,
+            link: Link::Offline,
+            link_flash: None,
             open_tools: std::collections::HashSet::new(),
             live_tools: vec![],
             unread: Unread::default(),
@@ -1388,6 +1434,9 @@ impl Desktop {
         self.loading = true;
         self.error = None;
         self.engine_url = None;
+        // 换引擎（改地址 / 设置页保存 / 手动重连）：上一条流的状态一句都不作数了。
+        self.link = Link::Offline;
+        self.link_flash = None;
         self.device = None;
         self.caps = None;
         self.route_count = None;
@@ -2757,9 +2806,18 @@ impl Desktop {
         true
     }
 
-    /// 连 SSE。**选中就一直连着**，断了 1s 重连；切会话才换。
+    /// 连 SSE。**选中就一直连着**，断了按退避重连（0.8s→1.6s→3.2s→… 封顶 10s）；
+    /// 切会话才换。重连成功靠引擎先推的那帧 snapshot 把正在生成的内容接上。
     ///
-    /// 两半：tokio 任务只往 `live_state` 里塞，UI 侧 16ms 取一次。
+    /// ## 三件事在这里分家（Desk#62）
+    ///
+    /// 1. **连接状态**归 `nous_engine::link`（纯状态机）。这里只负责喂它：
+    ///    连上那一刻 `on_connected`、断了 `on_disconnected`、等待期间每 250ms `tick`。
+    /// 2. **传输层断开 ≠ 这一轮生成失败**：掉线只走 `live.note_transport`（只记账，
+    ///    不出红条、不放错误音）—— `turn_error` 那条红条只留给真的 `task_failed` /
+    ///    `submission.unanswered`（`notes/engine.md` §7.4.2）。
+    /// 3. **倒计时不靠 render 点火**：走表的就是下面那个等待循环 —— 它只在 `Waiting`
+    ///    期间存在，秒数变了才 `cx.notify()`（一秒一次，不是 250ms 一次）。
     fn start_stream(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.selected else { return };
         let Some(engine) = self.engine.clone() else {
@@ -2771,10 +2829,16 @@ impl Desktop {
         self.stream_for = Some(id);
         self.live = None;
         self.live_state = Live::new();
+        // 换会话 = 主动换订阅：不把上一条会话的「断了 / 倒计时」带过来。
+        // `Offline` 不画状态条（没断过就不说断），新的一圈连上就转 `Online`。
+        self.link = Link::Offline;
+        self.link_flash = None;
         let live = self.live_state.clone();
 
-        // 读流：断了就重连，直到这个会话不再被选中。
+        // 读流：断了就退避重连，直到这个会话不再被选中。
         cx.spawn(async move |this, cx| {
+            // 逻辑时钟：`Link::Online.since` 要一个「连上的时刻」，但不许读墙钟。
+            let started = std::time::Instant::now();
             loop {
                 let still = this
                     .update(cx, |this, _| this.stream_for == Some(id))
@@ -2785,35 +2849,80 @@ impl Desktop {
                 let Some(h) = crate::TOKIO.get().cloned() else {
                     break;
                 };
-                let engine = engine.clone();
-                let live = live.clone();
-                let _ = h
-                    .spawn(async move {
+
+                // ── ① 连 + ② 读：都在同一个 tokio 任务里 ──
+                //
+                // 为什么不能拆成「先连、回 UI 记一笔、再回去读」：`events()` 返回的流
+                // 借着 `engine`（edition 2024 的 RPIT 把 `&self` 的生命周期一起捕获了），
+                // 拖不出那个任务。所以「连上了」这一个信号走一次性 oneshot 回来：
+                // 拿到它就回 UI 线程记 `Online`，随后再等这只任务收尾。
+                let (up_tx, up_rx) = tokio::sync::oneshot::channel::<Option<Duration>>();
+                let task = {
+                    let engine = engine.clone();
+                    let live = live.clone();
+                    h.spawn(async move {
                         use futures_util::StreamExt as _;
-                        match engine.events(id).await {
-                            Ok(mut stream) => {
-                                log::info!("SSE 连上：会话 {id}");
-                                while let Some(item) = stream.next().await {
-                                    match item {
-                                        Ok(event) => live.ingest(&event),
-                                        Err(e) => {
-                                            log::warn!("SSE 中断：{id}：{e}");
-                                            live.fail(e.to_string());
-                                            break;
-                                        }
-                                    }
-                                }
-                                log::info!("SSE 结束：会话 {id}");
+                        let t0 = std::time::Instant::now();
+                        let mut stream = match engine.events(id).await {
+                            Ok(stream) => {
+                                let _ = up_tx.send(Some(t0.elapsed()));
+                                stream
                             }
                             Err(e) => {
-                                log::warn!("SSE 连不上：{id}：{e}");
-                                live.fail(e.to_string())
+                                let _ = up_tx.send(None);
+                                return Some(e.to_string());
+                            }
+                        };
+                        while let Some(item) = stream.next().await {
+                            match item {
+                                Ok(event) => live.ingest(&event),
+                                // 读超时 / 连接被 reset：传输层。
+                                Err(e) => return Some(e.to_string()),
                             }
                         }
+                        None
                     })
-                    .await;
-                // 断线不刷屏：等一秒重连（已切走就在下一圈退出）。
-                Timer::after(Duration::from_millis(1000)).await;
+                };
+
+                // 「连上了没有」这一跳：几十毫秒的事，回 UI 线程记状态。
+                let opened = up_rx.await.ok().flatten();
+                if let Some(rtt) = opened {
+                    log::info!("SSE 连上：会话 {id}（握手 {rtt:?}）");
+                    // 连的这一小会儿里会话被换掉：这条不归我们管，别写状态。
+                    if !this
+                        .update(cx, |this, cx| this.link_up(id, Some(rtt), started.elapsed(), cx))
+                        .unwrap_or(false)
+                    {
+                        break;
+                    }
+                }
+
+                // ── ② 等这只任务收尾（连不上的话它立刻就回来了）──
+                match task.await {
+                    Ok(None) => log::info!("SSE 结束：会话 {id}"),
+                    Ok(Some(why)) => {
+                        if opened.is_some() {
+                            log::warn!("SSE 中断：{id}：{why}");
+                        } else {
+                            log::warn!("SSE 连不上：{id}：{why}");
+                        }
+                        // 传输层的事，不是这一轮生成失败（不出红条、不放错误音）。
+                        live.note_transport(&why);
+                    }
+                    Err(e) => {
+                        // tokio 那边的任务没跑完（runtime 在退）：同样不算生成失败。
+                        log::warn!("SSE 任务挂了：{id}：{e}");
+                        live.note_transport(&format!("SSE 任务挂了：{e}"));
+                    }
+                }
+                if !this.update(cx, |this, cx| this.link_down(id, cx)).unwrap_or(false) {
+                    break;
+                }
+
+                // ── ③ 等退避（到点了 / 被掐到 0 才会回来）──
+                if !wait_link(&this, cx, id).await {
+                    break;
+                }
             }
         })
         .detach();
@@ -2845,7 +2954,11 @@ impl Desktop {
                         }
                         let Some(drained) = drained else {
                             // 没有新事件：把「永远等下去」变成一句能重试的话。
-                            if this.streaming {
+                            //
+                            // 但**流断着的时候不判**：没输出是因为连接没了，不是模型卡住 ——
+                            // 那种时候该出现的是状态条上的倒计时，不是「30 秒没有任何输出」
+                            // 的红条（Desk#62 把这两件事分开了）。
+                            if this.streaming && this.link.is_online() {
                                 let limit = if idle_snapshot {
                                     Duration::from_secs(8)
                                 } else {
@@ -3237,6 +3350,9 @@ impl Desktop {
         self.live = None;
         self.live_state = Live::new();
         self.stream_for = None;
+        // 主动断开：不是「断了」，状态条不该跳出来。
+        self.link = Link::Offline;
+        self.link_flash = None;
         self.streaming = false;
         self.nav.reset();
         cx.notify();
@@ -4472,6 +4588,14 @@ impl Desktop {
                     .children((!short).then(|| crate::nav_ui::collapse_button(cx)))
                     .child(crate::nav_ui::history_button(narrow, cx)),
             )
+            // 连接状态条（Desk#62 · demo 05-B 方案 B）：标题栏**下面**整条，
+            // 只在「断了 / 刚回来」时在场。红条带倒计时 +「立即重试」，绿条一闪即隐。
+            // 为什么占一整行而不是标题栏里一颗圆点（那是方案 A）：断线是「此刻不能用」
+            // 这件事，得占一整行才不会被扫过去，还要放得下倒计时和立即重试。
+            .children(
+                crate::link_bar::bar(&self.link, self.link_flash.is_some())
+                    .map(|bar| crate::link_bar::render(bar, cx)),
+            )
             .child(
                 div()
                     // `on_hover` 挂在 `Stateful` 上，所以这里先给个 id。
@@ -4598,6 +4722,95 @@ impl Desktop {
             // 「这个会话带什么」那张弹层：跟盘面同一个 `board_sheet`，只是目标不同。
             .children(self.board_sheet(&m, cx))
             .into_any_element()
+    }
+
+    /// SSE 连上了（Desk#62）：状态机记 `Online`、次数清零；**重连回来**就闪一条绿。
+    ///
+    /// 返回 `false` = 连的这段时间里会话已经换掉 —— 这一圈该退场，别去写别人的状态。
+    fn link_up(
+        &mut self,
+        id: i64,
+        rtt: Option<Duration>,
+        now: Duration,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.stream_for != Some(id) {
+            return false;
+        }
+        if self.link.on_connected(rtt, now) {
+            log::info!("SSE 重连回来：会话 {id}（连上时刻 {now:?}）");
+            self.flash_link(cx);
+        }
+        cx.notify();
+        true
+    }
+
+    /// SSE 断了 / 连不上：状态机记 `Waiting`（下次重连排多久由它算，0.8s 起封顶 10s）。
+    ///
+    /// **这里不出红条**：传输层断开不是「这一轮生成失败」，红条只留给真的
+    /// `task_failed` / `submission.unanswered`（那条通道在 `live.fail`）。
+    fn link_down(&mut self, id: i64, cx: &mut Context<Self>) -> bool {
+        if self.stream_for != Some(id) {
+            return false;
+        }
+        let wait = self.link.on_disconnected();
+        log::info!(
+            "SSE 断开：会话 {id}，第 {} 次重连排在 {wait:?} 后",
+            self.link.attempt()
+        );
+        cx.notify();
+        true
+    }
+
+    /// 等待里的一片（250ms）：递减倒计时，告诉驱动方下一步。
+    ///
+    /// **倒计时就在这儿走表** —— 不是 `render` 里点火（那是「重画 → 再点火」的死循环），
+    /// 也不是一条常驻 1s 定时器（不在等重连的时候白烧 CPU）。
+    fn link_wait_step(&mut self, id: i64, slice: Duration, cx: &mut Context<Self>) -> LinkStep {
+        if self.stream_for != Some(id) {
+            return LinkStep::Leave;
+        }
+        let before = self.link.countdown_secs();
+        let ready = self.link.tick(slice);
+        // 倒计时是给人看的整秒：秒数变了才重绘，不是每 250ms 一次。
+        if self.link.countdown_secs() != before {
+            cx.notify();
+        }
+        if ready {
+            LinkStep::Connect
+        } else {
+            LinkStep::Wait
+        }
+    }
+
+    /// 「立即重试」：把倒计时掐到 0 —— 等待循环下一片（≤250ms）就去连。
+    /// 次数不清零：这还是同一轮断线里的「手动催一下」，退避照旧往后数。
+    pub(crate) fn retry_link_now(&mut self, cx: &mut Context<Self>) {
+        if !self.link.retry_now() {
+            return;
+        }
+        log::info!("手动重连：倒计时掐到 0");
+        cx.notify();
+    }
+
+    /// 「↻ 已重连」闪一下（[`LINK_FLASH`] 之后自己收）。
+    ///
+    /// 照 `notify` 的写法：换一个代号 + 定时器对号收 —— 期间又重连一次，
+    /// 旧定时器回来代号对不上，让它自己收自己那条。
+    fn flash_link(&mut self, cx: &mut Context<Self>) {
+        let token = self.link_flash.unwrap_or(0).wrapping_add(1);
+        self.link_flash = Some(token);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            Timer::after(LINK_FLASH).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.link_flash == Some(token) {
+                    this.link_flash = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// 把一段 entries 画成气泡列表（含正在生成的工具和半截回答）。

@@ -31,6 +31,7 @@ mod elements;
 #[cfg(test)]
 mod elements_tests;
 mod fonts;
+mod link_bar;
 mod live;
 mod list_action_icons;
 mod md;

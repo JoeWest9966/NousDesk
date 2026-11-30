@@ -3,6 +3,7 @@
 //! 三层：
 //! - [`types`]：引擎回的形状（未知字段透传）。
 //! - [`sse`]：SSE 帧解析。
+//! - [`link`]：连引擎的状态机（断没断 / 下次重连还有多久）。纯算术，不碰 IO、不读墙钟。
 //! - [`client`]：HTTP 转发（qrd3wh：会话/历史/流）。
 //! - [`resource`]：三个资源仓（技能 / 提示词 / 扩展）的**文件读写**形状。
 //! - [`elements`]：元素库（组 / 包）的读写形状 —— 一份 JSON 一个元素。
@@ -21,6 +22,7 @@ pub mod conflict;
 pub mod console;
 pub mod diff;
 pub mod elements;
+pub mod link;
 pub mod pins;
 pub mod resource;
 pub mod sse;
@@ -53,6 +55,7 @@ pub struct RouteEntry {
     pub extra: std::collections::HashMap<String, serde_json::Value>,
 }
 pub use client::{EngineClient, EngineError};
+pub use link::Link;
 pub use client::{client_paths, CLIENT_PATHS};
 pub use console::{StatsClient, STATS_PATHS};
 pub use conflict::{Conflict, conflict_of};
