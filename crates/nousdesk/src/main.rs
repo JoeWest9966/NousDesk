@@ -38,6 +38,8 @@ mod nav_ui;
 #[cfg(test)]
 mod nav_toggle_tests;
 mod new_entry;
+// 发布结果桌面通知（Desk#71）。
+mod notifier;
 mod perf;
 mod plugin_chain;
 mod plugin_doc;

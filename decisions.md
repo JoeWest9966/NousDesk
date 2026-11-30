@@ -2336,3 +2336,33 @@ trigger 之间能互相调用（现在没有），左栏要变成树 —— 那�
 **反悔点**：如果引擎将来把发布改成 job（有进度帧），这条长通道连同计时器一起删；
 如果 `read_timeout(420s)` 真的先于引擎的 `BUILD_TIMEOUT` 触发（比如机器极慢），先调这条，
 别去调总超时。
+
+## 2026-12-04 · 发布结果桌面通知：判定收成一个纯函数，发送走 zbus（Desk#71）
+
+**决定**（票面 #71 + 2026-12-04 的 8/9/10 处置）：
+
+- **三条规则在 `notifier::publish_notice` 一个纯函数里判**，不碰窗口、不碰 DBus：
+  失败必报（不管前台）；成功要同时满足 `elapsed > 15s`、**开始时**不在前台、**完成时**也不在前台。
+  「开始那一刻」是唯一锚点 —— 中途切回来的不算（回来时 notice 已经在屏幕上了，再弹一条是双份）。
+- **前台判定用 `window.is_window_active()`**（gpui-pre `window.rs:3194`，也就是
+  `WindowHandle::is_active()` 底下读的那个 `active` 标志）。手上已经有 `&mut Window`
+  （`spawn_in` + `update_in`），不必回查 handle，也就不必绕 `is_active(&mut App)` 那次借用。
+- **`zbus` 直连 `org.freedesktop.Notifications.Notify`，不 spawn `notify-send`**：
+  客户端不开进程创建口子（全系统进程创建点只有引擎 `run_capture_async`）。
+  只开 `tokio` 后端（`default-features = false, features = ["tokio"]`）—— 这个进程的异步
+  全在 tokio 上，默认的 `async-io` 后端会再拉一套 executor + reactor，等于多一个运行时。
+- **发不出去不算错误**：没 DBus session / 杀总线 / 无桌面环境 → 不通知、日志一行
+  （`通知：发不出去（不当作错误）…`），不弹横幅、不 panic、不拦发布结果本身。
+  跟 `sound.rs` 同一条口径：通知是叶子能力。
+- **文案一行**：失败 `<name> 发布失败` / body 是**引擎原文**（`EngineError::Engine` 的
+  `message`，剥掉 `Display` 的「引擎 422：」壳；不美化不翻译，多行折成空格）；
+  成功 `<name> 已发布` / body 是 HEAD 前 7 位。不堆 stage 日志。
+- **409 busy 不出通知**：它不是失败（Desk#41），人要做的事就是等。
+  但「本地已提交、推送失败」算这一趟没成 → 按失败报。
+
+**不做的**：试跑 / 回滚的通知（各自票面落地时定）；通知里的按钮 / 点击回调
+（`actions` 传空数组）；同一条通知的去重 / 替换（`replaces_id` 恒 0）。
+
+**反悔点**：如果要「点通知跳回那一版」或「同一次发布的进度更新复用一条通知」，
+那时才需要 `actions` / `replaces_id` 和一条持久的 `zbus::Connection`；
+现在每次一条短连接 + 5s `method_timeout` 是有意的 —— 通知发不出去绝不能拖住任何东西。
