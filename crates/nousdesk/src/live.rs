@@ -250,6 +250,21 @@ impl Live {
         state.dirty = true;
     }
 
+    /// 传输层断了（SSE 掉线 / 读超时 / 连不上）。**这不是「这一轮生成失败」**。
+    ///
+    /// 两条通道必须分开（`notes/engine.md` §7.4.2）：
+    /// - 这一条：只记一句话给日志，**不写 `error`、不置 `done`、不置 dirty** ——
+    ///   红条与错误音只留给真的 `task_failed` / `submission.unanswered`，
+    ///   否则「180 秒没数据断一下」会被说成「模型答挂了」，用户就去重试一个没坏的东西。
+    /// - 连接状态本身（断没断 / 下次重连还有多久）归 `nous_engine::link` 那台状态机，
+    ///   由 `app.rs` 的 `start_stream` 驱动；这里不存第二份。
+    ///
+    /// 断线时**不清 `blocks`**：重连回来引擎先推一帧 snapshot，正在生成的字要能接上
+    /// （`live.rs` 的 `ingest` 那一段，别动）。
+    pub fn note_transport(&self, why: &str) {
+        log::warn!("SSE 传输层断开（不是这一轮失败，不出红条）：{why}");
+    }
+
     /// UI 侧：有变化就把整份文字取走（按 contentIndex 拼好）。没有就回 None。
     pub fn drain(&self) -> Option<Drained> {
         let mut state = self.0.lock().unwrap();
@@ -522,6 +537,46 @@ mod tests {
             entries: vec![],
         });
         assert!(!live.drain().expect("drain").idle_snapshot);
+    }
+
+    #[test]
+    fn 传输层断开不算这一轮失败() {
+        // 归 05-B（Desk#62）：SSE 断一下是「连接断了」，不是「模型答挂了」。
+        // 以前 `start_stream` 在这里调 `fail()`：180 秒没数据就跳红条 + 错误音，
+        // 用户去重试一个压根没坏的东西。
+        let live = Live::new();
+        live.ingest(&assistant_start());
+        live.ingest(&text_delta(0, "写了一半"));
+        assert_eq!(live.drain().expect("drain").text, "写了一半");
+
+        live.note_transport("error decoding response body");
+        assert!(
+            live.drain().is_none(),
+            "断线本身没有新内容要给 UI —— 更不能给一条 error（那就是红条）"
+        );
+
+        // 重连回来引擎补一帧 snapshot：字接得上，也没被当成失败。
+        live.ingest(&SseEvent::Snapshot {
+            generation: Some(nous_engine::sse::Generation {
+                message: Some(serde_json::json!({
+                    "role": "assistant",
+                    "content": [{ "type": "text", "text": "写了一半，接着写" }]
+                })),
+            }),
+            entries: vec![],
+        });
+        let d = live.drain().expect("快照算一次变化");
+        assert_eq!(d.text, "写了一半，接着写");
+        assert_eq!(d.error, None, "断线不许走到 error —— 红条只留给 task_failed / unanswered");
+        assert!(!d.done, "断线不是「这一轮结束了」");
+
+        // 真的失败了照样出红条：分家后两种通道各走各的，不互相吞掉。
+        live.ingest(&SseEvent::TaskFailed {
+            message: Some("炸了".into()),
+        });
+        let d = live.drain().expect("drain");
+        assert_eq!(d.error.as_deref(), Some("炸了"));
+        assert!(d.done);
     }
 
     #[test]

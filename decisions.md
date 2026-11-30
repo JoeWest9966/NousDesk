@@ -2222,3 +2222,250 @@ HEAD —— demo 里那几行是从源码树抄的，不是 `/v1/*` 回包，贴
 
 **反悔点**：如果能证明「挪到顶层」是常用动作（或者拖拽在真机上总被误触），加一个显式的落点
 （树顶一条「挪到顶层」虚行）或右键「移到…」兜底，别改这一套的语义。
+## 2026-12-04 · 草稿落一份 `drafts.json`、切会话按会话记账、「草稿历史」走工具行图标（Desk#59 · demo 02-C）
+
+- **落盘形状**：`~/.local/share/nousdesk/drafts.json` —— **一份 JSON**，不是每会话一个文件。
+  理由：一次 `save` 就是一次 tmp + rename 的原子写，不用扫目录、也不会「切会话写一半崩了留下半个
+  文件」；和 `recent.json` 同目录、同形状，读坏了不拦启动。上限：每会话 20 条快照 + 64 KB（按**字节**，
+  快照是整段旧草稿）、最多 200 个会话。
+- **什么算「误删」**（纯函数 `draft_store::should_snapshot`，单测钉住）：`after` 清空且旧内容 ≥4 字 → 存；
+  从编辑点往后丢掉 ≥16 字节（全选重写、回删一段）→ 存；在末尾接着打字 → 不存（`Ctrl+Z` 就够）。
+  **发送之后清空不算误删**：清掉当前草稿、保留历史快照，不存快照。
+- **切会话**：先把输入框那段存回**旧**会话，再把新会话的草稿填回输入框。`set_value` 要 `&mut Window`
+  而 `select_session_inner` 拿不到 —— 所以排队到下一帧 `render` 开头填（`draft_fill`），不把 `Window`
+  一路塞进那条链。
+- **启动恢复只恢复「最近编辑过的那条草稿」**（`at` 最新、非空），**不发明「上次打开哪个会话」**这份
+  新持久化：那份状态今天在引擎侧（`POST /v1/selection`），客户端再存一份就是第二个真相。
+  反悔点：真要「重开就回到上次那条会话」，先看内核能不能给出本地答案（离线也算得出），再谈落文件。
+- **入口不是右键**：`TextareaState` 自己把 `MouseButton::Right` 接走了（弹它自己的剪切/粘贴菜单），
+  我们再挂一层就是两个菜单抢同一个右键（`坑.md` 2026-12-04）。所以改工具行一颗图标
+  （`composer::render` 末尾追加 `draft_tool`，和 `first_tool` 同一个注入方式）；面板挂在**整窗浮层**
+  那一层 —— 塞进输入区 hitbox 会被裁掉（配置面板踩过，`app.rs` render 里那句注释）。
+- **面板形态**照 demo 02-C：白底 / 12 圆角 / 浅分隔线 / 悬停浅灰；颜色字号全走 `theme.rs` 语义槽，
+  没有硬编码色值。空历史给一行「还没有快照」——入口常驻，不做「看不见的入口」。
+- **反悔点**：真要「右键 composer 出草稿历史」，先 `TextareaState::context_menu(false)` 接管整个右键菜单
+  （剪切/复制/粘贴 + 草稿历史一起画），一次做全；别只在组件自己的菜单上再叠一层。
+
+## 2026-12-04 · 长粘贴：先问一句 + 「转附件」走能力门，**不假装有上传端点**（Desk#63 · demo 08-B）
+
+**决定**（照 demo 08-B 方案 B「粘贴前询问」；票面写着「不可逆多走一步」）：
+
+- **阈值 2000 字**（字符数，不是字节），**含等号**：1999 不问、2000 就问。理由：2000 字 ≈ 一屏半
+  日志、约 2000 tokens 量级 —— 小到聊天不心疼，大到每轮都带着它就贵了。判定只有
+  `attachments::should_ask` 一份，`composer.rs` 里不出现阈值常量（有单测钉住）。
+- **拦截点**是 `Textarea::on_paste`（库的正规钩子，返回 `true` = 吃掉这次粘贴）。`composer::render`
+  多收一个 `composer::Paste { bar, on_paste }`（由调用方注入，composer 自己不持状态），唯一调用点
+  `app.rs::render_chat` 补一处。
+- **这条粘贴的内容落在客户端状态里，不进输入框**（`Bar::Ask` 暂存原文）。三条出口：
+  「整段入消息」原样落进输入框（不截断、不改写，补一行 `⚠ 占约 M tokens/轮（估算）`，**不阻塞发送**）、
+  「转附件（推荐）」、「取消」。**取消是唯一允许粘贴文本消失的出口**（用户明确选的），其余路径一律
+  不许静默吞掉。
+- **`on_paste` 拿不到光标位置**（`ClipboardItem` 里没有），所以「整段入消息」贴在输入框**末尾**；
+  已有内容不清空（不吃掉用户已经打的字）。这条限制记在 `验证.md` 的人工验收里。
+- **异步兜底**：Wayland 上同步读剪贴板一般给 `Some`；万一走库的异步路径，那次粘贴**不经过**
+  `on_paste` —— 用 `InputEvent::Change` 的字数增量补同一条代价提示，不撤销、不改写。
+- **图片 / 文件不吞**：`ClipboardItem::text() == None` → 保持库的默认行为，另给一行「暂时只支持
+  文本转附件」。
+
+**「转附件」这一半：能力门 + 诚实降级**（这是本决定的核心）：
+
+- `POST /v1/resources` **在内核、`wire.md`、`CLIENT_PATHS`、`dead_paths.rs` 里都不存在**（notes
+  `engine.md` §5 / `desk-ui.md` §4.3 查实）。所以客户端**不写**任何这条端点的调用 —— 写了会让
+  Desk#14 的 `route_drift` 每次连上都喊「客户端认得但引擎没有」、`dead_paths` 的守卫测试直接红。
+- 判定放在协议层：`Capabilities::resources_upload()` 读 `/v1/capabilities` 顶层的
+  `resources.upload`（原样透传在 `extra` 里），**缺省 `false`**；Desk 侧的唯一门是
+  `capability::attachments_enabled` / `attachments_disabled_reason`（理由只有这一份）。
+- 引擎没声明时**按钮灰着、不挂点击、不画可点光标**，选择条里一行理由
+  「转附件：引擎还没有附件接口（缺 POST /v1/resources）」。**不许假成功**、不许把粘贴内容悄悄丢进
+  一个「已转附件」的假状态。
+- 万一引擎已声明、客户端还没接上（将来中间态），点了「转附件」的出口是：文本**还回输入框** +
+  一行「客户端还没接上（缺 POST /v1/resources）」—— 老实说，不假装成功。那一支代码上有
+  `TODO(kernel)` 注释点名缺口。
+
+**反悔点（什么时候把门打开）**：内核落地 `POST /v1/resources` 那天，按顺序做四件事 ——
+① `client.rs` 加方法并在 `CLIENT_PATHS` 登记 `("POST","v1/resources")`；② `dead_paths.rs` 的
+`ENGINE_ROUTES` 补这条（守卫测试同时放开）；③ `wire.md` 的「合同外调用」写清形状；
+④ 把 `Desktop::paste_choice` 的 `Choice::Attach` 分支从「还回输入框」换成真上传（并把引用塞进
+消息），同时删掉那条 `TODO(kernel)`。只有做到 ④ 才算「转附件」真的成立；①②③ 是那一步的前提，
+不是另一张票的尾巴。另外：等回包形状定死（而不是「大概这样」）之后，可以把
+`resources_upload()` 从「读 `extra`」升级成强类型字段 —— 在那之前加 `struct` 等于替内核决定回包。
+
+## 2026-12-05 · 重连状态机放协议层、驱动力留在 `app.rs`（Desk#62 · demo 05-B 方案 B）
+
+**决定**：连接状态机（`Link` + `backoff()` + `on_connected` / `on_disconnected` / `retry_now` /
+`tick` / `countdown_secs`）落在新文件 `crates/nous-engine/src/link.rs`，**纯状态机**：不碰 IO、
+不读墙钟（时间一律由调用方注入）、不 notify。驱动它的重连循环仍在
+`crates/nousdesk/src/app.rs` 的 `start_stream` 里 —— 只有那里知道「会话切没切走 / 该 notify 谁」。
+
+- **为什么不塞进 `EngineClient`**：`client.rs` 那一层拿不到「切走了没」「窗口在前台没有」，
+  也无权决定什么时候 `cx.notify()`。凡是「要 UI 状态才能判断」的东西都不许下沉到哑协议层；
+  下沉了只会多一份没人维护的影子状态。
+- **不新开一条健康检查循环**（`desk-ui.md` §6 曾提议 `GET /v1/device` 探针）：SSE 常连本身就是
+  探针 —— `events()` 的 `Ok(stream)` 就是「连上了」，流结束 / 读超时就是「断了」。另起一条
+  HTTP 只会让两处状态互相打架（而且引擎一回来 SSE 自己就连上了，探针纯属抢答）。
+- **退避 0.8s→1.6s→3.2s→6.4s→封顶 10s**：封顶买的是「引擎回来了最多 10 秒就发现」；
+  不封顶的指数退避在长断网后会退到几分钟，用户会以为客户端死了，只能重启。
+- **倒计时不靠 `render` 点火**：走表的是等待循环（250ms 一片，只在 `Waiting` 期间存在），
+  秒数变了才 `cx.notify()`。仓里踩过「重画 → 再点火」的死循环；常驻 1s 定时器又会在没断线时白烧 CPU。
+- **`Offline` 不画状态条**：`Offline` = 还没连过 / 主动换会话。没断过的事不能说成「连接中断」；
+  真断过之后状态一定是 `Waiting`，不会自己回到 `Offline`（换会话 / `connect()` / 空态会主动置回）。
+- **传输层断开与「这一轮生成失败」分家**：掉线只走 `Live::note_transport`（只记账，不出红条、
+  不放错误音），`turn_error` 只留给真的 `task_failed` / `submission.unanswered`（`notes/engine.md` §7.4.2）。
+  同时看门狗加一条闸：流断着的时候不判「30 秒没有输出」—— 那是我们的连接没了，不是模型卡住。
+- 票面写的「新增 `sync_state.rs` 的状态条 UI」**改名 `link_bar.rs`**：`sync_state.rs` 已经存在
+  （触发器 / 模板页的「仓干净 · 落后 N」那枚芯片），不能顶掉它。
+
+**反悔点**：将来若把 SSE 的重连循环下沉进协议层（比如内核给了全局 `/v1/events`、UI 不再按会话
+订阅），`link.rs` 跟着下沉成 `client` 的一部分，`app.rs` 只消费；那时状态机要补一个「谁在用这条流」，
+并把「换了会话要不要复位」交给那个持有者。在那之前，状态机只管算数，判断留给 UI。
+
+## 2026-11-30 · 离线消息进**显式发件箱抽屉**，不是静默队列（Desk#60 · demo 03-B 方案 B）
+
+**决定**：引擎够不着时发出去的消息进本机队列（`~/.local/share/nousdesk/outbox.json`），
+聊天区标题栏一颗「发件箱 N」打开抽屉（可看 / 可编辑 / 可撤回 / 立即发送），
+连接**跃迁回 `Online` 的那一次**按 `created_at` 升序补发。状态区一行
+「离线 · 已进发件箱 N」（`outbox::status_text`，文案只有一个出处）。
+
+- **为什么是抽屉而不是静默队列 + 角标（方案 A）**：一句没送出去的话，用户要么能看见、
+  要么以为已经发了。静默队列把「其实还没送到」藏起来，只配一个角标；等真送到时
+  屏幕上多出一条自己「说过」的话，那是更糟的意外。抽屉把控制权交回去：能改、能撤、
+  能催（立即发送），也就解释了「为什么它还没到」。
+- **离线时不在聊天里插乐观气泡**。重连后历史里会来真的那一条，两条并排就是假记录。
+  待发的只在抽屉里；聊天区只多一行字（票面 §3）。
+- **在线判据只认 `nous_engine::link`**（Desk#62）：`flush` 只在 `Waiting`/`Offline` → `Online`
+  的那一次跃迁上点火（`app.rs::link_up` 里 `was_online` 那一位），不另起轮询、
+  不自己存第二份在线状态。`engine: Option<...>` 不是在线判据（运行中断网时它一直是 `Some`）。
+- **入队判据分三种**（`spawn_send` 的 `SendEnd`）：第一次就撞 `EngineError::Http` = 离线 →
+  立刻入队（不先花 3.5 秒退避）；5xx/429 走 #61 的静默重试，**用完额度也入队**（晚到比丢掉强）；
+  4xx 是请求本身错 → 红条照旧，不重试也不入队。重放同一个锚，5xx 后重发不会落两条。
+  **2026-12-05 更正**：上面「第一次就 `Http` → 立刻入队」那半被评审驳掉了 —— 网络错也先走完
+  #61 的退避预算（0.5/1/2s）再入队，判据收在 `retry::after_failure` 一处；`SendEnd` 另多一条
+  「结果未知」。见本文末 2026-12-05 那节。
+- **一条消息只有一个锚**：`Item.anchor` 入队时生成一次，重试 / 重启后补发 / 手动「立即发送」
+  全部原样复用（`坑.md` 99）。**编辑正文必须换锚**（正文变了就是另一条消息，复用旧锚会被
+  引擎当重放丢掉）—— `id`（抽屉的行）与 `anchor`（幂等键）因此分开存，`id` 编辑时不动。
+- **「发不出去」的条目不自动发但也不删**：4xx 归类为 `Verdict::Bad`，标在抽屉里（红标签 +
+  只留「编辑 / 撤回」）。坏标记**不落盘** —— 重启后再试一次无害，少一份要迁移的盘上格式；
+  编辑会摘掉坏标记并从 0 次数重试。
+- **盘上形状** `{"v":1,"items":[…]}`：版本位留给迁移、tmp + rename 原子写、条数与字节双上限
+  （超了从最老的丢，但**至少留一条**：一条长粘贴本身就超限时也得留住）、坏条目只丢那一条。
+  和 `recent.json` / `drafts.json` 同一类：这台机器的痕迹，丢了不拦启动。
+
+**反悔点**：① 引擎给出「批量提交」或全局 `/v1/events` 之后，补发可以一次请求带多条，
+抽屉里的「立即发送」也能改成整队催；② 多实例同时写 `outbox.json` 是「最后写的赢」
+（`recent.rs` 同一个坑），真要做多开就先按 `NOUS_INSTANCE` 分文件；③ 若内核把
+`submission.unanswered` 做成可查询的状态，坏条目该按引擎的说法标，而不是按 HTTP 状态猜。
+
+## 2026-12-05 · 按两轴评审收口（Desk#59/#60/#61/#62/#63 的 P0/P1）
+
+评审原文 `/opt/nd-tools/notes/review-desk.md`。这一轮**只改评审点名的那几条**，不新开范围。
+下面每条都是「改成什么 + 为什么 + 什么时候该反悔」。
+
+**① 长粘贴的选择条按会话暂存**（P0-1）。以前 `select_session_inner` 无条件 `paste = None`，
+`Bar::Ask` 里暂存的几千字在两处必踩的路径上被静默丢掉：SSE `done` 之后的刷新、发件箱补发
+成功后的 `select_session(id, true)`。这和「取消是唯一允许粘贴文本消失的出口」直接冲突。
+
+- 状态从 `Option<Bar>` 改成 `attachments::Stash`：场上一条 + 每条会话名下压着一条（封顶 16 条）。
+- 切会话 = `switch(id)`：**旧会话那条收进暂存**（切回来还在），把新会话那条取出来。
+- 真正清掉只有四个出口：整段入消息 / 转附件 / 取消 / 发送出去（`clear()`）。
+- 无主（还没选中任何会话时贴的）那条不进暂存：它挂在屏幕上，收进某条会话名下才是记错了账。
+- 单测 `attachments::tests::paste_bar_follows_its_session_and_survives_a_switch`；
+  结构哨兵 `session_switch_never_blanks_the_paste_stash`（`app.rs` 里再写 `paste = None` 就红）。
+
+**② `spawn_send` 收尾先校验 token；`JoinError` 是「结果未知」，不是送达**（P0-2）。
+
+- 收尾（`retry.idle()` + 写结局）前先 `retry.alive(token)`：新一轮已经开张时**一个字都不改** ——
+  旧一轮回来清掉 `retry` / `streaming` / `live` 就是把状态扣到别人头上。
+- `handle.spawn(..).await` 的 `Err(JoinError)` 以前直接 `SendEnd::Sent` —— 那是假成功。
+  新增 `SendEnd::Unknown`：**不置 Sent、不弹红条、不入队**，只记一行 warn。
+- **这是哪一种不确定性**：`JoinError` 只发生在「任务没跑完」——进程在退、runtime 停了、
+  任务 panic。可能已经落进引擎，也可能一个字节都没发出去。不弹红条是因为没有证据说它失败；
+  不入队是因为**锚还在**（同一个 `requestId`），用户重试或重发都会是同一个锚，引擎当重放，
+  不会落第二条 —— 反复补发的代价是零，所以宁可留给人按，也不替人猜。
+  反悔点：若哪天能在 `submission` 上查到「这个锚落没落」，这条路该按查询结果收敛，而不是猜。
+
+**③ 「转附件」这条门要两半：引擎声明 **且** 客户端已接**（P0-3 / P0-4 / P1-7 / P1-14）。
+
+- `Feature::Attachments` 新增，但**不进 `Feature::ALL`**：`ALL` 是「引擎模块 → 桌面页」的对照表，
+  附件没有自己的模块，硬塞进去会让插件页凭空多一行、`module_feature()` 也开始觊觎一个不存在的名字。
+- 判定仍在 `capability.rs` 一处：`attachments_enabled()` = `CLIENT_ATTACHMENTS_READY && caps.resources_upload()`。
+  后者今天恒 `false`（`POST /v1/resources` 在 `client.rs` / `CLIENT_PATHS` / `wire.md` / `dead_paths.rs`
+  里都没有），所以**今天恒灰** —— 引擎单方面声明也不会亮（以前会亮成「转附件（推荐）」，
+  点下去只把字还回输入框：标签许诺上传、行为不上传）。
+- 理由分三档，混成一句会让人修错地方：没连上 → 「还没连上引擎」；引擎没声明 → 走
+  `disabled_text(NotImplemented, …)` 的同一套通道；引擎声明了、客户端没接 → 「内核端点已声明，
+  客户端还没接上（TODO(kernel)）」。后两档的差别就是「该等内核」还是「该等客户端」。
+- 消费口只有一个：`Desktop::disabled_reason(Feature::Attachments)`。`Desktop::attach_disabled_reason`
+  已删（结构哨兵 `the_attachment_gate_has_exactly_one_ui_entry_point`）。
+- 「（推荐）」只在真能按的时候出现；灰态文案是「转附件」，不带推荐。
+
+**反悔点（什么时候把门打开）**：仍是 2026-12-04「长粘贴」那条的四步。额外一条：**翻 `CLIENT_ATTACHMENTS_READY`
+之前必须先接上传**，只翻常量会回到「标签许诺上传、行为不上传」—— 单测 `attachments_gate_needs_both_the_engine_and_the_client`
+会先红。
+
+**④ #61 的网络错那半归位：网络错也先走完退避预算，用完才入队**（P0-5）。
+
+- 以前 `spawn_send` 里「第一次就 `EngineError::Http` → 直接进发件箱」把 #61 的「5xx/网络错重试」
+  吃成了只剩 5xx/429。现在判据只有 `retry::after_failure(err, attempts_done)` 一处：
+  `Retry`（还有额度且可重试）→ `Queue`（可重试但额度用完）→ `Fail`（请求本身错）。
+- 代价：真离线时一条消息会多花 3.5 秒才进发件箱。接受 —— 3.5 秒里状态区已经有「↻ 重试中」，
+  而且这条预算本来就是 #61 票面上的；反过来「网络错一次就放弃」会让「网抖一下」也进发件箱，
+  用户看到的是「我明明在网里」。
+- 反悔点：如果真机上「断网发消息」的体感变成「点了没反应」，先改**状态区那一行**（立刻说
+  「够不着引擎，正在重试」），不要靠偷偷跳过退避来换速度。
+- 单测：`an_http_error_retries_first_and_queues_only_after_the_budget`（朝 `127.0.0.1:1` 真发一次，
+  拿真的 `EngineError::Http`）+ `engine_status_errors_retry_before_they_queue`。
+
+**⑤ 出口处的两笔落盘**（P1-15）。`on_app_quit` 以前只存窗口几何 —— 打完最后一个字就关窗，
+那 400ms 节流里的字就没了（#59 草稿 / #60 发件箱两个票都受影响）。现在退出前**同步**把
+`drafts.json` 与 `outbox.json` 各写一次，失败只 log（退出路径上没人能处理错误，更不能拦退出）。
+
+**⑥ 共用件收了一处**（P1-9 / P1-10）。新文件 `crates/nousdesk/src/local_store.rs`：
+
+- `unique_nanos()`：`retry::anchor()` 与 `outbox::new_id()` 原来各写一遍同一段 `compare_exchange`；
+- `now_secs()`：`draft_store::now()` / `outbox::now_secs()` / `recent.rs` 的私有函数三份合一；
+- `write_atomic()`：`draft_store::save_to` 与 `outbox::save_to` 的 tmp + rename 一份。
+- `retry::send_once()`：`spawn_send` 与 `outbox_pump` 的「`handle.spawn(send_message).await` + 三分支」
+  抽成一处（同一个锚、同一份 `Outcome` 分类）。分类仍是 `retry::Outcome`，别把它塞进 `client.rs`：
+  协议层一次调用就是一次 HTTP，重试与结局归 UI。
+
+**⑦ `composer::render` 的 14 个参数收成 12**（P1-11）：`first_tool` / `draft_tool` / `paste` 打成一个
+`composer::Tools`。它们是同一类东西（`app.rs` 造好状态与回调递进来、composer 只负责摆位置），
+一次一包让调用点读起来像一句话。clippy 的 `too_many_arguments` 仍然在（12 > 7），是和基线同名同
+函数的那一条，没有新增。
+
+**⑧ 导出 Markdown 的拼串 + 写盘挪进 tokio**（P0-6）。以前注释写着「拼 + 写都在后台」，实际只有
+`engine.entries()` 走了 tokio，`export_markdown` + `fs::write` 跑在 `cx.spawn`（前台执行器 = UI 线程）。
+现在整段都进 `handle.spawn`，回 UI 只做 `notify`（成功 / 写不进 / 任务没跑完三种都说）。
+
+**⑨ 这一轮核对过的「小偏差」（写在明处，不是「已知」）**：
+
+- **状态条通栏**（Desk#62）：demo 05-B 是圆角内缩的一条，实现是通栏一条。理由：通栏贴着聊天区
+  上沿，不和气泡抢同一层圆角；反悔点：真要贴 demo 就把 `link_bar` 外面那层加 `px(8) + rounded(10)`，
+  只动那一处，不动状态机。
+- **脉冲只做颜色、没做 scale**（Desk#61）：demo 04-B 的发送键是「底色 + 轻微放大」，这里只插值底色。
+  理由：`ActionStyle` 是一颗固定尺寸的按钮，`scale` 会带动底行重排（发送 / 停止宽度不同）；
+  反悔点：换成 `with_animation` 里的 `transform` 而不是尺寸，就不会挤到别的控件。
+- **脉冲落在「停止」键上**：重试期间 `streaming == true`，那颗位置上是「停止」（同一位置、同一个
+  `ElementId` 前缀），所以重试的视觉信号是「停止键闪一下」而不是「发送键闪一下」。理由：不为了
+  一闪把按钮换回来（那会看起来「能再发一条」）；反悔点：要贴 demo 就让脉冲单独画一层，不动按钮身份。
+- **`drafts.json` / `outbox.json` 是单文件而不是目录**（Desk#59 / #60）：一次 `save` 就是一次
+  原子写，不扫目录、不会「写一半崩了留下半个文件」；上限（条数 / 字节 / 会话数）在内存里裁完再写。
+  反悔点：真出现「多实例同时写」的诉求，先按 `NOUS_INSTANCE` 分文件，别急着改成目录。
+
+## 2026-12-05 · 写端点的幂等锚一律发驼峰 `requestId`（协议的形状，不是 Rust 的习惯）（Desk#61）
+
+**决定**：客户端所有写端点的幂等锚字段，JSON 里一律是 **`requestId`**（camelCase），Rust 侧字段名
+仍然叫 `request_id`，靠 `#[serde(rename = "requestId")]` 显式转 —— 不用 `rename_all` 包整个 body
+（body 里 `content` 这类单词不受影响，但显式 rename 更难被后人「顺手改回 snake」）。
+
+**为什么**：引擎的写端点全是 `#[serde(rename_all = "camelCase")]` 且**没有 alias**，serde 默认忽略
+未知字段 —— 发成 `request_id` 不会报错，只会让 `requestId` 恒为 `None`，幂等分支整段不进：
+「同一个锚重放不落第二条」静默失效，客户端日志还一切正常（`坑.md` 2026-12-04）。这类错误没有
+任何失败信号，只能靠判据钉：`crates/nous-engine/tests/send.rs` 断言请求体里是 `requestId`。
+
+**范围**：`send_message`（Desk#61）、置顶（`pins.rs` 早就是对的）、元素/模板/预设一族写端点。
+新增写端点时照这条写，别照「Rust 侧字段名」写。
+
+**反悔点**：内核哪天给字段加 `alias = "request_id"`，也不许客户端改回 snake —— 别名是给存量兼容的，
+不是给新调用用的。

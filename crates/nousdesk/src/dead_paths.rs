@@ -83,6 +83,12 @@ pub const DEAD_PATHS: &[DeadPath] = &[
     DeadPath::gray("POST", "v1/sessions/{id}/purge"),
     // fs/dirs 1 —— 灰（Nous#68）
     DeadPath::gray("GET", "v1/fs/dirs"),
+    // 「转附件」（Desk#63）：**客户端一个调用都不写**（写了 `route_drift` 每次连上都喊
+    // 「客户端认得但引擎没有」），但入口在 UI 上（长粘贴选择条那颗按钮）、今天恒灰着，
+    // 理由走能力通道。所以它是「灰」：入口保留、按不动、理由来自 capabilities。
+    // 内核落地 `POST /v1/resources` 那天，这条移进 `ENGINE_ROUTES`、`attachments_enabled`
+    // 翻 `CLIENT_ATTACHMENTS_READY`（见 `decisions.md` 2026-12-05 的反悔点）。
+    DeadPath::gray("POST", "v1/resources"),
     // presets 的 `{op}`（archive/restore/purge）与 `categories` 同属上面 18 条
     // 等票族；这里按模板去重，不重复计数。
     // 旧面板 REST 路径 5 —— 删（旧面板客户端整文件删）
@@ -292,13 +298,14 @@ mod tests {
             .filter(|e| e.disposition == Disposition::Gray)
             .map(|e| e.path)
             .collect();
-        assert_eq!(gray.len(), 6);
-        // 映射表覆盖全部 6 条（fs/dirs 走 device，其余 archive / sessions）。
+        assert_eq!(gray.len(), 7);
+        // 映射表覆盖全部 7 条（fs/dirs 走 device，其余 archive / sessions，
+        // `v1/resources` 走 `Feature::Attachments` 那条能力门）。
         for path in gray {
             assert!(
                 matches!(path, "v1/archive" | "v1/archive/{id}/restore"
                     | "v1/sessions/{id}/archive" | "v1/sessions/{id}/purge"
-                    | "v1/sessions/{id}/config" | "v1/fs/dirs"),
+                    | "v1/sessions/{id}/config" | "v1/fs/dirs" | "v1/resources"),
                 "{path} 没有灰理由通道"
             );
         }
@@ -570,9 +577,11 @@ mod tests {
     fn catalog_covers_every_dead_path_family() {
         assert_eq!(
             DEAD_PATHS.len(),
-            16,
-            "27 条减去触发器工程面 11 条（Nous#95 落活，移进 ENGINE_ROUTES）"
+            17,
+            "27 条减去触发器工程面 11 条（Nous#95 落活，移进 ENGINE_ROUTES）+ 转附件 1 条"
         );
+        // 「转附件」那条（Desk#63，`POST /v1/resources`）是**入口灰着、客户端没写调用**
+        // 的一行，见上面 `DeadPath::gray` 的注释。
         assert_eq!(
             DEAD_PATHS.iter().filter(|e| e.disposition == Disposition::WaitTicket).count(),
             2,
@@ -580,8 +589,8 @@ mod tests {
         );
         assert_eq!(
             DEAD_PATHS.iter().filter(|e| e.disposition == Disposition::Gray).count(),
-            6,
-            "archive 2 + sessions 3 + fs/dirs 1"
+            7,
+            "archive 2 + sessions 3 + fs/dirs 1 + 转附件 1"
         );
         assert_eq!(
             DEAD_PATHS.iter().filter(|e| e.disposition == Disposition::Removed).count(),
