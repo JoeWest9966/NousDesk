@@ -73,6 +73,7 @@ mod templates;
 mod templates_graph;
 mod theme;
 mod trigger_history;
+mod trigger_validate;
 mod triggers;
 mod upstream;
 mod window_state;

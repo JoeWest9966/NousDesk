@@ -857,10 +857,10 @@ diff 由 Desk 对「当前原文 vs 第 n 版原文」做文本计算（`crates/
 （body `{message?}`），以及三仓 `/{op}` 旧拓扑化石（不可再调用）。
 UI 入口在 `resource_write.rs`，形状在 `resource.rs`。
 
-### 触发器工程面（17；Nous#95 + 排序 + 历史/回滚）
+### 触发器工程面（18；Nous#95 + 排序 + 历史/回滚 + 清单校验）
 
 `GET /v1/trigger-projects`、`GET .../{files,file}`、`PUT .../file`、
-`POST .../create|publish|archive|restore|purge|category|categories|sync`、
+`POST .../create|publish|validate|archive|restore|purge|category|categories|sync`、
 `GET|PUT .../order`、`GET .../history`、`POST .../rollback`。
 请求/回包类型在 `triggers.rs`（`TriggerClient`），页面在 `triggers.rs`。
 
@@ -904,6 +904,30 @@ UI 入口在 `resource_write.rs`，形状在 `resource.rs`。
 - **影响面是引擎的**：确认屏上「谁会被覆盖、哪个参数会没、几个文件要回」全部来自
   回包字段；客户端只把字段拼成句子。哪天后端能算「哪些调用方会坏」（Nous#117 的
   `affected`），那是引擎的事 —— Desk 不自己比调用方参数。
+
+#### 清单校验 `POST /v1/trigger-projects/validate`（Desk#66，引擎半边 Nous#115）
+
+```
+body  { name, manifest }        // manifest 是**草稿**：对象或原文串，原样透传
+→     { ok, issues: [ { field, problem, line } ] }
+```
+
+- **与 `publish` 平级**，不是 `/publish/validate`；只读校验，毫秒级，不落盘不编译。
+- `manifest` 传**原文串**时引擎按原文算行号（`line` 1 起）—— 编辑器要行内标红，所以 Desk
+  传 `Value::String(Textarea 里的文本)`，**客户端不解析 JSON、不算行号**。传对象时引擎
+  一律按第 1 行报。
+- `ok` 是引擎算的那一个布尔（= `issues` 为空），客户端不重算 —— 两边算法分家就会出现
+  「chip 说没错、引擎发布时拦下」。
+- `issues[]` 未知字段（将来加 `severity` 之类）用 `extra` 收着透传；回包顶层同理。
+- **老内核没有这条端点 → 404**：`TriggerClient::validate` 保持 `Err`，**不许折成
+  `Ok(issues:[])`** —— 那等于告诉界面「清单没问题」。Desk 侧据此**静默降级**：不标红、
+  不拦保存、chip 不挂，编辑器零变化。
+- 校验**只管清单层**（跟发布同一份 `validate_manifest` 判据）；编译诊断不做 —— 那是
+  `publish`（分钟级）和沙箱试跑（`test`，秒级）的活，不是「保存前」能付的延迟。
+- Desk 侧交互（`decisions.md` 2026-12-04 钉死，demo C）：编辑停顿 **500ms 防抖**（只对
+  `nous.json`）+ 保存前强制一次；坏行 **gutter 红点**（编辑态 `Textarea` 不支持行内着色）
+  / 淡红底 + 行尾气泡（只读回看）；头部 chip `N 错` / `校验中` / `清单没问题`；红态点保存
+  **不发 PUT**，notice 说「清单不合法，先修 N 处（发布也会拦）」。
 
 ### 统计 / 默认 / 选择 / 文档（客户端在用，字段合同在正文或协议层）
 

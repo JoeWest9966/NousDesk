@@ -443,6 +443,9 @@ pub struct Desktop {
     /// 启动时（`NOUS_DESKTOP_OPEN=triggers-history`）等清单回来就打开第一条的详情，
     /// 只为把「发布历史」那一节截图对照 demo（Desk#37）。只为验界面，不是功能。
     pub(crate) auto_trigger_detail: bool,
+    /// 启动时（`NOUS_DESKTOP_OPEN=triggers-validate`）落到代码层编辑态，把清单校验的
+    /// chip / gutter 红点 / 红边保存按钮截图对照 demo C（Desk#66）。只为验界面。
+    pub(crate) auto_trigger_code: bool,
     /// Template 页：正在跑的生命周期动作（归档 / 还原 / 彻底删）的一句话。
     ///
     /// 引擎那边要 commit + push，实测**几分钟**量级；这期间列表上必须常驻一行
@@ -1203,6 +1206,7 @@ impl Desktop {
                 _ => 0,
             },
             auto_trigger_detail: open_at_start == "triggers-history",
+            auto_trigger_code: open_at_start == "triggers-validate",
             settings_tab: if open_at_start == "plugins" {
                 crate::settings::SettingsTab::About
             } else {
@@ -1279,7 +1283,10 @@ impl Desktop {
             // `=templates` 直接落在 Template 页：验右键菜单 / 生命周期时省一次点击。
             tab: if matches!(open_at_start.as_str(), "templates" | "newcat" | "newcat2") {
                 Tab::Templates
-            } else if matches!(open_at_start.as_str(), "triggers" | "triggers-history") {
+            } else if matches!(
+                open_at_start.as_str(),
+                "triggers" | "triggers-history" | "triggers-validate"
+            ) {
                 Tab::Triggers
             } else if open_at_start == "data" {
                 Tab::Data
@@ -5799,6 +5806,17 @@ impl Render for Desktop {
             let name = first.name.clone();
             self.auto_trigger_detail = false;
             self.select_trigger_for_verify(&name, cx);
+        }
+
+        // `NOUS_DESKTOP_OPEN=triggers-validate`：清单一到就打开第一条的代码层编辑态，
+        // 让清单校验的 chip / 红点 / 红边保存按钮出现在屏幕上（只为验界面，Desk#66）。
+        if self.auto_trigger_code
+            && self.triggers.layer == crate::triggers::Layer::Main
+            && let Some(first) = self.triggers.data.as_ref().and_then(|d| d.triggers.first())
+        {
+            let name = first.name.clone();
+            self.auto_trigger_code = false;
+            self.open_code_for_verify(&name, window, cx);
         }
 
         // `NOUS_DESKTOP_OPEN=newcat`：数据一到就把两步弹层拉起来（只为验界面）。
