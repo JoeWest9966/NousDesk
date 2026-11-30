@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -319,6 +319,39 @@ pub(crate) struct UrlForm {
     pub(crate) err: Option<String>,
 }
 
+/// #34：版本选择器弹层（形式②）。打开时问一次 `GET …/upstream/:id/tags`。
+/// 无 tag 仓（`tags` 空）退化成「提交历史」提示 + 快照行，切换仍走同一条 pin 腿
+/// （钉 commit，只是没有门面）。
+pub(crate) struct VersionPicker {
+    /// 哪个源的选择器。
+    pub(crate) name: String,
+    /// tags 清单（tags 回包；`None` = 还在路上）。
+    pub(crate) tags: Option<Vec<PickerRow>>,
+    /// tags 端点挂了（老引擎 404 = 没这条腿，弹层退回「版本管理要新内核」提示）。
+    pub(crate) err: Option<String>,
+    /// 搜索框（纯本地过滤，敲字不发请求）。
+    pub(crate) query: Entity<InputState>,
+}
+
+/// #34：切版本确认层。**不可逆动作多走一步** —— 写影响不写「确定吗」。
+/// 影响三条都是本地推导：已导入不动 / 本地改过只标不覆盖 / 锚从旧换新。
+/// 400 BadTag 时 `bad_tags` 携带引擎回的现有清单，就地展示。
+pub(crate) struct SwitchConfirm {
+    pub(crate) source: String,
+    /// 目标门面 tag（无 tag 仓 = commit 短哈希展示）。
+    pub(crate) tag: String,
+    /// 目标锚（tags 清单里的 sha；无 tag 仓时是镜像里的 commit）。
+    pub(crate) pin: String,
+    /// 当前门面（可能没有）。
+    pub(crate) cur_tag: Option<String>,
+    /// 当前锚（可能没有）。
+    pub(crate) cur_sha: Option<String>,
+    pub(crate) busy: bool,
+    pub(crate) err: Option<String>,
+    /// 400 BadTag 的现有 tag 清单（就地展示，让人重选）。
+    pub(crate) bad_tags: Option<Vec<PickerRow>>,
+}
+
 pub(crate) struct UpstreamState {
     pub(crate) mode: UpMode,
     pub(crate) sources: Option<Vec<Source>>,
@@ -353,6 +386,16 @@ pub(crate) struct UpstreamState {
     pub(crate) rec: Vec<RecRow>,
     /// #30：owner → 头像状态（内存缓存，会话内不重复拉）。
     pub(crate) avatars: HashMap<String, AvatarCell>,
+    /// #34：版本选择器弹层（形式②）。打开时拉一次 tags 清单。
+    pub(crate) picker: Option<VersionPicker>,
+    /// #34：切版本确认层（不可逆动作多走一步）。
+    pub(crate) switch_confirm: Option<SwitchConfirm>,
+    /// #34：「稍后」过的（源, 版本）—— 内存态，下次 check 再提。
+    pub(crate) dismissed: Vec<(String, String)>,
+    /// #34：跳过表（本地状态，不进内核）。启动时读一次。
+    pub(crate) skip: serde_json::Map<String, serde_json::Value>,
+    /// #34：定时 check 腿在跑（防重复点火；关页退出）。
+    pub(crate) check_loop_on: bool,
     pub(crate) loading: bool,
     pub(crate) busy: Option<String>,
     pub(crate) error: Option<String>,
@@ -383,6 +426,11 @@ impl UpstreamState {
             states: None,
             rec: RECOMMENDED.iter().map(|_| RecRow::Idle).collect(),
             avatars: HashMap::new(),
+            picker: None,
+            switch_confirm: None,
+            dismissed: Vec::new(),
+            skip: serde_json::Map::new(),
+            check_loop_on: false,
             loading: false,
             busy: None,
             error: None,
@@ -491,11 +539,18 @@ impl Desktop {
     pub(crate) fn upstream_open(&mut self, mode: UpMode, cx: &mut Context<Self>) {
         self.resources.view = crate::resource_write::View::Upstream;
         self.upstream.mode = mode;
+        // #34：跳过表（本地）读一次 + 定时 check 腿起一圈（每 6 分钟，逐源只查不拉）。
+        if self.upstream.skip.is_empty() {
+            self.upstream.skip = SkipFile { path: skip_file_path() }.load();
+        }
+        self.upstream_start_check_loop(cx);
         self.upstream_load(cx);
     }
 
     pub(crate) fn upstream_close(&mut self, cx: &mut Context<Self>) {
         self.resources.view = crate::resource_write::View::Browse;
+        // #34：定时腿跟着页走（页关了就别再问远端）。
+        self.upstream_stop_check_loop(cx);
         cx.notify();
     }
 
@@ -876,6 +931,296 @@ impl Desktop {
             });
         })
         .detach();
+    }
+
+    // ── #34：版本管理（胶囊+选择器 / 切换确认 / 通知 / 定时 check 腿）──────────
+
+    /// 打开版本选择器（形式②）：问一次 `GET …/upstream/:id/tags`。
+    /// 要 `window`（`InputState::new`）。
+    pub(crate) fn upstream_open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.upstream.sub.clone() else { return };
+        let Some(client) = self.up_client() else { return };
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("搜版本号 / 说明"));
+        // 敲字要重画（搜索是纯本地过滤，不发请求）。
+        cx.subscribe_in(&query, window, |_, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        self.upstream.picker = Some(VersionPicker {
+            name: name.clone(),
+            tags: None,
+            err: None,
+            query,
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let res = handle.spawn(async move { client.tags(&name).await }).await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(picker) = this.upstream.picker.as_mut() else { return };
+                match res {
+                    Ok(Ok(list)) => {
+                        picker.tags = Some(
+                            list.tags
+                                .iter()
+                                .map(|t| PickerRow {
+                                    t: t.t.clone(),
+                                    sha: t.sha.clone(),
+                                    date: t.date.clone(),
+                                    note: None,
+                                    kind: Some(if t.t.contains("-rc") || t.t.contains("-beta") {
+                                        String::from("pre")
+                                    } else {
+                                        String::from("stable")
+                                    }),
+                                })
+                                .collect(),
+                        );
+                    }
+                    Ok(Err(e)) => picker.err = Some(format!("{e}")),
+                    Err(e) => picker.err = Some(format!("任务挂了：{e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn upstream_close_picker(&mut self, cx: &mut Context<Self>) {
+        self.upstream.picker = None;
+        cx.notify();
+    }
+
+    /// 选择器里选一行（tag + sha）→ 开确认层。当前行（`cur == t`）不进 —— 那行点不动。
+    pub(crate) fn upstream_pick_version(
+        &mut self,
+        t: String,
+        sha: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.upstream.row().cloned() else { return };
+        // 已在这版上：不进确认层（那是在浪费一次点击）。
+        if row.cur.as_deref() == Some(t.as_str()) {
+            self.notify("已经钉在这版上", NoticeKind::Info, cx);
+            return;
+        }
+        self.upstream.picker = None;
+        self.upstream.switch_confirm = Some(SwitchConfirm {
+            source: row.name.clone(),
+            tag: t,
+            pin: sha,
+            cur_tag: row.cur.clone(),
+            cur_sha: row.cur_sha.clone(),
+            busy: false,
+            err: None,
+            bad_tags: None,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn upstream_cancel_switch(&mut self, cx: &mut Context<Self>) {
+        self.upstream.switch_confirm = None;
+        cx.notify();
+    }
+
+    /// 确认了就切：`POST …/pin`（带 `pin` + `tag` + `requestId`）。
+    /// requestId = 同一目标态同锚（回包丢了再点一次不落第二条提交）。
+    pub(crate) fn upstream_do_switch(&mut self, cx: &mut Context<Self>) {
+        let Some(confirm) = self.upstream.switch_confirm.as_ref() else { return };
+        if confirm.busy {
+            return;
+        }
+        let (source, pin, tag) = (confirm.source.clone(), confirm.pin.clone(), confirm.tag.clone());
+        let request_id = switch_request_id(&source, &pin);
+        let Some(client) = self.up_client() else { return };
+        if let Some(confirm) = self.upstream.switch_confirm.as_mut() {
+            confirm.busy = true;
+            confirm.err = None;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let res = {
+                let c = client.clone();
+                let (source, pin, tag, request_id) = (
+                    source.clone(),
+                    pin.clone(),
+                    tag.clone(),
+                    request_id.clone(),
+                );
+                handle
+                    .spawn(async move {
+                        c.pin_version(&source, Some(&pin), Some(&tag), Some(&request_id)).await
+                    })
+                    .await
+            };
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(Ok(receipt)) => {
+                        this.upstream.switch_confirm = None;
+                        let anchor = receipt.pin.as_deref().unwrap_or(&pin);
+                        this.notify(
+                            format!("切到 {tag} · 锚 {anchor}（镜像已 checkout）"),
+                            NoticeKind::Info,
+                            cx,
+                        );
+                        // 切完刷新该行：cur/cur_sha/behind 都变了。
+                        this.upstream_refresh_overview(cx);
+                        this.upstream_refresh_states(cx);
+                        if this.upstream.sub.as_deref() == Some(source.as_str()) {
+                            this.upstream_load_tree(source.clone(), cx);
+                        }
+                        // 已导入技能不重拉（它们没动）。
+                    }
+                    Ok(Err(UpstreamError::BadTag { message, tags })) => {
+                        if let Some(confirm) = this.upstream.switch_confirm.as_mut() {
+                            confirm.busy = false;
+                            confirm.err = Some(format!("{message}（引擎回了现有清单）"));
+                            confirm.bad_tags = Some(
+                                tags.iter()
+                                    .map(|t| PickerRow {
+                                        t: t.t.clone(),
+                                        sha: t.sha.clone(),
+                                        date: t.date.clone(),
+                                        note: None,
+                                        kind: None,
+                                    })
+                                    .collect(),
+                            );
+                        }
+                    }
+                    Ok(Err(e)) => {
+                        if let Some(confirm) = this.upstream.switch_confirm.as_mut() {
+                            confirm.busy = false;
+                            confirm.err = Some(format!("{e}"));
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(confirm) = this.upstream.switch_confirm.as_mut() {
+                            confirm.busy = false;
+                            confirm.err = Some(format!("任务挂了：{e}"));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 横幅三出口之一「跳过此版」：这个版本不再提醒，下个版本再说。
+    /// **Desk 本地状态**（不进内核）—— 写 `~/.config/nousdesk/upstream-skip.json`。
+    pub(crate) fn upstream_skip_version(&mut self, cx: &mut Context<Self>) {
+        let Some(overview) = self.upstream.overview.as_ref() else { return };
+        let Some((source, latest, _)) =
+            pick_banner(&overview.sources, &self.upstream.skip, &self.upstream.dismissed)
+        else {
+            return;
+        };
+        let mut table = self.upstream.skip.clone();
+        let now = chrono::Local::now().format("%Y-%m-%d").to_string();
+        table.insert(
+            source.clone(),
+            serde_json::json!({ "version": latest, "at": now }),
+        );
+        let store = SkipFile { path: skip_file_path() };
+        if let Err(e) = store.save(&table) {
+            // 写不进也提示，但内存态照改（本次会话别再磨人）。
+            log::warn!("跳过表写不进：{e}");
+            self.notify(format!("跳过表写不进：{e}"), NoticeKind::Error, cx);
+        }
+        self.upstream.skip = table;
+        self.notify(format!("{source} 的 {latest} 不再提醒（下个版本再说）"), NoticeKind::Info, cx);
+        cx.notify();
+    }
+
+    /// 横幅三出口之二「稍后」：关横幅，下次 check 再提（内存态，不落盘）。
+    pub(crate) fn upstream_later_version(&mut self, cx: &mut Context<Self>) {
+        let Some(overview) = self.upstream.overview.as_ref() else { return };
+        let Some((source, latest, _)) =
+            pick_banner(&overview.sources, &self.upstream.skip, &self.upstream.dismissed)
+        else {
+            return;
+        };
+        self.upstream
+            .dismissed
+            .push((source.clone(), latest.clone()));
+        cx.notify();
+    }
+
+    /// #34 定时 check 腿：进上游工作台起一圈 + 每 6 分钟一圈，`GET …/:id/check`
+    /// **逐源**问（只查不拉）。回来了刷新概览（cur/behind 都在行里）。
+    /// unreachable → 静默（死链口径归 #31/#102，这票不抢）。
+    /// 与 SSE 合帧同款规矩：一个循环跑到底，不每秒重建。
+    pub(crate) fn upstream_start_check_loop(&mut self, cx: &mut Context<Self>) {
+        if self.upstream.check_loop_on {
+            return;
+        }
+        self.upstream.check_loop_on = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            loop {
+                let alive = this
+                    .update(cx, |this, _| this.upstream.check_loop_on)
+                    .unwrap_or(false);
+                if !alive {
+                    break;
+                }
+                let sources: Vec<String> = this
+                    .update(cx, |this, _| {
+                        this.upstream
+                            .overview
+                            .as_ref()
+                            .map(|o| o.sources.iter().map(|s| s.name.clone()).collect())
+                            .unwrap_or_default()
+                    })
+                    .unwrap_or_default();
+                for name in sources {
+                    let client = this
+                        .update(cx, |this, _| this.up_client())
+                        .ok()
+                        .flatten();
+                    let Some(client) = client else { break };
+                    let res = {
+                        let Some(handle) = crate::TOKIO.get().cloned() else { break };
+                        let n = name.clone();
+                        handle
+                            .spawn(async move { client.check_latest(&n).await })
+                            .await
+                    };
+                    let still = this
+                        .update(cx, |this, _| this.upstream.check_loop_on)
+                        .unwrap_or(false);
+                    if !still {
+                        break;
+                    }
+                    match res {
+                        Ok(Ok(check)) => {
+                            if check.unreachable != Some(true) {
+                                let _ = this.update(cx, |this, cx| {
+                                    this.upstream_refresh_overview(cx);
+                                    cx.notify();
+                                });
+                            }
+                        }
+                        Ok(Err(e)) => log::info!("版本 check 腿失败（{name}）：{e}"),
+                        Err(e) => log::info!("版本 check 腿任务挂了（{name}）：{e}"),
+                    }
+                    // 圈内歇 2s，别把引擎连着打。
+                    smol::Timer::after(std::time::Duration::from_secs(2)).await;
+                }
+                // 一圈 6 分钟（对齐 demo「跟拉镜像同一条腿」的节奏）。
+                smol::Timer::after(std::time::Duration::from_secs(360)).await;
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn upstream_stop_check_loop(&mut self, cx: &mut Context<Self>) {
+        self.upstream.check_loop_on = false;
+        cx.notify();
     }
 
     /// 进入 / 退出多选态（M1）。进去时清空篮子，出去时也清 ——
@@ -2148,9 +2493,14 @@ fn source_more_btn(cx: &mut Context<Desktop>) -> AnyElement {
 /// 左栏行尾那一格。死链的文案压过「有新版 / 漂移 / 没镜像 / N 条」—— 常驻红标，
 /// 不是一闪而过的 toast（Desk#31）。镜像还在只说「远端失联」：死的是远端更新，
 /// 本地库存和导入不受影响。
+/// #34：有版本字段（cur/cur_sha）时优先显示 `v2.3.0 ↑1`（落后黄 / 最新灰 / 无tag 灰）
+/// —— 那比「有新版」多一层「钉在哪」的信息。死链仍压过一切。
 fn source_tail(row: &UpstreamStatus) -> String {
     if row.dead {
         return if row.mirror == "ready" { "远端失联" } else { "上游失联" }.to_string();
+    }
+    if let Some((text, _)) = row_tail_version(row) {
+        return text;
     }
     if row.mirror != "ready" {
         "没镜像".to_string()
@@ -2167,10 +2517,16 @@ fn source_tail(row: &UpstreamStatus) -> String {
 
 /// 行尾颜色：死链一律用 `danger_fg`（同技能 chip 那套文字红）。镜像还在只把**文案**
 /// 降一档（「远端失联」），颜色不跟着变浅 —— 常驻红标就是常驻，别让人以为没红。
-/// 其余按选中 / 灰。
+/// #34：版本行尾两档 —— 落后用 `warn`（黄），最新 / 无tag 用 faint（灰）；
+/// 没版本字段时照旧（选中 accent / 灰）。
 fn source_tail_color(row: &UpstreamStatus, on: bool) -> u32 {
     if row.dead {
         t().p.danger_fg
+    } else if let Some((_, kind)) = row_tail_version(row) {
+        match kind {
+            TailVer::Behind => t().p.warn,
+            TailVer::Current | TailVer::NoTag => t().p.faint,
+        }
     } else if on {
         t().p.accent_fg
     } else {
@@ -2232,6 +2588,225 @@ fn source_row_menu(menu: PopupMenu, name: String, this: gpui::WeakEntity<Desktop
                     .update(cx, |this, cx| this.upstream_ask_delete_named(n_delete.clone(), cx));
             }),
         )
+}
+
+// ── #34：版本管理四块 UI 的纯逻辑（好测，不碰 gpui、不碰 HTTP）────────────
+
+/// 胶囊文案（形式②：详情头一颗 `v2.3.0 ↓`）。`behind` = 落后（黄点 ↑N）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Capsule {
+    pub(crate) text: String,
+    pub(crate) behind: bool,
+}
+
+/// 概览行 → 胶囊文案。`None` = 老内核没版本字段，胶囊不显示（一切照旧）。
+/// 无 tag 仓退化成 commit 短哈希（前 7 位）；`tag_orphan` 降级「上游已移除」。
+pub(crate) fn capsule_copy(row: &UpstreamStatus) -> Option<Capsule> {
+    if row.tag_orphan {
+        // 门面还在但上游删了：降级显示，锚（cur_sha）没丢。
+        return row.cur.clone().map(|cur| Capsule {
+            text: format!("{cur}（上游已移除）"),
+            behind: false,
+        });
+    }
+    match (&row.cur, &row.cur_sha) {
+        (Some(cur), _) => Some(Capsule {
+            text: cur.clone(),
+            behind: row.behind > 0,
+        }),
+        // 无 tag 仓：cur 没有、只有 cur_sha → commit 短哈希。
+        (None, Some(sha)) => Some(Capsule {
+            text: sha.chars().take(7).collect(),
+            behind: false,
+        }),
+        // 老内核两个键都没有：不画。
+        (None, None) => None,
+    }
+}
+
+/// 左列行尾版本的档位（决定颜色：落后黄 / 最新灰 / 无tag 灰）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TailVer {
+    Behind,
+    Current,
+    NoTag,
+}
+
+/// 概览行 → 左列行尾 `v2.3.0 ↑1`。`None` = 没有版本字段（行尾照旧显示那套旧文案）。
+/// 无 tag 仓 = 灰「无tag」；`tag_orphan` = 黄（门面失效了得让人看见，`↯`）。
+pub(crate) fn row_tail_version(row: &UpstreamStatus) -> Option<(String, TailVer)> {
+    if row.tag_orphan {
+        return row.cur.clone().map(|cur| (format!("{cur} ↯"), TailVer::Behind));
+    }
+    match (&row.cur, &row.cur_sha) {
+        (Some(cur), _) => Some((
+            if row.behind > 0 {
+                format!("{cur} ↑{}", row.behind)
+            } else {
+                cur.clone()
+            },
+            if row.behind > 0 { TailVer::Behind } else { TailVer::Current },
+        )),
+        (None, Some(_)) => Some((String::from("无tag"), TailVer::NoTag)),
+        (None, None) => None,
+    }
+}
+
+/// 左列头部角标 = 有新版的源数（behind>0 且有门面/锚）。死链不算 ——
+/// 远端都问不着了，`behind` 是假情报。
+pub(crate) fn badge_count(rows: &[UpstreamStatus]) -> usize {
+    rows.iter()
+        .filter(|r| !r.dead && r.behind > 0 && (r.cur.is_some() || r.cur_sha.is_some()))
+        .count()
+}
+
+/// 胶囊按钮（形式②）：`v2.3.0 ↓`，落后时带黄点。点开版本选择器弹层
+/// （要 `window` 建 InputState，所以在 listener 里调 `upstream_open_picker`）。
+/// 胶囊是普通 div（有 hover / on_click），不是 gpui-kit Button —— 它的形状是
+/// 「标签」不是「按钮」，demo 里也是胶囊。
+fn version_capsule_btn(cap: Capsule, cx: &mut Context<Desktop>) -> AnyElement {
+    div()
+        .id("up-version-capsule")
+        .flex()
+        .items_center()
+        .gap(t().d(4.))
+        .flex_none()
+        .px(t().d(7.))
+        .h(t().d(18.))
+        .rounded(t().r(9.))
+        .border(t().d(1.))
+        .border_color(rgb(if cap.behind { t().p.warn } else { t().p.line }))
+        .bg(rgb(if cap.behind { t().p.warn_soft } else { t().p.panel }))
+        .text_size(t().fs(10.5))
+        .text_color(rgb(if cap.behind { t().p.warn } else { t().p.text_2 }))
+        .font_family("JetBrainsMono")
+        .hover(|el| el.border_color(rgb(t().p.line_strong)))
+        .child(cap.text)
+        .when(cap.behind, |el| {
+            el.child(
+                div()
+                    .w(t().d(5.))
+                    .h(t().d(5.))
+                    .rounded(t().r(2.5))
+                    .bg(rgb(t().p.warn))
+                    .flex_none(),
+            )
+        })
+        .child(
+            div()
+                .text_size(t().fs(8.))
+                .text_color(rgb(t().p.faint))
+                .child("▾"),
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.upstream_open_picker(window, cx);
+        }))
+        .into_any_element()
+}
+
+/// 「跳过此版」的本地表：`~/.config/nousdesk/upstream-skip.json`。
+/// **不进内核**（票面：Desk 本地状态）—— 源名 → `{version, at}`。
+/// 任何失败都静默兑底（读不到 = 空表，写不进 = 提示但不阻塞）。
+pub(crate) struct SkipFile {
+    pub(crate) path: std::path::PathBuf,
+}
+
+impl SkipFile {
+    pub(crate) fn load(&self) -> serde_json::Map<String, serde_json::Value> {
+        let Ok(text) = std::fs::read_to_string(&self.path) else {
+            return serde_json::Map::new();
+        };
+        serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn save(&self, table: &serde_json::Map<String, serde_json::Value>) -> std::io::Result<()> {
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&self.path, serde_json::to_string_pretty(table).unwrap_or_else(|_| "{}".into()))
+    }
+}
+
+/// 跳过表在哪儿：`~/.config/nousdesk/upstream-skip.json`（跟 theme.toml / sound.toml
+/// 同一个目录，不进 desktop.toml —— 那份是连接配置）。拿不到目录时退到空路径
+/// （SkipFile 的 load/save 兑底成空表 / 报错，不 panic）。
+pub(crate) fn skip_file_path() -> std::path::PathBuf {
+    dirs::config_dir()
+        .map(|dir| dir.join(crate::config::APP_DIR).join("upstream-skip.json"))
+        .unwrap_or_else(|| std::path::PathBuf::from("upstream-skip.json"))
+}
+
+/// 弹层里的一行（`tags` 回包的一行 + 客户端补的说明，搜索用）。
+/// 说明不在 `Tag` 里 —— 引擎只回 `t/sha/date`，note 是 UI 自己的拼写。
+#[derive(Debug, Clone)]
+pub(crate) struct PickerRow {
+    pub(crate) t: String,
+    pub(crate) sha: String,
+    pub(crate) date: Option<String>,
+    /// 一句话说明（当前搜不到 upstream 的说明源，暂用空 —— 结构先立住）。
+    pub(crate) note: Option<String>,
+    /// `stable` / `pre`（预发）/ `None`（快照不进 tags 清单，弹层单独画）。
+    pub(crate) kind: Option<String>,
+}
+
+/// 选择器搜索：版本号 / 说明都认，不区分大小写；空 query 全过。
+pub(crate) fn filter_picker_rows(query: &str, rows: &[PickerRow]) -> Vec<PickerRow> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return rows.to_vec();
+    }
+    rows.iter()
+        .filter(|r| {
+            r.t.to_lowercase().contains(&needle)
+                || r.note
+                    .as_deref()
+                    .is_some_and(|n| n.to_lowercase().contains(&needle))
+        })
+        .cloned()
+        .collect()
+}
+
+/// 横幅判定：概览行 + 跳过表 + dismissed（本轮「稍后」过的） → 该上横幅的那条
+/// （源名，新版本，落后数）。`None` = 不上横幅。**纯函数**，UI 只消费。
+///
+/// 规则：第一个「未死、behind>0、有新版本可指」的源；跳过表里写着这个源的
+/// `latest` = 跳过此版（下个版本再说）；dismissed 是内存态（稍后）。
+pub(crate) fn pick_banner(
+    rows: &[UpstreamStatus],
+    skip: &serde_json::Map<String, serde_json::Value>,
+    dismissed: &[(String, String)],
+) -> Option<(String, String, u64)> {
+    for row in rows {
+        if row.dead || row.behind == 0 {
+            continue;
+        }
+        let Some(latest) = row.latest.as_deref() else { continue };
+        let skipped = skip
+            .get(&row.name)
+            .and_then(|v| v.get("version"))
+            .and_then(|v| v.as_str())
+            .is_some_and(|ver| ver == latest);
+        if skipped {
+            continue;
+        }
+        if dismissed
+            .iter()
+            .any(|(source, version)| source == &row.name && version == latest)
+        {
+            continue;
+        }
+        return Some((row.name.clone(), latest.to_string(), row.behind));
+    }
+    None
+}
+
+/// 切版本的 requestId（幂等锚）：同一目标态（源 + 新锚）重试用同一个 ——
+/// 回包丢了再点一次不会落第二条提交（`version` 不涨）；切到别的版本就是新锚。
+pub(crate) fn switch_request_id(source: &str, pin: &str) -> String {
+    format!("desk-up-{source}-{pin}")
 }
 
 /// 订阅态的小焦点文字（「选择」/「全选」/「取消」）：不画按钮底，只有下划线。
@@ -2298,6 +2873,9 @@ fn source_column(desk: &Desktop, cx: &mut Context<Desktop>, width: f32) -> AnyEl
                 this.upstream_set_sel_mode(false, cx)
             }))
     } else {
+        // #34：左列头部角标 = 有新版的源数（demo 形式③ notify 屏同款）。
+        // 老内核没版本字段 → badge_count = 0 → 不画。
+        let badge = badge_count(&rows);
         div()
             .px(t().d(12.))
             .pt(t().d(12.))
@@ -2312,6 +2890,22 @@ fn source_column(desk: &Desktop, cx: &mut Context<Desktop>, width: f32) -> AnyEl
                     .text_color(rgb(muted()))
                     .child(format!("{}", rows.len())),
             )
+            .when(badge > 0, |el| {
+                el.child(
+                    div()
+                        .min_w(t().d(16.))
+                        .h(t().d(16.))
+                        .px(t().d(5.))
+                        .rounded(t().r(8.))
+                        .bg(rgb(t().p.warn))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(t().fs(10.))
+                        .text_color(rgb(t().p.on_accent))
+                        .child(if badge > 99 { "99+".to_string() } else { badge.to_string() })
+                )
+            })
             .child(div().flex_1())
             .when(!rows.is_empty(), |el| {
                 el.child(src_link("up-sel-on", "选择", cx, |this, cx| {
@@ -2690,6 +3284,8 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         .min_w(t().d(0.))
         .bg(rgb(t().p.panel))
         .child(head)
+        // #34：新版本横幅（有未跳过的更新才画；「看看」跳到那个源）。
+        .child(version_banner(desk, cx))
         .child(body)
         .child(foot);
 
@@ -2708,9 +3304,13 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         );
     }
 
-    // 六块浮层：确认层（A2）/ 添加订阅（E2）/ 换地址（#31）/ 删除（#29）/
-    // 导出（F1）/ 导入（F2）。都挂在整页上面。
-    let overlay = if desk.upstream.adopt.is_some() {        Some(adopt_overlay(desk, cx))
+    // 八块浮层：切换确认层（#34）/ 版本选择器（#34）/ 确认层（A2）/ 添加订阅（E2）/
+    // 换地址（#31）/ 删除（#29）/ 导出（F1）/ 导入（F2）。都挂在整页上面。
+    let overlay = if desk.upstream.switch_confirm.is_some() {
+        Some(switch_confirm_overlay(desk, cx))
+    } else if desk.upstream.picker.is_some() {
+        Some(picker_overlay(desk, cx))
+    } else if desk.upstream.adopt.is_some() {        Some(adopt_overlay(desk, cx))
     } else if desk.upstream.add.is_some() {
         Some(add_overlay(desk, cx))
     } else if desk.upstream.change_url.is_some() {
@@ -3394,6 +3994,41 @@ fn candidate_rows(desk: &Desktop, cx: &mut Context<Desktop>, pick: bool) -> Vec<
 
 fn browse_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     let rows = candidate_rows(desk, cx, false);
+    // #34：详情头的版本胶囊（形式②主入口）。老内核没版本字段 → 不画（kv 区照旧）。
+    let capsule = desk
+        .upstream
+        .row()
+        .and_then(capsule_copy);
+    let mut head = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(t().d(6.))
+        .px(t().d(12.))
+        .pt(t().d(10.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(t().d(6.))
+                .min_w(t().d(0.))
+                .child(
+                    div()
+                        .text_size(t().fs(12.))
+                        .overflow_hidden()
+                        .child(desk.upstream.sub.clone().unwrap_or_else(|| String::from("未选源"))),
+                )
+                .children(capsule.map(|cap| version_capsule_btn(cap, cx))),
+        )
+        .child(
+            div()
+                .text_size(t().fs(11.))
+                .text_color(rgb(muted()))
+                .child(format!("{} 条", desk.upstream.homes().len())),
+        );
+    if desk.upstream.sub.is_none() {
+        head = head.child(div());
+    }
     let list = div()
         .w(t().d(315.))
         .flex_none()
@@ -3403,26 +4038,7 @@ fn browse_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         .border_r(t().d(1.))
         .border_color(rgb(t().p.line))
         .bg(rgb(t().p.panel))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(t().d(6.))
-                .px(t().d(12.))
-                .pt(t().d(10.))
-                .child(
-                    div()
-                        .text_size(t().fs(12.))
-                        .child(desk.upstream.sub.clone().unwrap_or_else(|| String::from("未选源"))),
-                )
-                .child(
-                    div()
-                        .text_size(t().fs(11.))
-                        .text_color(rgb(muted()))
-                        .child(format!("{} 条", desk.upstream.homes().len())),
-                ),
-        )
+        .child(head)
         .child(div().flex().flex_col().flex_1().children(rows));
 
     div()
@@ -4006,6 +4622,503 @@ fn diff_hunk(item: &ComparedFile, _cx: &mut Context<Desktop>) -> AnyElement {
                         .text_color(rgb(t().p.faint))
                         .child(format!("{} B", item.size)),
                 ),
+        )
+        .into_any_element()
+}
+
+// ── #34：版本选择器（形式②）/ 切换确认层 / 新版本横幅 ──────────────
+
+/// 选择器弹层：分组 稳定 / 预发 / 快照 + 搜索。每行 `{tag, 日期, sha}`，
+/// 当前行高亮「当前」、上游最新行标「上游最新」；快照行（main 实时跟着走）
+/// 标「不推荐钉」且不挂点击。无 tag 仓 → 退化成一句提示 + 快照行（demo notag 屏）。
+fn picker_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let Some(picker) = desk.upstream.picker.as_ref() else {
+        return div().into_any_element();
+    };
+    let row = desk.upstream.row().cloned();
+    let url = desk
+        .upstream
+        .row_of(&picker.name)
+        .map(|r| r.url.clone())
+        .unwrap_or_default();
+    let cur = row.as_ref().and_then(|r| r.cur.clone());
+    let latest = row.as_ref().and_then(|r| r.latest.clone());
+
+    let query = picker.query.read(cx).value().to_string();
+    let mut body = div().flex().flex_col().gap(t().d(2.));
+    match &picker.tags {
+        None => {
+            body = body.child(
+                div()
+                    .py(t().d(18.))
+                    .text_size(t().fs(11.5))
+                    .text_color(rgb(muted()))
+                    .child("tag 清单读着…"),
+            );
+        }
+        Some(tags) if tags.is_empty() => {
+            // 无 tag 仓（demo notag 屏）：胶囊已是短哈希；这里说清退路。
+            body = body
+                .child(
+                    div()
+                        .py(t().d(10.))
+                        .text_size(t().fs(11.5))
+                        .text_color(rgb(muted()))
+                        .child(
+                            "上游不打 tag —— 钉 commit 一样能回滚，只是少了人话门面。\n镜像里现查的提交历史还没进清单；拉镜像后再试。",
+                        ),
+                )
+                .child(snapshot_row());
+        }
+        Some(tags) => {
+            let shown = filter_picker_rows(&query, tags);
+            let stable: Vec<&PickerRow> =
+                shown.iter().filter(|r| r.kind.as_deref() != Some("pre")).collect();
+            let pre: Vec<&PickerRow> =
+                shown.iter().filter(|r| r.kind.as_deref() == Some("pre")).collect();
+            if shown.is_empty() {
+                body = body.child(
+                    div()
+                        .py(t().d(14.))
+                        .text_size(t().fs(11.5))
+                        .text_color(rgb(muted()))
+                        .child("没对上的版本 —— 换个词搜。"),
+                );
+            }
+            if !stable.is_empty() {
+                body = body.child(picker_group_head("稳定版"));
+                for t in stable {
+                    body = body.child(picker_row(t, cur.as_deref(), latest.as_deref(), cx));
+                }
+            }
+            if !pre.is_empty() {
+                body = body.child(picker_group_head("预发"));
+                for t in pre {
+                    body = body.child(picker_row(t, cur.as_deref(), latest.as_deref(), cx));
+                }
+            }
+            body = body.child(picker_group_head("快照"));
+            body = body.child(snapshot_row());
+        }
+    }
+
+    let err_line = picker.err.as_ref().map(|e| {
+        div()
+            .text_size(t().fs(11.))
+            .text_color(rgb(t().p.danger_fg))
+            .child(format!("tag 清单读不到：{e}（版本管理要新内核）"))
+    });
+
+    let dialog = div()
+        .flex()
+        .flex_col()
+        .gap(t().d(8.))
+        .w(t().d(560.))
+        .max_h(t().d(520.))
+        .p(t().d(18.))
+        .rounded(t().r(12.))
+        .bg(rgb(t().p.overlay))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .shadow_lg()
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(t().d(8.))
+                .child(div().text_size(t().fs(13.5)).child("选版本"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(t().d(0.))
+                        .overflow_hidden()
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(t().p.faint))
+                        .font_family("JetBrainsMono")
+                        .child(url),
+                )
+                .child(
+                    div()
+                        .id("up-picker-close")
+                        .text_size(t().fs(12.))
+                        .text_color(rgb(t().p.faint))
+                        .hover(|el| el.text_color(rgb(text_color())))
+                        .child("×")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.upstream_close_picker(cx);
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .h(t().d(28.))
+                .child(Input::new(&picker.query).appearance(true)),
+        )
+        .children(err_line)
+        .child(
+            div()
+                .id(ElementId::Name("up-picker-scroll".into()))
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(t().d(0.))
+                .overflow_y_scroll()
+                .child(body),
+        )
+        .child(
+            div()
+                .text_size(t().fs(10.5))
+                .text_color(rgb(t().p.faint))
+                .child("tag 是门面，commit 是锚 —— 切过去 = 镜像 checkout + sources.json 落两行"),
+        );
+    scrim(dialog)
+}
+
+fn picker_group_head(label: &str) -> Div {
+    div()
+        .pt(t().d(8.))
+        .pb(t().d(3.))
+        .text_size(t().fs(10.5))
+        .text_color(rgb(t().p.faint))
+        .child(label.to_string())
+}
+
+/// 选择器的一行：`{tag, 日期, sha}` + 当前 / 上游最新 标。当前行点不动。
+fn picker_row(
+    item: &PickerRow,
+    cur: Option<&str>,
+    latest: Option<&str>,
+    cx: &mut Context<Desktop>,
+) -> AnyElement {
+    let is_cur = Some(item.t.as_str()) == cur;
+    let is_latest = !is_cur && Some(item.t.as_str()) == latest;
+    let (tag, sha) = (item.t.clone(), item.sha.clone());
+    let row = div()
+        .id(ElementId::Name(format!("up-pick-{}", item.t).into()))
+        .flex()
+        .items_center()
+        .gap(t().d(8.))
+        .px(t().d(8.))
+        .py(t().d(6.))
+        .rounded(t().r(6.))
+        .text_size(t().fs(11.5))
+        .when(is_cur, |el| el.bg(rgb(t().p.accent_soft)))
+        .hover(|el| el.bg(rgb(t().p.row_hover)))
+        .child(
+            div()
+                .font_family("JetBrainsMono")
+                .text_size(t().fs(11.))
+                .min_w(t().d(86.))
+                .child(item.t.clone()),
+        )
+        .child(
+            div()
+                .text_size(t().fs(10.5))
+                .text_color(rgb(t().p.faint))
+                .min_w(t().d(40.))
+                .child(item.date.clone().unwrap_or_default()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(t().d(0.))
+                .text_size(t().fs(10.5))
+                .text_color(rgb(t().p.faint))
+                .font_family("JetBrainsMono")
+                .child(item.sha.chars().take(7).collect::<String>()),
+        )
+        .when(is_cur, |el| {
+            el.child(
+                div()
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(t().p.accent_fg))
+                    .child("当前 · 钉在这"),
+            )
+        })
+        .when(is_latest, |el| {
+            el.child(
+                div()
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(t().p.warn))
+                    .child("上游最新"),
+            )
+        });
+    if is_cur {
+        row.into_any_element()
+    } else {
+        row.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.upstream_pick_version(tag.clone(), sha.clone(), cx);
+        }))
+        .into_any_element()
+    }
+}
+
+/// 快照行（main 实时跟着走）：永远在清单末尾，标「不推荐钉」，不挂点击。
+fn snapshot_row() -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(t().d(8.))
+        .px(t().d(8.))
+        .py(t().d(6.))
+        .rounded(t().r(6.))
+        .text_size(t().fs(11.5))
+        .child(
+            div()
+                .font_family("JetBrainsMono")
+                .text_size(t().fs(11.))
+                .min_w(t().d(86.))
+                .text_color(rgb(t().p.faint))
+                .child("main"),
+        )
+        .child(
+            div()
+                .text_size(t().fs(10.5))
+                .text_color(rgb(t().p.faint))
+                .min_w(t().d(40.))
+                .child("实时"),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(t().d(0.))
+                .text_size(t().fs(10.5))
+                .text_color(rgb(t().p.faint))
+                .child("跟着上游走，不推荐钉"),
+        )
+}
+
+/// #34 切版本确认层：**不可逆动作多走一步** —— 写影响不写「确定吗」。
+/// 影响三条（都是本地推导的实话）：已导入不动 / 本地改过只标不覆盖 / 锚从旧换新。
+/// diff 摘要没做 —— 引擎没有「两个 tag 之间 diff」的端点，做不了真的就不做假的
+/// （decisions.md #34）。
+fn switch_confirm_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let Some(confirm) = desk.upstream.switch_confirm.as_ref() else {
+        return div().into_any_element();
+    };
+    let old_anchor = confirm
+        .cur_sha
+        .as_deref()
+        .map(|s| s.chars().take(7).collect::<String>())
+        .unwrap_or_else(|| "—".into());
+    let new_anchor: String = confirm.pin.chars().take(7).collect();
+    let face = confirm.cur_tag.clone().unwrap_or_else(|| "（无门面）".into());
+
+    let mut dialog = div()
+        .flex()
+        .flex_col()
+        .gap(t().d(9.))
+        .w(t().d(460.))
+        .p(t().d(20.))
+        .rounded(t().r(12.))
+        .bg(rgb(t().p.overlay))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .shadow_lg()
+        .child(div().text_size(t().fs(13.5)).child(format!("切到 {}", confirm.tag)))
+        .child(
+            div()
+                .text_size(t().fs(11.5))
+                .text_color(rgb(muted()))
+                .child("镜像 checkout 过去 —— 本地对话马上用这版。看清楚动了什么再切："),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(t().d(5.))
+                .px(t().d(10.))
+                .py(t().d(9.))
+                .rounded(t().r(7.))
+                .border(t().d(1.))
+                .border_color(rgb(t().p.line_soft))
+                .font_family("JetBrainsMono")
+                .text_size(t().fs(11.))
+                .child(
+                    div()
+                        .text_color(rgb(t().p.faint))
+                        .child(format!("门面 {face} → {}", confirm.tag)),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(t().p.faint))
+                        .child(format!("锚   {old_anchor} → {new_anchor}")),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(t().d(5.))
+                .text_size(t().fs(11.5))
+                .child(div().flex().gap(t().d(7.)).child("·").child(
+                    "已导入的技能不动（adopt 出来的已经是你的）",
+                ))
+                .child(div().flex().gap(t().d(7.)).child("·").child(
+                    "本地改过的技能只标「上游已变」，不自动覆盖",
+                ))
+                .child(div().flex().gap(t().d(7.)).child("·").child(format!(
+                    "钉的锚从 {old_anchor} 换 {new_anchor}（tag 还是门面）",
+                ))),
+        );
+
+    // 400 BadTag：引擎回的现有 tag 清单就地展示，让人重选。
+    if let Some(bad) = confirm.bad_tags.as_ref() {
+        let mut list = div().flex().flex_col().gap(t().d(2.));
+        for row in bad {
+            let (tag, sha) = (row.t.clone(), row.sha.clone());
+            list = list.child(
+                div()
+                    .id(ElementId::Name(format!("up-badtag-{}", row.t).into()))
+                    .flex()
+                    .items_center()
+                    .gap(t().d(8.))
+                    .px(t().d(6.))
+                    .py(t().d(4.))
+                    .rounded(t().r(5.))
+                    .text_size(t().fs(11.))
+                    .hover(|el| el.bg(rgb(t().p.row_hover)))
+                    .child(div().font_family("JetBrainsMono").child(row.t.clone()))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_size(t().fs(10.5))
+                            .text_color(rgb(t().p.faint))
+                            .font_family("JetBrainsMono")
+                            .child(row.sha.chars().take(7).collect::<String>()),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        // 就地换目标：拿清单里那行重进确认层。
+                        if let Some(confirm) = this.upstream.switch_confirm.take() {
+                            this.upstream.switch_confirm = Some(SwitchConfirm {
+                                source: confirm.source,
+                                tag: tag.clone(),
+                                pin: sha.clone(),
+                                cur_tag: confirm.cur_tag,
+                                cur_sha: confirm.cur_sha,
+                                busy: false,
+                                err: None,
+                                bad_tags: None,
+                            });
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        dialog = dialog
+            .child(
+                div()
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(t().p.warn))
+                    .child("引擎说这个 tag 不在清单里 —— 现有的这些，点一条换目标："),
+            )
+            .child(list);
+    }
+
+    if let Some(err) = confirm.err.as_ref() {
+        dialog = dialog.child(
+            div()
+                .text_size(t().fs(11.))
+                .text_color(rgb(t().p.danger_fg))
+                .child(err.clone()),
+        );
+    }
+
+    dialog = dialog.child(
+        div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(t().d(8.))
+            .mt(t().d(4.))
+            .child(ghost("up-switch-cancel", "取消", cx, |this, cx| {
+                this.upstream_cancel_switch(cx)
+            }))
+            .child(if confirm.busy {
+                pri_off("up-switch-go", "切换中…")
+            } else {
+                pri("up-switch-go", "切过去", cx, |this, cx| {
+                    this.upstream_do_switch(cx)
+                })
+            }),
+    );
+    scrim(dialog)
+}
+
+/// #34 新版本横幅（demo notify 屏）：`<源> 有新版本 <tag> · 落后 N` + 三出口。
+/// 看看（跳选择器）/ 稍后（下次 check 再提）/ 跳过此版（这个版本不再提醒）。
+fn version_banner(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let Some(overview) = desk.upstream.overview.as_ref() else {
+        return div().into_any_element();
+    };
+    let Some((source, latest, behind)) =
+        pick_banner(&overview.sources, &desk.upstream.skip, &desk.upstream.dismissed)
+    else {
+        return div().into_any_element();
+    };
+    let src = source.clone();
+    div()
+        .id("up-version-banner")
+        .mx(t().d(22.))
+        .mt(t().d(10.))
+        .px(t().d(12.))
+        .py(t().d(8.))
+        .rounded(t().r(8.))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.warn))
+        .bg(rgb(t().p.warn_soft))
+        .flex()
+        .items_center()
+        .gap(t().d(10.))
+        .child(
+            div()
+                .w(t().d(7.))
+                .h(t().d(7.))
+                .rounded(t().r(3.5))
+                .bg(rgb(t().p.warn))
+                .flex_none(),
+        )
+        .child(
+            div()
+                .text_size(t().fs(11.5))
+                .text_color(rgb(t().p.warn))
+                .child(format!("{src} 有新版本 {latest} · 落后 {behind}")),
+        )
+        .child(div().flex_1())
+        .child(
+            Button::new("up-banner-see")
+                .ghost()
+                .small()
+                .compact()
+                .label("看看")
+                .on_click({
+                    let src = source.clone();
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        // 看看 = 跳到那个源 + 开选择器（要看正文得再点；这里给最近的入口）。
+                        this.upstream_select_source(src.clone(), cx);
+                        cx.notify();
+                    })
+                }),
+        )
+        .child(
+            Button::new("up-banner-later")
+                .ghost()
+                .small()
+                .compact()
+                .label("稍后")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.upstream_later_version(cx);
+                })),
+        )
+        .child(
+            Button::new("up-banner-skip")
+                .ghost()
+                .small()
+                .compact()
+                .label("跳过此版")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.upstream_skip_version(cx);
+                })),
         )
         .into_any_element()
 }
@@ -5353,8 +6466,30 @@ mod tests {
             dead_reason: reason.map(str::to_string),
             license: None,
             license_file: None,
+            cur: None,
+            cur_sha: None,
+            latest: None,
+            latest_sha: None,
+            behind: 0,
+            tag_orphan: false,
             extra: Default::default(),
         }
+    }
+
+    /// 带版本字段的行（#34）：`cur` 门面 + `behind` 落后数 + `latest`。
+    fn vrow(
+        name: &str,
+        cur: Option<&str>,
+        cur_sha: Option<&str>,
+        latest: Option<&str>,
+        behind: u64,
+    ) -> UpstreamStatus {
+        let mut base = row(name, "ready", false, false, None);
+        base.cur = cur.map(str::to_string);
+        base.cur_sha = cur_sha.map(str::to_string);
+        base.latest = latest.map(str::to_string);
+        base.behind = behind;
+        base
     }
 
     /// 一条已导入技能的逐条状态。
@@ -5554,6 +6689,7 @@ mod tests {
             url: url.into(),
             branch: None,
             prefix: None,
+            tag: None,
             avatar: None,
             version: commit.map(|c| SourceVersion {
                 commit: c.into(),
@@ -5740,5 +6876,214 @@ mod tests {
         let without = r#"{"name":"mine","summary":""}"#;
         assert!(strip_upstream(without).is_none());
         assert!(strip_upstream("不是 JSON").is_none());
+    }
+
+    // ── #34：版本管理四块 UI 的纯逻辑 ──────────────────
+
+    use super::{badge_count, capsule_copy, row_tail_version, SkipFile};
+
+    /// #34 胶囊：有门面（cur）才有胶囊；落后带黄点；无 tag 退化成短哈希；
+    /// tag_orphan 降级「上游已移除」；老内核没字段 → 不画（None）。
+    #[test]
+    fn 胶囊文案四档() {
+        use super::Capsule;
+        // 老内核：cur/cur_sha 都没有 → 不画胶囊。
+        assert_eq!(capsule_copy(&vrow("m", None, None, None, 0)), None);
+        // 正常：钉在 tag 上，落后 → 黄点。
+        assert_eq!(
+            capsule_copy(&vrow("m", Some("v2.3.0"), Some("7f3a1c2"), Some("v2.4.0"), 1)),
+            Some(Capsule { text: "v2.3.0".into(), behind: true })
+        );
+        // 最新：没有黄点。
+        assert_eq!(
+            capsule_copy(&vrow("m", Some("v2.4.0"), Some("2d8cafe"), Some("v2.4.0"), 0)),
+            Some(Capsule { text: "v2.4.0".into(), behind: false })
+        );
+        // 无 tag 仓：cur 没有、只有 cur_sha → 退化成短哈希（前 7 位）。
+        assert_eq!(
+            capsule_copy(&vrow("m", None, Some("4c1de20aa"), None, 0)),
+            Some(Capsule { text: "4c1de20".into(), behind: false })
+        );
+        // tag_orphan：门面还在但上游删了。
+        let mut orphan = vrow("m", Some("v2.3.0"), Some("7f3a1c2"), None, 0);
+        orphan.tag_orphan = true;
+        assert_eq!(
+            capsule_copy(&orphan),
+            Some(Capsule { text: "v2.3.0（上游已移除）".into(), behind: false })
+        );
+    }
+
+    /// #34 左列行尾版本：落后黄 / 最新灰 / 无 tag 灰「无tag」/ 老内核不显示（回退原行为）。
+    #[test]
+    fn 行尾版本四档() {
+        use super::TailVer;
+        // 老内核：什么版本字段都没有 → None（行尾照旧显示「有新版」那套）。
+        assert_eq!(row_tail_version(&vrow("m", None, None, None, 0)), None);
+        // 落后：黄色。
+        assert_eq!(
+            row_tail_version(&vrow("m", Some("v2.3.0"), Some("7f3a1c2"), Some("v2.4.0"), 1)),
+            Some(("v2.3.0 ↑1".into(), TailVer::Behind))
+        );
+        // 最新：灰色。
+        assert_eq!(
+            row_tail_version(&vrow("m", Some("v2.4.0"), Some("2d8cafe"), Some("v2.4.0"), 0)),
+            Some(("v2.4.0".into(), TailVer::Current))
+        );
+        // 无 tag：灰「无tag」。
+        assert_eq!(
+            row_tail_version(&vrow("m", None, Some("4c1de20"), None, 0)),
+            Some(("无tag".into(), TailVer::NoTag))
+        );
+        // tag_orphan：黄（门面失效了得让人看见）。
+        let mut orphan = vrow("m", Some("v2.3.0"), Some("7f3a1c2"), None, 0);
+        orphan.tag_orphan = true;
+        assert_eq!(
+            row_tail_version(&orphan),
+            Some(("v2.3.0 ↯".into(), TailVer::Behind))
+        );
+    }
+
+    /// #34 左列头部角标：有新版的源数（behind>0 且有门面/锚可钉）。死链不算。
+    #[test]
+    fn 角标数有新版的源() {
+        let rows = vec![
+            vrow("a", Some("v2.3.0"), Some("7f3a1c2"), Some("v2.4.0"), 1),
+            vrow("b", Some("v1.0.0"), Some("111"), Some("v1.0.0"), 0),
+            vrow("c", None, Some("4c1de20"), None, 0),
+            vrow("d", Some("v0.9.0"), Some("999"), Some("v1.0.0"), 2),
+        ];
+        assert_eq!(badge_count(&rows), 2);
+        // 死链不报新版本（远端都问不着了，behind 是假情报）。
+        let mut dead = vrow("e", Some("v0.9.0"), Some("999"), Some("v1.0.0"), 2);
+        dead.dead = true;
+        assert_eq!(badge_count(&[dead]), 0);
+    }
+
+    /// #34 跳过表（本地状态，不进内核）：load/save 的落盘形状，老文件 / 坏文件兑底。
+    #[test]
+    fn 跳过表读写兜底() {
+        let dir = std::env::temp_dir().join(format!("nousdesk-skip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("skipped.json");
+        let store = SkipFile { path: path.clone() };
+        // 没文件：空表。
+        assert_eq!(store.load(), serde_json::Map::new());
+        // 写 + 读回。
+        let mut table = serde_json::Map::new();
+        table.insert(
+            "mattpocock".into(),
+            serde_json::json!({ "version": "v2.4.0", "at": "2026-11-28" }),
+        );
+        store.save(&table).unwrap();
+        assert_eq!(store.load(), table);
+        // 坏文件：空表，不 panic。
+        std::fs::write(&path, "not json").unwrap();
+        assert_eq!(store.load(), serde_json::Map::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #34 选择器搜索：版本号 / 说明都认；空 query 全过；不区分大小写。
+    /// 说明（note）不在 `Tag` 里 —— 搜索拿的是弹层自己的行（`PickerRow`）。
+    #[test]
+    fn 选择器搜索认版本号和说明() {
+        use super::{filter_picker_rows, PickerRow};
+        let rows = vec![
+            PickerRow {
+                t: "v2.4.0".into(),
+                sha: "2d8cafe".into(),
+                date: Some("11-28".into()),
+                note: Some("research 重写：出处必须挂链接".into()),
+                kind: None,
+            },
+            PickerRow {
+                t: "v2.3.0".into(),
+                sha: "7f3a1c2".into(),
+                date: Some("11-12".into()),
+                note: Some("grilling 拷问三档强度".into()),
+                kind: None,
+            },
+            PickerRow {
+                t: "v2.4.0-rc1".into(),
+                sha: "1a9f3e2".into(),
+                date: None,
+                note: Some("预发：目录结构改版".into()),
+                kind: Some("pre".into()),
+            },
+        ];
+        assert_eq!(filter_picker_rows("", &rows).len(), 3, "空 query 全过");
+        assert_eq!(filter_picker_rows("2.4", &rows).len(), 2);
+        assert_eq!(filter_picker_rows("RC1", &rows).len(), 1, "大小写不敏感");
+        assert_eq!(filter_picker_rows("grilling", &rows).len(), 1, "说明也认");
+        assert_eq!(filter_picker_rows("不存在", &rows).len(), 0);
+    }
+
+    /// #34 横幅判定：第一个「有新版且没跳过」的源上横幅；跳过此版不再提，
+    /// 下个版本再提；「稍后」只是本轮不提（下次 check 再提）；check unreachable 不提。
+    /// 纯函数：概览行 + 跳过表 + dismissed → 该上横幅的那条。
+    #[test]
+    fn 横幅只认未跳过的源() {
+        use super::pick_banner;
+        let rows = vec![
+            vrow("a", Some("v2.3.0"), Some("7f3a1c2"), Some("v2.4.0"), 1),
+            vrow("b", Some("v1.0.0"), Some("111"), Some("v1.1.0"), 1),
+            vrow("c", Some("v0.9.0"), Some("222"), Some("v1.0.0"), 0), // 没落后，不提
+        ];
+        // 没跳过：第一个落后的源。
+        let banner = pick_banner(&rows, &serde_json::Map::new(), &[]).unwrap();
+        assert_eq!(banner, ("a".to_string(), "v2.4.0".to_string(), 1));
+        // 跳过 a 的 v2.4.0 → 下一个（b）。
+        let mut skip = serde_json::Map::new();
+        skip.insert(
+            "a".into(),
+            serde_json::json!({ "version": "v2.4.0", "at": "2026-11-28" }),
+        );
+        let banner = pick_banner(&rows, &skip, &[]).unwrap();
+        assert_eq!(banner.0, "b");
+        // a 出了 v2.5.0（没跳过）→ 又轮到 a。
+        let rows2 = vec![
+            vrow("a", Some("v2.3.0"), Some("7f3a1c2"), Some("v2.5.0"), 2),
+            vrow("b", Some("v1.0.0"), Some("111"), Some("v1.1.0"), 0),
+        ];
+        let banner = pick_banner(&rows2, &skip, &[]).unwrap();
+        assert_eq!(banner, ("a".to_string(), "v2.5.0".to_string(), 2));
+        // 「稍后」：dismissed 里写着（源, 版本），本轮不提。
+        let dismissed = vec![("a".to_string(), "v2.4.0".to_string())];
+        let banner = pick_banner(&rows, &serde_json::Map::new(), &dismissed).unwrap();
+        assert_eq!(banner.0, "b");
+        // 全跳过 / 全稍后 / 全最新 → 不上横幅。
+        let mut skip2 = serde_json::Map::new();
+        skip2.insert(
+            "a".into(),
+            serde_json::json!({ "version": "v2.4.0", "at": "x" }),
+        );
+        skip2.insert(
+            "b".into(),
+            serde_json::json!({ "version": "v1.1.0", "at": "x" }),
+        );
+        assert_eq!(pick_banner(&rows, &skip2, &[]), None);
+        // 死链不提（behind 是假情报）。
+        let mut dead = vrow("dead", Some("v0.9.0"), Some("999"), Some("v1.0.0"), 2);
+        dead.dead = true;
+        assert_eq!(pick_banner(&[dead], &serde_json::Map::new(), &[]), None);
+    }
+
+    /// #34 requestId：同一个目标态（源 + 新锚）重试用同一个锚 —— 回包丢了再点一次
+    /// 不会落第二条提交；切到别的版本就是新锚。与会话置顶同一套规矩。
+    #[test]
+    fn 切版本的_request_id_同目标态同锚() {
+        use super::switch_request_id;
+        assert_eq!(
+            switch_request_id("mattpocock", "2d8cafe"),
+            switch_request_id("mattpocock", "2d8cafe")
+        );
+        assert_ne!(
+            switch_request_id("mattpocock", "2d8cafe"),
+            switch_request_id("mattpocock", "7f3a1c2")
+        );
+        assert_ne!(
+            switch_request_id("mattpocock", "2d8cafe"),
+            switch_request_id("anthropic", "2d8cafe")
+        );
+        assert!(switch_request_id("mattpocock", "2d8cafe").starts_with("desk-up-"));
     }
 }
