@@ -30,6 +30,7 @@ mod editor_presets;
 mod elements;
 #[cfg(test)]
 mod elements_tests;
+mod export;
 mod fonts;
 mod live;
 mod list_action_icons;
