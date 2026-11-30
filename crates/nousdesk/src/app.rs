@@ -349,6 +349,27 @@ pub struct Desktop {
     paste_len: usize,
     /// 本机「最近打开过哪几条」：只喂排序，见 `recent.rs` 的模块注释。
     recent: Recent,
+    /// 输入框草稿 + 清空/大改写前的快照（票 #59 · demo 02-C）。**纯本机**：
+    /// 不写引擎、不上报、不进 `desktop.toml`，见 `draft_store.rs` 的模块注释。
+    drafts: crate::draft_store::Store,
+    /// 输入框里这段文字**属于哪个会话**。切会话靠它把旧文本存回正确的会话，
+    /// 而不是记到刚点开的那条头上。`None` = 还没归过账。
+    draft_for: Option<i64>,
+    /// 上一次采样到的文本。判「清空 / 大改写」拿它当 `before`（快照存的是它，不是新文本）。
+    draft_seen: String,
+    /// 草稿有改动还没写盘。
+    draft_dirty: bool,
+    /// 上一次把草稿写盘的时刻（`None` = 这个进程还没写过）。配合
+    /// `draft_store::should_flush` 做 400ms 节流。
+    draft_flushed_at: std::cell::Cell<Option<std::time::Instant>>,
+    /// 「补尾」定时器已经点着了没有：节流丢掉的那一次改动靠它在 400ms 后兑一次，
+    /// 别一次输入起一堆定时器。
+    draft_timer: bool,
+    /// 切会话后要填回输入框的那段草稿。`set_value` 要 `&mut Window`，而切会话那条路
+    /// （`select_session_inner`）拿不到 —— 所以在这里停一帧，`render` 开头搭上。
+    draft_fill: Option<String>,
+    /// 输入区上方那块「草稿历史」浮层面板开着没有。
+    drafts_open: bool,
     /// 键盘是否停在会话列表上（↑↓ 换会话、↵ 回输入框、Esc 回搜索框）。
     /// 从搜索框按 ↓、或者鼠标点一行都会把它立起来。
     list_keys: bool,
@@ -648,6 +669,8 @@ impl Desktop {
                         // `/` 面板的高亮/收起也跟着重置（只认输入框当前内容这一份真相）。
                         InputEvent::Change => {
                             this.slash.reset();
+                            // 02-C：每敲一个字采样一次（快照判定当场做，写盘 400ms 节流）。
+                            this.draft_on_change(cx);
                             // Desk#63：长粘贴的兜底。正常走 `on_paste` 拦下来；这里只盯
                             // “一次多出一大截”（异步剪贴板 / 别的路径），不让大粘贴漏网。
                             this.note_pasted_growth(cx);
@@ -1025,6 +1048,20 @@ impl Desktop {
                     }
                     let closed = weak
                         .update(app, |this, cx| {
+                            if !this.drafts_open {
+                                return false;
+                            }
+                            this.drafts_open = false;
+                            cx.notify();
+                            true
+                        })
+                        .unwrap_or(false);
+                    if closed {
+                        app.stop_propagation();
+                        return;
+                    }
+                    let closed = weak
+                        .update(app, |this, cx| {
                             if !this.cfg_visible() {
                                 return false;
                             }
@@ -1288,6 +1325,15 @@ impl Desktop {
             paste_len: 0,
             search,
             recent: Recent::load(),
+            // 草稿在 `Desktop::new` 末尾启一次恢复（那里有 `&mut Window`）。
+            drafts: crate::draft_store::Store::load(),
+            draft_for: None,
+            draft_seen: String::new(),
+            draft_dirty: false,
+            draft_flushed_at: std::cell::Cell::new(None),
+            draft_timer: false,
+            draft_fill: None,
+            drafts_open: false,
             list_keys: false,
             list_index: std::cell::RefCell::new(ListIndex::default()),
             win_geom: std::cell::Cell::new(None),
@@ -1360,6 +1406,11 @@ impl Desktop {
             nav: SessionNav::new(),
             _subs: subs,
         };
+        // 02-C：重开之后把「最近编辑过的那条草稿」放回输入框。验收就是
+        // 「打半句 → 杀进程 → 重开，草稿原样」。**不发明「上次打开哪个会话」**
+        // 这份额外状态：只认 `drafts.json` 里 `at` 最新的那条，等 selection 同步过来
+        // 时 `select_session_inner` 自己会把账对齐。
+        this.draft_restore_on_start(window, cx);
         this.bootstrap(cx);
         // 关窗前补一次几何落盘：`render` 里那 400ms 节流可能刚好错过
         // 「调完窗口立刻关掉」那一下。关窗后窗口已经没了 —— 取不到就认了。
@@ -1978,6 +2029,9 @@ impl Desktop {
         if self.selected == Some(id) && !force {
             return;
         }
+        // 02-C：先把旧会话的文本存回**旧会话**，再把新会话的草稿排到下一帧填进输入框。
+        // 必须放在 `self.selected = Some(id)` 之前 —— `draft_for` 跟的是「这段字属于谁」。
+        self.draft_switch(id, cx);
         self.selected = Some(id);
         if publish
             && self.caps.as_ref().is_some_and(|caps| {
@@ -2189,6 +2243,8 @@ impl Desktop {
                         // 选完把 `/xxx` 从输入框里清掉，别让它留着挡下一次输入。
                         this.input
                             .update(cx, |input, cx| input.set_value("", window, cx));
+                        // `set_value` 不发 `Change`：草稿账自己对齐（命令不算正文）。
+                        this.draft_note_cleared(cx);
                         this.slash.reset();
                         this.slash.dismissed = true;
                     }
@@ -2275,6 +2331,9 @@ impl Desktop {
                     ask.chars,
                     ask.tokens
                 );
+                // 02-C：代码改输入框不发 `Change` —— 主动记一次草稿，别让这 6000 字
+                // 只活到下一次敲键（关窗就没了）。
+                self.draft_on_change(cx);
                 // 代价提示不阻塞：发送键照旧能按，只是这一轮多贵写在明面上。
                 self.paste = Some(Bar::Cost(Cost::for_text(&joined)));
             }
@@ -2286,6 +2345,7 @@ impl Desktop {
                 // 那就老实说，并把文本还给输入框（不许吞掉用户的粘贴内容）。
                 log::warn!("引擎声明了附件接口，但客户端还没接上：缺 POST /v1/resources");
                 self.paste_into_input(&ask.text, window, cx);
+                self.draft_on_change(cx);
                 self.paste = Some(Bar::Note(
                     "引擎已声明附件接口，客户端还没接上（缺 POST /v1/resources，TODO(kernel)）"
                         .into(),
@@ -2324,6 +2384,15 @@ impl Desktop {
             .update(cx, |input, cx| input.set_value(&joined, window, cx));
         self.paste_len = joined.chars().count();
         joined
+    }
+
+    /// 把「输入框上一次字数」对齐到当前值。
+    ///
+    /// **代码**改输入框（`set_value`：草稿恢复、切会话填回）**不发** `InputEvent::Change`
+    /// （`draft_store` 那边也是靠这一点）。基线不跟着动的话，下一次真敲一个字就会被
+    /// 当成「一次多出一大截」而误报一行代价提示 —— 那行话是估算，但也不能凭空冒出来。
+    fn sync_paste_baseline(&mut self, cx: &App) {
+        self.paste_len = self.input.read(cx).text().len_chars();
     }
 
     /// `on_paste` 没拦到的长粘贴：`InputEvent::Change` 的字数兜底。
@@ -2761,6 +2830,10 @@ impl Desktop {
                 // 发出去 = 这一轮的大粘贴已经处理完了，选择条 / 代价行一并撤掉。
                 self.paste = None;
                 self.paste_len = 0;
+                // 02-C：发出去的这句话不再是草稿 —— 清掉当前草稿，但**不存快照**
+                // （发出去不是误删，见票面）。草稿历史里已有快照照样留着。
+                // 重发（`anchor` 那一支）没动输入框，就不碰草稿账。
+                self.draft_note_cleared(cx);
                 // 自己先当听众：先在本地插一条用户气泡，再开流。**只有新发才插**。
                 self.entries.push(nous_engine::types::Entry {
                     id: serde_json::Value::Null,
@@ -2785,7 +2858,6 @@ impl Desktop {
             text: text.clone(),
             anchor: anchor.clone(),
         });
-
         self.live = Some(String::new());
         self.live_tools.clear();
         // **不换 Live**：常连的合帧循环靠 `Arc::ptr_eq` 认身份，换掉会让循环退场。
@@ -3883,6 +3955,342 @@ impl Desktop {
         .detach();
     }
 
+    // ── 输入区草稿（票 #59 · demo 02-C）─────────────────────
+    //
+    // 四件事：当前草稿实时落本地、清空/大改写前留一份快照、切会话把账对齐、
+    // 输入区边上给一个人口（「草稿历史」）。判定逻辑全在 `draft_store` 里（纯函数 + 单测），
+    // 这里只负责「什么时候采样 / 什么时候填回输入框 / 什么时候写盘」。
+
+    /// 重开之后把「最近编辑过的那条草稿」放回输入框。
+    ///
+    /// 为什么不恢复「上次打开哪个会话」：那是**另一份状态**，今天仓里没有、票面也
+    /// 没要（`decisions.md` 2026-11-30 那条）。这里只把文字摆回输入框，并把
+    /// `draft_for` 记成它的会话 id —— 等 selection 同步过来，`select_session_inner`
+    /// 会按「旧会话存回去 / 新会话取出来」的规矩把账算对，一个字都不会错挂。
+    fn draft_restore_on_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, text)) = self.drafts.latest().map(|(id, t)| (id, t.to_string())) else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        log::info!(
+            "恢复草稿：会话 {id}，{} 字",
+            crate::draft_store::char_count(&text)
+        );
+        self.draft_for = Some(id);
+        self.draft_seen = text.clone();
+        self.input
+            .update(cx, |input, cx| input.set_value(text, window, cx));
+        self.sync_paste_baseline(cx);
+    }
+
+    /// 输入框内容变了（`InputEvent::Change`）。每敲一个字都会来一次：
+    /// 「该不该留快照」当场算完（纯内存），**写盘**交给 400ms 节流 + 补尾。
+    fn draft_on_change(&mut self, cx: &mut Context<Self>) {
+        // 没选会话也没归过账（比如刚建完还没选中）：这段字没有主，不存。
+        let Some(id) = self.draft_for.or(self.selected) else {
+            return;
+        };
+        self.draft_for = Some(id);
+        let now_text = self.input.read(cx).value().to_string();
+        if now_text == self.draft_seen {
+            return;
+        }
+        let snapped = crate::draft_store::sample(
+            &mut self.drafts,
+            id,
+            &self.draft_seen,
+            &now_text,
+            crate::draft_store::now(),
+        );
+        self.draft_seen = now_text;
+        if snapped {
+            // 就一行：用户看不见，但「我那段怎么没了」的时候日志里能对上。
+            log::info!("草稿快照：会话 {id} 存了一份");
+        }
+        self.draft_touch(cx);
+    }
+
+    /// 起草稿了：该写就写，不该写（400ms 内刚写过）就点一个补尾定时器。
+    fn draft_touch(&mut self, cx: &mut Context<Self>) {
+        self.draft_dirty = true;
+        let since = self.draft_flushed_at.get().map(|at| at.elapsed());
+        if crate::draft_store::should_flush(true, since) {
+            self.draft_flush();
+            return;
+        }
+        if self.draft_timer {
+            return;
+        }
+        self.draft_timer = true;
+        cx.spawn(async move |this, cx| {
+            Timer::after(crate::draft_store::FLUSH_EVERY).await;
+            let _ = this.update(cx, |this, cx| {
+                this.draft_timer = false;
+                if this.draft_dirty {
+                    this.draft_flush();
+                    // 快照可能刚多了一条：面板（开着的话）要跟着长。
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 真正写盘。失败只 warn —— 草稿存不下不该打断打字。
+    fn draft_flush(&mut self) {
+        self.draft_dirty = false;
+        self.draft_flushed_at.set(Some(std::time::Instant::now()));
+        if let Err(e) = self.drafts.save() {
+            log::warn!("草稿没存下（不影响打字）：{e}");
+        }
+    }
+
+    /// 输入框里那段字**当前属于** `draft_for` 的文本。
+    ///
+    /// 切会话排了队还没填回（`draft_fill`）时，输入框里还是上一条的字 —— 那一瞬间
+    /// 如果又切了一次（同一帧里两个 `select_session`），得把「属于谁」算在**排队的那段**上，
+    /// 否则上一条的正文会被记到这条会话头上。
+    fn draft_owned_text(&self, cx: &App) -> String {
+        if let Some(pending) = &self.draft_fill {
+            return pending.clone();
+        }
+        self.input.read(cx).value().to_string()
+    }
+
+    /// 切会话：旧文本存回**旧**会话，新会话的草稿排队等下一帧填进输入框。
+    ///
+    /// 以前切会话完全不碰输入框 —— 于是输入框里那段就成了「跟着人跑」：走到哪条
+    /// 会话都还在，发出去就发错了会话。现在按会话记账。
+    fn draft_switch(&mut self, next: i64, cx: &mut Context<Self>) {
+        let text = self.draft_owned_text(cx);
+        let filled = crate::draft_store::switch(
+            &mut self.drafts,
+            self.draft_for,
+            next,
+            &text,
+            crate::draft_store::now(),
+        );
+        self.draft_for = Some(next);
+        // 面板列的是**这条会话**的快照，换会话就收掉（别把上一条的列表留在屏幕上）。
+        self.drafts_open = false;
+        if filled == text {
+            // 同一条会话（SSE 结束 / 停止之后的刷新），或者两边都空：输入框一个字不动。
+            self.draft_seen = text;
+            return;
+        }
+        self.draft_seen = filled.clone();
+        self.draft_fill = Some(filled);
+        self.draft_touch(cx);
+    }
+
+    /// 输入框被**代码**清空了（发送出去、`/xxx` 选完）。`set_value` 不发 `Change`，
+    /// 所以这里自己把采样基线对齐，也对齐盘上那份草稿。
+    /// **不存快照**：发出去不是误删（票面明确写了）；`/xxx` 是命令，也不是正文。
+    fn draft_note_cleared(&mut self, cx: &mut Context<Self>) {
+        self.draft_seen.clear();
+        if let Some(id) = self.draft_for {
+            self.drafts.clear_draft(id, crate::draft_store::now());
+            self.draft_touch(cx);
+        }
+    }
+
+    /// 面板讲的是哪条会话的快照：优先「输入框里这段属于谁」，其次当前选中。
+    fn drafts_session(&self) -> Option<i64> {
+        self.draft_for.or(self.selected)
+    }
+
+    /// 面板在不在场。跟 `/`、配置面板同一套门槛：没会话、在新对话盘面上都不出现。
+    fn drafts_visible(&self) -> bool {
+        self.drafts_open && self.drafts_session().is_some() && !self.newchat.open
+    }
+
+    fn toggle_drafts(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.drafts_open {
+            self.drafts_open = false;
+            cx.notify();
+            return;
+        }
+        if self.drafts_session().is_none() || self.newchat.open {
+            return;
+        }
+        self.drafts_open = true;
+        // 三块浮层不共存：`/` 面板和「这条对话的设置」都收掉，免得叠在一起。
+        self.slash.dismissed = true;
+        self.cfg.open = false;
+        cx.notify();
+    }
+
+    /// 从历史里点一条填回输入框。**先把现在这段留成快照** —— 恢复本身也是一次大改写,
+    /// 否则「点错一条，原来那段就没了」正好成了这个功能要救的那种事故。
+    fn draft_restore(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.drafts_session() else {
+            return;
+        };
+        let before = self.draft_seen.clone();
+        let snapped = crate::draft_store::sample(
+            &mut self.drafts,
+            id,
+            &before,
+            &text,
+            crate::draft_store::now(),
+        );
+        log::info!("草稿历史：会话 {id} 捞回一份（又存了一份快照={snapped}）");
+        self.draft_seen = text.clone();
+        self.input
+            .update(cx, |input, cx| input.set_value(text, window, cx));
+        self.sync_paste_baseline(cx);
+        self.drafts_open = false;
+        self.draft_touch(cx);
+        cx.notify();
+    }
+
+    /// 工具行里那颗「草稿历史」图标。跟「对话设置」同一个注入方式（`first_tool`
+    /// 那一套）：`composer` 不持状态、不碰 `drafts`，只把递进来的元素摆在工具行里。
+    fn drafts_tool(&self, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.drafts_visible();
+        div()
+            .id(ElementId::Name("tool-drafts".into()))
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(t().d(28.))
+            .rounded(t().r(6.))
+            .when(open, |el| el.bg(rgba(t().p.accent_tint)))
+            .hover(|s| s.cursor_pointer().bg(rgba(t().p.scrim)))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.toggle_drafts(window, cx)
+            }))
+            .child(
+                Icon::new(IconName::RotateCcw)
+                    .size(t().d(18.))
+                    .text_color(rgb(if open { t().p.accent_fg } else { t().p.text_2 })),
+            )
+            .into_any_element()
+    }
+
+    /// 「草稿历史」浮层（demo 02-C：白底、12 圆角、浅分隔线、悬停浅灰）。
+    ///
+    /// 挂在**整窗**那一层，不塞进输入区：塞进去它就是 absolute 浮层，超出输入区那
+    /// 一百多像素的部分 hitbox 会被裁掉 —— 画得出来、hover 也变色，但 `on_click`
+    /// 一次都进不来（配置面板踩过，见 `render` 里那句注释）。位置跟写字区对齐：
+    /// 拿 `composer_scroll.bounds()`（坐标就是窗口坐标）往上推一个卡片的高度。
+    fn drafts_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.drafts_visible() {
+            return None;
+        }
+        // 面板宽：demo 是 360，但窄窗里不能宽过输入区（最多占 80%）。
+        const PANEL_W: f32 = 360.;
+        let id = self.drafts_session()?;
+        let b = self.composer_scroll.bounds();
+        let vh = window.viewport_size().height.as_f32();
+        // 写字区容器两侧各让 12（卡片内边距）+ 1（边框），再往外退一档就是卡片左边。
+        let card_left = b.origin.x.as_f32() - 13.;
+        let card_w = b.size.width.as_f32() + 26.;
+        let width = PANEL_W.min(card_w * 0.8).max(220.);
+        let left = (card_left + 6.).max(12.);
+        // 面板底 = 卡片顶再往上 8（demo 的 `bottom: calc(100% + 8px)`）。
+        let bottom = (vh - b.origin.y.as_f32() + 19.).max(12.);
+
+        let now = crate::draft_store::now();
+        let snaps = self.drafts.snaps(id);
+        let rows: Vec<AnyElement> = if snaps.is_empty() {
+            vec![
+                div()
+                    .px(t().d(14.))
+                    .py(t().d(16.))
+                    .text_size(t().fs(12.))
+                    .text_color(rgb(t().p.faint))
+                    .child("还没有快照 —— 清空或大改写一次输入框，这里就会留一条")
+                    .into_any_element(),
+            ]
+        } else {
+            snaps
+                .iter()
+                .enumerate()
+                .map(|(ix, snap)| {
+                    let text = snap.text.clone();
+                    div()
+                        .id(ElementId::Name(format!("draft-snap-{ix}").into()))
+                        .flex()
+                        .flex_col()
+                        .gap(t().d(2.))
+                        .px(t().d(14.))
+                        .py(t().d(10.))
+                        .border_b(t().d(1.))
+                        .border_color(rgb(t().p.line))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(t().p.hover)))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.draft_restore(text.clone(), window, cx)
+                        }))
+                        .child(
+                            div()
+                                .text_size(t().fs(12.5))
+                                .text_color(rgb(t().p.text))
+                                .truncate()
+                                .child(crate::draft_store::summary(&snap.text, 60)),
+                        )
+                        .child(
+                            div()
+                                .text_size(t().fs(12.))
+                                .text_color(rgb(t().p.muted))
+                                .child(format!(
+                                    "{} · {} 字",
+                                    crate::draft_store::ago(snap.at, now),
+                                    crate::draft_store::char_count(&snap.text),
+                                )),
+                        )
+                        .into_any_element()
+                })
+                .collect()
+        };
+
+        Some(
+            div()
+                .absolute()
+                .left(px(left))
+                .bottom(px(bottom))
+                .w(px(width))
+                .flex()
+                .flex_col()
+                .bg(rgb(t().p.panel))
+                .rounded(t().r(12.))
+                .border(t().d(1.))
+                .border_color(rgb(t().p.line_strong))
+                .shadow(vec![
+                    BoxShadow::new(t().d(0.), t().d(8.), rgba(t().p.shadow).into())
+                        .blur_radius(t().d(30.)),
+                ])
+                .overflow_hidden()
+                .child(
+                    div()
+                        .px(t().d(14.))
+                        .py(t().d(10.))
+                        .bg(rgb(t().p.surface))
+                        .border_b(t().d(1.))
+                        .border_color(rgb(t().p.line))
+                        .text_size(t().fs(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(t().p.text))
+                        .child("草稿历史 · 本会话"),
+                )
+                .child(
+                    div()
+                        // `overflow_y_scroll` 在 `Stateful` 上：先给 id。快照最多 20 条，
+                        // 超了就在面板里滚（不另占一条 `Bar`，面板本身是浮层）。
+                        .id("draft-snap-list")
+                        .flex()
+                        .flex_col()
+                        .max_h(t().d(200.))
+                        .overflow_y_scroll()
+                        .children(rows),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// 当前搜索词（已 trim）。空 = 没在搜。
     fn query(&self, cx: &Context<Self>) -> String {
         self.search.read(cx).value().trim().to_string()
@@ -4752,6 +5160,8 @@ impl Desktop {
                         )
                     },
                 },
+                // 02-C：「草稿历史」那颗（跟设置同一套注入方式，composer 不持状态）。
+                self.drafts_tool(cx),
             ))
             // 「这个会话带什么」那张弹层：跟盘面同一个 `board_sheet`，只是目标不同。
             .children(self.board_sheet(&m, cx))
@@ -5293,7 +5703,8 @@ impl Desktop {
             }))
             .child(row);
 
-        // 右键菜单：打开 / 置顶 / ─── / 更多 › / 重命名 / 复制名字 / ─── / 新建分支。
+        // 右键菜单：打开 / 置顶 / ─── / 更多 › / 重命名 / 复制名字 / 导出 Markdown… /
+        // ─── / 新建分支。
         // 「更多」里的归档 / 撕原件是**独立一层**的子菜单（见 `archive_menu.rs`），
         // 条目顺序、文案、动作映射都在那个模块里；这里只把产出的动作送回 `Desktop`。
         //
@@ -5325,9 +5736,8 @@ impl Desktop {
     /// 会话行右键菜单的出口（票 #5 / #6）。
     ///
     /// 每一项点下去都必须有可见结果（AGENTS：「按钮点下去没反应…都算 bug」）：
-    /// 打开换会话、置顶写进内核、归档 / 撕原件走引擎、复制写剪贴板后弹确认。
-    /// 重命名是唯一还没端点的项（`wire.md` 里没有改名路由），点它给一句说明，
-    /// 不偷偷发请求、也不静默吞掉。
+    /// 打开换会话、置顶写进内核、归档 / 撕原件走引擎、复制写剪贴板后弹确认、
+    /// 导出拼一份 `.md` 落下载目录后弹路径。
     pub(crate) fn on_session_menu(
         &mut self,
         action: crate::archive_menu::SessionMenuAction,
@@ -5349,6 +5759,7 @@ impl Desktop {
                 log::info!("复制会话 id：{id}");
                 self.notify("已复制会话 id", NoticeKind::Info, cx);
             }
+            A::Export { id, name } => self.export_markdown(id, &name, cx),
             A::Archive { id, name } => self.archive_session(id, &name, cx),
             A::ArchiveAndPurge { id, name } => {
                 // 右键一步到位：先弹红框，确认后先归档、成功再撕（true）。
@@ -5358,6 +5769,77 @@ impl Desktop {
             A::Rename { id } => self.open_rename(id, cx),
             A::Fork { id } => self.fork_session(id, cx),
         }
+    }
+
+    /// `导出 Markdown…`（票 #64 / demo 09-A）：把这条会话的全部历史拼成一份 `.md`
+    /// 落进 `templates::export_dir()`（`~/下载` / `~/Downloads` / 家目录）。
+    ///
+    /// 右键的那条**可能不是当前打开的**，所以单独 `GET /v1/entries` 现拉，
+    /// 不先 `select_session` —— 那会当着用户的面把聊天区换掉（笔记 §6 09-A）。
+    ///
+    /// 文件名 `<会话名>-<日期>.md` 已存在就覆盖：同一条会话同一天导两次，
+    /// 下载目录里不该长出一串 `-1`、`-2`。
+    fn export_markdown(&mut self, id: i64, name: &str, cx: &mut Context<Self>) {
+        // 前置条件每一个都给出可见原因：没引擎 / 没后台线程 / 列表里找不到该会话，
+        // 全都 `notify` 红字，不静默返回（AGENTS：「点下去没反应算 bug」）。
+        let Some(engine) = self.engine.clone() else {
+            self.notify("还没连上引擎", NoticeKind::Error, cx);
+            return;
+        };
+        let Some(handle) = crate::TOKIO.get().cloned() else {
+            self.notify("导出任务起不来：后台线程没就绪", NoticeKind::Error, cx);
+            return;
+        };
+        let Some(session) = self.sessions.iter().find(|s| s.id == id).cloned() else {
+            self.notify(format!("找不到会话 #{id}，列表可能刚刷新过"), NoticeKind::Error, cx);
+            return;
+        };
+
+        log::info!("导出 Markdown：#{id} {name}");
+        self.notify(format!("正在导出「{name}」…"), NoticeKind::Info, cx);
+        cx.spawn(async move |this, cx| {
+            // 拉历史走 tokio（跟 `select_session_inner` 同一条路），不在 gpui 执行器里 await。
+            let fetched = handle.spawn(async move { engine.entries(id).await }).await;
+            let entries = match fetched {
+                Ok(Ok(entries)) => entries,
+                Ok(Err(e)) => {
+                    let _ = this.update(cx, |this, cx| {
+                        log::warn!("导出拉不到 #{id} 的 entries：{e}");
+                        this.notify_error(&e, cx);
+                    });
+                    return;
+                }
+                Err(e) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.notify(format!("导出任务挂了：{e}"), NoticeKind::Error, cx)
+                    });
+                    return;
+                }
+            };
+
+            // 引擎给的新的在前，文件里要旧的在上。拼 + 写都在后台，不占 UI 线程。
+            let mut items = entries.items;
+            items.reverse();
+            let opts = crate::export::Opts::now();
+            let doc = crate::export::export_markdown(&session, &items, opts.clone());
+            let path = crate::export::export_path(&session.name, &opts.stamp);
+            let res = std::fs::write(&path, doc.as_bytes());
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(()) => {
+                    log::info!("已导出 #{} 到 {}", session.id, path.display());
+                    this.notify(format!("已导出到 {}", path.display()), NoticeKind::Info, cx);
+                }
+                Err(e) => {
+                    log::warn!("导出写不进 {}：{e}", path.display());
+                    this.notify(
+                        format!("写不进 {}：{e}", path.display()),
+                        NoticeKind::Error,
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
     }
 
     /// `新建分支`：省掉 `entryId` / `name` 直接分叉 —— 引擎按「从最后一条」处理，
@@ -5995,36 +6477,17 @@ fn selectable(id: &str, text: &str, color: u32) -> TextView {
 /// 一段**可选中**的等宽文本（工具输出、代码）。
 ///
 /// 包成代码块：markdown 才不会把 `#`、`- `、`|` 这些当成标题/列表/表格去排版，
-/// 空白也原样保留。围栏长度跟着内容走，输出里本身有 ``` 也不会把块切断。
+/// 空白也原样保留。围栏长度跟着内容走（[`crate::export::fenced_code`]）——
+/// 那段纯逻辑搬去 export 了，导出工具输出用的也是同一个。
 fn selectable_code(id: &str, text: &str) -> TextView {
     TextView::markdown(
         ElementId::Name(format!("tc-{id}").into()),
-        fenced_code(text),
+        crate::export::fenced_code(text),
     )
     .selectable(true)
     .text_size(t().fs(11.5))
     .font_family("Consolas")
     .text_color(rgb(t().p.text_2))
-}
-
-/// 包成代码块（围栏比内容里最长的那串反引号还长）。
-fn fenced_code(text: &str) -> String {
-    let mut longest = 0;
-    let mut run = 0;
-    for ch in text.chars() {
-        if ch == '`' {
-            run += 1;
-            longest = longest.max(run);
-        } else {
-            run = 0;
-        }
-    }
-    let fence = "`".repeat((longest + 1).max(3));
-    format!(
-        "{fence}
-{text}
-{fence}"
-    )
 }
 
 /// 给人看的体积：`12 B` / `1.9 KB`。
@@ -6098,6 +6561,15 @@ impl Render for Desktop {
         crate::theme::begin_frame(cx);
         // selection 轮询要知道「人是不是正在打字」；render 是唯一每帧都有 `&Window` 的地方。
         self.input_focused = self.input.read(cx).focus_handle(cx).is_focused(window);
+        // 02-C：切会话要填回去的草稿（`set_value` 要 `&mut Window`，而切会话那条路
+        // 拿不到）—— 在这里搭上，只停一帧。`set_value` 不发 `Change`，所以基线
+        // （`draft_seen`）在排队时就已经对齐了。
+        if let Some(text) = self.draft_fill.take() {
+            self.input
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+            // 填回来的这段也算「已经在那儿的字」：长粘贴的增量兜底从这一行之后重新算。
+            self.sync_paste_baseline(cx);
+        }
         // 窗口几何（大小 / 位置 / 最大化）变了就记一笔，见 `window_state.rs`。
         // 放 render 开头是因为这是唯一每帧都能拿到 `&Window` 的地方。
         save_window_geometry(self, window);
@@ -6350,6 +6822,8 @@ impl Render for Desktop {
                     })
             }))
             .children(self.cfg_overlay(window, cx))
+            // 02-C：草稿历史浮层。跟配置面板同一层、同一个理由（hitbox 裁剪）。
+            .children(self.drafts_overlay(window, cx))
             // 「≡ 更多」菜单压在最上面（它自带一层点空白收起的罩子）。
             .children(self.menu_open.then(|| self.render_menu_overlay(cx)))
             // 触发器：保存冲突（挂在整窗，坐标才是窗口坐标）。
@@ -6794,38 +7268,6 @@ b
         );
         // 空行不补（补了就是三个空格挂在那）
         assert_eq!(hard_breaks(""), "");
-    }
-
-    #[test]
-    fn 代码围栏跟着内容变长() {
-        use super::fenced_code;
-        assert_eq!(
-            fenced_code("ls"),
-            "```
-ls
-```"
-        );
-        // 输出里本身有三连反引号：围栏要更长，不然块会被提前切断
-        assert_eq!(
-            fenced_code(
-                "```
-x"
-            ),
-            "````
-```
-x
-````"
-        );
-        assert_eq!(
-            fenced_code(
-                "```
-x"
-            ),
-            r"````
-```
-x
-````"
-        );
     }
 
     #[test]

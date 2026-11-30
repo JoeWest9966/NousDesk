@@ -122,6 +122,16 @@ pub fn render(
     first_tool: AnyElement,
     // 长粘贴的拦截 + 上方那条选择条（Desk#63）。见 [`Paste`]。
     paste: Paste,
+    // 工具行里第二颗真按钮：「草稿历史」（票 #59 · demo 02-C）。
+    // 跟 `first_tool` 同一个注入方式：状态与回调全在 `app.rs`，这里只负责摆位置。
+    //
+    // 为什么不是 demo 里的「右键 composer」：`TextareaState` 自己就把
+    // `MouseButton::Right` 接走了（弹它自己的剪切/粘贴菜单，`gpui-base`
+    // `input/base/state.rs` 的 `on_mouse_down`），再叠一块我们自己的浮层就是两个菜单
+    // 抢同一个右键。所以改工具行一颗图标（见 `decisions.md` 2026-12-04）。
+    //
+    // 参数加在**末尾**：08-B（长粘贴）也要改这个签名，两边都往后追加，别串行改两遍。
+    draft_tool: AnyElement,
 ) -> impl IntoElement {
     let dimmed = state.streaming;
     let Paste { bar: paste_bar, on_paste } = paste;
@@ -226,6 +236,7 @@ pub fn render(
                                 .gap(t().d(2.))
                                 .when(dimmed, |el| el.opacity(0.4))
                                 .child(first_tool)
+                                .child(draft_tool)
                                 // 这四颗图标由 `ToolIcon` 一处登记，render 不再手写
                                 // 第二份图标名 / id / 禁用理由。
                                 .children(ToolIcon::TOOLBAR.iter().copied().map(tool_icon_button)),
