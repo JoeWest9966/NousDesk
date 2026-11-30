@@ -193,8 +193,46 @@ mod tests {
             pid: None,
             state: Some(state.into()),
             error: None,
+            draft: None,
             extra: Default::default(),
         }
+    }
+
+    /// Desk#44（9-C）：草稿数跟列表回来，行尾链接与详情横幅共用同一文案判据。
+    /// 同一槽位二选一：有草稿时状态 chip 不画；draft=0 / 缺失什么都不要。
+    #[test]
+    fn 草稿数决定行尾链接与详情横幅() {
+        let exts = Extensions {
+            items: vec![
+                ExtItem { draft: Some(2), ..item("dirty", "native", "running", None, None) },
+                ExtItem { draft: Some(0), ..item("zero", "native", "running", None, None) },
+                item("missing", "native", "running", None, None),
+            ],
+            ..Default::default()
+        };
+        let rows = ext_rows(exts_only(&exts), None, "");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].draft, Some(2));
+        assert_eq!(rows[1].draft, Some(0));
+        assert_eq!(rows[2].draft, None);
+
+        // 文案与颜色只有一份真相：行尾链接、详情横幅的「去发布」都从这里取。
+        assert_eq!(pending_link_label(rows[0].draft), Some("2 处待发布 ›".to_string()));
+        assert_eq!(pending_link_label(rows[1].draft), None);
+        assert_eq!(pending_link_label(rows[2].draft), None);
+        // 同一个词在两个页面只许长一个样子（decisions.md 2026-12-05 / 9-C）。
+        let (label, color) = pending_link_style(rows[0].draft).unwrap();
+        assert_eq!(label, "2 处待发布 ›");
+        assert_eq!(color, crate::theme::cur().p.warn);
+        assert!(pending_link_style(rows[2].draft).is_none());
+
+        // 发布重拉后 draft 归零：链接和横幅一起消失（同一判据）。
+        let published = Extensions {
+            items: vec![ExtItem { draft: Some(0), ..item("dirty", "native", "running", None, None) }],
+            ..Default::default()
+        };
+        let row = &ext_rows(exts_only(&published), None, "")[0];
+        assert_eq!(pending_link_label(row.draft), None, "发布后行尾不画");
     }
 
     /// TS 时代的「变体」与「已归档」两档现在各有各的端点（`/v1/repos/extend/*`）：

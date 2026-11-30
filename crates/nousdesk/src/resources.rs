@@ -155,6 +155,9 @@ pub(crate) struct ExtRow {
     pub(crate) summary: Option<String>,
     pub(crate) category: Vec<String>,
     pub(crate) kind: ExtKind,
+    /// `items[].draft`：盘上比已发布版本多几处改动。0 / 缺失 = 没有草稿。
+    /// 随列表同一次响应回来，不在客户端自己算、也不发第二个 GET。
+    pub(crate) draft: Option<u32>,
     /// 「清单是 TS 时代的 JS」这件事本身，与档位正交：`nous` / `skills` / `prompts`
     /// 三条核心里装的还是老 JS 插件，它们**是内置的**，只是跑不起来。
     /// 以前把换代当档位（legacy 压过 core），于是真机上「内置 0 条、待重写 4 条」——
@@ -170,6 +173,28 @@ impl ExtRow {
         }
         (self.kind.label(), self.kind.color(), self.kind == ExtKind::Failed)
     }
+}
+
+/// 行尾「N 处待发布 ›」：草稿数唯一入口。0 / 缺失都不画（同一槽位的 status chip
+/// 照旧出现）—— demo/ext-health 9-C 与技能上游页共用这一句文案。
+pub(crate) fn pending_link_label(draft: Option<u32>) -> Option<String> {
+    draft.filter(|n| *n > 0).map(|n| format!("{n} 处待发布 ›"))
+}
+
+/// 链接颜色：和详情横幅同一个 amber（palette 的 `warn` = 警告 / 琥珀）。
+pub(crate) fn pending_link_color() -> u32 {
+    t().p.warn
+}
+
+/// 同一句人话带出颜色，UI 两处都从这里取，不许各写一份。
+pub(crate) fn pending_link_style(draft: Option<u32>) -> Option<(String, u32)> {
+    pending_link_label(draft).map(|label| (label, pending_link_color()))
+}
+
+fn pending_banner(draft: Option<u32>) -> Option<String> {
+    draft
+        .filter(|n| *n > 0)
+        .map(|n| format!("盘上比上次发布多了 {n} 处改动 —— 引擎跑的还是旧版。"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -511,6 +536,7 @@ impl<'a> ExtView<'a> {
                 category: vec![],
                 kind: ExtKind::Variant,
                 legacy: false,
+                draft: None,
             })
             .collect()
     }
@@ -527,6 +553,7 @@ impl<'a> ExtView<'a> {
                 category: vec![],
                 kind: ExtKind::Archived,
                 legacy: false,
+                draft: None,
             })
             .collect()
     }
@@ -564,6 +591,7 @@ pub(crate) fn ext_rows(src: ExtView<'_>, cat: Option<&str>, q: &str) -> Vec<ExtR
                 category: item.category.clone().into_iter().collect(),
                 kind,
                 legacy,
+                draft: item.draft,
             });
         }
         out.extend(src.variant_rows());
@@ -589,6 +617,7 @@ pub(crate) fn ext_rows(src: ExtView<'_>, cat: Option<&str>, q: &str) -> Vec<ExtR
             category: e.category.clone(),
             kind,
             legacy: false,
+            draft: None,
         });
     }
     for name in &exts.builtin {
@@ -598,6 +627,7 @@ pub(crate) fn ext_rows(src: ExtView<'_>, cat: Option<&str>, q: &str) -> Vec<ExtR
             category: vec![],
             kind: ExtKind::Builtin,
             legacy: false,
+            draft: None,
         });
     }
     for (family, variants) in &exts.variants {
@@ -628,6 +658,7 @@ pub(crate) fn ext_rows(src: ExtView<'_>, cat: Option<&str>, q: &str) -> Vec<ExtR
                 category,
                 kind: if failed { ExtKind::Failed } else { ExtKind::Variant },
                 legacy: false,
+                draft: None,
             });
         }
     }
@@ -638,6 +669,7 @@ pub(crate) fn ext_rows(src: ExtView<'_>, cat: Option<&str>, q: &str) -> Vec<ExtR
             category: a.category.clone(),
             kind: ExtKind::Archived,
             legacy: false,
+            draft: None,
         });
     }
     filter_ext_row(out, cat, q)
@@ -1781,9 +1813,8 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                         body = body.child(row_btn(
                             &s.name,
                             s.description.as_deref().unwrap_or(""),
-                            "隐藏",
+                            RowTail::plain("隐藏", t().p.muted),
                             false,
-                            t().p.muted,
                             Selected::Skill(s.name.clone()),
                             &r.selected,
                             cx,
@@ -1824,9 +1855,8 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                         body = body.child(row_btn(
                             &s.name,
                             s.description.as_deref().unwrap_or(""),
-                            chip,
+                            RowTail::plain(chip, chip_color),
                             bad,
-                            chip_color,
                             Selected::Skill(s.name.clone()),
                             &r.selected,
                             cx,
@@ -1847,9 +1877,8 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                     body = body.child(row_btn(
                         &p.name,
                         p.summary.as_deref().or(p.description.as_deref()).unwrap_or(""),
-                        chip,
+                        RowTail::plain(chip, if is_default { t().p.accent } else { muted() }),
                         is_default,
-                        if is_default { t().p.accent } else { muted() },
                         Selected::Prompt(p.name.clone()),
                         &r.selected,
                         cx,
@@ -1863,12 +1892,16 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
             if let Some(view) = r.ext_view() {
                 for row in ext_rows(view, cat, &q) {
                     let (chip, chip_color, chip_danger) = row.chip();
+                    // 9-C：草稿比档位更要紧 —— 同一右对齐槽位二选一，不画两个。
+                    let tail = match pending_link_style(row.draft) {
+                        Some((label, color)) => RowTail::pending(label, color),
+                        None => RowTail::plain(chip, chip_color),
+                    };
                     body = body.child(row_btn(
                         &row.name,
                         row.summary.as_deref().unwrap_or(""),
-                        chip,
+                        tail,
                         chip_danger,
-                        chip_color,
                         Selected::Ext(row.name.clone()),
                         &r.selected,
                         cx,
@@ -1943,17 +1976,35 @@ fn placeholder(
     crate::states::inline(crate::states::Phase::empty(head, Some(why)))
 }
 
+/// 行尾：状态 chip 与草稿链接二选一。技能 / 提示词只有前者，扩展有草稿时换后者。
+struct RowTail {
+    chip: String,
+    chip_color: u32,
+    pending: String,
+    pending_color: u32,
+}
+
+impl RowTail {
+    fn plain(chip: &str, chip_color: u32) -> Self {
+        Self { chip: chip.to_string(), chip_color, pending: String::new(), pending_color: chip_color }
+    }
+
+    fn pending(label: String, color: u32) -> Self {
+        Self { chip: String::new(), chip_color: color, pending: label, pending_color: color }
+    }
+}
+
 fn row_btn(
     name: &str,
     summary: &str,
-    chip: &str,
+    tail: RowTail,
     _hot: bool,
-    chip_color: u32,
     sel: Selected,
     current: &Option<Selected>,
     cx: &mut Context<Desktop>,
 ) -> AnyElement {
     let on = current.as_ref() == Some(&sel);
+    let pending_link = tail.pending.clone();
     div()
         .id(ElementId::Name(format!("res-row-{}", match &sel {
             Selected::Skill(n) | Selected::Prompt(n) | Selected::Ext(n) => n,
@@ -1977,11 +2028,24 @@ fn row_btn(
                         .text_color(rgb(text_color()))
                         .child(name.to_string()),
                 )
-                .when(!chip.is_empty(), |el| el.child(
+                .when(!tail.chip.is_empty(), |el| el.child(
                     div()
                         .text_size(t().fs(10.))
-                        .text_color(rgb(chip_color))
-                        .child(chip.to_string()),
+                        .text_color(rgb(tail.chip_color))
+                        .child(tail.chip.clone()),
+                ))
+                .when(!pending_link.is_empty(), |el| el.child(
+                    div()
+                        .id("res-row-pending")
+                        .cursor_pointer()
+                        .text_size(t().fs(11.))
+                        .text_color(rgb(tail.pending_color))
+                        .hover(|el| el.underline())
+                        .child(pending_link)
+                        .on_click(|_: &ClickEvent, _, cx: &mut App| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.resource_open_publish(cx);
+                        })),
                 )),
         )
         .child(
@@ -2360,6 +2424,38 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     }
     head = head.child(acts);
     body = body.child(head);
+
+    // 9-C：草稿横幅在头部按钮行**下方**、详情正文上方；点「去发布」复用既有入口。
+    // ext_row 由同一份 ext_rows() 归一得来，跟行尾链接的 N 永远是同一个数。
+    let banner_draft = ext_row.as_ref().and_then(|row| row.draft);
+    if let Some(text) = pending_banner(banner_draft) {
+        let pending_label = pending_link_label(banner_draft).unwrap_or_default();
+        body = body.child(
+            div()
+                .mt(t().d(2.))
+                .px(t().d(12.))
+                .py(t().d(9.))
+                .rounded(t().r(8.))
+                .bg(rgb(t().p.warn_soft))
+                .flex()
+                .items_center()
+                .gap(t().d(8.))
+                .text_size(t().fs(12.))
+                .text_color(rgb(pending_link_color()))
+                .child(text)
+                .child(
+                    div()
+                        .id("res-detail-pending")
+                        .cursor_pointer()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .underline()
+                        .child(pending_label)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.resource_open_publish(cx);
+                        })),
+                ),
+        );
+    }
 
     match sel {
         Selected::Skill(name) => {

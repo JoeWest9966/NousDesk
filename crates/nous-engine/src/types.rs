@@ -915,6 +915,10 @@ pub struct ExtItem {
     /// 装载 / 运行失败时引擎的原话（老 JS 清单会写“需按 nous-ext-sdk 重写”）。
     #[serde(default)]
     pub error: Option<String>,
+    /// `GET /v1/extensions` 给的「盘上 vs 已发布」差异数（0 / 缺失 = 没有草稿）。
+    /// Nous#112 起随列表同一次响应带回来，**不做第二个 GET**。
+    #[serde(default)]
+    pub draft: Option<u32>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
