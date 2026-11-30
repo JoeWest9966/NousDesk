@@ -76,6 +76,12 @@ pub enum SessionMenuAction {
     CopyName {
         name: String,
     },
+    /// 导出这一条会话的全部历史成一份 `.md`（票 #64 / demo 09-A）。
+    /// 纯客户端组装，不发新端点 —— 只是把 `GET /v1/entries` 拼成人看的文件。
+    Export {
+        id: i64,
+        name: String,
+    },
     CopyId {
         id: i64,
     },
@@ -92,6 +98,7 @@ pub enum SessionMenuEntry {
     More,
     Rename,
     CopyName,
+    Export,
     Fork,
     Archive,
     ArchiveAndPurge,
@@ -105,11 +112,12 @@ pub enum MenuLine {
     Separator,
 }
 
-/// 父菜单：打开 / 置顶 / ─── / 更多 › / 重命名 / 复制名字 / ─── / 新建分支。
+/// 父菜单：打开 / 置顶 / ─── / 更多 › / 重命名 / 复制名字 / 导出 Markdown… / ─── / 新建分支。
 ///
 /// 「新建分支」单独沉底、上面加一条分隔线：它是这一串里唯一「造出新会话」的动作，
 /// 其余都是「对这一条做点什么」（见 `decisions.md` 2026-11-16 那条）。现有六项
-/// 一条不动、顺序不挪 —— 微信骨架里肌肉记忆那部分不碰。
+/// 一条不动、顺序不挪 —— 微信骨架里肌肉记忆那部分不碰；「导出 Markdown…」
+/// 按票 #64 紧接在「复制名字」之后，也是「对这一条做点什么」那一簇的。
 ///
 /// 置顶态只改文案（「置顶该聊天」↔「取消置顶」），不改形状 —— 所以这里不收 `pinned`。
 /// 置顶服务没连上时也**不改形状**：那一项画成禁用态并写清原因，见
@@ -122,6 +130,7 @@ pub fn top_lines() -> Vec<MenuLine> {
         MenuLine::Item(SessionMenuEntry::More),
         MenuLine::Item(SessionMenuEntry::Rename),
         MenuLine::Item(SessionMenuEntry::CopyName),
+        MenuLine::Item(SessionMenuEntry::Export),
         MenuLine::Separator,
         MenuLine::Item(SessionMenuEntry::Fork),
     ]
@@ -151,6 +160,7 @@ pub fn label(entry: SessionMenuEntry, pinned: bool) -> &'static str {
         SessionMenuEntry::More => "更多",
         SessionMenuEntry::Rename => "重命名",
         SessionMenuEntry::CopyName => "复制名字",
+        SessionMenuEntry::Export => "导出 Markdown…",
         SessionMenuEntry::Fork => "新建分支",
         SessionMenuEntry::Archive => "归档该聊天…",
         SessionMenuEntry::ArchiveAndPurge => "归档并撕原件…",
@@ -175,9 +185,12 @@ pub fn entry_enabled(entry: SessionMenuEntry, pins_available: bool) -> bool {
 ///
 /// `新建分支` 写明分叉点：引擎 `fork` 的 body `{ entryId?, name? }` 里 `entryId`
 /// 省略就是从最后一条分叉（见 `wire.md`），不点也讲得清。
+/// `导出 Markdown…` 写「单文件 .md」：让人点之前就知道拿到的是一份文件。
 pub fn hint(entry: SessionMenuEntry) -> Option<&'static str> {
     match entry {
         SessionMenuEntry::Fork => Some("从最后一条分叉"),
+        // 导出出去的是**一个文件**，不是「一整个文件夹 / 一个压缩包」—— 行尾一句说清。
+        SessionMenuEntry::Export => Some("单文件 .md"),
         _ => None,
     }
 }
@@ -192,6 +205,7 @@ pub fn entry_action(entry: SessionMenuEntry, target: &SessionTarget) -> Option<S
         SessionMenuEntry::More => return None,
         SessionMenuEntry::Rename => SessionMenuAction::Rename { id },
         SessionMenuEntry::CopyName => SessionMenuAction::CopyName { name: name() },
+        SessionMenuEntry::Export => SessionMenuAction::Export { id, name: name() },
         SessionMenuEntry::Fork => SessionMenuAction::Fork { id },
         SessionMenuEntry::Archive => SessionMenuAction::Archive { id, name: name() },
         SessionMenuEntry::ArchiveAndPurge => SessionMenuAction::ArchiveAndPurge { id, name: name() },
@@ -350,7 +364,8 @@ mod tests {
         SessionTarget::new(302, "对话 302")
     }
 
-    /// 设计稿 C：原有六项一条不动，「新建分支」单独沉底 + 分隔线。
+    /// 设计稿 C：原有六项一条不动，「新建分支」单独沉底 + 分隔线；
+    /// 票 #64 的「导出 Markdown…」紧跟在「复制名字」后面（都是「对这一条做点什么」）。
     #[test]
     fn top_menu_keeps_the_six_lines_and_sinks_fork_at_the_bottom() {
         assert_eq!(
@@ -362,6 +377,7 @@ mod tests {
                 MenuLine::Item(SessionMenuEntry::More),
                 MenuLine::Item(SessionMenuEntry::Rename),
                 MenuLine::Item(SessionMenuEntry::CopyName),
+                MenuLine::Item(SessionMenuEntry::Export),
                 MenuLine::Separator,
                 MenuLine::Item(SessionMenuEntry::Fork),
             ]
@@ -400,6 +416,7 @@ mod tests {
         assert_eq!(label(SessionMenuEntry::More, false), "更多");
         assert_eq!(label(SessionMenuEntry::Rename, false), "重命名");
         assert_eq!(label(SessionMenuEntry::CopyName, false), "复制名字");
+        assert_eq!(label(SessionMenuEntry::Export, false), "导出 Markdown…");
         assert_eq!(label(SessionMenuEntry::Fork, false), "新建分支");
         assert_eq!(label(SessionMenuEntry::Archive, false), "归档该聊天…");
         assert_eq!(label(SessionMenuEntry::ArchiveAndPurge, false), "归档并撕原件…");
@@ -417,6 +434,7 @@ mod tests {
             SessionMenuEntry::More,
             SessionMenuEntry::Rename,
             SessionMenuEntry::CopyName,
+            SessionMenuEntry::Export,
             SessionMenuEntry::Fork,
             SessionMenuEntry::Archive,
             SessionMenuEntry::ArchiveAndPurge,
@@ -486,6 +504,14 @@ mod tests {
             Some(SessionMenuAction::CopyName { name: name.clone() })
         );
         assert_eq!(
+            entry_action(SessionMenuEntry::Export, &target),
+            Some(SessionMenuAction::Export {
+                id,
+                name: name.clone()
+            }),
+            "导出要带上会话身份（id 拉 entries、名字做文件名）"
+        );
+        assert_eq!(
             entry_action(SessionMenuEntry::Fork, &target),
             Some(SessionMenuAction::Fork { id })
         );
@@ -552,6 +578,19 @@ mod tests {
         assert!(!entry_enabled(SessionMenuEntry::TogglePin, false));
         assert!(entry_enabled(SessionMenuEntry::TogglePin, true));
         assert_eq!(PIN_UNAVAILABLE_HINT, "置顶服务没连上");
+    }
+
+    /// 「导出 Markdown…」：行尾写「单文件 .md」，而且**永远可点** ——
+    /// 它是纯客户端组装（`GET /v1/entries` 已有），跟置顶 / 归档服务无关。
+    #[test]
+    fn export_hint_says_single_file_and_is_always_clickable() {
+        assert_eq!(hint(SessionMenuEntry::Export), Some("单文件 .md"));
+        for pins_available in [true, false] {
+            assert!(
+                entry_enabled(SessionMenuEntry::Export, pins_available),
+                "导出不能因为置顶服务挂了而变灰"
+            );
+        }
     }
 
     /// 票 #5 点名的可测缝：贴着父菜单右边缘放得下就贴右，放不下才翻到左边。

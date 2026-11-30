@@ -148,7 +148,7 @@ const CATEGORY_WRITE_UNAVAILABLE: &str =
 
 /// 类别树那一行在 `category.rs` —— 触发器和模板共用一个，别再各写一份。
 /// **顺序就是引擎给的顺序**（父在子前），客户端不重排。
-pub(crate) use crate::category::{CatNode, ancestors, is_under};
+pub(crate) use crate::category::{CatNode, ancestors, is_under, last_seg};
 
 /// 「新建一条」的表单草稿。`Desktop::new_preset` 是 `Some` 时右栏被它占着。
 ///
@@ -278,6 +278,13 @@ pub(crate) struct ImportDraft {
 #[derive(Clone)]
 pub(crate) struct DragPreset {
     pub name: String,
+}
+
+/// 拖着走的一个**类别路径**（#72）。跟 `DragPreset` 分开：两个 `on_drop` 各收各的类型，
+/// 拖一条预设从类别行上过就不会误触「变成它的子类别」。
+#[derive(Clone)]
+pub(crate) struct DragCategory {
+    pub path: String,
 }
 
 /// 拖影：一条跟着鼠标的「正在搬这一行」。**不是那行本身** —— 原来那行留在原地，
@@ -430,6 +437,102 @@ pub(crate) fn reorder_move(order: &[String], from: &str, to: &str) -> Option<Vec
     let moved = next.remove(fi);
     next.insert(ti.min(next.len()), moved);
     Some(next)
+}
+
+/// 拖类别时被拒的四种情形（#72）。**只有 `SameParent` 静默** —— 其余要说出来：
+/// 拖了一下什么都没发生，人只会以为界面坏了。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ReparentReject {
+    /// 「全部」「未分类」不是词表里的路径，当不了落点。
+    NotACategory,
+    /// 落到自己 / 自己的后代上：前缀改写会自己吃自己（`a/b` → `a/b/x/b`）。
+    Cycle,
+    /// 拖回原父级：路径没变，不写仓库也不弹提示。
+    SameParent,
+    /// 目标路径已经在词表里：引擎的 `sort_categories` 会静默去重 —— 两条类别、
+    /// 两边挂的预设都挤到同一条路径上（合并），而这一刀不做合并。
+    Exists(String),
+}
+
+impl ReparentReject {
+    /// 给人看的一句话。`None` = 这个拒绝不值得说（拖回原父级）。
+    pub(crate) fn reason(&self) -> Option<String> {
+        match self {
+            Self::NotACategory => Some("「全部」和「未分类」不是类别，不能当落点".into()),
+            Self::Cycle => Some("不能挪到它自己或它自己的子类别下面（会绕成环）".into()),
+            Self::SameParent => None,
+            // 引擎的 `sort_categories` 用 `BTreeSet` 去重，所以重名不会落两条一样的路径，
+            // 而是**静默合并**（两条类别、两边挂的预设都挤到同一条路径上）——
+            // 那正是这一刀明确不做的 9B 语义，所以本地先拦住。
+            Self::Exists(path) => {
+                Some(format!("「{path}」已经有了 —— 再挪会把它和已有的那条合并，这一步不做合并"))
+            }
+        }
+    }
+}
+
+/// 把一个类别挂到 `parent` 下面：`写作/周报` + `研究` → `研究/周报`。
+///
+/// **只改最后一段之前的那些段**，叶子保持不变 —— 所以拖「写作」下去时「写作/周报」
+/// 跟着走，而引擎的 `rename` 本来就是按前缀改词表和每条预设的 `category`。
+///
+/// 纯函数（`existing` 是当前的类别路径表，只用来看重名）：三种拒绝全在这儿，
+/// 键位、渲染都不许自己再判一遍。
+pub(crate) fn reparent_target(
+    from: &str,
+    parent: Option<&str>,
+    existing: &[String],
+) -> Result<String, ReparentReject> {
+    let parent = parent
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .ok_or(ReparentReject::NotACategory)?;
+    if is_under(parent, from) {
+        return Err(ReparentReject::Cycle);
+    }
+    let to = format!("{parent}/{}", last_seg(from));
+    if to == from {
+        return Err(ReparentReject::SameParent);
+    }
+    if existing.iter().any(|p| p == &to) {
+        return Err(ReparentReject::Exists(to));
+    }
+    Ok(to)
+}
+
+/// 路径整体搬家：`写作/周报` → `研究/周报`，连子路径一起（整段匹配，不按字面前缀）。
+///
+/// 挪完之后本地还有两个地方停在这条路径上：选中（`preset_cat`）和折叠（`preset_closed`），
+/// 不跟着改就会停在一条不存在的路径上（列表空着，像把内容弄丢了）。
+pub(crate) fn reparent_prefix(value: &str, from: &str, to: &str) -> Option<String> {
+    if value == from {
+        return Some(to.to_string());
+    }
+    value
+        .strip_prefix(&format!("{from}/"))
+        .map(|rest| format!("{to}/{rest}"))
+}
+
+/// 折叠集合按前缀跟着搬，**不相干的路径原样留着**。
+pub(crate) fn reparent_closed(
+    closed: &std::collections::HashSet<String>,
+    from: &str,
+    to: &str,
+) -> std::collections::HashSet<String> {
+    closed
+        .iter()
+        .map(|p| reparent_prefix(p, from, to).unwrap_or_else(|| p.clone()))
+        .collect()
+}
+
+/// 挪完那一下的 toast。`presets` 是引擎回的 `touched`（真被改写了类别的预设条数）——
+/// 0 条时别写「（0 条预设…）」，那是句废话。
+pub(crate) fn move_notice(to: &str, presets: usize) -> String {
+    if presets == 0 {
+        format!("已挪到 {to}")
+    } else {
+        format!("已挪到 {to}（{presets} 条预设跟着改了类别）")
+    }
 }
 
 /// 过滤一条模板：名字 / 摘要 / 类别，任一包含就算命中（不分大小写）。
@@ -1151,6 +1254,12 @@ impl Desktop {
         if self.new_cat.busy {
             return;
         }
+        // 词表写操作共用一把闸（整份读整份写）：飞行中的挪层级不能被这一下吃掉。
+        if self.category_write_flying() {
+            self.new_cat.err = Some("还有一个类别写操作在飞，等它回来再建".into());
+            cx.notify();
+            return;
+        }
         let name = input.read(cx).value().trim().to_string();
         let tree = self.sections[self.section]
             .data
@@ -1183,8 +1292,9 @@ impl Desktop {
                 match crate::TOKIO.get().cloned() {
                     Some(h) => h
                         .spawn(async move {
+                            let request_id = new_request_id();
                             engine
-                                .preset_categories_op(section_id, "add", &asked, None)
+                                .preset_categories_op(section_id, "add", &asked, None, &request_id)
                                 .await
                         })
                         .await
@@ -1302,6 +1412,16 @@ impl Desktop {
             self.close_cat_dialog(cx);
             return;
         }
+        // 跟挪层级共用一把闸：词表写是整份读整份写，飞行中的那一个先落盘。
+        if self.cat_moving.is_some() {
+            if let Some(CatDialog::Rename { err, .. }) | Some(CatDialog::Delete { err, .. }) =
+                self.cat_dialog.as_mut()
+            {
+                *err = Some("还有一个类别写操作在飞，等它回来再改".into());
+            }
+            cx.notify();
+            return;
+        }
 
         let body = nous_engine::types::CategoryOp {
             op: if is_rename { "rename" } else { "remove" }.into(),
@@ -1339,12 +1459,14 @@ impl Desktop {
                 match &handle {
                     Some(h) => h
                         .spawn(async move {
+                            let request_id = new_request_id();
                             engine
                                 .preset_categories_op(
                                     &section_id,
                                     &body.op,
                                     &body.name,
                                     body.to.as_deref(),
+                                    &request_id,
                                 )
                                 .await
                         })
@@ -1359,17 +1481,18 @@ impl Desktop {
                         if let Some(d) = this.sections[sec_idx].data.as_mut() {
                             d.categories = r.categories;
                         }
-                        // 当前选中的类别被改名 / 删掉了，就跟着走（否则列表停在一条不存在的类别上）。
+                        // 当前选中的类别 / 折叠着的类别被改名或删掉了，就按**整段前缀**跟着走
+                        // （否则列表停在一条不存在的路径上，看着像把内容弄丢了）。
                         let cur = this.preset_cat.clone().unwrap_or_default();
-                        if cur == from || cur.starts_with(&format!("{from}/")) {
-                            let tail = &cur[from.len()..];
-                            this.preset_cat = if !is_rename {
-                                None
-                            } else if tail.is_empty() {
-                                Some(to.clone())
-                            } else {
-                                Some(format!("{to}{tail}"))
-                            };
+                        if is_rename {
+                            if let Some(next) = reparent_prefix(&cur, &from, &to) {
+                                this.preset_cat = Some(next);
+                            }
+                            this.preset_closed = reparent_closed(&this.preset_closed, &from, &to);
+                        } else if is_under(&cur, &from) {
+                            this.preset_cat = None;
+                            this.preset_closed
+                                .retain(|p| !is_under(p, &from));
                         }
                         this.load_section(sec_idx, true, cx);
                     }
@@ -1733,10 +1856,170 @@ impl Desktop {
     /// （`remove` 之后再 `insert(ti)` 天然就是这个语义，不用额外判方向）。
     pub(crate) fn drop_on(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
         self.preset_drop = None;
+        self.cat_drop = None;
         match reorder_move(&self.current_order(), from, to) {
             Some(next) => self.commit_order(next, cx),
             None => cx.notify(),
         }
+    }
+
+    // ── 类别树拖拽（#72） ──────────────────────────────────
+
+    /// 这一段当前的类别路径（树里真有的那几行：词表 ∪ 预设上挂着的）。
+    fn category_paths(&self) -> Vec<String> {
+        self.sections
+            .get(self.section)
+            .and_then(|s| s.data.as_ref())
+            .map(|d| facet_tree(&d.categories, &d.presets).into_iter().map(|n| n.path).collect())
+            .unwrap_or_default()
+    }
+
+    /// 拖着类别从某一行上过：**能成子类别才亮**。
+    ///
+    /// 拖到自己 / 自己的后代上不亮（那是拒绝，不是落点）—— 亮着再弹一句
+    /// 「不行」，比一开始就不亮更让人糊涂。
+    ///
+    /// 这里只看**词表**（`on_drag_move` 每个指针事件都跑一次，不能重扫整棵树）；
+    /// 落手那一下才用带挂载补缺的 `category_paths` 再判一次。差的那一丁点
+    /// （词表漏了一条、只有预设挂着的路径）代价是「亮了一下、松手才说撞名」。
+    pub(crate) fn cat_drag_over(&mut self, from: &str, over: &str, cx: &mut Context<Self>) {
+        let next = {
+            let vocab: &[String] = self
+                .sections
+                .get(self.section)
+                .and_then(|s| s.data.as_ref())
+                .map(|d| d.categories.as_slice())
+                .unwrap_or(&[]);
+            reparent_target(from, Some(over), vocab)
+                .ok()
+                .map(|_| over.to_string())
+        };
+        if self.cat_drop != next {
+            self.cat_drop = next;
+            cx.notify();
+        }
+    }
+
+    /// 词表写操作（新建 / 改名 / 删除 / 挪层级）是**整份读整份写**的，同一时刻只许一个在飞。
+    /// 两个并发到服务端，后落盘那份词表会把前一次的结果吃掉。
+    fn category_write_flying(&self) -> bool {
+        self.cat_moving.is_some()
+            || self.new_cat.busy
+            || matches!(
+                self.cat_dialog.as_ref(),
+                Some(CatDialog::Rename { busy: true, .. }) | Some(CatDialog::Delete { busy: true, .. })
+            )
+    }
+
+    /// 落到某个类别行上：整枝变成它的子类别。
+    pub(crate) fn drop_on_category(
+        &mut self,
+        from: &str,
+        parent: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.cat_drop = None;
+        self.preset_drop = None;
+        let existing = self.category_paths();
+        match reparent_target(from, Some(parent), &existing) {
+            Ok(to) => self.commit_category_move(from.to_string(), to, cx),
+            // 拖回原父级：路径没变，不为它写一次仓库，也不弹一句废话。
+            Err(ReparentReject::SameParent) => cx.notify(),
+            Err(reject) => {
+                if let Some(reason) = reject.reason() {
+                    self.notify(reason, crate::app::NoticeKind::Info, cx);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// 发那一次「挪层级」：`rename {name: 老路径, to: 新父/叶子}` —— 引擎按前缀改
+    /// `categories.json` 和每条预设的 `category`。客户端**不自己算词表、不改预设的类别**，
+    /// 只把本地两个「我眼下在哪」的视图槽（选中 / 折叠）按前缀跟着搬。
+    ///
+    /// **同一时刻只许一个在飞**：词表是整份读整份写的，两个改动词并发到服务端，
+    /// 后落盘的那份词表会把前一次的结果吃掉（所以新建 / 改名 / 删除也得看这道闸）。
+    pub(crate) fn commit_category_move(
+        &mut self,
+        from: String,
+        to: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.category_write_flying() {
+            self.notify(
+                "还有一个类别写操作在飞，等它回来再拖",
+                crate::app::NoticeKind::Info,
+                cx,
+            );
+            return;
+        }
+        let Some(engine) = self.engine.clone() else {
+            self.notify("还没连上引擎", crate::app::NoticeKind::Error, cx);
+            return;
+        };
+        let section_id = SECTIONS[self.section].0.to_string();
+        let sec_idx = self.section;
+        self.cat_moving = Some((from.clone(), to.clone()));
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let request_id = new_request_id();
+            // 请求里用一份副本：回来那段还要拿 `from` / `to` 改本地的选中和折叠。
+            let (sent_from, sent_to) = (from.clone(), to.clone());
+            let result = match crate::TOKIO.get().cloned() {
+                Some(h) => h
+                    .spawn(async move {
+                        engine
+                            .preset_categories_op(
+                                &section_id,
+                                "rename",
+                                &sent_from,
+                                Some(&sent_to),
+                                &request_id,
+                            )
+                            .await
+                    })
+                    .await
+                    .ok(),
+                None => None,
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.cat_moving = None;
+                match result {
+                    Some(Ok(r)) => {
+                        // 回包的词表就是盘上的真相，拿它覆盖本地那份。
+                        if let Some(d) = this.sections[sec_idx].data.as_mut() {
+                            d.categories = r.categories;
+                        }
+                        // 选中 / 折叠按前缀跟着走 —— 不然挪完停在一条不存在的路径上。
+                        if let Some(next) = this
+                            .preset_cat
+                            .clone()
+                            .and_then(|cur| reparent_prefix(&cur, &from, &to))
+                        {
+                            this.preset_cat = Some(next);
+                        }
+                        this.preset_closed = reparent_closed(&this.preset_closed, &from, &to);
+                        let touched = r.touched.as_u64().unwrap_or(0) as usize;
+                        this.notify(move_notice(&to, touched), crate::app::NoticeKind::Info, cx);
+                        // 名册重拉整段：`CategoriesResult.presets` 是半份（没有 `tracked` /
+                        // `resolved`），拿它覆盖列表会把「盘上有、仓里没」那些状态抹掉。
+                        this.load_section(sec_idx, true, cx);
+                    }
+                    Some(Err(e)) => {
+                        this.notify(format!("类别没挪成：{e}"), crate::app::NoticeKind::Error, cx)
+                    }
+                    None => this.notify(
+                        CATEGORY_WRITE_UNAVAILABLE,
+                        crate::app::NoticeKind::Error,
+                        cx,
+                    ),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// 落一次顺序：本地先排好给人看，后台再发。
@@ -3634,6 +3917,20 @@ impl Desktop {
                         self.bar(crate::app::Bar::Tree).1,
                     )),
             )
+            // 「正在挪」：词表 + 每条预设的类别都在引擎那边改，慢的时候十几秒。
+            // 不挂这一条的话，人拖完看不到任何变化，会再拖一次。
+            .children(self.cat_moving.as_ref().map(|(from, to)| {
+                div()
+                    .mx(t().d(12.))
+                    .mb(t().d(6.))
+                    .px(t().d(8.))
+                    .py(t().d(6.))
+                    .rounded(t().r(6.))
+                    .bg(rgb(t().p.accent_soft))
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(t().p.accent_fg))
+                    .child(format!("正在挪 {from} → {to} · 改写词表和预设的类别，稍等"))
+            }))
             .child({
                 let n = self.sections[self.section]
                     .data
@@ -3750,6 +4047,13 @@ impl Desktop {
             None => div().w(t().d(14.)).into_any_element(),
         };
 
+        // 拖拽用的是**真类别路径**：「全部」「未分类」不在词表里，既不能当拖源，也不能当落点。
+        let cat_path = match &pick {
+            Pick::Cat(path) => Some(path.clone()),
+            _ => None,
+        };
+        let drop_here = cat_path.is_some() && cat_path == self.cat_drop;
+
         let name = div()
             .flex()
             .flex_row()
@@ -3780,6 +4084,23 @@ impl Desktop {
                     }))
                     .child(label.to_string()),
             )
+            // 落点上右侧长一个小标：「成为子类别」—— 不是插入线（那是同级排序的语义，
+            // 两种提示一起画会看着像「合并」）。
+            .when(drop_here, |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .h(t().d(16.))
+                        .px(t().d(6.))
+                        .flex()
+                        .items_center()
+                        .rounded(t().r(8.))
+                        .bg(rgb(t().p.accent))
+                        .text_size(t().fs(10.))
+                        .text_color(rgb(t().p.on_accent))
+                        .child("成为子类别"),
+                )
+            })
             .child(
                 div()
                     .text_size(t().fs(11.))
@@ -3806,15 +4127,66 @@ impl Desktop {
             .pr(t().d(8.))
             .h(t().d(28.))
             .rounded(t().r(6.))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match &pick {
-                Pick::All => this.pick_category(None, cx),
-                Pick::Uncat => this.pick_category(Some(UNCATEGORIZED.into()), cx),
-                Pick::Cat(path) => this.pick_category(Some(path.clone()), cx),
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                // 拖到树外松手会留下一条高亮行（没有 drop 可收），点一下就该消（照抄
+                // `preset_row` 里清 `preset_drop` 那个处理）。
+                this.cat_drop = None;
+                this.preset_drop = None;
+                match &pick {
+                    Pick::All => this.pick_category(None, cx),
+                    Pick::Uncat => this.pick_category(Some(UNCATEGORIZED.into()), cx),
+                    Pick::Cat(path) => this.pick_category(Some(path.clone()), cx),
+                }
+                cx.notify();
             }))
             .when(is_current, |el| el.bg(rgb(selected_bg())))
             .when(!is_current, |el| el.hover(|h| h.bg(rgb(t().p.hover))))
+            // 落点：**整行**高亮（demo 9A 那一套），不画插入线。
+            .when(drop_here, |el| el.bg(rgb(t().p.accent_soft)))
             .child(caret_cell)
             .child(name);
+
+        // 拖源 / 落点：只有真类别行才挂。拖起来的是**路径**，落到哪行就缩进到那行下面。
+        let row = match &cat_path {
+            Some(path) => row
+                .on_drag(
+                    DragCategory { path: path.clone() },
+                    |value, _offset, _window, cx| {
+                        cx.new(|_| DragGhost {
+                            name: value.path.clone(),
+                        })
+                    },
+                )
+                .on_drag_move(cx.listener({
+                    let over = path.clone();
+                    move |this: &mut Self,
+                          ev: &DragMoveEvent<DragCategory>,
+                          _: &mut Window,
+                          cx: &mut Context<Self>| {
+                        let from = ev.drag(cx).path.clone();
+                        this.cat_drag_over(&from, &over, cx);
+                    }
+                }))
+                .on_drop(cx.listener({
+                    let over = path.clone();
+                    move |this: &mut Self,
+                          dragged: &DragCategory,
+                          _: &mut Window,
+                          cx: &mut Context<Self>| {
+                        this.drop_on_category(&dragged.path, &over, cx);
+                    }
+                })),
+            // 「全部」「未分类」不是词表里的路径：拖过去时不亮，而且要**把上一行的
+            // 高亮指回**（否则鼠标已经离开那个落点，还高着看着仍像可落）。
+            None => row.on_drag_move(cx.listener(
+                |this: &mut Self, _ev: &DragMoveEvent<DragCategory>, _: &mut Window, cx| {
+                    if this.cat_drop.is_some() {
+                        this.cat_drop = None;
+                        cx.notify();
+                    }
+                },
+            )),
+        };
 
         // 右键：改名 / 删除。只有 `Pick::Cat` 才挂 —— 「全部」「未分类」不在词表里，
         // 对它们做这两件事没有意义（也就不该出现一个点了没反应的菜单）。
@@ -4274,8 +4646,10 @@ impl Desktop {
             // 开会话挪到行尾那个圆按钮上 —— 微信里点联系人是看资料，不是发消息。
             .id(ElementId::Name(format!("preset-{}", p.name).into()))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                // 拖到列表外松手会留下一条落点线（没有 drop 可收），点一下就该消。
+                // 拖到列表外松手会留下一条落点线 / 一行为高亮（没有 drop 可收），
+                // 点一下就该消。
                 this.preset_drop = None;
+                this.cat_drop = None;
                 this.pick_preset(pick_name.clone(), cx);
             }))
             // 拖拽排序：拖起来的是一条「名字」，落到哪行就占那行的位置。
@@ -4717,9 +5091,10 @@ mod tests {
     // 会把 `#[test]` 抢过去（报「recursion limit reached while expanding #[test]」）。
     // `app.rs` 里的测试也是只挑要用的东西，同一个原因。
     use super::{
-        CATEGORY_WRITE_UNAVAILABLE, EXPORT_ENVELOPE, Preset, UNCATEGORIZED, export_doc,
-        facet_tree, import_doc, in_category, combo_label, keep_category, matches_query,
-        next_combo_enabled, reorder_move, sanitize_file_name, visible_presets,
+        CATEGORY_WRITE_UNAVAILABLE, EXPORT_ENVELOPE, Preset, ReparentReject, UNCATEGORIZED,
+        export_doc, facet_tree, import_doc, in_category, combo_label, keep_category,
+        matches_query, move_notice, next_combo_enabled, reparent_closed, reparent_prefix,
+        reparent_target, reorder_move, sanitize_file_name, visible_presets,
         has_invalid, launchable,
     };
 
@@ -5068,6 +5443,122 @@ mod tests {
             Some(UNCATEGORIZED.into())
         );
         assert_eq!(keep_category(&None, &tree), None);
+    }
+
+    // ── #72：类别树拖拽挪层级 ────────────────────────────────
+
+    /// 挪层级只换「叶子以前的那些段」，叶子不动 —— `写作/周报` → `研究/周报`。
+    #[test]
+    fn 挪类别只换父级叶子不动() {
+        let existing = cats(&["写作", "写作/周报", "研究", "研究/论文"]);
+        assert_eq!(
+            reparent_target("写作/周报", Some("研究"), &existing),
+            Ok("研究/周报".to_string())
+        );
+        // 深一格也行：新父级本身就是子类别。
+        assert_eq!(
+            reparent_target("写作/周报", Some("研究/论文"), &existing),
+            Ok("研究/论文/周报".to_string())
+        );
+        // 拖整枝：叶子是 `写作` 自己。
+        assert_eq!(
+            reparent_target("写作", Some("研究"), &existing),
+            Ok("研究/写作".to_string())
+        );
+    }
+
+    /// 拖到自己 / 自己的后代上会绕成环：前缀改写自己吃自己（`a/b` → `a/b/x/b`）。
+    #[test]
+    fn 拖到自己或后代上是环() {
+        let existing = cats(&["写作", "写作/周报", "写作/周报/周末"]);
+        assert_eq!(
+            reparent_target("写作", Some("写作"), &existing),
+            Err(ReparentReject::Cycle)
+        );
+        assert_eq!(
+            reparent_target("写作", Some("写作/周报"), &existing),
+            Err(ReparentReject::Cycle)
+        );
+        assert_eq!(
+            reparent_target("写作", Some("写作/周报/周末"), &existing),
+            Err(ReparentReject::Cycle)
+        );
+        // 字面前缀不是一层：`写作x` 不在 `写作` 底下。
+        assert!(reparent_target("写作", Some("写作x"), &existing).is_ok());
+        assert!(ReparentReject::Cycle.reason().is_some(), "环要说出理由");
+    }
+
+    /// 拖回原父级：路径没变，**不写仓库也不弹提示**（`reason()` 是 `None`）。
+    #[test]
+    fn 拖回原父级静默() {
+        let existing = cats(&["写作", "写作/周报", "研究"]);
+        assert_eq!(
+            reparent_target("写作/周报", Some("写作"), &existing),
+            Err(ReparentReject::SameParent)
+        );
+        assert_eq!(ReparentReject::SameParent.reason(), None);
+    }
+
+    /// 目标路径已存在：引擎的 `rename` 不去重，会落两条一模一样的路径。
+    #[test]
+    fn 目标路径重名就拒绝() {
+        let existing = cats(&["研究", "研究/周报"]);
+        let reject = reparent_target("写作/周报", Some("研究"), &existing).unwrap_err();
+        assert_eq!(reject, ReparentReject::Exists("研究/周报".into()));
+        assert!(
+            reject.reason().unwrap().contains("研究/周报"),
+            "重名要说清是哪一条"
+        );
+    }
+
+    /// 「全部」「未分类」不是词表里的路径，不能当落点。
+    #[test]
+    fn 全部和未分类当不了落点() {
+        assert_eq!(
+            reparent_target("写作/周报", None, &[]),
+            Err(ReparentReject::NotACategory)
+        );
+        assert_eq!(
+            reparent_target("写作/周报", Some("   "), &[]),
+            Err(ReparentReject::NotACategory)
+        );
+    }
+
+    /// 本地那两个「我在哪」的状态按**整段前缀**跟着搬：多一个字符都不是它的子路径。
+    #[test]
+    fn 前缀改写按整段匹配() {
+        assert_eq!(
+            reparent_prefix("写作/周报", "写作/周报", "研究/周报").as_deref(),
+            Some("研究/周报")
+        );
+        assert_eq!(
+            reparent_prefix("写作/周报/周末", "写作/周报", "研究/周报").as_deref(),
+            Some("研究/周报/周末")
+        );
+        assert_eq!(reparent_prefix("写作/周报X", "写作/周报", "研究/周报"), None);
+        assert_eq!(reparent_prefix("写作", "写作/周报", "研究/周报"), None);
+    }
+
+    /// 折叠着的子类别跟着搬，不相干的路径不许被动。
+    #[test]
+    fn 折叠集合跟着搬剩下的不动() {
+        let closed: std::collections::HashSet<String> = ["写作", "写作/周报", "研究"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let next = reparent_closed(&closed, "写作/周报", "研究/周报");
+        let got: std::collections::BTreeSet<&str> = next.iter().map(String::as_str).collect();
+        assert_eq!(got, ["写作", "研究", "研究/周报"].into_iter().collect());
+    }
+
+    /// toast 要把「几条预设跟着改了类别」说出来；0 条时别写一句废话。
+    #[test]
+    fn 挪完的toast带上几条预设() {
+        assert_eq!(
+            move_notice("研究/周报", 2),
+            "已挪到 研究/周报（2 条预设跟着改了类别）"
+        );
+        assert_eq!(move_notice("研究/周报", 0), "已挪到 研究/周报");
     }
 }
 
