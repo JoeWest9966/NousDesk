@@ -70,6 +70,11 @@ pub struct Source {
     /// 老客户端忽略；客户端取图仍走 `upstream/avatar`（内核代理，字节缓存）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
+    /// #103 → Desk#33：这条订阅用的凭证包 id（元素库里 `kind:"credential"` 那种包）。
+    /// 缺省 = 匿名（老数据不迁移）。**只发包 id，不收值** —— 值的家在内核的
+    /// `data/credentials.json`，订阅页不造第二个填 token 的框。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
@@ -82,7 +87,8 @@ pub struct SourceVersion {
 }
 
 impl Source {
-    /// 加一条订阅时用：只给引擎真正需要的三样，`version` 留空（首拉基线由引擎写）。
+    /// 加一条订阅时用：只给引擎真正需要的四样，`version` 留空（首拉基线由引擎写）。
+    /// `credential` 缺省 = 匿名（`None`）；要引用凭证包时用 [`Source::with_credential`]。
     pub fn new(name: impl Into<String>, url: impl Into<String>, branch: Option<&str>, prefix: Option<&str>) -> Self {
         Self {
             name: name.into(),
@@ -92,8 +98,19 @@ impl Source {
             tag: None,
             version: None,
             avatar: None,
+            credential: None,
             extra: HashMap::new(),
         }
+    }
+
+    /// 引用一个凭证包（`sources.json` 那行落 `credential: <pkg-id>`）。
+    /// 空 / 纯空白当匿名（不写这个键）—— 下拉里选「匿名」就是它。
+    pub fn with_credential(mut self, pkg: Option<&str>) -> Self {
+        self.credential = pkg
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        self
     }
 }
 
@@ -1166,5 +1183,40 @@ mod tests {
         let old: HeadReceipt = serde_json::from_str(r#"{"head":"2d8cafe"}"#).unwrap();
         assert_eq!(old.head.as_deref(), Some("2d8cafe"));
         assert!(old.tag.is_none() && old.version.is_none());
+    }
+}
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod credential_source_tests {
+    use super::*;
+
+    /// Nous#103 → Desk#33：`sources.json` 那行的可选键 `credential` ——
+    /// 收：有就进类型；写：空 / 纯白当匿名（不写这个键，老内核照旧）。
+    #[test]
+    fn 订阅行的credential键有就收没有就不写() {
+        let with = r#"{"name":"genui","url":"https://github.com/acme/genui",
+            "credential":"gh-pat-readonly"}"#;
+        let s: Source = serde_json::from_str(with).unwrap();
+        assert_eq!(s.credential.as_deref(), Some("gh-pat-readonly"));
+        assert!(s.extra.is_empty(), "credential 收进类型后不该留在 extra");
+
+        let anon: Source =
+            serde_json::from_str(r#"{"name":"x","url":"https://github.com/x/y"}"#).unwrap();
+        assert!(anon.credential.is_none());
+    }
+
+    /// 建一条带凭证引用的订阅：`with_credential` 只写 id，匿名/空白就是匿名。
+    /// 序列化后 `skip_serializing_if` 保证匿名那条不冒出一个 `"credential": null`。
+    #[test]
+    fn with_credential_写id_空当匿名() {
+        let base = Source::new("genui", "https://github.com/acme/genui", Some("main"), None);
+        let s = base.clone().with_credential(Some(" gh-pat "));
+        assert_eq!(s.credential.as_deref(), Some("gh-pat"), "顺手 trim");
+        assert_eq!(s.url, base.url, "别的格一个不动");
+
+        let anon = base.with_credential(Some("   "));
+        assert!(anon.credential.is_none());
+        let text = serde_json::to_string(&anon).unwrap();
+        assert!(!text.contains("credential"), "匿名不写这个键（老内核不认多余键）");
     }
 }
