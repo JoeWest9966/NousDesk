@@ -86,7 +86,7 @@ impl Use {
         if text.is_empty() {
             "没传参数".to_string()
         } else {
-            short(&text, PARAMS_MAX)
+            crate::text_clip::clip(&text, PARAMS_MAX)
         }
     }
 
@@ -387,17 +387,75 @@ pub(crate) fn impact(affected: Option<&[TriggerAffected]>, uses: &[Use]) -> Impa
     }
 }
 
+/// 发布前那次问话（`GET /v1/trigger-projects/{name}/preflight`）的回话。
+///
+/// 三态**不是**两态：
+/// - [`Probe::Absent`] = 没问过 / 问失败 / 老内核没这个端点 → 那一节不画，照常发布；
+/// - [`Probe::Unknown`] = 引擎回了 `affected: null`（组合根没装配）→ 写「引擎判不了」；
+/// - [`Probe::Known`] = 引擎给了判定（`[]` = 明确没人受影响）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) enum Probe {
+    #[default]
+    Absent,
+    Unknown,
+    Known(Vec<TriggerAffected>),
+}
+
+/// 发布那一节（谁受影响）要画什么。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Judgement {
+    /// 没有任何引擎判定：整节不画（不拿空白 / 0 充数）。
+    Skip,
+    /// 引擎说它判不了：写一句实话，不画表。
+    Unknown,
+    /// 引擎给了判定（可能为空 = 没人受影响）。
+    Known(Vec<TriggerAffected>),
+}
+
+/// 判定从哪来：**回执优先**（那一趟已经算过，比发布前问话更新），
+/// 回执里没有 `affected`（老引擎 / 字段缺席）才看发布前问话。
+pub(crate) fn publish_judgement(
+    receipt: Option<&nous_engine::triggers::TriggerPublish>,
+    probe: &Probe,
+) -> Judgement {
+    if let Some(rows) = receipt.and_then(|p| p.affected.as_deref()) {
+        return Judgement::Known(rows.to_vec());
+    }
+    match probe {
+        Probe::Absent => Judgement::Skip,
+        Probe::Unknown => Judgement::Unknown,
+        Probe::Known(rows) => Judgement::Known(rows.clone()),
+    }
+}
+
+/// 回滚确认屏那一段：表，或「名单还没到」。
+///
+/// `uses == None` = combos 名单还没拉到（或拉失败）：那一屏要说「还没拿到清单」，
+/// **不许** `unwrap_or_default()` 拿一份空表冒充「没人用」—— 那是两句相反的话。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ConfirmImpact {
+    NotLoaded,
+    Table(Impact),
+}
+
+pub(crate) fn confirm_impact(uses: Option<&[Use]>) -> ConfirmImpact {
+    match uses {
+        Some(uses) => ConfirmImpact::Table(impact(None, uses)),
+        None => ConfirmImpact::NotLoaded,
+    }
+}
+
 fn params_text(value: Option<&serde_json::Value>) -> String {
     match value.filter(|v| !v.is_null()) {
         Some(serde_json::Value::Object(map)) if map.is_empty() => "没传参数".to_string(),
-        Some(serde_json::Value::Object(map)) => short(
+        Some(serde_json::Value::Object(map)) => crate::text_clip::clip(
             &map.iter()
                 .map(|(k, v)| format!("{k}={}", scalar(v)))
                 .collect::<Vec<_>>()
                 .join(" · "),
             PARAMS_MAX,
         ),
-        Some(other) => short(&scalar(other), PARAMS_MAX),
+        Some(other) => crate::text_clip::clip(&scalar(other), PARAMS_MAX),
         None => "没传参数".to_string(),
     }
 }
@@ -408,15 +466,6 @@ fn scalar(value: &serde_json::Value) -> String {
         serde_json::Value::String(s) => s.clone(),
         other => other.to_string(),
     }
-}
-
-fn short(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
-    out.push('…');
-    out
 }
 
 #[cfg(test)]
@@ -638,5 +687,65 @@ mod tests {
         let empty = impact(None, &[]);
         assert!(empty.rows.is_empty());
         assert_eq!(empty.empty, Some("没人受影响"));
+    }
+
+    /// 确认屏那一段：名单没到就说「没到」，不拿一份空表冒充「没人用」。
+    #[test]
+    fn confirm_impact_does_not_turn_a_missing_roster_into_nobody_uses_it() {
+        assert_eq!(confirm_impact(None), ConfirmImpact::NotLoaded);
+
+        // 名单到了、确实没人钉着：这时「没人受影响」是真的。
+        let got = confirm_impact(Some(&[]));
+        match got {
+            ConfirmImpact::Table(t) => {
+                assert!(t.rows.is_empty());
+                assert_eq!(t.empty, Some("没人受影响"));
+            }
+            ConfirmImpact::NotLoaded => panic!("名单到了就该画表"),
+        }
+
+        let uses = reverse(&roster(), "repo-watch");
+        match confirm_impact(Some(&uses)) {
+            ConfirmImpact::Table(t) => assert_eq!(t.rows.len(), 3),
+            ConfirmImpact::NotLoaded => panic!("名单到了就该画表"),
+        }
+    }
+
+    /// 发布那一节的判定：回执优先，其次发布前问话；两样都没有 → 整节不画。
+    /// `affected: null` 是「引擎判不了」，不是「没人坏」。
+    #[test]
+    fn publish_judgement_prefers_the_receipt_and_keeps_null_apart_from_empty() {
+        let raw_rows = serde_json::json!([
+            { "combo": "team-review", "params": { "mode": "digest" }, "reason": "参数没了" }
+        ]);
+        let rows = affected(raw_rows.clone());
+        let receipt: nous_engine::triggers::TriggerPublish = serde_json::from_value(serde_json::json!({
+            "committed": true, "pushed": true, "affected": raw_rows
+        }))
+        .unwrap();
+
+        // 回执有判定：盖过问话（哪怕问话是「没人」）。
+        assert_eq!(
+            publish_judgement(Some(&receipt), &Probe::Known(vec![])),
+            Judgement::Known(rows.clone())
+        );
+
+        // 回执没给（老引擎）→ 看问话。
+        let old: nous_engine::triggers::TriggerPublish =
+            serde_json::from_value(serde_json::json!({ "committed": true, "pushed": true })).unwrap();
+        assert_eq!(
+            publish_judgement(Some(&old), &Probe::Known(rows.clone())),
+            Judgement::Known(rows.clone())
+        );
+        assert_eq!(publish_judgement(Some(&old), &Probe::Unknown), Judgement::Unknown);
+        assert_eq!(publish_judgement(Some(&old), &Probe::Absent), Judgement::Skip);
+
+        // 回执里明确 `[]`（没人受影响）也不能被问话顶掉。
+        let none: nous_engine::triggers::TriggerPublish =
+            serde_json::from_value(serde_json::json!({ "committed": true, "affected": [] })).unwrap();
+        assert_eq!(
+            publish_judgement(Some(&none), &Probe::Known(rows.clone())),
+            Judgement::Known(vec![])
+        );
     }
 }

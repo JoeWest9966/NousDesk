@@ -71,6 +71,7 @@ mod states;
 mod sync_state;
 mod templates;
 mod templates_graph;
+mod text_clip;
 mod theme;
 mod trigger_history;
 // 触发器「流水」宽层（Desk#65）：纯逻辑那一半（游标 / 筛选 / 展开 / 空态）。

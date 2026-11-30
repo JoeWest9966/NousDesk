@@ -2402,3 +2402,31 @@ trigger 之间能互相调用（现在没有），左栏要变成树 —— 那�
 **反悔点**：如果内核给 `preflight` 加 `?toVersion=`（按目标版本算），确认屏改成调它、
 第三列直接写引擎的判定，反向清单退回「谁钉着它」那一栏；那时删掉 `impact()` 的
 `ReverseList` 分支即可，表结构不动。
+## 2026-12-05 · 能力判定拆成两件事：入口能不能用按**模块**、请求归谁算按**路径**
+
+**背景**（Desk#69 的返工，代码在 `capability.rs`）：
+
+- `feature_for_path` 现在要盖住**所有**客户端会打的 `/v1/*` 路由（`dead_paths::ENGINE_ROUTES`
+  + `DEAD_PATHS` 是唯一真相，先查表再按前缀归类），其中 `GET/PATCH /v1/combos/*` 归
+  **`Feature::Triggers`** —— 因为 combos 回包是引用层的**反向数据源**，不是组合页的专属端点。
+- `feature_enabled(feature)` 从「拿 `probe_path()` 反查 `feature_for_path`，再 gate 它」
+  改成**按模块判**（`matches!(gate(caps, feature), Gate::Enabled)`）。
+
+**为什么**：路径归属回答的是「这条请求算谁的功能面」，入口可用性回答的是「这个模块在不在、
+开着没」。以前两者共用一条推导（`probe_path` → `feature_for_path` → `gate`），一旦
+`v1/combos` 归给触发器，`feature_enabled(Feature::Combos)` 就会跟着**触发器**模块亮 / 灰 ——
+组合模块关着时组合页还能点，点下去 404；反过来触发器关着时组合页被连坐。两件事不能互相顶替。
+
+**副作用（写清，别下一个人以为是 bug）**：
+
+- `gate_for_path(caps, "GET", "/v1/combos/{section}")` 与
+  `dead_path_disabled_reason(caps, …)` 现在报的是 **Triggers** 模块的理由（灰掉时也是
+  Triggers 的 `reason.message`），不再是 Combos 的。这是有意的：引用层属于触发器页。
+- 组合页自己的入口灰不灰，走 `feature_enabled(Feature::Combos)`（模块判定），与路径归属无关。
+- 判据测试：`combos_paths_belong_to_the_triggers_feature` +
+  `combos_module_gate_is_independent_of_the_path_ownership`（两套 caps：combos 关 / triggers 开，
+  和反过来，各断言一次）。
+
+**反悔点**：如果哪天 combos 回包不再被引用层当数据源（引用层改成引擎直接给反向清单），
+`v1/combos` 就该归还 `Feature::Combos`；那时把这两条路径映射改回去、`feature_enabled` 保持
+按模块判即可（**不要**再退回 `probe_path` 推导 —— 那个耦合就是这次拆掉的）。

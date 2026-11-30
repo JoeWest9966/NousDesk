@@ -53,19 +53,17 @@ pub(crate) struct Chip {
 ///
 /// 不截断的话一条长 `problem` 会把整行推出屏幕，人在编辑器里看不见代码了。
 pub(crate) fn bubble_text(issue: &TriggerIssue, full: bool) -> String {
-    let mut text = if issue.field.is_empty() {
+    let text = if issue.field.is_empty() {
         issue.problem.clone()
     } else if issue.problem.is_empty() {
         issue.field.clone()
     } else {
         format!("{}: {}", issue.field, issue.problem)
     };
-    if full || text.chars().count() <= BUBBLE_CHARS {
+    if full {
         return text;
     }
-    text = text.chars().take(BUBBLE_CHARS).collect::<String>();
-    text.push('…');
-    text
+    crate::text_clip::clip(&text, BUBBLE_CHARS)
 }
 
 /// 气泡最长多少个字（超过就截 + 省略号，点一下看全文）。
