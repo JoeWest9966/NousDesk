@@ -452,6 +452,9 @@ pub struct Desktop {
     /// 启动时（`NOUS_DESKTOP_OPEN=triggers-test`）清单一到就打开第一条的**试跑宽层**，
     /// 把双栏 / 空态 / 跑中 / 结果截图对照 demo C（Desk#40）。只为验界面。
     pub(crate) auto_trigger_test: bool,
+    /// 启动时（`NOUS_DESKTOP_OPEN=triggers-refs`）清单一到就打开第一条的**引用宽层**，
+    /// 把左右双栏（左正向 / 右反向）截图对照 demo B（Desk#69）。只为验界面。
+    pub(crate) auto_trigger_refs: bool,
     /// Template 页：正在跑的生命周期动作（归档 / 还原 / 彻底删）的一句话。
     ///
     /// 引擎那边要 commit + push，实测**几分钟**量级；这期间列表上必须常驻一行
@@ -1215,6 +1218,7 @@ impl Desktop {
             auto_trigger_code: open_at_start == "triggers-validate",
             auto_trigger_fires: open_at_start == "triggers-fires",
             auto_trigger_test: open_at_start == "triggers-test",
+            auto_trigger_refs: open_at_start == "triggers-refs",
             settings_tab: if open_at_start == "plugins" {
                 crate::settings::SettingsTab::About
             } else {
@@ -1293,7 +1297,12 @@ impl Desktop {
                 Tab::Templates
             } else if matches!(
                 open_at_start.as_str(),
-                "triggers" | "triggers-history" | "triggers-validate" | "triggers-fires" | "triggers-test"
+                "triggers"
+                    | "triggers-history"
+                    | "triggers-validate"
+                    | "triggers-fires"
+                    | "triggers-test"
+                    | "triggers-refs"
             ) {
                 Tab::Triggers
             } else if open_at_start == "data" {
@@ -5847,6 +5856,17 @@ impl Render for Desktop {
             let name = first.name.clone();
             self.auto_trigger_test = false;
             self.open_test_for_verify(&name, window, cx);
+        }
+
+        // `NOUS_DESKTOP_OPEN=triggers-refs`：清单一到就打开第一条的引用宽层，
+        // 让左正向 / 右反向出现在屏幕上（只为验界面，Desk#69）。
+        if self.auto_trigger_refs
+            && self.triggers.layer == crate::triggers::Layer::Main
+            && let Some(first) = self.triggers.data.as_ref().and_then(|d| d.triggers.first())
+        {
+            let name = first.name.clone();
+            self.auto_trigger_refs = false;
+            self.open_refs_for_verify(&name, cx);
         }
 
         // `NOUS_DESKTOP_OPEN=newcat`：数据一到就把两步弹层拉起来（只为验界面）。

@@ -240,6 +240,8 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("POST", "v1/trigger-projects/validate"),
     // Desk#40：试跑（引擎半边 Nous#108）。跑工作区那一版；与 publish 平级。
     ("POST", "v1/trigger-projects/test"),
+    // Desk#69：发布前的影响面（引擎半边 Nous#117）。名字是路径段 `{name}`，不是 query。
+    ("GET", "v1/trigger-projects/{name}/preflight"),
     ("GET", "v1/capabilities"),
     // stats（Nous#62）：recovery 分支真有这三条，客户端可以打，不进死路径白名单。
     ("GET", "v1/stats/usage"),
@@ -406,6 +408,8 @@ mod tests {
             ("POST", "v1/trigger-projects/validate"),
             // Desk#40：试跑（工作区版、不落盘不提交）。
             ("POST", "v1/trigger-projects/test"),
+            // Desk#69：发布前的影响面（名字走路径段，不是 query）。
+            ("GET", "v1/trigger-projects/{name}/preflight"),
         ];
         for (method, path) in triggers {
             assert!(
@@ -453,16 +457,18 @@ mod tests {
         // 2026-12-04：并入 POST …/upstream/purge（Nous#100，172 → 173，Desk#31 换地址 / #29 删订阅）。
         // 2026-12-04：并入清单校验 1 条（Desk#66 + 内核 Nous#115，175 → 176），手加。
         // 2026-12-04：并入试跑 1 条（Desk#40 + 内核 Nous#108，176 → 177），手加。
+        // 2026-12-04：并入 GET …/trigger-projects/{{name}}/preflight（Desk#69 + 内核 Nous#117，177 → 178）。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            177,
+            178,
             "0.1.21 真路由器整份重抓 167 条；\
              2026-12-02 并入 Nous#95 的 POST /v1/modules/{{name}}/enabled（Desk#25，手加，合并部署后复核，168）；\
              main 并入 skills/prompts 的 duplicate 2 条（169/170）；\
              2026-12-03 并入上游 preview / states（170 → 172），再并入 purge（172 → 173），手加；\
              2026-12-04 并入触发器历史 / 回滚 2 条（Desk#36 + 内核 Nous#107，173 → 175），手加；\
              2026-12-04 并入清单校验 1 条（Desk#66 + 内核 Nous#115，175 → 176），手加；\
-             2026-12-04 并入试跑 1 条（Desk#40 + 内核 Nous#108，176 → 177），手加"
+             2026-12-04 并入试跑 1 条（Desk#40 + 内核 Nous#108，176 → 177），手加；\
+             2026-12-04 并入发布前 preflight 1 条（Desk#69 + 内核 Nous#117，177 → 178），手加"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }
