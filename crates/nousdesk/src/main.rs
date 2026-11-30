@@ -34,6 +34,7 @@ mod elements;
 mod elements_tests;
 mod export;
 mod fonts;
+mod link_bar;
 mod live;
 mod list_action_icons;
 mod md;
