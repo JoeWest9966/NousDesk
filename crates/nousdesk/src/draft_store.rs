@@ -258,10 +258,6 @@ impl Store {
     }
 
     pub(crate) fn save_to(&self, path: &Path) -> Result<(), String> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)
-                .map_err(|e| format!("建不了目录 {}：{e}", dir.display()))?;
-        }
         let mut file = File {
             v: VERSION,
             sessions: std::collections::BTreeMap::new(),
@@ -287,27 +283,13 @@ impl Store {
             );
         }
         let text = serde_json::to_string(&file).map_err(|e| format!("序列化失败：{e}"))?;
-        // **tmp + rename**：写一半崩了，盘上还是上一份完整的；同目录 rename 在 Linux 上
-        // 是原子的（仓里其它 `save_to` 都是直接覆盖，草稿是「丢了就没了」的东西，
-        // 所以这一份值得多这一步）。
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, text).map_err(|e| format!("写不了 {}：{e}", tmp.display()))?;
-        std::fs::rename(&tmp, path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("换不了 {}：{e}", path.display())
-        })
+        // **tmp + rename**：写一半崩了，盘上还是上一份完整的。这一步与 `outbox.rs`
+        // 共用 `local_store::write_atomic`（评审 2026-12-05：同一段代码不许写两遍）。
+        crate::local_store::write_atomic(path, &text)
     }
 }
 
 // ── 纯函数：判定 / 采样 / 切会话 / 面板文案 ─────────────────────────
-
-/// 现在（unix 秒）。所有写入口都收 `at` 参数，测试就不用碰真时钟。
-pub(crate) fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
 
 /// 现在该不该把草稿写盘。
 ///

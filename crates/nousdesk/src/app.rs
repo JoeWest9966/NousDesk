@@ -315,14 +315,19 @@ enum LinkStep {
     Leave,
 }
 
-/// 一次发送的结局（`spawn_send` 的循环只产出这三种，Desk#61 + Desk#60）。
+/// 一次发送的结局（`spawn_send` 的循环只产出这四种，Desk#61 + Desk#60）。
 enum SendEnd {
     /// 送达：正文走 SSE。
     Sent,
-    /// 没送出去，但**消息不能丢**：进发件箱（第一次就够不着引擎 / 重试用完）。
+    /// 没送出去，但**消息不能丢**：进发件箱（退避预算用完了仍在报网络错 / 5xx / 429）。
     Queued(nous_engine::EngineError),
     /// 请求本身被拒（4xx 一类）：红条照旧，不重试、不入队。
     Failed(nous_engine::EngineError),
+    /// **结果未知**（评审 2026-12-05 P0-2）：`handle.spawn(...)` 的 `JoinError` —— 进程
+    /// 在退、runtime 停了、任务 panic。可能已经落进引擎，也可能一个字都没发出去。
+    /// 所以：**不许当 `Sent`**（那是把一句没发出去的话记成已发送），也不弹红条
+    /// （没有证据说它失败）。只记日志，让「↻」自己退场。
+    Unknown(String),
 }
 
 /// 等下一次重连：一片一片地喂状态机，直到「到点了」或「这条会话不归我们了」。
@@ -391,8 +396,9 @@ pub struct Desktop {
     /// 输入区悬停提示两位：鼠标在不在输入区上 / 提示字在不在场（淡出那 250ms 里也得在场）。
     composer_hover: bool,
     composer_hint: bool,
-    /// 长粘贴选择条（Desk#63 · demo 08-B）：一次只一条，随发送 / 换会话 / 取消清掉。
-    paste: Option<crate::attachments::Bar>,
+    /// 长粘贴选择条（Desk#63 · demo 08-B）：**按会话暂存**，切走不丢、换回来还在；
+    /// 只有「整段入消息 / 转附件 / 取消 / 发送出去」才真的清掉（评审 2026-12-05 P0-1）。
+    paste: crate::attachments::Stash,
     /// 输入框上一次看到的**字数**：`on_paste` 没拦到时（异步剪贴板兜底）靠它算增量。
     paste_len: usize,
     /// 本机「最近打开过哪几条」：只喂排序，见 `recent.rs` 的模块注释。
@@ -1407,7 +1413,7 @@ impl Desktop {
             bars: [scrollbar::BarState::default(); Bar::COUNT],
             composer_hover: false,
             composer_hint: false,
-            paste: None,
+            paste: crate::attachments::Stash::default(),
             paste_len: 0,
             search,
             recent: Recent::load(),
@@ -1506,9 +1512,13 @@ impl Desktop {
         // 时 `select_session_inner` 自己会把账对齐。
         this.draft_restore_on_start(window, cx);
         this.bootstrap(cx);
-        // 关窗前补一次几何落盘：`render` 里那 400ms 节流可能刚好错过
-        // 「调完窗口立刻关掉」那一下。关窗后窗口已经没了 —— 取不到就认了。
-        this._quit_save = Some(cx.on_app_quit(|_, cx| {
+        // 退出前补两笔落盘（**同步写**，失败只 log —— 退出路径上没人能处理错误，
+        // 更不能拦退出）：
+        // 1. 窗口几何：`render` 里那 400ms 节流可能刚好错过「调完窗口立刻关掉」那一下；
+        // 2. 草稿 + 发件箱（Desk#59 / #60）：最后那几个字不许留在内存里 ——
+        //    以前这里只存几何，打完最后一个字就关窗 = 那 400ms 里的字没了。
+        let me = cx.entity();
+        this._quit_save = Some(cx.on_app_quit(move |_, cx| {
             let state = cx.windows().into_iter().find_map(|handle| {
                 handle
                     .update(cx, |_, window, _| {
@@ -1520,6 +1530,13 @@ impl Desktop {
                 && let Err(e) = state.save()
             {
                 log::warn!("窗口几何没存下：{e}");
+            }
+            let desktop = me.read(cx);
+            if let Err(e) = desktop.drafts.save() {
+                log::warn!("退出前草稿没存下：{e}");
+            }
+            if let Err(e) = desktop.outbox.save() {
+                log::warn!("退出前发件箱没存下：{e}");
             }
             async {}
         }));
@@ -2153,8 +2170,10 @@ impl Desktop {
         self.entries.clear();
         self.entries_error = None;
         self.turn_error = None;
-        // 长粘贴那条问的是「刚贴进来的这段字」，跟会话走不到一起去。
-        self.paste = None;
+        // 长粘贴那条属于**哪条会话**就跟着哪条会话：切走只是收进暂存，切回来还在。
+        // 以前这里无条件 `paste = None`，`Bar::Ask` 暂存的几千字被静默丢掉
+        // （违反 decisions「取消是唯一允许粘贴文本消失的出口」）。
+        self.paste.switch(id);
         // 换会话 = 上一轮的重试就此作废（退避中的任务自己退场，不往新会话写红条）。
         self.retry.idle();
         self.entries_loading = true;
@@ -2382,6 +2401,14 @@ impl Desktop {
 
     // ── 长粘贴（Desk#63 · demo 08-B「粘贴前询问」） ──────────────
 
+    /// 记一条选择条，归到「输入框里这段字属于谁」名下（`draft_for` 优先，
+    /// 没归过账就用当前选中的会话）。两处都 `None`（刚启动、还没选会话）就挂在
+    /// 「无主」位上 —— 收进某条会话名下才是记错了账。
+    fn paste_put(&mut self, bar: crate::attachments::Bar) {
+        let owner = self.draft_for.or(self.selected);
+        self.paste.put(owner, bar);
+    }
+
     /// 剪贴板里有什么、这次粘贴走哪条路（挂在 `Textarea::on_paste` 上）。
     ///
     /// 返回 `true` = **吃掉这次粘贴**（库不插任何字）。只有「文本 + 超阈值」才吃：
@@ -2393,7 +2420,7 @@ impl Desktop {
             crate::attachments::Intake::NotText => {
                 // 图片 / 文件：库有它自己的默认行为（插图片 / 路径），这里只补一句话。
                 log::info!("粘贴的不是文本（图片 / 文件）：保持库的默认行为");
-                self.paste = Some(crate::attachments::Bar::Note(
+                self.paste_put(crate::attachments::Bar::Note(
                     "剪贴板里不是文本（图片 / 文件）：暂时只支持文本转附件".into(),
                 ));
                 cx.notify();
@@ -2405,7 +2432,7 @@ impl Desktop {
                     ask.chars,
                     ask.tokens
                 );
-                self.paste = Some(crate::attachments::Bar::Ask(ask));
+                self.paste_put(crate::attachments::Bar::Ask(ask));
                 cx.notify();
                 true
             }
@@ -2432,7 +2459,7 @@ impl Desktop {
                 // 只活到下一次敲键（关窗就没了）。
                 self.draft_on_change(cx);
                 // 代价提示不阻塞：发送键照旧能按，只是这一轮多贵写在明面上。
-                self.paste = Some(Bar::Cost(Cost::for_text(&joined)));
+                self.paste_put(Bar::Cost(Cost::for_text(&joined)));
             }
             (Some(Bar::Ask(ask)), Choice::Attach) => {
                 // TODO(kernel)：内核还没有 `POST /v1/resources` —— `wire.md`、
@@ -2443,7 +2470,7 @@ impl Desktop {
                 log::warn!("引擎声明了附件接口，但客户端还没接上：缺 POST /v1/resources");
                 self.paste_into_input(&ask.text, window, cx);
                 self.draft_on_change(cx);
-                self.paste = Some(Bar::Note(
+                self.paste_put(Bar::Note(
                     "引擎已声明附件接口，客户端还没接上（缺 POST /v1/resources，TODO(kernel)）"
                         .into(),
                 ));
@@ -2503,12 +2530,12 @@ impl Desktop {
         let chars = self.input.read(cx).text().len_chars();
         let grew = chars.saturating_sub(self.paste_len);
         self.paste_len = chars;
-        if grew < crate::attachments::ASK_THRESHOLD_CHARS || self.paste.is_some() {
+        if grew < crate::attachments::ASK_THRESHOLD_CHARS || self.paste.current().is_some() {
             return;
         }
         let value = self.input.read(cx).value().to_string();
         log::info!("输入框一次多了 {grew} 字（on_paste 没拦到）：补一行代价提示");
-        self.paste = Some(crate::attachments::Bar::Cost(
+        self.paste_put(crate::attachments::Bar::Cost(
             crate::attachments::Cost::for_text(&value),
         ));
     }
@@ -2516,8 +2543,9 @@ impl Desktop {
     /// 输入区上方那条选择条。纯展示：状态在 `self.paste`，判定在
     /// `attachments.rs`（阈值 / 文案 / 哪颗能按）与 `capability.rs`（能不能转附件）。
     fn paste_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let bar = self.paste.as_ref()?;
-        let reason = self.attach_disabled_reason();
+        let bar = self.paste.current()?;
+        // 理由只有一处：`capability::disabled_reason(Feature::Attachments)`。
+        let reason = self.disabled_reason(crate::capability::Feature::Attachments);
         let on_choice: crate::attachments::OnChoice = std::rc::Rc::new(
             cx.listener(|this, choice: &crate::attachments::Choice, window, cx| {
                 this.paste_choice(*choice, window, cx)
@@ -2924,8 +2952,9 @@ impl Desktop {
                 self.input.update(cx, |input, cx| {
                     input.set_value("", window, cx);
                 });
-                // 发出去 = 这一轮的大粘贴已经处理完了，选择条 / 代价行一并撤掉。
-                self.paste = None;
+                // 发出去 = 这一轮的大粘贴已经处理完了，选择条 / 代价行一并撤掉
+                // （这是四个「允许它消失」的出口之一，见 `Stash` 的注释）。
+                self.paste.clear();
                 self.paste_len = 0;
                 // 02-C：发出去的这句话不再是草稿 —— 清掉当前草稿，但**不存快照**
                 // （发出去不是误删，见票面）。草稿历史里已有快照照样留着。
@@ -2979,17 +3008,18 @@ impl Desktop {
     /// 发消息 + **静默幂等重试**（Desk#61，demo 04-B）+ **离线进发件箱**（Desk#60，03-B）。
     ///
     /// 三件事，全在 UI 侧（`client.rs` 保持哑）：
-    /// 1. 只有 `EngineError::retryable()`（网络错 / 5xx / 429）才重发，正文与
+    /// 1. 只有 `EngineError::retryable()`（**网络错 / 5xx / 429**）才重发，正文与
     ///    **同一个 `requestId`** 原样复用 —— 引擎靠锚认出重放，不会落第二条；
     /// 2. 退避 0.5s→1s→2s，最多 3 次。期间**不出红条**（`live.fail` 一次都不调），
     ///    只给一次发送按钮短脉冲 + 状态区一次「↻」；
-    /// 3. 结局分三种（[`SendEnd`]）：送达 / **进发件箱** / 红条。
-    ///    - 第一次就够不着引擎（[`EngineError::Http`]）= 离线：不耗 3.5 秒退避，直接入队；
-    ///    - 5xx / 429 的重试用完仍失败 → 也入队（晚到比丢掉强）；
-    ///    - 4xx（请求本身错）→ 红条照旧，不重试也不入队。
+    /// 3. 结局分四种（[`SendEnd`]），判定只在 [`crate::retry::after_failure`] 一处：
+    ///    - 网络错 / 5xx / 429 都**先走完退避预算**，用完才进发件箱（晚到比丢掉强）；
+    ///    - 4xx（请求本身错）→ 红条照旧，不重试也不入队；
+    ///    - `JoinError` → **结果未知**：不置 `Sent`、不弹红条，只记日志。
     ///
-    /// 用户按停止、换会话、又发一条新的 → `retry.alive(token)` 不成立，这里**静默退场**：
-    /// 既不写红条，也不去改别人那一轮的 `Live`（这时候也不入队：用户是在取消，不是发不出去）。
+    /// 用户按停止、换会话、又发一条新的 → `retry.alive(token)` 不成立：**收尾时先校验
+    /// token**，对不上就一个字都不许改（既不写红条，也不去清别人新一轮的 `retry` /
+    /// `streaming` / `live`）。
     fn spawn_send(
         &mut self,
         engine: std::sync::Arc<nous_engine::EngineClient>,
@@ -3008,42 +3038,39 @@ impl Desktop {
             let end = loop {
                 // 一次 `send_message` = 一次 HTTP：循环在**这一层**，不塞进协议层
                 // （塞进去的话 `Submission` 回执会被循环吞掉，发件箱的送达确认就没了）。
-                let call = {
-                    let engine = engine.clone();
-                    let text = text.clone();
-                    let anchor = anchor.clone();
-                    handle
-                        .spawn(async move { engine.send_message(id, &text, &anchor).await })
-                        .await
-                };
-                let err = match call {
+                // 三分支与锚的复制都收在 `retry::send_once`（和发件箱那条循环共用）。
+                let outcome = crate::retry::send_once(
+                    handle.clone(),
+                    engine.clone(),
+                    id,
+                    text.clone(),
+                    anchor.clone(),
+                )
+                .await;
+                let err = match outcome {
                     // 送达：正文走 SSE，这一轮的回执不用。
-                    Ok(Ok(_)) => break SendEnd::Sent,
-                    Ok(Err(e)) => e,
-                    Err(e) => {
-                        // 任务被取消（进程在退 / runtime 停了）：不是「发不出去」。
-                        log::warn!("发消息任务没跑完：{e}");
-                        break SendEnd::Sent;
+                    crate::retry::Outcome::Delivered => break SendEnd::Sent,
+                    crate::retry::Outcome::Failed(e) => e,
+                    crate::retry::Outcome::Unknown(why) => {
+                        // 不是「发不出去」，也**不是送达**：结果未知，交给收尾那条路。
+                        break SendEnd::Unknown(why);
                     }
                 };
-                // 第一次就够不着引擎 = 离线（Desk#60）。不先花 3.5 秒退避：
-                // 人已经站在离线上了，消息立刻进发件箱、状态区说话，比转三圈再报错有用。
-                if attempts_done == 0 && matches!(err, nous_engine::EngineError::Http(_)) {
-                    log::warn!("发消息够不着引擎，进发件箱（锚 {anchor}）：{err}");
-                    break SendEnd::Queued(err);
-                }
-                if !crate::retry::should_retry(&err, attempts_done) {
-                    if err.retryable() {
-                        // 5xx / 429 额度用完：消息不能丢，进发件箱等下一次连接跃迁。
+                match crate::retry::after_failure(&err, attempts_done) {
+                    // 重试用完仍在报可重试的错（网络错 / 5xx / 429）：消息不能丢。
+                    crate::retry::AfterFailure::Queue => {
                         log::warn!("重试用完仍失败，进发件箱（锚 {anchor}）：{err}");
                         break SendEnd::Queued(err);
                     }
-                    log::warn!("发消息失败（不再重试）：{err}");
-                    break SendEnd::Failed(err);
+                    crate::retry::AfterFailure::Fail => {
+                        log::warn!("发消息失败（不再重试）：{err}");
+                        break SendEnd::Failed(err);
+                    }
+                    crate::retry::AfterFailure::Retry => {}
                 }
                 attempts_done += 1;
                 let delay = crate::retry::backoff(attempts_done - 1)
-                    .expect("should_retry 成立就有退避时长");
+                    .expect("Retry 成立就有退避时长");
                 log::info!(
                     "发消息失败，{delay:?} 后第 {attempts_done} 次重试（同一个锚 {anchor}）：{err}"
                 );
@@ -3065,6 +3092,13 @@ impl Desktop {
                 }
             };
             let _ = this.update(cx, |this, cx| {
+                // **收尾先校验 token**（评审 2026-12-05 P0-2）：旧一轮回来时，新一轮
+                // 可能已经开张 —— 这时候 `retry.idle()` 会清掉别人的状态，`streaming`
+                // / `live` 也会扣到别人头上。对不上就一个字都不改。
+                if !this.retry.alive(token) {
+                    log::info!("这一轮已经作废，收尾时不再改状态（锚 {anchor}）");
+                    return;
+                }
                 this.retry.idle();
                 match end {
                     SendEnd::Sent => {}
@@ -3073,6 +3107,11 @@ impl Desktop {
                     SendEnd::Queued(err) => this.outbox_after_send(id, &text, &anchor, &err, cx),
                     // 4xx 才落红条（`live.fail` → 16ms 合帧那条通道）。
                     SendEnd::Failed(err) => live.fail(err.to_string()),
+                    // 结果未知：不弹红条、不置 Sent、不入队（锚还是那一个，用户重试
+                    // 会是同一个锚 → 引擎当重放，不会落第二条）。
+                    SendEnd::Unknown(why) => {
+                        log::warn!("发消息结果未知（锚 {anchor}，会话 {id}）：{why}");
+                    }
                 }
                 cx.notify();
             });
@@ -3094,7 +3133,7 @@ impl Desktop {
 
     /// 一条消息没送出去、但不该丢：入队 + 落盘 + 状态区说话。
     ///
-    /// 只从 `spawn_send` 的 `SendEnd::Queued` 来（第一次就够不着引擎 / 重试用完）。
+    /// 只从 `spawn_send` 的 `SendEnd::Queued` 来（退避预算用完了仍在报网络错 / 5xx / 429）。
     /// 三件事必须一起做，少一件就出假象：
     /// 1. **把乐观气泡撤掉** —— 离线时不能让聊天里留一条“已经发了”的 msg
     ///    （票面 §3：重连后历史里会来真的那条，两条并排就是假的）；
@@ -3116,7 +3155,7 @@ impl Desktop {
             session,
             text,
             anchor.to_string(),
-            crate::outbox::now_secs(),
+            crate::local_store::now_secs(),
         ));
         log::warn!("消息进发件箱（会话 {session}，第 {n} 条）：{err}");
         self.outbox_persist("入队");
@@ -3288,14 +3327,17 @@ impl Desktop {
                 };
                 let (session, text, anchor) = (job.session, job.text.clone(), job.anchor.clone());
                 // 一次 `send_message` = 一次 HTTP，锚原样复用：重放不会落第二条。
-                let call = {
-                    let engine = engine.clone();
-                    handle
-                        .spawn(async move { engine.send_message(session, &text, &anchor).await })
-                        .await
-                };
+                // 三分支的收口与 `spawn_send` 共用 `retry::send_once`。
+                let outcome = crate::retry::send_once(
+                    handle.clone(),
+                    engine.clone(),
+                    session,
+                    text,
+                    anchor,
+                )
+                .await;
                 let cont = this
-                    .update(cx, |this, cx| this.outbox_finish(&job, call, cx))
+                    .update(cx, |this, cx| this.outbox_finish(&job, outcome, cx))
                     .unwrap_or(false);
                 if !cont {
                     break;
@@ -3324,14 +3366,11 @@ impl Desktop {
     fn outbox_finish(
         &mut self,
         job: &crate::outbox::Item,
-        result: Result<
-            Result<nous_engine::types::Submission, EngineError>,
-            tokio::task::JoinError,
-        >,
+        outcome: crate::retry::Outcome,
         cx: &mut Context<Self>,
     ) -> bool {
-        match result {
-            Ok(Ok(_)) => {
+        match outcome {
+            crate::retry::Outcome::Delivered => {
                 self.outbox.remove(&job.id);
                 let left = self.outbox.len();
                 log::info!(
@@ -3350,7 +3389,7 @@ impl Desktop {
                 }
                 true
             }
-            Ok(Err(e)) => match crate::outbox::verdict(&e) {
+            crate::retry::Outcome::Failed(e) => match crate::outbox::verdict(&e) {
                 crate::outbox::Verdict::Later => {
                     // 引擎 / 网络那边还没好：留在队列里等下一次跃迁，**别丢**。
                     self.outbox.note_attempt(&job.id);
@@ -3370,9 +3409,10 @@ impl Desktop {
                     true
                 }
             },
-            Err(e) => {
-                // 任务被取消（进程在退 / runtime 停了）：不是「发不出去」，下次再说。
-                log::warn!("发件箱发送任务没跑完：{e}");
+            crate::retry::Outcome::Unknown(why) => {
+                // 任务没跑完（进程在退 / runtime 停了）：不是「发不出去」，下次再说。
+                // 条目**留在队列里**：锚没变，重发是同一个锚，引擎当重放。
+                log::warn!("发件箱发送结果未知，条目留在队列里：{why}");
                 false
             }
         }
@@ -4520,7 +4560,7 @@ impl Desktop {
             id,
             &self.draft_seen,
             &now_text,
-            crate::draft_store::now(),
+            crate::local_store::now_secs(),
         );
         self.draft_seen = now_text;
         if snapped {
@@ -4588,7 +4628,7 @@ impl Desktop {
             self.draft_for,
             next,
             &text,
-            crate::draft_store::now(),
+            crate::local_store::now_secs(),
         );
         self.draft_for = Some(next);
         // 面板列的是**这条会话**的快照，换会话就收掉（别把上一条的列表留在屏幕上）。
@@ -4609,7 +4649,7 @@ impl Desktop {
     fn draft_note_cleared(&mut self, cx: &mut Context<Self>) {
         self.draft_seen.clear();
         if let Some(id) = self.draft_for {
-            self.drafts.clear_draft(id, crate::draft_store::now());
+            self.drafts.clear_draft(id, crate::local_store::now_secs());
             self.draft_touch(cx);
         }
     }
@@ -4652,7 +4692,7 @@ impl Desktop {
             id,
             &before,
             &text,
-            crate::draft_store::now(),
+            crate::local_store::now_secs(),
         );
         log::info!("草稿历史：会话 {id} 捞回一份（又存了一份快照={snapped}）");
         self.draft_seen = text.clone();
@@ -4711,7 +4751,7 @@ impl Desktop {
         // 面板底 = 卡片顶再往上 8（demo 的 `bottom: calc(100% + 8px)`）。
         let bottom = (vh - b.origin.y.as_f32() + 19.).max(12.);
 
-        let now = crate::draft_store::now();
+        let now = crate::local_store::now_secs();
         let snaps = self.drafts.snaps(id);
         let rows: Vec<AnyElement> = if snaps.is_empty() {
             vec![
@@ -5699,20 +5739,26 @@ impl Desktop {
                 }),
                 cx.listener(|this, _: &ClickEvent, _window, cx| this.stop_generation(cx)),
                 self.slash_panel(cx),
-                self.cfg_first_tool(cx),
-                crate::composer::Paste {
-                    bar: self.paste_bar(cx),
-                    on_paste: {
-                        let me = cx.entity();
-                        std::rc::Rc::new(
-                            move |item: &gpui::ClipboardItem, _window: &mut Window, cx: &mut App| {
-                                me.update(cx, |this, cx| this.on_paste(item, cx))
-                            },
-                        )
+                // 工具行的三样注入件（设置 / 草稿历史 / 长粘贴钩子）打成一包，
+                // `render` 不再收 14 个散参数。
+                crate::composer::Tools {
+                    first_tool: self.cfg_first_tool(cx),
+                    // 02-C：「草稿历史」那颗（跟设置同一套注入方式，composer 不持状态）。
+                    draft_tool: self.drafts_tool(cx),
+                    paste: crate::composer::Paste {
+                        bar: self.paste_bar(cx),
+                        on_paste: {
+                            let me = cx.entity();
+                            std::rc::Rc::new(
+                                move |item: &gpui::ClipboardItem,
+                                      _window: &mut Window,
+                                      cx: &mut App| {
+                                    me.update(cx, |this, cx| this.on_paste(item, cx))
+                                },
+                            )
+                        },
                     },
                 },
-                // 02-C：「草稿历史」那颗（跟设置同一套注入方式，composer 不持状态）。
-                self.drafts_tool(cx),
             ))
             // 「这个会话带什么」那张弹层：跟盘面同一个 `board_sheet`，只是目标不同。
             .children(self.board_sheet(&m, cx))
@@ -6445,7 +6491,7 @@ impl Desktop {
         self.notify(format!("正在导出「{name}」…"), NoticeKind::Info, cx);
         cx.spawn(async move |this, cx| {
             // 拉历史走 tokio（跟 `select_session_inner` 同一条路），不在 gpui 执行器里 await。
-            let fetched = handle.spawn(async move { engine.entries(id).await }).await;
+            let fetched = handle.clone().spawn(async move { engine.entries(id).await }).await;
             let entries = match fetched {
                 Ok(Ok(entries)) => entries,
                 Ok(Err(e)) => {
@@ -6463,25 +6509,37 @@ impl Desktop {
                 }
             };
 
-            // 引擎给的新的在前，文件里要旧的在上。拼 + 写都在后台，不占 UI 线程。
-            let mut items = entries.items;
-            items.reverse();
-            let opts = crate::export::Opts::now();
-            let doc = crate::export::export_markdown(&session, &items, opts.clone());
-            let path = crate::export::export_path(&session.name, &opts.stamp);
-            let res = std::fs::write(&path, doc.as_bytes());
-            let _ = this.update(cx, |this, cx| match res {
-                Ok(()) => {
-                    log::info!("已导出 #{} 到 {}", session.id, path.display());
+            // 引擎给的新的在前，文件里要旧的在上。**拼串 + 写盘整段都在 tokio 上**：
+            // `cx.spawn` 跑在前台执行器（= UI 线程），一部长会话的 Markdown 拼完再
+            // `fs::write` 会把窗口卡住（评审 2026-12-05 P0-6 —— 以前的注释写着「都在
+            // 后台」，实际只有 `entries()` 走了 tokio）。回 UI 只做 `notify`。
+            let written = handle
+                .spawn(async move {
+                    let mut items = entries.items;
+                    items.reverse();
+                    let opts = crate::export::Opts::now();
+                    let doc = crate::export::export_markdown(&session, &items, opts.clone());
+                    let path = crate::export::export_path(&session.name, &opts.stamp);
+                    let res = std::fs::write(&path, doc.as_bytes());
+                    (session.id, path, res)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match written {
+                Ok((sid, path, Ok(()))) => {
+                    log::info!("已导出 #{sid} 到 {}", path.display());
                     this.notify(format!("已导出到 {}", path.display()), NoticeKind::Info, cx);
                 }
-                Err(e) => {
+                Ok((_, path, Err(e))) => {
                     log::warn!("导出写不进 {}：{e}", path.display());
                     this.notify(
                         format!("写不进 {}：{e}", path.display()),
                         NoticeKind::Error,
                         cx,
                     );
+                }
+                // 后台任务没跑完（进程在退 / runtime 停了）：说一句，别静默。
+                Err(e) => {
+                    this.notify(format!("导出任务没跑完：{e}"), NoticeKind::Error, cx);
                 }
             });
         })

@@ -37,6 +37,7 @@ mod fonts;
 mod link_bar;
 mod live;
 mod list_action_icons;
+mod local_store;
 mod md;
 mod nav_ui;
 #[cfg(test)]
