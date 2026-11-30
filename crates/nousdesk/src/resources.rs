@@ -34,8 +34,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::StatefulInteractiveElement as _;
 use gpui_kit::*;
 use nous_engine::types::{
-    ExtCategories, Extensions, Prompt, Prompts, RepoArchive, RepoVariants, Skill, Skills, TrashList,
+    ExtCategories, Extensions, ProbeOut, ProbeStep, Prompt, Prompts, RepoArchive, RepoVariants, Skill,
+    Skills, TrashList,
 };
+use nous_engine::PROBE_STEPS;
 use nous_engine::{ellipsis_middle, pending_unit_count, Repo, RepoPending, RepoStatus};
 
 use crate::app::Desktop;
@@ -314,6 +316,81 @@ pub(crate) struct RepoProbe {
     pub(crate) failed: bool,
 }
 
+/// Desk#43：详情里那张只读探针卡的一次运行。
+///
+/// `generation` 是重跑的锚：切走再切回不清结果（按名字认），但重跑之后旧回话必须丢掉。
+/// `busy` 期间只画转圈 + 已用秒数，不画假的「第 N 步」—— 引擎一次回话，不装进度帧。
+#[derive(Default)]
+pub(crate) struct ExtProbeState {
+    pub(crate) name: Option<String>,
+    pub(crate) busy: bool,
+    pub(crate) generation: u64,
+    /// 真时钟：转圈旁边只报「已用 Ns」，不伪造五步的进度。
+    pub(crate) started_at: Option<std::time::Instant>,
+    pub(crate) out: Option<ProbeOut>,
+    pub(crate) error: Option<String>,
+}
+
+impl ExtProbeState {
+    /// 开始一次运行：结果按当前名字留着（重跑期间画 busy 盖住），代次 +1。
+    pub(crate) fn begin(&mut self, name: String, generation: u64) {
+        self.name = Some(name);
+        self.busy = true;
+        self.generation = generation;
+        self.started_at = Some(std::time::Instant::now());
+        self.error = None;
+    }
+
+    /// 收到一次回话。代次不对就是上一轮的残响，不许落进状态。
+    /// `out == None` 表示引擎拒绝（非 2xx），`error` 是原文。
+    pub(crate) fn finish(&mut self, out: Option<ProbeOut>, error: Option<String>, generation: u64) -> bool {
+        if self.generation != generation {
+            return false;
+        }
+        self.busy = false;
+        self.started_at = None;
+        self.out = out;
+        self.error = error;
+        true
+    }
+
+    /// 结果属于当前选中的扩展才画；切走再切回不重新拉。
+    pub(crate) fn visible_for(&self, name: &str) -> bool {
+        self.name.as_deref() == Some(name) && (!self.busy || self.out.is_some() || self.error.is_some())
+    }
+}
+
+/// 一行日志：原文是引擎给的，客户端只加 `✓/✗` 与 ` — `。
+pub(crate) fn probe_step_line(step: &ProbeStep) -> String {
+    format!("{} {} — {}", if step.ok { "✓" } else { "✗" }, step.step, step.detail)
+}
+
+/// 末行合计。失败停在第几个就报第几步，不自己补后面没跑的步骤。
+pub(crate) fn probe_summary(out: &ProbeOut) -> (String, bool) {
+    if out.ok {
+        return (format!("= 全绿，{}ms", out.elapsed_ms), true);
+    }
+    let idx = out
+        .steps
+        .iter()
+        .position(|s| !s.ok)
+        .unwrap_or(out.steps.len().saturating_sub(1));
+    let name = out.steps.get(idx).map(|s| s.step.as_str()).unwrap_or("unknown");
+    (format!("= {} 步挂在第 {} 步：{}", PROBE_STEPS.len(), idx + 1, name), false)
+}
+
+pub(crate) fn probe_error_line(error: &str) -> String {
+    format!("= {error}")
+}
+
+/// 非 2xx 只取引擎的 `{error}` 原文：card 上那句红字不挂 `引擎 409：` 这种客户端包装。
+pub(crate) fn probe_error_text(e: nous_engine::EngineError) -> String {
+    match e {
+        nous_engine::EngineError::Engine { message, .. } => message,
+        other => other.to_string(),
+    }
+}
+
 /// 这一页的全部状态。**只有这一页持有**，不塞进 `Desktop`。
 pub(crate) struct ResourceState {
     pub(crate) section: Section,
@@ -332,7 +409,10 @@ pub(crate) struct ResourceState {
     /// Desk#42 扩展引用段：选中变时重拉一次，404 / 未拉到 = 整段不出现。
     pub(crate) ext_refs: ExtRefState,
     /// 三个段各自的仓探针（status + pending），按段槽位存。底部仓片读它。
+    /// 名字 `probe` 已被仓探针占了 —— Desk#43 的扩展探针另叫 `ext_probe`。
     pub(crate) probe: [RepoProbe; 3],
+    /// 详情里的只读探针卡：结果按扩展名留着，切走再切回不重跑。
+    pub(crate) ext_probe: ExtProbeState,
     /// 三个 tab 各自的类别筛选，切来切去能回到原来那一行。
     cat: [Option<String>; 3],
     /// 三段各自的搜索框。**各存一份**，切段时词还在（跟 `cat` 同款语义）。
@@ -388,6 +468,7 @@ impl ResourceState {
             ext_trash: None,
             ext_refs: ExtRefState::default(),
             probe: Default::default(),
+            ext_probe: Default::default(),
             cat: [None, None, None],
             search: [
                 box_for("搜技能：名字 / 描述"),
@@ -914,6 +995,7 @@ impl Desktop {
         let name = sel.name_of().to_string();
         let is_ext = matches!(sel, Selected::Ext(_));
         self.resources.selected = Some(sel);
+        // 探针结果按名字存在 `ext_probe` 里，切走再切回照旧显示 —— 不在这里清、也不重跑。
         // Desk#42：进详情拉一次引用段。先清掉旧回包（404 / 未拉 = 整段不画），
         // 回包按 for_name 对照，切走时旧请求后到也不会盖掉新的一条。
         if is_ext {
@@ -960,6 +1042,71 @@ impl Desktop {
                     }
                 }
                 // 404 / 网络错：保留 None，不画段也不画红。
+            });
+        })
+        .detach();
+    }
+
+    /// 结果 / 409 的原文都按名字留着，切走再切回不重跑；重跑用 `generation` 丢掉旧回话。
+    pub(crate) fn resource_ext_probe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 能力齐了才发请求；灰掉理由由 capability.rs 单点给，UI 不自己编。
+        if let Some(reason) = self.endpoint_disabled_reason("POST", "/v1/extensions/probe") {
+            self.resources.ext_probe.error = Some(reason);
+            cx.notify();
+            return;
+        }
+        let name = self.resources.selected_name();
+        if name.is_empty() {
+            return;
+        }
+        if self.resources.ext_probe.busy {
+            return;
+        }
+        let Some(engine) = self.engine.clone() else {
+            self.resources.ext_probe.error = Some("还没连上引擎".to_string());
+            cx.notify();
+            return;
+        };
+        let generation = self.resources.ext_probe.generation.wrapping_add(1);
+        self.resources.ext_probe.begin(name.clone(), generation);
+        cx.notify();
+
+        // 每秒只刷「已用 Ns」这一句：没有逐帧进度，也不模拟五步的节奏。
+        let tick = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                smol::Timer::after(std::time::Duration::from_millis(250)).await;
+                let mut running = false;
+                let _ = this.update_in(cx, |this, _, cx| {
+                    running = this.resources.ext_probe.busy;
+                    if running {
+                        cx.notify();
+                    }
+                });
+                if !running {
+                    break;
+                }
+            }
+        });
+        tick.detach();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let res = handle.spawn(async move { engine.probe(&name).await }).await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                match res {
+                    Ok(Ok(out)) => {
+                        this.resources.ext_probe.finish(Some(out), None, generation);
+                    }
+                    // 非 2xx 的 error 原文照登：409 busy 尤其不能改写成「重试」。
+                    Ok(Err(e)) => {
+                        this.resources.ext_probe
+                            .finish(None, Some(probe_error_text(e)), generation);
+                    }
+                    Err(e) => {
+                        this.resources.ext_probe.finish(None, Some(format!("任务挂了：{e}")), generation);
+                    }
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -2544,6 +2691,16 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                 } else {
                     body = body.child(note_line("装 / 卸 / 归档是三件不同的事；核心三条（nous / skills / prompts）卸载会被引擎 403 挡回来。"));
                 }
+                // Desk#43：legacy 档不画卡 —— 探针对它无意义，画了就是让人重试。
+                // 其余档位卡常驻，但只有「启用中」挂跑按钮：本机没装 / 已归档没对象。
+                if !e.legacy {
+                    body = body.child(render_ext_probe_card(
+                        desk,
+                        name.as_str(),
+                        e.kind == ExtKind::On,
+                        cx,
+                    ));
+                }
             }
             // Desk#42：常驻引用段 —— 404 / 未拉到时 r.ext_refs.for_selection 为 None，
             // 整段不出现（不画红）；空数组是明确没人用，画一句话；有引用就逐行 chip + 名字 + detail。
@@ -2553,6 +2710,123 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         }
     }
     body.into_any_element()
+}
+
+/// Desk#43：详情末尾那张只读探针卡（照 `demo/ext-health/preview.html` 的 2-A）。
+///
+/// 跑中只有转圈 + 已用秒数：引擎一次回话，不摆逐帧进度。结果是原文逐行画，
+/// 末行红 / 绿合计；非 2xx（比如 409 同名在跑）只画一句红字原文。
+fn render_ext_probe_card(
+    desk: &Desktop,
+    name: &str,
+    can_run: bool,
+    cx: &mut Context<Desktop>,
+) -> AnyElement {
+    use gpui_kit::component::spinner::Spinner;
+
+    let state = &desk.resources.ext_probe;
+    let mut log = div()
+        .mt(t().d(6.))
+        .px(t().d(12.))
+        .py(t().d(8.))
+        .rounded(t().r(7.))
+        .border(t().d(1.))
+        .border_color(rgb(line_color()))
+        .font_family("JetBrainsMono")
+        .text_size(t().fs(11.))
+        .line_height(t().d(18.))
+        .text_color(rgb(text_color()))
+        .min_h(t().d(56.));
+
+    if state.name.as_deref() == Some(name) && state.busy {
+        let secs = state
+            .started_at
+            .map(|s| s.elapsed().as_secs())
+            .unwrap_or(0);
+        log = log.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(t().d(8.))
+                .child(Spinner::new().with_size(Size::Small).color(rgb(t().p.accent).into()))
+                .child(format!("已用 {secs}s — 等引擎一次回话")),
+        );
+    } else if state.name.as_deref() == Some(name) && state.error.is_some() {
+        let text = probe_error_line(state.error.as_deref().unwrap_or_default());
+        log = log.child(div().text_color(rgb(t().p.danger)).child(text));
+    } else if state.visible_for(name) {
+        if let Some(out) = state.out.as_ref() {
+            for s in &out.steps {
+                let color = if s.ok { t().p.accent } else { t().p.danger };
+                log = log.child(div().text_color(rgb(color)).child(probe_step_line(s)));
+            }
+            let (summary, ok) = probe_summary(out);
+            let color = if ok { t().p.accent } else { t().p.danger };
+            log = log.child(div().text_color(rgb(color)).child(summary));
+        }
+    } else {
+        log = log.child(
+            div()
+                .text_color(rgb(muted()))
+                .child("— 还没跑过。发布前点一下：起不来就不用猜为什么。"),
+        );
+    }
+
+    let mut head = div()
+        .flex()
+        .items_center()
+        .gap(t().d(8.))
+        .text_size(t().fs(12.))
+        .text_color(rgb(text_color()))
+        .child("探针（ext-probe，只读 · 不进会话记录）");
+    // 灰掉 = 不挂点击：理由只从 capability.rs 取，按钮这时根本不画。
+    let gate_reason = desk.endpoint_disabled_reason("POST", "/v1/extensions/probe");
+    if can_run && gate_reason.is_none() {
+        let label = if state.name.as_deref() == Some(name) {
+            "重跑"
+        } else {
+            "跑一次"
+        };
+        head = head.child(
+            div()
+                .id("res-probe-run")
+                .ml(t().d(8.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(t().d(22.))
+                .px(t().d(10.))
+                .rounded(t().r(6.))
+                .bg(rgb(t().p.accent))
+                .text_size(t().fs(11.5))
+                .text_color(rgb(t().p.on_accent))
+                .hover(|el| el.bg(rgb(t().p.accent_hover)))
+                .child(label)
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.resource_ext_probe(window, cx);
+                })),
+        );
+    } else if let Some(reason) = gate_reason {
+        head = head.child(
+            div()
+                .ml(t().d(8.))
+                .text_size(t().fs(10.5))
+                .text_color(rgb(muted()))
+                .child(reason),
+        );
+    }
+
+    div()
+        .mt(t().d(14.))
+        .rounded(t().r(9.))
+        .border(t().d(1.))
+        .border_color(rgb(line_color()))
+        .bg(rgb(t().p.surface))
+        .px(t().d(12.))
+        .py(t().d(9.))
+        .child(head)
+        .child(log)
+        .into_any_element()
 }
 
 /// 扩展详情的「引用 · N 处」段。`None` = 整段不出现（没拉到 / 404 / 选中不匹配）。

@@ -1059,6 +1059,17 @@ mod tests {
         assert_eq!(feature_for_path("GET", "/v1/repos/nope/archive"), None);
     }
 
+    /// Desk#43：探针端点归扩展这一面，不多开一个 Feature（`Extend-Probe` 是库不是模块）。
+    /// 判定走同一条前缀，不另写映射分支。
+    #[test]
+    fn probe_path_maps_to_ext_feature() {
+        assert_eq!(
+            feature_for_path("POST", "/v1/extensions/probe"),
+            Some(Feature::Ext),
+            "探针的 gate 必须跟扩展清单同一面，不许按库名单开"
+        );
+    }
+
     /// 引擎声明的是路由模板（`/v1/repos/:repo/archive`），客户端打的是具体仓名。
     /// 只按字符串相等比，所有带路径参数的端点都会被判成「服务端没声明」。
     #[test]

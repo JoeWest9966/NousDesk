@@ -992,6 +992,35 @@ pub struct TrashItem {
     pub extra: HashMap<String, serde_json::Value>,
 }
 
+/// 探针五步的封闭取值（`manifest` → `spawn` → `handshake` → `invoke` → `teardown`）。
+/// 客户端只按引擎给的顺序画，不自己算「进行到第几步」。
+pub const PROBE_STEPS: &[&str] = &["manifest", "spawn", "handshake", "invoke", "teardown"];
+
+/// 一次探针中的一步。`detail` 是给人看的原文（失败时就是错误原话），不美化。
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProbeStep {
+    pub step: String,
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `POST /v1/extensions/probe` 的一次回话。失败即停，后面的步骤不出现。
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProbeOut {
+    #[serde(default)]
+    pub steps: Vec<ProbeStep>,
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default, rename = "elapsedMs")]
+    pub elapsed_ms: u64,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchivedExtension {

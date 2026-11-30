@@ -59,6 +59,8 @@ mod rename_box;
 mod resource_write;
 mod resources;
 #[cfg(test)]
+mod resources_probe_tests;
+#[cfg(test)]
 mod resources_tests;
 mod search;
 mod session_nav;
