@@ -857,6 +857,25 @@ diff 由 Desk 对「当前原文 vs 第 n 版原文」做文本计算（`crates/
 （body `{message?}`），以及三仓 `/{op}` 旧拓扑化石（不可再调用）。
 UI 入口在 `resource_write.rs`，形状在 `resource.rs`。
 
+### 扩展发布历史 / 回滚（2；Desk#67 + 内核 Nous#116）
+
+- `GET /v1/repos/extend/history?name=<name>&limit=<n>` → `{"items":[{hash, at, actor, message, version?, summary?}]}`
+  - `items` 是**动过这个目录的 commit**（`git log -- <ext>/`），引擎已按新到旧排好 ——
+    客户端**不许**再排一次。同一仓里的技能 / 提示词提交不混进这条时间线。
+  - `version` / `summary` 从该提交里的 `<ext>/nous.json` 读，**两个都是可选的**：
+    没打 tag 的旧提交没有 `version`，列表回落 7 位短 sha（客户端不造「v?」）。
+  - 名字走 **query**（与 `status` / `pending` 同款拓扑），不做 `/:name/history` 路径段。
+  - 这条路由内核本来就有（夹具里是 `GET /v1/repos/:repo/history` 模板）；新的是两个字段。
+- `POST /v1/repos/extend/rollback`（body `{name, hash}`）→ `{name, hash, head, filesChanged[]}`
+  - **checkout 完就停**：不 commit、不 push、不动 HEAD。回滚后盘上是旧版、引擎跑的还是新版 ——
+    要人看一眼再点发布（「自动生效」恰恰是危险的那一半，decisions 2026-12-05）。
+  - **没有 `requestId`**：checkout 同一版两次结果相同，天然幂等。
+  - `filesChanged` 是相对仓根的路径（`<ext>/index.js`），客户端原样画。
+  - 错误：`hash` 不存在 → **404 `该版本不存在`**；同名 unit 正在发布 → **409 `正在发布`**
+    （Nous#109 的 busy 锁）；`repo != extend` → **404 `该仓不支持回滚`**。都不许当成功。
+- 确认层点名的草稿路径来自既有的 `GET /v1/repos/extend/pending`（`units[].paths[]`），
+  客户端只筛出这个扩展那一条 —— **不新开端点、不自动 stash**。
+
 ### 触发器工程面（15；Nous#95 + 排序）
 
 `GET /v1/trigger-projects`、`GET .../{files,file}`、`PUT .../file`、

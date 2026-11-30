@@ -193,6 +193,10 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("GET", "v1/repos/skills/pending"),
     ("GET", "v1/repos/prompts/pending"),
     ("GET", "v1/repos/extend/pending"),
+    // Desk#67 / 内核 Nous#116：扩展发布历史 + 一键回滚。
+    // `history` 内核本来就有（`{repo}` 模板）；`rollback` 是新的 —— 夹具手加、等真产物复核。
+    ("GET", "v1/repos/extend/history"),
+    ("POST", "v1/repos/extend/rollback"),
     // 仓级生命周期：三个内容仓共用一套路由，仓名写在路径里而不是 `{repo}` 模板 ——
     // 台账要的是「客户端真会打的这一条」。
     ("POST", "v1/repos/extend/archive"),
@@ -278,6 +282,12 @@ pub fn engine_call_paths() -> &'static [(&'static str, &'static str)] {
     nous_engine::client_paths()
 }
 
+/// `CLIENT_PATHS` 之外那张按仓写死的小表（Desk#67 的 `v1/repos/extend/{history,rollback}`）。
+/// 两张表都是「客户端真会打的路径」，自检两边都要看 —— 只看一张会把另一张当成漏账。
+pub fn engine_call_paths_extra() -> &'static [(&'static str, &'static str)] {
+    nous_engine::EXT_HISTORY_PATHS
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,6 +316,30 @@ mod tests {
 
     /// Desk#42：引用扫描端点必须同时进活路由表、客户端清单与夹具，
     /// 且按 extensions 前缀归到 Ext —— 前缀已覆盖，不许另开映射分支。
+    /// Desk#67：发布历史 / 回滚两条必须两张表都在（`CLIENT_PATHS` 之外那张小表也算登记），
+    /// 且按 `repos/extend/` 前缀归到 `Ext` —— 前缀已覆盖，不许另开映射分支。
+    #[test]
+    fn ext_history_routes_are_registered_and_mapped_to_ext() {
+        for (method, path) in [
+            ("GET", "v1/repos/extend/history"),
+            ("POST", "v1/repos/extend/rollback"),
+        ] {
+            assert!(
+                ENGINE_ROUTES.iter().any(|(m, p)| *m == method && *p == path),
+                "{method} {path} 没进活路由表"
+            );
+            assert!(
+                engine_call_paths_extra().iter().any(|(m, p)| *m == method && *p == path),
+                "{method} {path} 没进协议层登记表"
+            );
+            assert_eq!(
+                crate::capability::feature_for_path(method, &format!("/{path}")),
+                Some(crate::capability::Feature::Ext),
+                "{method} {path} 该归 Ext"
+            );
+        }
+    }
+
     #[test]
     fn ext_refs_route_is_registered_and_mapped_to_ext() {
         assert!(
@@ -354,7 +388,7 @@ mod tests {
     #[test]
     fn every_engine_call_path_is_either_live_or_whitelisted() {
         let mut leaked = Vec::new();
-        for &(method, path) in engine_call_paths().iter().chain(nous_engine::stats_paths()) {
+        for &(method, path) in engine_call_paths().iter().chain(engine_call_paths_extra()).chain(nous_engine::stats_paths()) {
             let normalized = crate::capability::normalize_path(path);
             if ENGINE_ROUTES.iter().any(|(m, p)| *m == method && *p == normalized) {
                 continue;
@@ -447,15 +481,18 @@ mod tests {
         // 2026-12-04：并入 POST …/upstream/purge（Nous#100，172 → 173，Desk#31 换地址 / #29 删订阅）。
         // 2026-12-05：并入 Desk#42 的 GET /v1/extensions/refs（173 → 174，手加）。
         // 2026-12-05：并入 Desk#43 / Nous#111 的 POST /v1/extensions/probe（174 → 175，手加）。
+        // 2026-12-05：并入 Desk#67 / Nous#116 的 POST /v1/repos/extend/rollback（175 → 176，手加，
+        //   等真产物复核）；`GET /v1/repos/extend/history` 走夹具里既有的 `{repo}` 模板，不另加行。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            175,
+            176,
             "0.1.21 真路由器整份重抓 167 条；\
              2026-12-02 并入 Nous#95 的 POST /v1/modules/{{name}}/enabled（Desk#25，手加，合并部署后复核，168）；\
              main 并入 skills/prompts 的 duplicate 2 条（169/170）；\
              2026-12-03 并入上游 preview / states（170 → 172），再并入 purge（172 → 173），手加；\
              2026-12-05 并入 Desk#42 的 GET /v1/extensions/refs（173 → 174，等 Nous#110 真产物复核），手加；\
-             2026-12-05 并入 Desk#43 的 POST /v1/extensions/probe（174 → 175，等真产物复核），手加"
+             2026-12-05 并入 Desk#43 的 POST /v1/extensions/probe（174 → 175，等真产物复核），手加；\
+             2026-12-05 并入 Desk#67 的 POST /v1/repos/extend/rollback（175 → 176，等 Nous#116 真产物复核），手加"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }
@@ -489,6 +526,7 @@ mod tests {
         let mut leaked = Vec::new();
         for &(method, path) in engine_call_paths()
             .iter()
+            .chain(engine_call_paths_extra())
             .chain(nous_engine::stats_paths())
             .chain(nous_engine::pin_paths())
             .chain(nous_engine::upstream_paths())
@@ -511,6 +549,7 @@ mod tests {
         let mut unaccounted = Vec::new();
         for &(method, path) in engine_call_paths()
             .iter()
+            .chain(engine_call_paths_extra())
             .chain(nous_engine::stats_paths())
             .chain(nous_engine::pin_paths())
             .chain(nous_engine::upstream_paths())
@@ -537,6 +576,7 @@ mod tests {
         let mut known = std::collections::BTreeSet::new();
         for &(method, path) in engine_call_paths()
             .iter()
+            .chain(engine_call_paths_extra())
             .chain(nous_engine::stats_paths())
             .chain(nous_engine::pin_paths())
             .chain(nous_engine::upstream_paths())
@@ -714,6 +754,7 @@ mod source_literal_audit {
             .map(|r| crate::capability::normalize_path(r["path"].as_str().unwrap()))
             .collect();
         let client_paths: Vec<String> = nous_engine::client_paths().iter()
+            .chain(nous_engine::EXT_HISTORY_PATHS.iter())
             .chain(nous_engine::stats_paths().iter())
             .chain(nous_engine::pin_paths().iter())
             .chain(nous_engine::upstream_paths().iter())
