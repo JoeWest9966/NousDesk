@@ -95,6 +95,20 @@ pub struct Paste {
 /// 粘贴回调。`Rc` 是因为它要进 `Textarea` 的 `on_paste`（`Fn`，可重复调用）。
 pub type PasteHook = std::rc::Rc<dyn Fn(&gpui::ClipboardItem, &mut Window, &mut App) -> bool>;
 
+/// 工具行里那三样**由调用方注入**的东西（Desk#59 / #63）。
+///
+/// 打成一个包是因为 `render` 的参数一度到 14 个，而这三样本来就是同一类东西：
+/// 「`app.rs` 造好状态与回调递进来，composer 只负责摆位置」。收成一包，调用点读起来
+/// 就是一句话（评审 2026-12-05 的 Data Clumps）。
+pub struct Tools {
+    /// 工具行最左边那颗图标：现在点开「这条对话的设置」（有开关状态、有回调）。
+    pub first_tool: AnyElement,
+    /// 工具行里第二颗真按钮：「草稿历史」（票 #59 · demo 02-C）。
+    pub draft_tool: AnyElement,
+    /// 长粘贴的拦截 + 上方那条选择条（Desk#63）。见 [`Paste`]。
+    pub paste: Paste,
+}
+
 /// 画输入区。
 ///
 /// `hint_shown` / `hovered` 决定那行悬停提示字：不在场就不渲染（渲染一个透明的会
@@ -117,23 +131,20 @@ pub fn render(
     // 输入区**上方**那张 `/` 技能面板。`None` = 不渲染，也不占高度。
     // 由调用方按输入框内容现算好递进来（composer 自己不读输入框、不存状态）。
     slash_panel: Option<AnyElement>,
-    // 工具行最左边那颗图标。它现在点开「这条对话的设置」，有开关状态、有回调，
-    // 所以不在这里硬编码了 —— 由调用方连状态一起造好递进来。
-    first_tool: AnyElement,
-    // 长粘贴的拦截 + 上方那条选择条（Desk#63）。见 [`Paste`]。
-    paste: Paste,
-    // 工具行里第二颗真按钮：「草稿历史」（票 #59 · demo 02-C）。
-    // 跟 `first_tool` 同一个注入方式：状态与回调全在 `app.rs`，这里只负责摆位置。
+    // 工具行的三样注入件 + 长粘贴钩子。见 [`Tools`]。
     //
-    // 为什么不是 demo 里的「右键 composer」：`TextareaState` 自己就把
+    // 「草稿历史」为什么不是 demo 里的「右键 composer」：`TextareaState` 自己就把
     // `MouseButton::Right` 接走了（弹它自己的剪切/粘贴菜单，`gpui-base`
     // `input/base/state.rs` 的 `on_mouse_down`），再叠一块我们自己的浮层就是两个菜单
     // 抢同一个右键。所以改工具行一颗图标（见 `decisions.md` 2026-12-04）。
-    //
-    // 参数加在**末尾**：08-B（长粘贴）也要改这个签名，两边都往后追加，别串行改两遍。
-    draft_tool: AnyElement,
+    tools: Tools,
 ) -> impl IntoElement {
     let dimmed = state.streaming;
+    let Tools {
+        first_tool,
+        draft_tool,
+        paste,
+    } = tools;
     let Paste { bar: paste_bar, on_paste } = paste;
 
     div()

@@ -7,25 +7,28 @@
 //!
 //! - **纯逻辑全在这里、全可单测**：[`should_ask`]（阈值）、[`est_tokens`]（估算）、
 //!   [`intake`]（这次粘贴走哪条路）、[`hot`]（哪颗按钮挂点击）、[`thousand`]（数字排版）。
-//! - **状态**是 `Option<Bar>`，由 `Desktop` 持有（`app.rs`）；这里只提供类型和文案。
+//! - **状态**是 [`Stash`]（一条 `Bar` + 按会话的暂存），由 `Desktop` 持有
+//!   （`app.rs`）；这里只提供类型、文案和「切会话时怎么保管」这一小段纯逻辑。
 //! - **渲染**是 [`bar`]：输入区上方一条，选择条本身不持状态、不碰 HTTP。
 //!
 //! 三条硬边界：
 //!
-//! 1. **没有假成功。** 引擎今天没有 `POST /v1/resources`（`wire.md` / `CLIENT_PATHS` /
-//!    `dead_paths.rs` 里都没有），所以「转附件」**恒为灰**（`capability::attachments_enabled`
-//!    缺省 `false`），理由一行可见。不许假上传、不许静默吞掉粘贴内容。
+//! 1. **没有假成功。** 引擎今天没有 `POST /v1/resources`（`wire.md` / `CLIENT_PATHS` 里没有；
+//!    `dead_paths.rs` 里只有一行「灰」账），所以「转附件」**恒为灰** ——
+//!    `capability::attachments_enabled` 要求两半（引擎声明 + 客户端已接
+//!    `CLIENT_ATTACHMENTS_READY`），理由一行可见。不许假上传、不许静默吞掉粘贴内容。
 //! 2. **不许静默丢文本。** 走到「整段入消息」就原样落进输入框（不截断、不改写），
 //!    只补一行「⚠ 占约 M tokens/轮（估算）」；`on_paste` 没拦到（异步剪贴板）时靠
 //!    `InputEvent::Change` 的字数增量补同一条提示。
 //! 3. **图片 / 文件不吞。** 剪贴板里没有文本（`ClipboardItem::text() == None`）→
 //!    [`Intake::NotText`]，保持库的默认行为，另给一行「暂时只支持文本」。
 //!
-//! TODO(kernel)：`POST /v1/resources`。等内核落地后要做的是 —— 打开
-//! [`crate::capability::attachments_enabled`] 这条门、在 `client.rs` 加方法并在
-//! `CLIENT_PATHS` 登记、`dead_paths.rs` 白名单、`wire.md` 补一节，然后把
-//! `Desktop::paste_choice` 的 `Choice::Attach` 分支从「老实说没钱」换成真上传。
-//! 现在**一处都不要先写**（`route_drift` / `dead_paths` 的守卫测试会红）。
+//! TODO(kernel)：`POST /v1/resources`。等内核落地后要做的是 —— 在 `client.rs` 加方法并在
+//! `CLIENT_PATHS` 登记、`dead_paths.rs` 把它从「灰」移进 `ENGINE_ROUTES`、`wire.md`
+//! 补一节、`capability::CLIENT_ATTACHMENTS_READY` 翻 `true`，然后把
+//! `Desktop::paste_choice` 的 `Choice::Attach` 分支换成真上传。
+//! 现在**一个调用都不要先写**（`route_drift` / `dead_paths` 的守卫测试会红）：
+//! 台账里那一行「灰」只说明「入口在、按不动」，不是「可以打了」。
 
 use std::rc::Rc;
 
@@ -152,7 +155,7 @@ impl Cost {
     }
 }
 
-/// 输入区上方那条（一次只有一条）。
+/// 输入区上方那条选择条（一次只有一条）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Bar {
     /// 刚粘贴了超阈值文本，等用户选路。
@@ -163,12 +166,99 @@ pub enum Bar {
     Note(String),
 }
 
+/// 选择条**按会话**暂存（Desk#63 评审 P0-1）。
+///
+/// 以前 `select_session_inner` 无条件 `paste = None`：`Bar::Ask` 里暂存的那几千字
+/// 被静默丢掉 —— 而 decisions 写着「取消是唯一允许粘贴文本消失的出口」。SSE `done`
+/// 与补发后的 `select_session(id, true)` 必踩这条路。
+///
+/// 现在切会话只是把它**收进暂存**：切回来还在；只有「整段入消息 / 转附件 / 取消 /
+/// 发送出去」这四个明确出口才真的清掉。
+///
+/// 无主（还没选中任何会话时贴的）那条不进暂存：它本来就挂在屏幕上，收进某条会话名下
+/// 反而是记错了账。
+#[derive(Debug, Default)]
+pub struct Stash {
+    current: Option<Bar>,
+    /// 场上这条属于哪条会话。`None` = 还没归到任何会话。
+    owner: Option<i64>,
+    /// 别的会话名下压着的那几条（最新的在前）。
+    parked: Vec<(i64, Bar)>,
+}
+
+/// 最多替几条会话记着。跟 `draft_store` 的会话上限一个量级：这是人眼看得见的东西，
+/// 十几个会话前贴的文本还留着就够了；再多说明出事了。
+const PARKED: usize = 16;
+
+impl Stash {
+    /// 场上那条（`None` = 不渲染）。
+    pub fn current(&self) -> Option<&Bar> {
+        self.current.as_ref()
+    }
+
+    /// 场上那条属于哪条会话（`None` = 无主）。非 test 构建里只由测试消费。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn owner(&self) -> Option<i64> {
+        self.owner
+    }
+
+    /// 记一条：归到 `owner` 名下。同一条会话名下最多一条（两条选择条同时在场上本来
+    /// 就不成立），新的顶掉旧的。
+    pub fn put(&mut self, owner: Option<i64>, bar: Bar) {
+        self.clear();
+        self.current = Some(bar);
+        self.owner = owner;
+    }
+
+    /// 取走场上那条（处理它的时候用）。
+    pub fn take(&mut self) -> Option<Bar> {
+        self.current.take()
+    }
+
+    /// 处理完了（发送出去 / 换了路 / 取消）：场上那条和它名下的暂存一起清掉。
+    pub fn clear(&mut self) {
+        self.current = None;
+        if let Some(owner) = self.owner {
+            self.parked.retain(|(id, _)| *id != owner);
+        }
+    }
+
+    /// 切会话：把当前这条收进暂存（**不丢**），把新会话那条取出来。
+    pub fn switch(&mut self, next: i64) {
+        if let Some(bar) = self.current.take() {
+            match self.owner {
+                // 旧会话名下的：收起来，切回来还在。
+                Some(prev) if prev != next => {
+                    self.parked.retain(|(id, _)| *id != prev);
+                    self.parked.insert(0, (prev, bar));
+                    self.parked.truncate(PARKED);
+                }
+                // 同一条会话（SSE 结束后刷新）/ 无主：原地不动。
+                _ => self.current = Some(bar),
+            }
+        }
+        if self.current.is_none()
+            && let Some(pos) = self.parked.iter().position(|(id, _)| *id == next)
+        {
+            self.current = Some(self.parked.remove(pos).1);
+        }
+        self.owner = Some(next);
+    }
+
+    /// 这条会话名下是不是还压着一条（单测与面板看它）。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn parked(&self, id: i64) -> Option<&Bar> {
+        self.parked.iter().find(|(sid, _)| *sid == id).map(|(_, b)| b)
+    }
+}
+
 /// 选择条上的三颗按钮。`Cancel` 在 [`Bar::Cost`] / [`Bar::Note`] 上就是「收起」。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
     /// 整段入消息：原样落进输入框，补一行代价提示。
     Full,
-    /// 转附件（推荐）：**引擎今天没有这条接口** → 灰着。
+    /// 转附件：**引擎今天没有这条接口**（且客户端也还没接），所以灰着。
+    /// 能不能按的唯一判定在 [`hot`]。
     Attach,
     Cancel,
 }
@@ -281,7 +371,9 @@ fn ask_bar(ask: &Ask, attach_reason: Option<String>, on_choice: &OnChoice) -> An
                 ))
                 .child(paste_button(
                     "paste-attach",
-                    "转附件（推荐）",
+                    // 「（推荐）」只在真能按的时候出现：灰着还写「推荐」就是指向一颗
+                    // 永远按不动的按钮（评审 2026-12-05）。
+                    if attach_enabled { "转附件（推荐）" } else { "转附件" },
                     BtnStyle::Primary,
                     handler(on_choice, Choice::Attach, attach_enabled),
                 ))
@@ -354,7 +446,7 @@ fn handler(on_choice: &OnChoice, choice: Choice, enabled: bool) -> Option<OnClic
 enum BtnStyle {
     /// 白底描边（「整段入消息」）。
     Plain,
-    /// 主色实心（「转附件（推荐）」）。
+    /// 主色实心（「转附件」）。
     Primary,
     /// 只有字（「取消 / 收起」）。
     Ghost,
@@ -405,8 +497,8 @@ mod tests {
     // 不 `use super::*`：gpui 的重导出宏在测试 mod 里再展开一层会撞递归上限
     // （`composer.rs` 的测试也是这么写的）。
     use super::{
-        ASK_THRESHOLD_CHARS, Ask, Bar, Choice, Cost, Intake, est_tokens, hot, intake, should_ask,
-        thousand,
+        ASK_THRESHOLD_CHARS, Ask, Bar, Choice, Cost, Intake, PARKED, Stash, est_tokens, hot, intake,
+        should_ask, thousand,
     };
 
     /// 阈值边界三档：1999 不问、2000 就问、2001 也问。
@@ -496,6 +588,100 @@ mod tests {
         assert_eq!(cost.line(), "⚠ 占约 6,100 tokens/轮（估算）· 输入框 6,400 字");
     }
 
+    /// Desk#63 评审 P0-1：切会话**不许**把暂存的粘贴文本丢掉。
+    ///
+    /// 以前 `select_session_inner` 无条件 `paste = None`：SSE `done` 与补发后的
+    /// `select_session(id, true)` 都会把 `Bar::Ask` 里那 6000 字静默吃掉，
+    /// 而 decisions 写着「取消是唯一允许粘贴文本消失的出口」。
+    #[test]
+    fn paste_bar_follows_its_session_and_survives_a_switch() {
+        let ask = || Bar::Ask(Ask::new("汉".repeat(3000)).unwrap());
+        let mut stash = Stash::default();
+
+        // 会话 1 贴了一大段：归 1。
+        stash.put(Some(1), ask());
+        assert_eq!(stash.owner(), Some(1));
+        assert!(matches!(stash.current(), Some(Bar::Ask(_))));
+
+        // 切到 2：1 的那条收进暂存，场上换 2 的（没有 = 空）。
+        stash.switch(2);
+        assert!(stash.current().is_none(), "换到的会话本来就没贴过东西");
+        assert_eq!(stash.owner(), Some(2));
+        assert!(
+            matches!(stash.parked(1), Some(Bar::Ask(_))),
+            "会话 1 的那条必须留着：换回来还在"
+        );
+
+        // 切回 1：原文一字不差地回来。
+        stash.switch(1);
+        match stash.current() {
+            Some(Bar::Ask(a)) => assert_eq!(a.chars, 3000),
+            other => panic!("换回来该是原来那条，实际 {other:?}"),
+        }
+        assert!(stash.parked(1).is_none(), "取出来了就别再压着");
+
+        // 同一条会话再切一次（SSE 结束后的刷新）：场上那条不动。
+        stash.switch(1);
+        assert!(stash.current().is_some(), "同一条会话的刷新不许清掉选择条");
+
+        // 处理完（发送 / 选路 / 取消）：场上和暂存都清。
+        let _ = stash.take();
+        stash.switch(2);
+        stash.switch(1);
+        assert!(stash.current().is_none());
+        stash.put(Some(1), ask());
+        stash.clear();
+        assert!(stash.current().is_none());
+        assert!(stash.parked(1).is_none());
+    }
+
+    /// 无主（还没选中会话时贴的）那条留在屏幕上：收进某条会话名下才是记错了账。
+    #[test]
+    fn an_ownerless_paste_stays_on_screen_after_a_switch() {
+        let mut stash = Stash::default();
+        stash.put(None, Bar::Note("图片".into()));
+        stash.switch(7);
+        assert_eq!(stash.owner(), Some(7));
+        assert!(stash.current().is_some(), "无主那条被收进会话 7 名下了");
+    }
+
+    /// 暂存条数封顶：切过十几个会话之后最老的那条被挤掉，但场上那条永远在。
+    #[test]
+    fn parked_bars_are_capped() {
+        let mut stash = Stash::default();
+        for id in 0..40 {
+            stash.put(Some(id), Bar::Note(format!("会话 {id}")));
+            stash.switch(id + 1);
+        }
+        let kept = (0..41).filter(|id| stash.parked(*id).is_some()).count();
+        assert_eq!(kept, PARKED, "暂存条数该封在 {PARKED}");
+        assert!(stash.parked(39).is_some(), "最近的几条留着");
+        assert!(stash.parked(0).is_none(), "最老的被挤掉");
+    }
+
+    /// 结构断言：`select_session_inner` 里不许再出现 `paste = None` ——
+    /// 那正是把暂存文本静默丢掉的写法（改回去这条会红）。
+    #[test]
+    fn session_switch_never_blanks_the_paste_stash() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("app.rs");
+        let src = std::fs::read_to_string(&path).unwrap();
+        let inner = src
+            .split("fn select_session_inner(")
+            .nth(1)
+            .expect("切会话那段在")
+            .split("\n    fn ")
+            .next()
+            .expect("函数体闭合");
+        let blank = ["self.paste", " = None;"].concat();
+        assert!(
+            !inner.contains(&blank),
+            "切会话不许把选择条清空（`paste = None`）：暂存的粘贴文本会静默消失"
+        );
+        assert!(inner.contains("self.paste.switch(id)"), "切会话该走按会话暂存");
+    }
+
     /// 灰掉的按钮真的按不动：`hot()` 是唯一判定，渲染从它派生。
     #[test]
     fn attach_is_only_hot_when_the_engine_declares_upload() {
@@ -505,6 +691,22 @@ mod tests {
             assert!(hot(choice, false), "{choice:?} 跟上传能力无关");
             assert!(hot(choice, true));
         }
+    }
+
+    /// 灰态文案不许带「推荐」：那颗按钮永远按不动时还写「推荐」就是骗点击。
+    #[test]
+    fn the_recommendation_word_only_appears_when_the_button_works() {
+        let src = include_str!("attachments.rs");
+        let head = src.split("mod tests").next().expect("生产代码在前");
+        assert!(
+            head.contains("if attach_enabled { \"转附件（推荐）\" } else { \"转附件\" }"),
+            "「（推荐）」必须跟着能力门走，不能无条件写上"
+        );
+        assert_eq!(
+            head.matches("转附件（推荐）").count(),
+            1,
+            "「转附件（推荐）」只该出现在这一处条件表达式里"
+        );
     }
 
     /// 三种条各有各的出口；`Bar` 是 `Desktop` 的字段，克隆一份不该改变语义。

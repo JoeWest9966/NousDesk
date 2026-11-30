@@ -4,9 +4,10 @@
 //! 循环不塞进去（否则 `Submission` 回执会被循环吞掉，发件箱 #59 的送达确认就没了来源）。
 //! 该不该重发、退避多久、锚怎么生成、重试状态怎么被 UI 打断 —— 全在这一层：
 //!
-//! - 纯函数（[`backoff`] / [`should_retry`] / [`anchor`]）单测钉死，不碰 GPUI；
+//! - 纯函数（[`backoff`] / [`should_retry`] / [`after_failure`] / [`anchor`]）单测钉死，不碰 GPUI；
 //! - [`State`] 是 `Desktop` 的一个字段，只在 UI 线程读写；
-//! - 真正的循环在 `app.rs` 的 `spawn_send` 里（需要 tokio 调用 + `cx.notify`）。
+//! - [`send_once`] 是「一次 `send_message` + 三分支」的唯一入口（`app.rs` 的两个循环共用）；
+//! - 真正的循环在 `app.rs` 的 `spawn_send` / `outbox_pump` 里（需要 tokio 调用 + `cx.notify`）。
 //!
 //! 幂等靠引擎已有的 `requestId` 锚（`坑.md` 99）：重放同一个锚不会落第二条。
 //! 所以一条消息的锚**只生成一次**，重试原样复用 —— 换了锚就是「再发一遍」。
@@ -36,29 +37,72 @@ pub(crate) fn should_retry(err: &EngineError, attempts_done: u32) -> bool {
     attempts_done < MAX_RETRIES && backoff(attempts_done).is_some() && err.retryable()
 }
 
+/// 一次失败之后该干什么（Desk#61 的重试 × Desk#60 的发件箱，**唯一判定**）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AfterFailure {
+    /// 还有额度、错也可重试：同一个锚等一会儿再发。
+    Retry,
+    /// 退避预算用完（网络错 / 5xx / 429）→ 进发件箱，等下一次连接跃迁再送。
+    Queue,
+    /// 请求本身错（4xx / 地址写错）：再试也是同一个答案，出红条。
+    Fail,
+}
+
+/// 判据只有一条：**先走完退避预算，用完才入队**。
+///
+/// 网络错（`EngineError::Http`）也走满 0.5/1/2 秒三次 —— 以前「第一次就够不着引擎
+/// 就直接入队」把 Desk#61 的「网络错重试」那半吃掉了（评审 2026-12-05）。人已经站在
+/// 离线上的那种感受由状态区那一行说（`outbox::status_text`），不由「跳过退避」表达。
+pub(crate) fn after_failure(err: &EngineError, attempts_done: u32) -> AfterFailure {
+    if should_retry(err, attempts_done) {
+        AfterFailure::Retry
+    } else if err.retryable() {
+        AfterFailure::Queue
+    } else {
+        AfterFailure::Fail
+    }
+}
+
+/// 一次 `send_message` 的结局：**只有这三种**。
+pub(crate) enum Outcome {
+    /// 引擎收下了（正文走 SSE）。回执本身没人读 —— 它只是「送达」这个信号，
+    /// 所以不带载荷（带了也是没人看的一个字段）。
+    Delivered,
+    /// 引擎回了一个错：网络错 / 5xx / 429 / 4xx 都在这里。
+    Failed(EngineError),
+    /// 任务没跑完（进程在退、runtime 停了、任务 panic）。**结果未知**：可能已经落进
+    /// 引擎，也可能一个字都没发出去。**不许当成送达**（那是一句没发出去的话被记成
+    /// 「已发送」），也不弹红条（没有证据说它失败）—— 见 `decisions.md` 那条不确定性。
+    Unknown(String),
+}
+
+/// 发一次：`handle.spawn(engine.send_message(..)).await` + 三分支。
+///
+/// `spawn_send`（单条发送 + 重试）与 `outbox_pump`（发件箱按序补发）**共用这一份**：
+/// 同一个锚原样传进去、同一份错误分类，两边不会各自漂。
+pub(crate) async fn send_once(
+    handle: tokio::runtime::Handle,
+    engine: std::sync::Arc<nous_engine::EngineClient>,
+    session: i64,
+    text: String,
+    anchor: String,
+) -> Outcome {
+    match handle
+        .spawn(async move { engine.send_message(session, &text, &anchor).await })
+        .await
+    {
+        Ok(Ok(_)) => Outcome::Delivered,
+        Ok(Err(e)) => Outcome::Failed(e),
+        Err(e) => Outcome::Unknown(e.to_string()),
+    }
+}
+
 /// 幂等锚：`desk-{nanos}-{pid}`（形状照 `editor.rs` 的写端点锚）。
 ///
-/// `nanos` 是单调推过的：同一纳秒里连调两次（时钟精度不够 / 并发）就把上一次 +1，
-/// 所以**两次调用给出的一定不同** —— 用毫秒时间戳 + 正文长度那种会撞（撞了就丢消息，
-/// 引擎当成重放直接回旧回执）。
+/// `nanos` 来自 [`crate::local_store::unique_nanos`]（单调推过，同纳秒也不撞）——
+/// 撞了就丢消息：引擎当重放直接回旧回执。
 pub(crate) fn anchor() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static LAST: AtomicU64 = AtomicU64::new(0);
-    let mut n = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
-    loop {
-        let prev = LAST.load(Ordering::Relaxed);
-        if n <= prev {
-            n = prev + 1;
-        }
-        match LAST.compare_exchange_weak(prev, n, Ordering::Relaxed, Ordering::Relaxed) {
-            Ok(_) => break,
-            Err(_) => continue,
-        }
-    }
-    format!("desk-{n}-{}", std::process::id())
+    format!("desk-{}-{}", crate::local_store::unique_nanos(), std::process::id())
 }
 
 /// 重试状态（`Desktop` 的字段，只在 UI 线程读写）。
@@ -156,6 +200,65 @@ mod tests {
         for status in [200, 400, 401, 404, 409, 422] {
             assert!(!should_retry(&engine(status), 0), "{status} 一次都不该重试");
         }
+    }
+
+    /// 评审 2026-12-05（#61 的网络错那半）：**网络错也先走完退避预算**，
+    /// 预算用完才入队。以前「第一次就够不着引擎 → 直接入队」把这条吃掉了。
+    /// 5xx / 429 同理：先重试，用完再入队；4xx 一次都不重试，直接红条。
+    #[test]
+    fn engine_status_errors_retry_before_they_queue() {
+        for status in [500, 502, 503, 504, 429] {
+            for done in 0..MAX_RETRIES {
+                assert_eq!(
+                    after_failure(&engine(status), done),
+                    AfterFailure::Retry,
+                    "{status} 第 {done} 次之后还该退避重试"
+                );
+            }
+            assert_eq!(
+                after_failure(&engine(status), MAX_RETRIES),
+                AfterFailure::Queue,
+                "{status} 退避用完了才入队"
+            );
+        }
+        for status in [400, 401, 404, 409, 422] {
+            assert_eq!(
+                after_failure(&engine(status), 0),
+                AfterFailure::Fail,
+                "{status} 直接红条"
+            );
+        }
+    }
+
+    /// **网络错**（`EngineError::Http`）也走同一条判据：先三次退避，用完才入队。
+    ///
+    /// `reqwest::Error` 没有公开构造函数，所以朝一个没人听的端口真发一次请求
+    /// （`127.0.0.1:1` 立刻 `Connection refused`，不碰外网）。这条是评审
+    /// 2026-12-05 点名的「网络错那半被 #60 吃掉」的哨兵。
+    #[tokio::test]
+    async fn an_http_error_retries_first_and_queues_only_after_the_budget() {
+        let client = nous_engine::EngineClient::new(
+            "http://127.0.0.1:1",
+            std::time::Duration::from_secs(2),
+        )
+        .expect("客户端建得起来");
+        let err = client
+            .send_message(1, "喂", "desk-1-1")
+            .await
+            .expect_err("没人听的端口必须报网络错");
+        assert!(matches!(err, EngineError::Http(_)), "该是网络错，实际 {err:?}");
+        for done in 0..MAX_RETRIES {
+            assert_eq!(
+                after_failure(&err, done),
+                AfterFailure::Retry,
+                "网络错第 {done} 次之后还该退避重试"
+            );
+        }
+        assert_eq!(
+            after_failure(&err, MAX_RETRIES),
+            AfterFailure::Queue,
+            "退避预算用完了才入队"
+        );
     }
 
     /// 同一毫秒（更狠：同一微秒）里连开两条，锚也必须不同 ——

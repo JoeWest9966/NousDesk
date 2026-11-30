@@ -127,38 +127,11 @@ pub(crate) fn ago(now: u64, created_at: u64) -> String {
     }
 }
 
-/// 条目身份证：`ob-{nanos}-{pid}`。和 `retry::anchor()` 同一个「同纳秒也不撞」的写法，
-/// 但前缀不同 —— 抽屉的行 id 和幂等锚长得一样会让人分不清哪个能换。
+/// 条目身份证：`ob-{nanos}-{pid}`。和 `retry::anchor()` 共用
+/// [`crate::local_store::unique_nanos`]（同纳秒也不撞），但前缀不同 —— 抽屉的行 id
+/// 和幂等锚长得一样会让人分不清哪个能换。
 pub(crate) fn new_id() -> String {
-    format!("ob-{}-{}", stamp(), std::process::id())
-}
-
-/// 单调推过的纳秒：同一纳秒里连调两次（时钟精度不够 / 并发）就把上一次 +1。
-fn stamp() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static LAST: AtomicU64 = AtomicU64::new(0);
-    let mut n = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
-    loop {
-        let prev = LAST.load(Ordering::Relaxed);
-        if n <= prev {
-            n = prev + 1;
-        }
-        match LAST.compare_exchange_weak(prev, n, Ordering::Relaxed, Ordering::Relaxed) {
-            Ok(_) => break,
-            Err(_) => continue,
-        }
-    }
-    n
-}
-
-pub(crate) fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    format!("ob-{}-{}", crate::local_store::unique_nanos(), std::process::id())
 }
 
 // ── 队列 ─────────────────────────────────────────────────────────────
@@ -349,11 +322,8 @@ impl Outbox {
     }
 
     /// tmp + rename 的原子写：写一半崩了，盘上还是上一份完整的。
+    /// 这一步与 `draft_store::save_to` 共用 [`crate::local_store::write_atomic`]。
     pub(crate) fn save_to(&self, path: &Path) -> Result<(), String> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)
-                .map_err(|e| format!("建不了目录 {}：{e}", dir.display()))?;
-        }
         #[derive(serde::Serialize)]
         struct File<'a> {
             v: u64,
@@ -364,12 +334,7 @@ impl Outbox {
             items: &self.items,
         })
         .map_err(|e| format!("序列化失败：{e}"))?;
-        // `outbox.json` → `outbox.json.tmp`：同一目录，Linux 上 rename 是原子的。
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, text).map_err(|e| format!("写不了 {}：{e}", tmp.display()))?;
-        std::fs::rename(&tmp, path).map_err(|e| {
-            format!("换不了 {} → {}：{e}", tmp.display(), path.display())
-        })
+        crate::local_store::write_atomic(path, &text)
     }
 
     /// 按 `created_at` 升序。**稳定排序**：同一秒里入队的两条保持入队先后
@@ -530,7 +495,7 @@ pub(crate) fn drawer(open: bool, view: &View<'_>, cx: &mut Context<Desktop>) -> 
     } = view;
     let max_h = *max_h;
     let bar = *bar;
-    let now = now_secs();
+    let now = crate::local_store::now_secs();
     let close = hooks.close.clone();
     let scrim = {
         let close = close.clone();
@@ -841,7 +806,7 @@ fn icon_button(
 mod tests {
     // 别写 `use super::*;` —— 会把 `gpui_kit::*` 也带进来（`link_bar.rs` 的注释）。
     use super::{
-        Item, MAX_BYTES, MAX_ITEMS, Outbox, Verdict, ago, now_secs, status_text, summary, verdict,
+        Item, MAX_BYTES, MAX_ITEMS, Outbox, Verdict, ago, status_text, summary, verdict,
     };
     use nous_engine::EngineError;
     use std::path::PathBuf;
@@ -1125,7 +1090,7 @@ mod tests {
 
     #[test]
     fn 时钟读得回来() {
-        assert!(now_secs() > 1_600_000_000);
+        assert!(crate::local_store::now_secs() > 1_600_000_000);
     }
 
     /// `Item::new` 用当下时钟、次数从 0 起（第一次真正发出去才算一次尝试）。
