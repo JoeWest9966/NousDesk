@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::{Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -25,8 +25,8 @@ use gpui_kit::*;
 
 use nous_engine::EngineError;
 use nous_engine::triggers::{
-    ArchivedTrigger, NewTrigger, TriggerAffected, TriggerFileMeta, TriggerItem, TriggerList,
-    TriggerParam, TriggerPublish,
+    ArchivedTrigger, NewTrigger, TriggerAffected, TriggerFileMeta, TriggerIssue, TriggerItem,
+    TriggerList, TriggerParam, TriggerPublish,
 };
 
 use crate::app::Desktop;
@@ -92,6 +92,9 @@ pub(crate) struct CodeState {
     pub diff_open: std::collections::HashSet<usize>,
     /// 只读代码视图 → 编辑（Textarea）。保存后回到只读。
     pub editing: bool,
+    /// Desk#66：`nous.json` 清单校验（防抖 / chip / 行号 / 保存拦截）。
+    /// 纯逻辑在 `trigger_validate.rs`，这里只存一份状态。
+    pub check: crate::trigger_validate::Validate,
 }
 
 /// 向导第 2 步的一个参数。文本字段用 `InputState`（中文输入法要正常），
@@ -196,6 +199,9 @@ pub(crate) struct State {
     pub conflict: Option<String>,
     /// Desk#37：详情页「发布历史 + 一键回滚」。整节可静默收起，不影响别的节。
     pub history: History,
+    /// 代码层那个 `Textarea` 的订阅（Desk#66 的防抖靠它）。
+    /// 掉了就收不到 `InputEvent::Change`，校验永远不会被触发 —— 必须留字段。
+    pub code_subs: Vec<Subscription>,
     pub scroll: ScrollHandle,
 }
 
@@ -237,6 +243,7 @@ impl State {
                 publish_busy: false,
                 diff_open: std::collections::HashSet::new(),
                 editing: false,
+                check: crate::trigger_validate::Validate::new(),
             },
             wizard: Wizard {
                 step: 1,
@@ -268,6 +275,7 @@ impl State {
             commit: Commit::default(),
             conflict: None,
             history: History::new(),
+            code_subs: Vec::new(),
             scroll: ScrollHandle::new(),
         }
     }
@@ -422,6 +430,19 @@ impl Desktop {
     /// 只为验界面（`NOUS_DESKTOP_OPEN=triggers-history`）：把详情层拉起来。
     pub(crate) fn select_trigger_for_verify(&mut self, name: &str, cx: &mut Context<Self>) {
         self.select_trigger(name, cx);
+    }
+
+    /// 只为验界面（`NOUS_DESKTOP_OPEN=triggers-validate`）：直接落到代码层的编辑态，
+    /// 好把 chip / gutter 红点 / 红边保存按钮截下来对照 demo C（Desk#66）。
+    pub(crate) fn open_code_for_verify(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_code(name, window, cx);
+        self.triggers.code.editing = true;
+        cx.notify();
     }
 
     fn select_trigger(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -717,7 +738,18 @@ impl Desktop {
         self.triggers.code.preflight = false;
         self.triggers.code.diff_open.clear();
         self.triggers.pending_path = None;
+        // 换了一个触发器：上一份清单的红行一行也不带过去。
+        self.triggers.code.check = crate::trigger_validate::Validate::new();
         self.triggers.layer = Layer::Code;
+        // 编辑框的订阅只建一次（掉了就再也收不到打字，校验永远不会被触发）。
+        if self.triggers.code_subs.is_empty() {
+            let sub = cx.subscribe_in(&self.triggers.code.text, window, |this, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.debounce_validate(cx);
+                }
+            });
+            self.triggers.code_subs.push(sub);
+        }
         cx.notify();
         let Some(client) = self.triggers.client.clone() else { return };
         let name = name.to_string();
@@ -770,6 +802,8 @@ impl Desktop {
         let name = name.to_string();
         let path = path.to_string();
         self.triggers.code.path = Some(path.clone());
+        // 切文件：上一份清单的红行 / 计数不许留到下一个文件上。
+        self.triggers.code.check.reset_for(Some(&path));
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let Some(handle) = crate::TOKIO.get().cloned() else { return };
@@ -784,8 +818,14 @@ impl Desktop {
                         this.triggers.code.etag = file.etag;
                         this.triggers.code.base = file.base.unwrap_or_default();
                         this.triggers.code.diff_open.clear();
-                        this.triggers.code.path = Some(file.path);
+                        this.triggers.code.path = Some(file.path.clone());
                         this.triggers.code.notice = None;
+                        // 新读进来的这份是干净原文：校验状态从它重新算（不带着旧红行）。
+                        this.triggers.code.check.reset_for(Some(&file.path));
+                        // 已经是编辑态（验界面入口直接落进来）：文件到了就先校验一次。
+                        if this.triggers.code.editing {
+                            this.debounce_validate(cx);
+                        }
                     }
                     Ok(Err(e)) => {
                         this.triggers.code.notice = Some((format!("读文件失败：{e}"), true));
@@ -805,6 +845,99 @@ impl Desktop {
             self.notice(reason, true, cx);
             return;
         }
+        let Some(path) = self.triggers.code.path.clone() else { return };
+        let text = self.triggers.code.text.read(cx).value().to_string();
+        // 1. 已知坏清单：**不发 PUT**。这就是这个功能的全部价值 —— 保存前就知道坏。
+        if let Some(message) = self.triggers.code.check.block_save(Some(&path)) {
+            self.triggers.code.notice = Some((message.clone(), true));
+            self.notice(message, true, cx);
+            return;
+        }
+        // 2. 还没校验过这份原文：保存前**强制等一次**结果，再决定发不发 PUT。
+        //    刚校验过的同一份原文不再打一次（`needs_check`）；老内核上直接跳过去。
+        if path == crate::trigger_validate::MANIFEST
+            && self.triggers.code.check.needs_check(&text)
+            && self.validate_available()
+        {
+            self.save_after_validate(force, text, window, cx);
+            return;
+        }
+        self.do_save_trigger_file(force, window, cx);
+    }
+
+    /// 保存前那一趟强制校验：回包绿了才发 PUT，红了就拦下并说清楚。
+    ///
+    /// 失败口径跟防抖那条一致：404/405 = 老内核（降级、照常保存）；别的错也不拦保存 ——
+    /// 校验没回话不该让人存不了文件。
+    fn save_after_validate(
+        &mut self,
+        force: bool,
+        draft: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(client), Some(name)) = (
+            self.triggers.client.clone(),
+            self.triggers.code.name.clone(),
+        ) else {
+            return;
+        };
+        self.triggers.code.check.start(&draft);
+        self.triggers.code.busy = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let (n, d) = (name.clone(), draft.clone());
+            let res = handle
+                .spawn(async move {
+                    let manifest = serde_json::Value::String(d);
+                    client.validate(&n, &manifest).await
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.triggers.code.busy = false;
+                match res {
+                    Ok(Ok(got)) => {
+                        let current = this.triggers.code.text.read(cx).value().to_string();
+                        this.triggers
+                            .code
+                            .check
+                            .loaded(&draft, &current, std::time::Instant::now(), got);
+                        this.schedule_ok_expiry(cx);
+                        if let Some(message) = this
+                            .triggers
+                            .code
+                            .check
+                            .block_save(this.triggers.code.path.as_deref())
+                        {
+                            this.triggers.code.notice = Some((message.clone(), true));
+                            this.notice(message, true, cx);
+                            cx.notify();
+                            return;
+                        }
+                    }
+                    Ok(Err(EngineError::Engine { status: 404, .. }))
+                    | Ok(Err(EngineError::Engine { status: 405, .. })) => {
+                        log::info!("触发器：这台引擎没有 validate，保存前那次校验跳过");
+                        this.triggers.code.check.degraded();
+                    }
+                    Ok(Err(e)) => {
+                        log::warn!("保存前的清单校验没回话：{e}");
+                        this.triggers.code.check.retry_later();
+                    }
+                    Err(e) => {
+                        log::warn!("保存前的清单校验任务挂了：{e}");
+                        this.triggers.code.check.retry_later();
+                    }
+                }
+                cx.notify();
+                this.do_save_trigger_file(force, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn do_save_trigger_file(&mut self, force: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(client), Some(name), Some(path)) = (
             self.triggers.client.clone(),
             self.triggers.code.name.clone(),
@@ -5348,15 +5481,25 @@ impl Desktop {
         } else if code.diff {
             self.trigger_diff(cx)
         } else if code.editing {
+            // 票面钉死：`Textarea` 不支持行内着色。编辑态只给「行号列旁的 gutter 红点」——
+            // 一行一个问题，鼠标停上去看 `field: problem`。红底 / 行尾气泡只在只读回看里画。
             div()
                 .id("trigger-code-editor")
+                .flex()
+                .flex_row()
                 .flex_1()
                 .min_h(t().d(0.))
                 .p(t().d(10.))
+                .child(self.code_gutter(cx))
                 .child(
-                    Textarea::new(&code.text)
-                        .size_full()
-                        .font_family("JetBrainsMono"),
+                    div()
+                        .flex_1()
+                        .min_w(t().d(0.))
+                        .child(
+                            Textarea::new(&code.text)
+                                .size_full()
+                                .font_family("JetBrainsMono"),
+                        ),
                 )
                 .into_any_element()
         } else {
@@ -5367,7 +5510,7 @@ impl Desktop {
                 .min_h(t().d(0.))
                 .overflow_scroll()
                 .p(t().d(10.))
-                .child(code_block(&text))
+                .child(self.code_marked(&text, cx))
                 .into_any_element()
         };
 
@@ -5431,6 +5574,9 @@ impl Desktop {
                             )),
                     )
                     .child(div().flex_1())
+                    // Desk#66：头部计数 chip（`N 错` / `校验中` / `清单没问题`）。
+                    // 点一下全展开所有气泡（只读回看时才有气泡）。
+                    .children(self.code_chip(cx))
                     .child(
                         div()
                             .text_size(t().fs(9.5))
@@ -5452,6 +5598,10 @@ impl Desktop {
                             .hover(|h| h.bg(rgb(t().p.hover)))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.triggers.code.editing = !this.triggers.code.editing;
+                                // 刚进编辑态就把当前原文先校验一次（不用先敲一个字才红）。
+                                if this.triggers.code.editing {
+                                    this.debounce_validate(cx);
+                                }
                                 cx.notify();
                             }))
                             .child(
@@ -5471,7 +5621,16 @@ impl Desktop {
                             .px(t().d(9.))
                             .rounded(t().r(5.))
                             .border(t().d(1.))
-                            .border_color(rgb(t().p.line))
+                            // 红态（清单不合法）：保存按钮转红边红字 —— 点下去也是拦。
+                            .border_color(rgb(if code.check.phase() == crate::trigger_validate::Phase::Err {
+                                t().p.danger
+                            } else {
+                                t().p.line
+                            }))
+                            .when(
+                                code.check.phase() == crate::trigger_validate::Phase::Err,
+                                |el| el.bg(rgb(t().p.danger_soft)),
+                            )
                             .cursor_pointer()
                             .hover(|h| h.bg(rgb(t().p.hover)))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -5480,12 +5639,20 @@ impl Desktop {
                             .child(
                                 Icon::new(IconName::Save)
                                     .size(t().d(12.))
-                                    .text_color(rgb(t().p.muted)),
+                                    .text_color(rgb(if code.check.phase() == crate::trigger_validate::Phase::Err {
+                                        t().p.danger
+                                    } else {
+                                        t().p.muted
+                                    })),
                             )
                             .child(
                                 div()
                                     .text_size(t().fs(11.))
-                                    .text_color(rgb(t().p.text_2))
+                                    .text_color(rgb(if code.check.phase() == crate::trigger_validate::Phase::Err {
+                                        t().p.danger
+                                    } else {
+                                        t().p.text_2
+                                    }))
                                     .child("保存"),
                             ),
                     )
@@ -5617,9 +5784,254 @@ impl Desktop {
             .into_any_element()
     }
 
+    /// 头部那枚 chip：`3 错`（红）/ `校验中`（转）/ `清单没问题`（绿，短显示后自己收）。
+    ///
+    /// 空闲 / 降级（老内核）时不挂任何东西 —— 编辑器零变化才是降级该有的样子。
+    fn code_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::trigger_validate::{Chip, Phase, Tone};
+        let check = &self.triggers.code.check;
+        let chip: Chip = check.chip(std::time::Instant::now())?;
+        let (fg, bg) = match chip.tone {
+            Tone::Bad => (t().p.danger, t().p.danger_soft),
+            Tone::Good => (t().p.accent_fg, t().p.accent_soft),
+            Tone::Busy => (t().p.muted, t().p.surface),
+        };
+        let err = chip.tone == Tone::Bad;
+        Some(
+            div()
+                .id("trigger-code-chip")
+                .flex()
+                .items_center()
+                .gap(t().d(4.))
+                .h(t().d(19.))
+                .px(t().d(6.))
+                .rounded(t().r(4.))
+                .bg(rgb(bg))
+                .when(err, |el| el.cursor_pointer().hover(|h| h.opacity(0.85)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if err {
+                        this.triggers.code.check.toggle_expanded_all();
+                        cx.notify();
+                    }
+                }))
+                .when(chip.tone == Tone::Busy, |el| {
+                    el.child(
+                        Icon::new(IconName::Loader)
+                            .size(t().d(10.))
+                            .text_color(rgb(fg)),
+                    )
+                })
+                .when(chip.tone == Tone::Bad, |el| {
+                    el.child(
+                        div()
+                            .size(t().d(5.))
+                            .rounded(t().r(3.))
+                            .bg(rgb(fg)),
+                    )
+                })
+                .child(
+                    div()
+                        .text_size(t().fs(9.5))
+                        .text_color(rgb(fg))
+                        .child(chip.text.clone()),
+                )
+                .when(err, |el| {
+                    el.child(
+                        div()
+                            .text_size(t().fs(9.))
+                            .text_color(rgb(fg))
+                            .child(if check.expanded_all() { "收起" } else { "展开" }),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// 编辑态的行号列（`Textarea` 不支持行内着色，所以把红点画在它左边的槽里）。
+    ///
+    /// 行高必须跟 `Textarea` 一致（`gpui-component` 把行高写死成 `1.25rem`），
+    /// 否则红点会跟正文错行 —— 那是比不标更糟的事。
+    fn code_gutter(&self, cx: &mut Context<Self>) -> AnyElement {
+        let text = self.triggers.code.text.read(cx).value().to_string();
+        let lines = text.lines().count().max(1);
+        // `gpui-component` 把多行行高写死成 `1.25rem`（默认 rem = 16px → 20px，
+        // 与 `composer.rs` 同一句注释对得上）。这里没有 `Window`，拿不到 `rem_size`，
+        // 所以直接钉 20px —— 跟组件一致才不错行。
+        let row_h = gpui_kit::px(20.);
+        // 编辑器上下内边距（`Size::Medium`：`input_py` = 8px）+ 容器 10px。
+        let top = t().d(10.) + t().d(8.);
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(t().d(46.))
+            .pt(top)
+            .border_r(t().d(1.))
+            .border_color(rgb(t().p.line_soft));
+        for n in 1..=lines {
+            let issue = self.triggers.code.check.issue_at(n);
+            let hint = issue
+                .map(|i| crate::trigger_validate::bubble_text(i, true))
+                .unwrap_or_default();
+            let bad = issue.is_some();
+            col = col.child(
+                div()
+                    .id(ElementId::Name(format!("trigger-gutter-{n}").into()))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_end()
+                    .gap(t().d(5.))
+                    .h(row_h)
+                    .pr(t().d(7.))
+                    .text_size(t().fs(9.5))
+                    .text_color(rgb(if bad { t().p.danger } else { t().p.muted }))
+                    // 红点上鼠标停住就能看到 `field: problem` 全文（不用点、不用切只读）。
+                    .when(bad, |el| {
+                        el.tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(hint.clone())
+                                .build(window, cx)
+                        })
+                    })
+                    .child(if bad {
+                        div()
+                            .size(t().d(5.))
+                            .rounded(t().r(3.))
+                            .bg(rgb(t().p.danger))
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    })
+                    .child(format!("{n}")),
+            );
+        }
+        col.into_any_element()
+    }
+
     fn trigger_back_to_detail(&mut self, cx: &mut Context<Self>) {
         self.triggers.layer = Layer::Detail;
         cx.notify();
+    }
+
+    // ── 清单校验（Desk#66）────────────────────────────────────
+
+    /// 端点在这台引擎上到底有没有：没声明 = 老内核，整件事关掉。
+    ///
+    /// 只在打开代码层时问一次（`capabilities` 不会中途变）。不能拿「404 了再说」当
+    /// 唯一入口 —— 没声明时我们连请求都不该发。
+    fn validate_available(&self) -> bool {
+        self.endpoint_disabled_reason("POST", "/v1/trigger-projects/validate")
+            .is_none()
+    }
+
+    /// 一次编辑之后的防抖：500ms 内的连续输入只发最后一次。
+    ///
+    /// 每次编辑 `generation + 1`，Timer 醒来先问「这次停顿还是最新的吗」——
+    /// 不是就什么都不做（不排队、不补发）。
+    fn debounce_validate(&mut self, cx: &mut Context<Self>) {
+        let path = self.triggers.code.path.clone();
+        if !self.triggers.code.check.armed(path.as_deref(), self.triggers.code.editing) {
+            return;
+        }
+        if !self.validate_available() {
+            self.triggers.code.check.disable();
+            return;
+        }
+        let generation = self.triggers.code.check.begin_edit();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(crate::trigger_validate::DEBOUNCE)
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.triggers.code.check.take(generation) {
+                    this.run_validate(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 真发一次 `POST /v1/trigger-projects/validate`（草稿原文原样透传）。
+    ///
+    /// 行号是引擎算的 —— 我们把 `Textarea` 里的原文当字符串给它，自己**不解析**。
+    fn run_validate(&mut self, cx: &mut Context<Self>) {
+        let (Some(client), Some(name), Some(path)) = (
+            self.triggers.client.clone(),
+            self.triggers.code.name.clone(),
+            self.triggers.code.path.clone(),
+        ) else {
+            return;
+        };
+        if path != crate::trigger_validate::MANIFEST {
+            return;
+        }
+        let draft = self.triggers.code.text.read(cx).value().to_string();
+        self.triggers.code.check.start(&draft);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let (n, d) = (name.clone(), draft.clone());
+            let res = handle
+                .spawn(async move {
+                    let manifest = serde_json::Value::String(d);
+                    client.validate(&n, &manifest).await
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(Ok(got)) => {
+                        let current = this.triggers.code.text.read(cx).value().to_string();
+                        this.triggers
+                            .code
+                            .check
+                            .loaded(&draft, &current, std::time::Instant::now(), got);
+                        this.schedule_ok_expiry(cx);
+                    }
+                    // 老内核没这条端点（Nous#115 未部署 / 没声明）：**静默降级**。
+                    // 不标红、不拦保存、chip 不挂 —— 校验是锦上添花。
+                    Ok(Err(EngineError::Engine { status: 404, .. }))
+                    | Ok(Err(EngineError::Engine { status: 405, .. })) => {
+                        log::info!("触发器：这台引擎没有 validate（{path}），清单校验静默关掉");
+                        this.triggers.code.check.degraded();
+                    }
+                    // 连不上 / 500 / 回包不像话：这次答案作废，下次编辑再试。
+                    Ok(Err(e)) => {
+                        log::warn!("清单校验没回话：{e}");
+                        this.triggers.code.check.retry_later();
+                    }
+                    Err(e) => {
+                        log::warn!("清单校验任务挂了：{e}");
+                        this.triggers.code.check.retry_later();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 绿 chip 短显示后自己收掉（不刷屏，也不用再等一次编辑）。
+    fn schedule_ok_expiry(&mut self, cx: &mut Context<Self>) {
+        if self.triggers.code.check.phase() != crate::trigger_validate::Phase::Ok {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(crate::trigger_validate::OK_LINGER)
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .triggers
+                    .code
+                    .check
+                    .expire_ok(std::time::Instant::now())
+                {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn trigger_diff(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -7258,6 +7670,91 @@ fn code_block(text: &str) -> AnyElement {
         .into_any_element()
 }
 
+
+impl Desktop {
+    /// 只读回看的代码块：坏行淡红底 + 行号红 + 行尾红气泡（Desk#66 · demo C）。
+    ///
+    /// 编辑态不画这些（`Textarea` 不支持行内着色），只有回到只读时才看得见。
+    fn code_marked(&self, text: &str, cx: &mut Context<Self>) -> AnyElement {
+        let marks = self.triggers.code.check.marks();
+        if marks.is_empty() {
+            return code_block(text);
+        }
+        let lines: Vec<AnyElement> = text
+            .lines()
+            .enumerate()
+            .map(|(i, line)| {
+                let n = i + 1;
+                let issue = marks.iter().find(|m| m.line == n).cloned();
+                let bad = issue.is_some();
+                let row = div()
+                    .id(ElementId::Name(format!("trigger-code-line-{n}").into()))
+                    .relative()
+                    .flex()
+                    .flex_row()
+                    .min_h(t().d(19.))
+                    .when(bad, |el| el.bg(rgba(t().p.danger_soft)))
+                    .child(
+                        div()
+                            .w(t().d(38.))
+                            .flex_none()
+                            .pr(t().d(9.))
+                            .text_right()
+                            .text_size(t().fs(9.5))
+                            .text_color(rgb(if bad { t().p.danger } else { t().p.muted }))
+                            .child(format!("{n}")),
+                    )
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .text_size(t().fs(10.5))
+                            .text_color(rgb(t().p.text_2))
+                            .child(if line.is_empty() { " ".to_string() } else { line.to_string() }),
+                    );
+                match issue {
+                    None => row.into_any_element(),
+                    Some(issue) => {
+                        // 行尾红气泡：写 `field: problem`，写不下就截；点气泡看全文。
+                        let full = self.triggers.code.check.shows_full(n);
+                        let label = crate::trigger_validate::bubble_text(&issue, full);
+                        row.child(div().flex_1())
+                            .child(
+                                div()
+                                    .id(ElementId::Name(format!("trigger-code-bubble-{n}").into()))
+                                    .flex()
+                                    .items_center()
+                                    .h(t().d(16.))
+                                    .mr(t().d(6.))
+                                    .px(t().d(6.))
+                                    .rounded(t().r(4.))
+                                    .bg(rgb(t().p.danger))
+                                    .cursor_pointer()
+                                    .hover(|h| h.opacity(0.9))
+                                    .text_size(t().fs(9.5))
+                                    .text_color(rgb(t().p.on_accent))
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        this.triggers.code.check.toggle_expanded(n);
+                                        cx.notify();
+                                    }))
+                                    .child(label),
+                            )
+                            .into_any_element()
+                    }
+                }
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .p(t().d(8.))
+            .rounded(t().r(8.))
+            .border(t().d(1.))
+            .border_color(rgb(t().p.line))
+            .bg(rgb(t().p.code_bg))
+            .children(lines)
+            .into_any_element()
+    }
+}
 
 /// 拖起来的那个东西：只是「一个名字」，落点决定它插到哪。
 pub(crate) struct DragTrigger {
