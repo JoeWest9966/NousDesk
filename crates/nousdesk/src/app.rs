@@ -118,11 +118,13 @@ pub(crate) enum Bar {
     Branch,
     /// 输入区（写字久了要自己滚，不能把聊天区顶到零）。
     Composer,
+    /// 发件箱抽屉里那列条目（Desk#60）。
+    Outbox,
 }
 
 impl Bar {
     /// 一个不落、顺序无所谓 —— 只用来定数组长度和初始化。
-    pub(crate) const ALL: [Bar; 15] = [
+    pub(crate) const ALL: [Bar; 16] = [
         Bar::Chat,
         Bar::List,
         Bar::Tree,
@@ -138,6 +140,7 @@ impl Bar {
         Bar::Sheet,
         Bar::Branch,
         Bar::Composer,
+        Bar::Outbox,
     ];
 
     pub(crate) const COUNT: usize = Bar::ALL.len();
@@ -310,6 +313,16 @@ enum LinkStep {
     Connect,
     /// 会话已经换掉 / 窗口没了：干净退场。
     Leave,
+}
+
+/// 一次发送的结局（`spawn_send` 的循环只产出这三种，Desk#61 + Desk#60）。
+enum SendEnd {
+    /// 送达：正文走 SSE。
+    Sent,
+    /// 没送出去，但**消息不能丢**：进发件箱（第一次就够不着引擎 / 重试用完）。
+    Queued(nous_engine::EngineError),
+    /// 请求本身被拒（4xx 一类）：红条照旧，不重试、不入队。
+    Failed(nous_engine::EngineError),
 }
 
 /// 等下一次重连：一片一片地喂状态机，直到「到点了」或「这条会话不归我们了」。
@@ -558,6 +571,20 @@ pub struct Desktop {
     link: Link,
     /// 「↻ 已重连」那条绿条还在不在（`Some(token)` = 在场，定时器到号自己收）。
     link_flash: Option<u64>,
+    /// 离线发件箱（Desk#60 · demo 03-B 方案 B）：发不出去的消息先落这儿，
+    /// 连接回到 `Online` 的那一次跃迁上按 `created_at` 升序补发。
+    /// 盘上是 `~/.local/share/nousdesk/outbox.json`，见 `outbox.rs` 的模块注释。
+    pub(crate) outbox: crate::outbox::Outbox,
+    /// 发件箱抽屉开着没有（纯界面状态）。
+    outbox_open: bool,
+    /// 一次 flush 流水线在跑。**只许一路** —— 同一锚并发两次等于白等一次 HTTP，
+    /// 而且「成功就出队」会互相踩。
+    outbox_busy: bool,
+    /// 抽屉里那条正文输入框（编辑用）。和 `rename_input` 同一个套路：复用一份。
+    /// 这里是**多行**（`TextareaState`）：编的是一条消息，单行框改长文会一行滚到底。
+    outbox_input: Entity<TextareaState>,
+    /// 抽屉里那列条目的滚动位置 / 滚动条两位。
+    outbox_scroll: ScrollHandle,
     /// 展开了的工具卡片，按 entry id 记。**纯内存**：它不是事实，是「我眼下想看哪块」。
     pub(crate) open_tools: std::collections::HashSet<String>,
     /// 正在生成的这一轮里调过的工具。只有实时流里有名字（历史里的 `pi.tool-result`
@@ -674,6 +701,12 @@ impl Desktop {
         });
         // 「重命名会话」那个对话框里的输入框。复用一份，打开时把当前名字塞进去。
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("会话名字"));
+        // 发件箱抽屉里「编辑」那条的输入框。同样复用一份（打开时填原文）。
+        let outbox_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, 6)
+                .placeholder("改完保存会换锚重发")
+        });
         // 资源页三段各自的搜索框（详见 resources.rs）。
         let resources = crate::resources::ResourceState::new(window, cx);
         let elements_state = crate::elements::ElementState::new(window, cx);
@@ -1261,6 +1294,15 @@ impl Desktop {
                     app.stop_propagation();
                     return;
                 }
+                // 发件箱抽屉：Esc 先退编辑，再收抽屉（Desk#60）。排在导航抽屉之前 ——
+                // 发件箱画在它上层，最上面那层该先拿 Esc。
+                let closed = weak
+                    .update(app, |this, cx| this.outbox_esc(cx))
+                    .unwrap_or(false);
+                if closed {
+                    app.stop_propagation();
+                    return;
+                }
                 // 全量历史抽屉：Esc 收起。它比 `/` 面板大一圈，但排在这条链的
                 // **最后面** —— 抽屉里也能打字（`/`），正在敲的命令该先被 Esc 撤掉。
                 // 抽屉本身没有焦点域（正文只是滚动容器），所以只能挂在窗口这一层。
@@ -1409,6 +1451,12 @@ impl Desktop {
             stream_for: None,
             link: Link::Offline,
             link_flash: None,
+            // 队列从盘上读回来：进程重启前没送出去的那几条，等 `Link` 变 Online 就补发。
+            outbox: crate::outbox::Outbox::load(),
+            outbox_open: false,
+            outbox_busy: false,
+            outbox_input,
+            outbox_scroll: ScrollHandle::new(),
             open_tools: std::collections::HashSet::new(),
             live_tools: vec![],
             unread: Unread::default(),
@@ -2928,18 +2976,20 @@ impl Desktop {
         true
     }
 
-    /// 发消息 + **静默幂等重试**（Desk#61，demo 04-B）。
+    /// 发消息 + **静默幂等重试**（Desk#61，demo 04-B）+ **离线进发件箱**（Desk#60，03-B）。
     ///
     /// 三件事，全在 UI 侧（`client.rs` 保持哑）：
     /// 1. 只有 `EngineError::retryable()`（网络错 / 5xx / 429）才重发，正文与
     ///    **同一个 `requestId`** 原样复用 —— 引擎靠锚认出重放，不会落第二条；
     /// 2. 退避 0.5s→1s→2s，最多 3 次。期间**不出红条**（`live.fail` 一次都不调），
     ///    只给一次发送按钮短脉冲 + 状态区一次「↻」；
-    /// 3. 3 次全失败、或碰到不该重试的错（4xx 之类）→ 才走老路 `live.fail(...)`，
-    ///    红条与「重试」按钮照旧（`turn_error` 的渲染一行没动）。
+    /// 3. 结局分三种（[`SendEnd`]）：送达 / **进发件箱** / 红条。
+    ///    - 第一次就够不着引擎（[`EngineError::Http`]）= 离线：不耗 3.5 秒退避，直接入队；
+    ///    - 5xx / 429 的重试用完仍失败 → 也入队（晚到比丢掉强）；
+    ///    - 4xx（请求本身错）→ 红条照旧，不重试也不入队。
     ///
     /// 用户按停止、换会话、又发一条新的 → `retry.alive(token)` 不成立，这里**静默退场**：
-    /// 既不写红条，也不去改别人那一轮的 `Live`。
+    /// 既不写红条，也不去改别人那一轮的 `Live`（这时候也不入队：用户是在取消，不是发不出去）。
     fn spawn_send(
         &mut self,
         engine: std::sync::Arc<nous_engine::EngineClient>,
@@ -2955,7 +3005,7 @@ impl Desktop {
                 return;
             };
             let mut attempts_done: u32 = 0;
-            let failed = loop {
+            let end = loop {
                 // 一次 `send_message` = 一次 HTTP：循环在**这一层**，不塞进协议层
                 // （塞进去的话 `Submission` 回执会被循环吞掉，发件箱的送达确认就没了）。
                 let call = {
@@ -2968,17 +3018,28 @@ impl Desktop {
                 };
                 let err = match call {
                     // 送达：正文走 SSE，这一轮的回执不用。
-                    Ok(Ok(_)) => break None,
+                    Ok(Ok(_)) => break SendEnd::Sent,
                     Ok(Err(e)) => e,
                     Err(e) => {
                         // 任务被取消（进程在退 / runtime 停了）：不是「发不出去」。
                         log::warn!("发消息任务没跑完：{e}");
-                        break None;
+                        break SendEnd::Sent;
                     }
                 };
+                // 第一次就够不着引擎 = 离线（Desk#60）。不先花 3.5 秒退避：
+                // 人已经站在离线上了，消息立刻进发件箱、状态区说话，比转三圈再报错有用。
+                if attempts_done == 0 && matches!(err, nous_engine::EngineError::Http(_)) {
+                    log::warn!("发消息够不着引擎，进发件箱（锚 {anchor}）：{err}");
+                    break SendEnd::Queued(err);
+                }
                 if !crate::retry::should_retry(&err, attempts_done) {
+                    if err.retryable() {
+                        // 5xx / 429 额度用完：消息不能丢，进发件箱等下一次连接跃迁。
+                        log::warn!("重试用完仍失败，进发件箱（锚 {anchor}）：{err}");
+                        break SendEnd::Queued(err);
+                    }
                     log::warn!("发消息失败（不再重试）：{err}");
-                    break Some(err);
+                    break SendEnd::Failed(err);
                 }
                 attempts_done += 1;
                 let delay = crate::retry::backoff(attempts_done - 1)
@@ -3005,9 +3066,13 @@ impl Desktop {
             };
             let _ = this.update(cx, |this, cx| {
                 this.retry.idle();
-                if let Some(err) = failed {
-                    // 三条路都失败了才落红条（`live.fail` → 16ms 合帧那条通道）。
-                    live.fail(err.to_string());
+                match end {
+                    SendEnd::Sent => {}
+                    // 进发件箱：**不出红条**（它是「晚点到」，不是「失败」），也
+                    // **不在聊天里留乐观气泡**（重连后历史里会有真的那条）。
+                    SendEnd::Queued(err) => this.outbox_after_send(id, &text, &anchor, &err, cx),
+                    // 4xx 才落红条（`live.fail` → 16ms 合帧那条通道）。
+                    SendEnd::Failed(err) => live.fail(err.to_string()),
                 }
                 cx.notify();
             });
@@ -3023,6 +3088,343 @@ impl Desktop {
         }
         cx.notify();
         true
+    }
+
+    // ── 离线发件箱（Desk#60 · demo 03-B 方案 B）─────────────────────────
+
+    /// 一条消息没送出去、但不该丢：入队 + 落盘 + 状态区说话。
+    ///
+    /// 只从 `spawn_send` 的 `SendEnd::Queued` 来（第一次就够不着引擎 / 重试用完）。
+    /// 三件事必须一起做，少一件就出假象：
+    /// 1. **把乐观气泡撤掉** —— 离线时不能让聊天里留一条“已经发了”的 msg
+    ///    （票面 §3：重连后历史里会来真的那条，两条并排就是假的）；
+    /// 2. **把“正在生成”收掉** —— 并没有任何一轮在跑，输入区要回到能发的样子；
+    /// 3. 落盘 —— 不落盘就只是「内存里的一个列表」，重启就没了。
+    fn outbox_after_send(
+        &mut self,
+        session: i64,
+        text: &str,
+        anchor: &str,
+        err: &EngineError,
+        cx: &mut Context<Self>,
+    ) {
+        self.drop_optimistic(text);
+        self.streaming = false;
+        self.live = None;
+        self.live_tools.clear();
+        let n = self.outbox.enqueue(crate::outbox::Item::new(
+            session,
+            text,
+            anchor.to_string(),
+            crate::outbox::now_secs(),
+        ));
+        log::warn!("消息进发件箱（会话 {session}，第 {n} 条）：{err}");
+        self.outbox_persist("入队");
+        // 文案只有一个出处（`outbox::status_text`）：`Link` 说离线才说「离线」，
+        // 只是 5xx 用完额度的那种别硬说离线。
+        let line = crate::outbox::status_text(!self.link.is_online(), n)
+            .unwrap_or_else(|| format!("已进发件箱 {n}"));
+        self.notify(line, NoticeKind::Info, cx);
+        cx.notify();
+    }
+
+    /// 把自己刚刚插的那条乐观气泡撤掉。
+    ///
+    /// **只认自己插的形状**（`id` 是 `null` 的本地用户气泡 + 正文一字不差）：
+    /// 引擎回来的条目都带真 id，不会误删别人的；历史里可能本来就有一模一样的一句，
+    /// 所以匹配到 `null` 的才动。离线时这一条必须撤 —— 否则重连后历史里来真的那条，
+    /// 屏幕上就是两条并排的「同一句话」（票面 §3）。
+    fn drop_optimistic(&mut self, text: &str) {
+        let pos = self.entries.iter().rposition(|e| {
+            e.id.is_null() && e.kind == "pi.user" && e.text.as_deref() == Some(text)
+        });
+        if let Some(ix) = pos {
+            self.entries.remove(ix);
+        }
+    }
+
+    /// 队列落盘。失败只记日志（照 `recent.rs` 的规矩：不弹给用户、不拦流程）。
+    fn outbox_persist(&self, what: &str) {
+        match self.outbox.save() {
+            Ok(path) => log::info!("发件箱{what}：{} 条 → {}", self.outbox.len(), path.display()),
+            Err(e) => log::warn!("发件箱{what}没写进盘（不影响本次运行）：{e}"),
+        }
+    }
+
+    /// 标题栏「发件箱 N」：开 / 关抽屉。
+    pub(crate) fn outbox_toggle(&mut self, cx: &mut Context<Self>) {
+        self.outbox_open = !self.outbox_open;
+        if !self.outbox_open {
+            self.outbox.cancel_edit();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn outbox_close(&mut self, cx: &mut Context<Self>) {
+        self.outbox_open = false;
+        self.outbox.cancel_edit();
+        cx.notify();
+    }
+
+    /// Esc：编辑中的先退编辑，再按一次才收抽屉。
+    ///
+    /// 返回 `false` = 发件箱没开着，这个 Esc 不归我们管。
+    fn outbox_esc(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.outbox_open {
+            return false;
+        }
+        if self.outbox.editing().is_some() {
+            self.outbox.cancel_edit();
+            log::info!("发件箱：退出编辑（Esc）");
+        } else {
+            self.outbox_open = false;
+            log::info!("发件箱：收起（Esc）");
+        }
+        cx.notify();
+        true
+    }
+
+    /// 点「编辑」：把这条正文排到下一帧填进输入框。
+    fn outbox_begin_edit(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.outbox.get(id).is_none() {
+            return;
+        }
+        self.outbox.begin_edit(id);
+        cx.notify();
+    }
+
+    fn outbox_cancel_edit(&mut self, cx: &mut Context<Self>) {
+        self.outbox.cancel_edit();
+        cx.notify();
+    }
+
+    /// 点「保存」：正文变了 → **必须换锚**（不然引擎当重放，改过的字直接被丢掉）。
+    fn outbox_save_edit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.outbox.editing().map(|s| s.to_string()) else {
+            return;
+        };
+        let text = self.outbox_input.read(cx).value().to_string();
+        // 新锚：和发送那条路同一个发生器（`retry::anchor`），形状一致。
+        let anchor = crate::retry::anchor();
+        if !self.outbox.edit(&id, &text, &anchor) {
+            self.notify("正文不能是空的", NoticeKind::Info, cx);
+            return;
+        }
+        log::info!("发件箱：#{} 改了正文，换锚 {anchor}", id);
+        self.outbox_persist("改稿");
+        cx.notify();
+    }
+
+    /// 点「撤回」：整条删掉，落盘。
+    fn outbox_retract(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(gone) = self.outbox.remove(id) else {
+            return;
+        };
+        log::info!(
+            "发件箱：撤回一条（会话 {}，{} 字），还剩 {} 条",
+            gone.session,
+            gone.chars(),
+            self.outbox.len()
+        );
+        self.outbox_persist("撤回");
+        cx.notify();
+    }
+
+    /// 点「立即发送」：不等连接跃迁，现在试这一条。
+    ///
+    /// 失败就原地回队（`Verdict::Later` 留着、`Bad` 标坏），**不丢**。
+    fn outbox_send_now(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.outbox_busy {
+            self.notify("正在发上一条，等一下", NoticeKind::Info, cx);
+            return;
+        }
+        if self.outbox.get(id).is_none() {
+            return;
+        }
+        log::info!("发件箱：立即发送 #{}（不等连接跃迁）", id);
+        self.outbox_busy = true;
+        self.outbox_pump(Some(id.to_string()), cx);
+    }
+
+    /// 连接回到了 `Online`：把队列按顺序送出去。
+    ///
+    /// **只在 `Link` 跃迁到 `Online` 的那一次调**（`link_up`）—— 不另起轮询，
+    /// 不自己在在线状态里存第二份真相（Desk#62）。
+    fn flush_outbox(&mut self, cx: &mut Context<Self>) {
+        if self.outbox_busy || self.outbox.is_empty() {
+            return;
+        }
+        self.outbox_busy = true;
+        log::info!("连接回来，发件箱开始补发：{} 条", self.outbox.len());
+        self.outbox_pump(None, cx);
+    }
+
+    /// 发件箱流水线：一次一条、按 `created_at` 升序。
+    ///
+    /// `only = Some(id)` = 「立即发送」点的那一条（离线也试）；`None` = 正常 flush
+    /// （离线一条都不发，判据在 `outbox::next_step`）。
+    fn outbox_pump(&mut self, only: Option<String>, cx: &mut Context<Self>) {
+        let Some(engine) = self.engine.clone() else {
+            self.outbox_busy = false;
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else {
+                // runtime 没起（退出中）：把闸放开，别让「在跑」永远挂在那儿。
+                let _ = this.update(cx, |this, cx| {
+                    this.outbox_busy = false;
+                    cx.notify();
+                });
+                return;
+            };
+            let mut only = only;
+            loop {
+                let job = this
+                    .update(cx, |this, _| this.outbox_take_job(&only))
+                    .ok()
+                    .flatten();
+                let Some(job) = job else {
+                    break;
+                };
+                let (session, text, anchor) = (job.session, job.text.clone(), job.anchor.clone());
+                // 一次 `send_message` = 一次 HTTP，锚原样复用：重放不会落第二条。
+                let call = {
+                    let engine = engine.clone();
+                    handle
+                        .spawn(async move { engine.send_message(session, &text, &anchor).await })
+                        .await
+                };
+                let cont = this
+                    .update(cx, |this, cx| this.outbox_finish(&job, call, cx))
+                    .unwrap_or(false);
+                if !cont {
+                    break;
+                }
+                // 「立即发送」只针对点的那一条；之后回到正常顺序。
+                only = None;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.outbox_busy = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 这一片该发哪一条（`None` = 没得发，收摊）。
+    fn outbox_take_job(&self, only: &Option<String>) -> Option<crate::outbox::Item> {
+        match only {
+            // 用户点名要发这一条：不看在线、再看坏标记（他就是要试）。
+            Some(id) => self.outbox.get(id).cloned(),
+            None => self.outbox.next_step(self.link.is_online()),
+        }
+    }
+
+    /// 一条发完之后：出队 / 留着等 / 标坏。返回 `true` = 可以接着发下一条。
+    fn outbox_finish(
+        &mut self,
+        job: &crate::outbox::Item,
+        result: Result<
+            Result<nous_engine::types::Submission, EngineError>,
+            tokio::task::JoinError,
+        >,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match result {
+            Ok(Ok(_)) => {
+                self.outbox.remove(&job.id);
+                let left = self.outbox.len();
+                log::info!(
+                    "发件箱送出一条（会话 {}，锚 {}），还剩 {left} 条",
+                    job.session,
+                    job.anchor
+                );
+                self.outbox_persist("送出");
+                if left == 0 {
+                    self.notify("发件箱已清空", NoticeKind::Info, cx);
+                }
+                // 这一条现在真的在引擎里了：正看着这条会话就把历史重拉一遍
+                // （不然聊天区里看不到刚补发的那一句）。正在生成就不扰动它。
+                if self.selected == Some(job.session) && !self.streaming {
+                    self.select_session(job.session, true, cx);
+                }
+                true
+            }
+            Ok(Err(e)) => match crate::outbox::verdict(&e) {
+                crate::outbox::Verdict::Later => {
+                    // 引擎 / 网络那边还没好：留在队列里等下一次跃迁，**别丢**。
+                    self.outbox.note_attempt(&job.id);
+                    self.outbox_persist("记一次失败");
+                    log::warn!("发件箱这一条还发不出去，留在队列里等下一次连接跃迁：{e}");
+                    self.notify("这一条还发不出去，留在发件箱", NoticeKind::Error, cx);
+                    // 停：接着试只会白跑（下一次 `Link` 跃迁会再来）。
+                    false
+                }
+                crate::outbox::Verdict::Bad => {
+                    // 4xx：请求本身错，再试也是同一句话。标出来，跳过它继续下一条。
+                    self.outbox.note_attempt(&job.id);
+                    self.outbox.mark_bad(&job.id);
+                    self.outbox_persist("标坏条目");
+                    log::warn!("发件箱这一条发不出去（请求本身被拒）：{e}");
+                    self.notify("发件箱里有 1 条发不出去", NoticeKind::Error, cx);
+                    true
+                }
+            },
+            Err(e) => {
+                // 任务被取消（进程在退 / runtime 停了）：不是「发不出去」，下次再说。
+                log::warn!("发件箱发送任务没跑完：{e}");
+                false
+            }
+        }
+    }
+
+    /// 发件箱抽屉。画在聊天区上层（和 `nav_ui::drawer` 同一个位置层级），
+    /// 状态与回调从这儿递进去，版式全在 `outbox.rs`。
+    fn outbox_overlay(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.outbox_open {
+            return None;
+        }
+        // 刚点「编辑」：这一帧手上有 `window`，填初值 + 抢焦点（照 `rename_overlay`）。
+        if let Some((_, text)) = self.outbox.take_fresh() {
+            self.outbox_input.update(cx, |input, cx| {
+                input.set_value(text, window, cx);
+            });
+            let handle = self.outbox_input.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+        }
+        let hooks = crate::outbox::Hooks {
+            close: Rc::new(cx.listener(|this, _: &ClickEvent, _, cx| this.outbox_close(cx))),
+            edit: Rc::new(cx.listener(|this, id: &String, _, cx| this.outbox_begin_edit(id, cx))),
+            cancel_edit: Rc::new(
+                cx.listener(|this, _: &ClickEvent, _, cx| this.outbox_cancel_edit(cx)),
+            ),
+            save: Rc::new(
+                cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.outbox_save_edit(window, cx)
+                }),
+            ),
+            retract: Rc::new(cx.listener(|this, id: &String, _, cx| this.outbox_retract(id, cx))),
+            send_now: Rc::new(cx.listener(|this, id: &String, _, cx| this.outbox_send_now(id, cx))),
+        };
+        let max_h = (window.viewport_size().height.as_f32() - 140.).max(220.);
+        let sessions = &self.sessions;
+        let name_of = move |id: i64| {
+            sessions
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| format!("会话 {id}"))
+        };
+        let view = crate::outbox::View {
+            outbox: &self.outbox,
+            input: &self.outbox_input,
+            name_of: &name_of,
+            max_h,
+            hooks: &hooks,
+            scroll: &self.outbox_scroll,
+            bar: self.bar(Bar::Outbox),
+        };
+        Some(crate::outbox::drawer(self.outbox_open, &view, cx))
     }
 
     /// 连 SSE。**选中就一直连着**，断了按退避重连（0.8s→1.6s→3.2s→… 封顶 10s）；
@@ -5140,6 +5542,29 @@ impl Desktop {
                     }))
                     // 分支：分叉树唯一的入口。激活时变绿。
                     .child(self.branch_button(id, cx))
+                    // 发件箱（Desk#60 · demo 03-B 方案 B）：状态区一行 + 一颗「发件箱 N」。
+                    // 队列空时两样都不画 —— 一个永远空的按钮只会占地方。
+                    // 只在**离线**时出这一行（「离线 · 已进发件箱 N」）。在线时队列里还有货
+                    // 说明刚才补发没成，那颗「发件箱 N」按钮自己就报了数，不再说第二遍。
+                    .children(
+                        (!self.link.is_online())
+                            .then(|| crate::outbox::status_text(false, self.outbox.len()))
+                            .flatten()
+                            .map(|text| {
+                                div()
+                                    .id("outbox-status")
+                                    .flex_none()
+                                    .px(t().d(4.))
+                                    .text_size(t().fs(11.))
+                                    .text_color(rgb(t().p.warn))
+                                    .child(text)
+                            }),
+                    )
+                    .children((!self.outbox.is_empty()).then(|| {
+                        crate::outbox::header_button(self.outbox.len(), self.outbox_open, {
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.outbox_toggle(cx))
+                        })
+                    }))
                     .children((!short).then(|| crate::nav_ui::collapse_button(cx)))
                     .child(crate::nav_ui::history_button(narrow, cx)),
             )
@@ -5190,7 +5615,9 @@ impl Desktop {
                         &self.nav.drawer_scroll,
                         self.bar(Bar::Drawer),
                         cx,
-                    )),
+                    ))
+                    // 发件箱抽屉：只盖聊天区（输入区还能用），版式全在 `outbox.rs`。
+                    .children(self.outbox_overlay(window, cx)),
             )
             // 这一轮的失败就地显示：红条 + 重试 + 收起。不占左栏那条「连不上引擎」的通道。
             // 按钮左锚、文字放最后（GPUI 里长文字会把它右边的东西顶出屏幕）。
@@ -5305,9 +5732,15 @@ impl Desktop {
         if self.stream_for != Some(id) {
             return false;
         }
+        // 是不是「从不在线 → 在线」的那一次跃迁：**发件箱只在这一次补发**（Desk#60）。
+        // 包括进程重启后第一次连上（盘上读回来的队列就是靠这一下送出去的）。
+        let was_online = self.link.is_online();
         if self.link.on_connected(rtt, now) {
             log::info!("SSE 重连回来：会话 {id}（连上时刻 {now:?}）");
             self.flash_link(cx);
+        }
+        if !was_online {
+            self.flush_outbox(cx);
         }
         cx.notify();
         true
