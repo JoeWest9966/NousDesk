@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>demo · 扩展发布历史与回滚</title>
+<style>
+:root {
+  --panel:#fff; --line:#e6e6e6; --line-soft:#eee;
+  --text:#1a1a1a; --text2:#333; --muted:#999; --faint:#aaa;
+  --accent:#07c160; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
+  --amber:#d97a00; --amber-soft:#fdf3e3; --amber-fg:#a35d00;
+  --danger:#e64340; --danger-soft:#fdecec; --danger-fg:#b02a28;
+  --hover:#f2f2f2;
+}
+* { box-sizing:border-box; }
+html, body { margin:0; padding:0; }
+body { background:#fbfbfa; color:var(--text);
+  font-family:"Noto Sans CJK SC","Source Han Sans SC","PingFang SC",system-ui,sans-serif;
+  font-size:14px; line-height:1.55; padding:36px 44px 90px; }
+header.page { max-width:1480px; margin:0 auto 26px; }
+header.page h1 { font-size:22px; font-weight:600; letter-spacing:-.02em; margin:0 0 8px; }
+header.page .lede { font-size:13px; color:#555; max-width:98ch; margin:0; }
+
+.ctrls { max-width:1480px; margin:0 auto 18px; display:flex; gap:26px; flex-wrap:wrap;
+  background:#fff; border:1px solid #e8e8e6; border-radius:12px; padding:12px 16px; }
+.ctrl h3 { margin:0 0 6px; font-size:11.5px; font-weight:600; color:#888; letter-spacing:.03em; }
+.ctrl .opts { display:flex; gap:5px; }
+.opt { height:26px; padding:0 10px; border:1px solid var(--line); border-radius:7px;
+  font-size:12px; color:var(--text2); background:#fff; cursor:pointer; white-space:nowrap; }
+.opt.on { background:#1a1a1a; color:#fff; border-color:#1a1a1a; }
+
+.win { max-width:1480px; margin:0 auto; display:flex; border:1px solid #dcdcda;
+  border-radius:10px; overflow:hidden; background:var(--panel); height:600px; position:relative; }
+.rail { width:60px; flex:none; background:#2e2e2e; display:flex; flex-direction:column;
+  align-items:center; padding:12px 0 10px; gap:19px; }
+.ri { width:18px; height:18px; border-radius:5px; background:#3f3f3f; }
+.ri.on { background:var(--accent); }
+.grow { flex:1; }
+
+.tree { width:248px; flex:none; border-right:1px solid var(--line); }
+.tree-hd { padding:12px 12px 8px; font-size:13px; }
+.segs { margin:0 10px 6px; display:flex; gap:3px; background:var(--hover); border-radius:7px; }
+.seg { flex:1; text-align:center; padding:7px 0; font-size:12px; color:var(--muted); background:var(--panel); }
+.seg.on { background:var(--accent-soft); color:var(--accent-fg); }
+.tree-body { padding:6px 8px; display:flex; flex-direction:column; gap:1px; }
+.staterow { display:flex; align-items:center; gap:6px; padding:4px 8px; font-size:12px; color:var(--text2); border-radius:5px; }
+.staterow .n { margin-left:auto; color:var(--muted); font-size:12px; }
+
+.list { width:300px; flex:none; border-right:1px solid var(--line); display:flex; flex-direction:column; }
+.list-hd { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:10px 12px 0; }
+.sect { font-size:12px; }
+.new { height:22px; padding:0 8px; border-radius:6px; background:var(--accent); color:#fff; font-size:11px; display:flex; align-items:center; }
+.search { margin:8px 12px; height:28px; border:1px solid var(--line); border-radius:6px; display:flex; align-items:center; gap:6px; padding:0 8px; color:var(--muted); }
+.ph { font-size:12px; flex:1; } .sc { font-size:11px; color:var(--faint); }
+.rows { flex:1; overflow:auto; }
+.row { padding:7px 12px 8px; border-bottom:1px solid var(--line-soft); cursor:pointer; }
+.row:hover { background:#fafaf8; }
+.row.on { background:var(--accent-soft); }
+.rtop { display:flex; align-items:center; gap:8px; }
+.rname { font-size:12px; }
+.chip { margin-left:auto; font-size:10.5px; color:var(--muted); }
+.pending9 { margin-left:auto; font-size:11px; color:var(--amber-fg); white-space:nowrap; cursor:pointer; }
+.sum { margin-top:3px; font-size:11.5px; color:var(--muted); line-height:1.45; }
+
+.detail { flex:1; display:flex; flex-direction:column; overflow:auto; }
+.d-hd { padding:14px 18px 10px; border-bottom:1px solid var(--line-soft); }
+.d-top { display:flex; align-items:center; gap:10px; }
+.d-name { font-size:15px; font-weight:600; }
+.d-chip { font-size:11px; color:var(--muted); border:1px solid var(--line); border-radius:5px; padding:1px 7px; }
+.d-acts { display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
+.act { height:26px; padding:0 11px; border-radius:7px; font-size:12px; display:flex; align-items:center; gap:5px; cursor:pointer; border:1px solid var(--line); color:var(--text2); background:#fff; }
+.act.pri { background:var(--accent); border-color:var(--accent); color:#fff; }
+.act.warn { color:var(--danger-fg); border-color:#ecc; }
+.act.hist { color:var(--amber-fg); border-color:#f0dccd; background:#fdf8f3; }
+.d-body { padding:14px 18px 24px; font-size:12.5px; color:var(--text2); }
+
+.banner9 { margin:12px 18px 0; padding:9px 12px; border-radius:8px; background:var(--amber-soft); color:var(--amber-fg); font-size:12px; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.banner9 a { color:var(--amber-fg); font-weight:600; cursor:pointer; text-decoration:underline; }
+.banner9 .sp { width:8px; }
+.banner9.roll { background:#eef4fb; color:#2a5c8a; }
+.banner9.roll a { color:#2a5c8a; }
+
+.refsec { margin-top:16px; border-top:1px solid var(--line-soft); padding-top:11px; }
+.refsec .h { font-size:12px; color:var(--text); font-weight:600; margin-bottom:6px; display:flex; align-items:center; gap:8px; }
+.refsec .h .more { margin-left:auto; font-size:11.5px; color:var(--accent-fg); font-weight:400; cursor:pointer; }
+
+/* 历史行 */
+.vrow { display:flex; align-items:center; gap:9px; padding:6px 8px; border-radius:7px; }
+.vrow:hover { background:#fafafa; }
+.vrow.head { background:var(--accent-soft); }
+.vrow.sel { background:#eef4fb; }
+.vv { font-family:ui-monospace,"JetBrains Mono",monospace; font-size:11.5px; color:var(--text); min-width:56px; }
+.vnow { font-size:10px; color:var(--accent-fg); background:#fff; border:1px solid #cfe8d9; border-radius:4px; padding:0 4px; }
+.vt { font-size:11px; color:var(--faint); min-width:82px; }
+.vm { font-size:11.5px; color:var(--text2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.vgo { margin-left:auto; font-size:11px; color:var(--amber-fg); cursor:pointer; white-space:nowrap; }
+.vgo:disabled, .vgo.dim { color:var(--faint); cursor:default; }
+
+/* 整页历史（对照摆法 + 全部入口） */
+.pagehist { flex:1; display:flex; flex-direction:column; overflow:hidden; }
+.ph-hd { padding:14px 18px 10px; border-bottom:1px solid var(--line-soft); display:flex; align-items:center; gap:10px; }
+.ph-title { font-size:14.5px; font-weight:600; }
+.ph-sub { font-size:11.5px; color:var(--muted); }
+.ph-back { margin-left:auto; height:24px; padding:0 10px; border:1px solid var(--line); border-radius:6px; font-size:11.5px; color:var(--text2); display:flex; align-items:center; cursor:pointer; background:#fff; }
+.ph-list { flex:1; overflow:auto; padding:10px 12px 60px; }
+.ph-foot { position:absolute; left:308px; right:0; bottom:0; height:50px; border-top:1px solid var(--line);
+  background:#fff; display:flex; align-items:center; gap:10px; padding:0 18px; font-size:12px; color:var(--muted); }
+.ph-foot .sel { color:var(--text2); }
+.ph-foot .b { margin-left:auto; height:27px; padding:0 14px; border-radius:7px; font-size:12.5px; cursor:pointer; border:1px solid var(--line); background:#fff; color:var(--text2); }
+.ph-foot .b.pri { background:var(--accent); border-color:var(--accent); color:#fff; }
+
+.scrim { position:absolute; inset:0; background:rgba(0,0,0,.32); display:flex; align-items:center; justify-content:center; z-index:5; }
+.confirm { width:460px; background:#fff; border-radius:12px; padding:16px 18px 14px; box-shadow:0 18px 40px rgba(0,0,0,.22); }
+.confirm h3 { margin:0 0 4px; font-size:14.5px; font-weight:600; }
+.confirm .sub { font-size:12px; color:var(--muted); margin:0 0 10px; }
+.impact { border:1px solid var(--line); border-radius:9px; padding:9px 11px; margin:0 0 10px; font-size:12px; color:var(--text2); }
+.impact .li { padding:2px 0; display:flex; gap:7px; }
+.impact .li b { color:var(--text); font-weight:600; }
+.drdrop { border:1px solid #f0c9c7; background:var(--danger-soft); border-radius:9px; padding:9px 11px; margin:0 0 10px; }
+.drdrop .h { font-size:11.5px; font-weight:600; color:var(--danger-fg); margin-bottom:4px; }
+.drdrop .li { font-size:11.5px; color:#8a3a38; padding:1px 0; font-family:ui-monospace,monospace; }
+.drdrop .n { color:var(--danger-fg); font-size:11px; margin-top:4px; }
+.c-btns { display:flex; justify-content:flex-end; gap:8px; }
+.cb { height:27px; padding:0 14px; border-radius:7px; font-size:12.5px; cursor:pointer; border:1px solid var(--line); background:#fff; color:var(--text2); }
+.cb.danger { background:var(--danger); border-color:var(--danger); color:#fff; }
+.cb.pri { background:var(--accent); border-color:var(--accent); color:#fff; }
+
+.toast { position:absolute; bottom:14px; left:50%; transform:translateX(-50%); background:#1a1a1a; color:#fff; font-size:12px; border-radius:8px; padding:7px 14px; z-index:6; opacity:0; transition:opacity .25s; pointer-events:none; }
+.toast.show { opacity:1; }
+
+.lens { position:fixed; right:16px; top:16px; width:236px; background:#fff; border:1px solid #e0e0dc; border-radius:11px; padding:11px 13px; z-index:20; box-shadow:0 8px 26px rgba(0,0,0,.09); font-size:12px; }
+.lens h4 { margin:0 0 7px; font-size:11.5px; color:#888; letter-spacing:.03em; }
+.lens .li { padding:4px 7px; border-radius:6px; color:var(--text2); cursor:pointer; }
+.lens .li:hover { background:var(--hover); }
+.lens .li b { color:var(--text); }
+.hint { max-width:1480px; margin:14px auto 0; font-size:12px; color:#888; }
+</style>
+</head>
+<body>
+<header class="page">
+  <h1>扩展发布历史与一键回滚</h1>
+  <p class="lede">扩展私库本身就是 git 仓，<code>publish</code> = commit + push —— 所以「历史」不用新存储，就是按扩展目录过滤的 <code>git log</code>，回滚 = 把该目录 checkout 回某版、<b>停在工作区</b>、等你再点发布。四条已定：停在工作区 / 只认动这个扩展的 commit / 有草稿先拦并点名 / 只回整个目录。</p>
+</header>
+
+<div class="ctrls">
+  <div class="ctrl">
+    <h3>历史的入口</h3>
+    <div class="opts" id="c1">
+      <button class="opt on" data-v="a">A · 详情常驻最近 3 版</button>
+      <button class="opt" data-v="b">B · 详情只有一行入口</button>
+    </div>
+  </div>
+  <div class="ctrl">
+    <h3>「回到上一版」按钮</h3>
+    <div class="opts" id="c2">
+      <button class="opt" data-v="a">A · 详情头一个快捷按钮</button>
+      <button class="opt on" data-v="b">B · 只在历史列表里点</button>
+    </div>
+  </div>
+  <div class="ctrl">
+    <h3>盘上现在有草稿吗</h3>
+    <div class="opts" id="c3">
+      <button class="opt" data-v="a">A · 干净（draft 0）</button>
+      <button class="opt on" data-v="b">B · 2 处改动没发布</button>
+    </div>
+  </div>
+</div>
+
+<div class="win" id="win">
+  <div class="rail">
+    <div class="ri"></div><div class="ri"></div><div class="ri"></div>
+    <div class="ri on"></div><div class="ri"></div><div class="ri"></div>
+    <div class="grow"></div><div class="ri"></div>
+  </div>
+  <div class="tree">
+    <div class="tree-hd">资源</div>
+    <div class="segs">
+      <div class="seg">技能&nbsp;&nbsp;6</div>
+      <div class="seg">提示词&nbsp;&nbsp;7</div>
+      <div class="seg on">扩展&nbsp;&nbsp;5</div>
+    </div>
+    <div class="tree-body">
+      <div class="staterow">启用中<span class="n">2</span></div>
+      <div class="staterow">内置<span class="n">1</span></div>
+      <div class="staterow">加载失败<span class="n">1</span></div>
+      <div class="staterow">本机没装<span class="n">1</span></div>
+      <div class="staterow" style="color:var(--muted)">垃圾站<span class="n">0</span></div>
+    </div>
+  </div>
+  <div class="list">
+    <div class="list-hd"><div class="sect">扩展</div><div class="new">+ 新建</div></div>
+    <div class="search"><span class="ph">搜扩展：名字 / 摘要</span><span class="sc">5</span></div>
+    <div class="rows" id="rows"></div>
+  </div>
+  <div class="detail" id="detail"></div>
+  <div id="overlay"></div>
+  <div class="toast" id="toast"></div>
+</div>
+<p class="hint">右上镜头按场景跳；<b>A</b> 是定下来的形状（常驻最近 3 版 + 「全部 N 版 ›」进整页），<b>B</b> 是对照（详情只留一行「发布历史 · N 版 ›」）。回滚后状态是 amber 横幅「未发布」，不是静默生效。</p>
+
+<div class="lens">
+  <h4>镜头</h4>
+  <div class="li" data-l="1"><b>详情 · 历史段</b>（当前 draft 跟上面开关走）</div>
+  <div class="li" data-l="2"><b>一键回到上一版</b>：干净时的确认层</div>
+  <div class="li" data-l="3"><b>有草稿时回滚</b>：拦一下，点名会丢什么</div>
+  <div class="li" data-l="4"><b>回滚完成</b>：停在工作区，横幅 + 待发布</div>
+  <div class="li" data-l="5"><b>全部历史</b>：整页 + 底部条</div>
+</div>
+
+<script>
+// ── 数据：一遍 git log 的形状（只在这个扩展目录下的 commit） ──
+const HISTORY = [
+  { v:"v1.2.0", time:"今天 09:14", msg:"tool-journal: 追加模式写日志，不再整份重写", cur:true },
+  { v:"v1.1.0", time:"11-28 21:40", msg:"修：盘满时不再静默丢行，改记一条 warn" },
+  { v:"v1.0.3", time:"11-25 14:02", msg:"去掉对 /var/log 的直接读，改走 env" },
+  { v:"v1.0.2", time:"11-21 11:37", msg:"类别改成 Basics · Logs" },
+  { v:"v1.0.1", time:"11-18 16:05", msg:"补 capabilities 声明（fs:append, net:none）" },
+  { v:"v1.0.0", time:"11-16 10:00", msg:"初版：工具调用逐条落会话日志" },
+];
+const exts = [
+  { name:"tool-journal", kind:"on", sum:"把每次工具调用写进会话日志（追加模式）", has:true },
+  { name:"combo-panel",   kind:"on", sum:"组合技能的面板：一次带三个技能", has:true },
+  { name:"nous",          kind:"builtin", sum:"agent 在 Nous 里的自我介绍 + 当前工作目录" },
+  { name:"evil",          kind:"failed", sum:"沙盒逃逸探针（故意失败的样本）" },
+  { name:"demo",          kind:"off", sum:"给会话挂名牌（本机没装）" },
+];
+const kindLabel = { on:"启用中", off:"本机没装", failed:"加载失败", builtin:"内置" };
+
+// ── 状态 ──
+let sel = 0;
+let opts = { c1:"a", c2:"b", c3:"b" };
+let overlay = null;      // 'rollback'
+let pendingBack = null;  // 目标版本下标
+let pageHist = false;
+let histSel = 1;         // 整页里选中的版本
+let rolled = null;       // { from, to } 回滚后的工作区态
+const draftFiles = ["index.js", "nous.json"];  // 2 处
+function draftCount(){ return opts.c3==="b" ? draftFiles.length : 0; }
+let toastTimer=null;
+function toast(m){ const t=document.getElementById('toast'); t.textContent=m; t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer=setTimeout(()=>t.classList.remove('show'),2200); }
+
+document.querySelectorAll('.ctrl').forEach(c=>{
+  const id=c.querySelector('.opts').id;
+  c.querySelectorAll('.opt').forEach(b=>b.onclick=()=>{
+    c.querySelectorAll('.opt').forEach(x=>x.classList.remove('on'));
+    b.classList.add('on'); opts[id]=b.dataset.v;
+    if(id==="c3" && opts.c3==="a") rolled=null;
+    render();
+  });
+});
+
+document.querySelectorAll('.lens .li').forEach(li=>li.onclick=()=>{
+  const l=li.dataset.l; pageHist=false; overlay=null;
+  if(l==='1') render();
+  if(l==='2'){ opts.c3='a'; syncCtrl('c3','a'); render(); pendingBack=1; openRollback(1); }
+  if(l==='3'){ opts.c3='b'; syncCtrl('c3','b'); render(); openRollback(1); }
+  if(l==='4'){ opts.c3='a'; syncCtrl('c3','a'); rolled={from:'v1.2.0', to:'v1.1.0'}; render(); }
+  if(l==='5'){ pageHist=true; histSel=1; render(); }
+  refreshOpts();
+});
+function syncCtrl(id,v){ document.querySelectorAll('#'+id+' .opt').forEach(b=>{
+  b.classList.toggle('on', b.dataset.v===v); }); }
+function refreshOpts(){ document.querySelectorAll('.ctrl').forEach(c=>{
+  const id=c.querySelector('.opts').id;
+  c.querySelectorAll('.opt').forEach(b=>b.classList.toggle('on', b.dataset.v===opts[id])); }); }
+
+// ── 列表 ──
+function renderRows(){
+  document.getElementById('rows').innerHTML = exts.map((e,i)=>{
+    const d = (i===sel && e.kind==='on') ? draftCount() : 0;
+    return `<div class="row ${i===sel?'on':''}" data-i="${i}">
+      <div class="rtop"><span class="rname">${e.name}</span>
+        ${d?`<span class="pending9">${d} 处待发布 ›</span>`:`<span class="chip">${kindLabel[e.kind]}</span>`}</div>
+      <div class="sum">${e.sum}</div></div>`;
+  }).join('');
+  document.querySelectorAll('.row').forEach(r=>r.onclick=()=>{
+    sel=+r.dataset.i; pageHist=false; rolled=null; render(); });
+}
+
+// ── 详情 ──
+function renderDetail(){
+  const e = exts[sel];
+  if(pageHist) return renderPageHist();
+  const d = document.getElementById('detail');
+  const dc = e.kind==='on' ? draftCount() : 0;
+  const prev = HISTORY[1];
+  d.innerHTML = `
+    <div class="d-hd">
+      <div class="d-top"><span class="d-name">${e.name}</span>
+        <span class="d-chip">${kindLabel[e.kind]}</span></div>
+      <div class="d-acts">
+        ${dc?`<div class="act pri" id="pub">发布（${dc} 处改动）</div>`:''}
+        <div class="act" id="edit">编辑</div>
+        ${opts.c2==='a' && e.kind==='on' && !rolled ? `<div class="act hist" id="back1">↩ 回到上一版 ${prev.v}</div>` : ''}
+        ${e.kind==='on'?`<div class="act hist" id="openhist">发布历史 · ${HISTORY.length} 版 ›</div>`:''}
+      </div>
+    </div>
+    ${rolled ? `<div class="banner9 roll">已回到 <b>${rolled.to}</b>（未发布）—— 引擎跑的还是 ${rolled.from}。看一眼，确认没问题再点发布。
+      <span class="sp"></span><a id="publish-roll">发布这次回滚 ›</a><span class="sp"></span><a id="undo-roll">撤销（回到 ${rolled.from}）</a></div>`
+      : dc ? `<div class="banner9">盘上比上次发布多了 <b>${dc}</b> 处改动 —— 引擎跑的还是 ${HISTORY[0].v}。<span class="sp"></span><a id="b9-pub">去发布 ›</a></div>` : ''}
+    <div class="d-body">
+      <div>${e.sum}。类别、文件、引用这些块照现状不动 —— 这份 demo 只加下面的历史段。</div>
+      ${e.kind==='on' ? historySection() : `<div class="refsec"><div class="h">发布历史</div>
+        <div style="color:var(--muted);font-size:12px">这条不在私库里（内置 / 没装 / 失败），没有历史可回。</div></div>`}
+      <div class="refsec"><div class="h">引用<span class="more" style="color:var(--muted);cursor:default">1 处（见 ext-health demo）</span></div>
+        <div style="color:var(--muted);font-size:12px">触发器「每日 09:00 汇总」在用 —— 回滚也会影响它跑的版本。</div></div>
+    </div>`;
+  bindDetail();
+}
+
+// A：常驻最近 3 版；B：一行入口
+function historySection(){
+  const top = HISTORY.slice(0,3);
+  const rows = top.map((h,i)=>vRow(h,i,false)).join('');
+  if(opts.c1==='b'){
+    return `<div class="refsec"><div class="h">发布历史
+      <span class="more" id="goall">${HISTORY.length} 版 ›</span></div>
+      <div style="color:var(--muted);font-size:12px">点开看每一版都改了什么，任意一版都能回去。</div></div>`;
+  }
+  return `<div class="refsec"><div class="h">发布历史
+    <span class="more" id="goall">全部 ${HISTORY.length} 版 ›</span></div>
+    ${rows}
+    <div style="font-size:11px;color:var(--faint);margin-top:4px">只列动过这个目录的 commit（同一仓里的技能 / 提示词提交不混进来）。</div>
+  </div>`;
+}
+function vRow(h,i,inPage){
+  const isCur = h.cur && !rolled;
+  const isReverted = rolled && h.v===rolled.to;
+  return `<div class="vrow ${isCur?'head':''} ${inPage&&i===histSel?'sel':''}" data-v="${i}">
+    <span class="vv">${h.v}</span>
+    ${isCur?'<span class="vnow">当前</span>':''}
+    ${isReverted?`<span class="vnow" style="color:#2a5c8a;border-color:#cfe0f0">工作区</span>`:''}
+    <span class="vt">${h.time}</span>
+    <span class="vm">${h.msg}</span>
+    <span class="vgo ${isCur?'dim':''}" data-go="${i}">${isCur?'—':'回到这版'}</span>
+  </div>`;
+}
+
+function bindDetail(){
+  const q=id=>document.getElementById(id);
+  const dc = exts[sel].kind==='on' ? draftCount() : 0;
+  const on=(id,fn)=>{ const el=q(id); if(el) el.onclick=fn; };
+  on('pub', ()=>{ opts.c3='a'; syncCtrl('c3','a'); rolled=null; render(); toast('已发布（demo 不改数据）'); });
+  on('b9-pub', ()=>{ opts.c3='a'; syncCtrl('c3','a'); render(); toast('已发布'); });
+  on('back1', ()=>openRollback(1));
+  on('openhist', ()=>{ pageHist=true; histSel=1; render(); });
+  on('goall', ()=>{ pageHist=true; histSel=1; render(); });
+  on('publish-roll', ()=>{ rolled=null; opts.c3='a'; syncCtrl('c3','a'); render(); toast('已发布回滚结果 —— 历史里会多一版'); });
+  on('undo-roll', ()=>{ rolled=null; render(); toast('回到 ' + HISTORY[0].v + '（demo 不动数据）'); });
+  document.querySelectorAll('#detail .vgo').forEach(el=>{
+    if(el.classList.contains('dim')) return;
+    el.onclick=ev=>{ ev.stopPropagation(); const i=+el.dataset.go;
+      if(rolled && HISTORY[i].v===rolled.to){ toast('现在就在这一版的工作区上'); return; }
+      openRollback(i); };
+  });
+}
+
+// ── 整页历史 ──
+function renderPageHist(){
+  const d=document.getElementById('detail');
+  d.innerHTML = `<div class="pagehist">
+    <div class="ph-hd"><span class="ph-title">${exts[sel].name} · 发布历史</span>
+      <span class="ph-sub">${HISTORY.length} 版 · 只含动过这个目录的 commit</span>
+      <div class="ph-back" id="phback">← 回详情</div></div>
+    <div class="ph-list">${HISTORY.map((h,i)=>vRow(h,i,true)).join('')}
+      <div style="font-size:11px;color:var(--faint);padding:8px 8px 0">取的是私库 <code>git log -- &lt;ext&gt;/</code>；一次发布一版，版本号就是发布时打的 tag。</div>
+    </div>
+    <div class="ph-foot">
+      <span class="sel">已选 <b>${HISTORY[histSel].v}</b> · ${HISTORY[histSel].time} · ${HISTORY[histSel].msg}</span>
+      <div class="b pri" id="ph-back">回到这版</div>
+    </div></div>`;
+  document.getElementById('phback').onclick=()=>{ pageHist=false; render(); };
+  document.querySelectorAll('#detail .vrow').forEach(r=>r.onclick=()=>{ histSel=+r.dataset.v; render(); });
+  document.querySelectorAll('#detail .vgo').forEach(el=>{
+    if(el.classList.contains('dim')) return;
+    el.onclick=ev=>{ ev.stopPropagation(); openRollback(+el.dataset.go); };
+  });
+  const foot=document.querySelectorAll('#detail .ph-foot .b.pri')[0];
+  if(foot) foot.onclick=()=>{ const i=histSel; if(HISTORY[i].cur && !rolled){ toast('已经在最新版'); return; } openRollback(i); };
+}
+
+// ── 回滚确认层 ──
+function openRollback(i){
+  pendingBack=i; overlay='rollback';
+  const h=HISTORY[i], cur=HISTORY[0];
+  const dc = exts[sel].kind==='on' ? draftCount() : 0;
+  const o=document.getElementById('overlay');
+  o.innerHTML=`<div class="scrim"><div class="confirm">
+    <h3>回到 ${h.v}？</h3>
+    <p class="sub">${exts[sel].name} 目录 ← ${h.v} 的快照（${h.time} · ${h.msg}）</p>
+    <div class="impact">
+      <div class="li"><b>落点</b><span>盘上这个目录被覆盖成 ${h.v}，<b>不 commit、不 push</b> —— 停在工作区等你点发布。</span></div>
+      <div class="li"><b>引擎</b><span>发布前跑的还是 ${rolled ? rolled.from : cur.v}，行为不变。</span></div>
+      <div class="li"><b>连带</b><span>引用它的触发器跑的就是回滚后的版本（重新发布后才生效）。</span></div>
+    </div>
+    ${dc?`<div class="drdrop">
+      <div class="h">你的 ${dc} 处改动会被这一版的快照覆盖，找不回来</div>
+      ${draftFiles.map(f=>`<div class="li">M ${exts[sel].name}/${f}</div>`).join('')}
+      <div class="n">想留下就先「发布」或把文件拷出去；这里没有自动 stash。</div>
+    </div>`:''}
+    <div class="c-btns">
+      <div class="cb" id="rc-cancel">取消</div>
+      <div class="cb ${dc?'danger':'pri'}" id="rc-ok">${dc?'仍然回滚':'回到这版'}</div>
+    </div></div></div>`;
+  document.getElementById('rc-cancel').onclick=closeOverlay;
+  document.getElementById('rc-ok').onclick=()=>{
+    closeOverlay(); rolled={from:HISTORY[0].v, to:h.v}; opts.c3='a'; syncCtrl('c3','a');
+    pageHist=false; render(); toast('已回到 '+h.v+'（工作区 · 未发布）');
+  };
+}
+function closeOverlay(){ overlay=null; document.getElementById('overlay').innerHTML=''; }
+document.addEventListener('keydown',ev=>{ if(ev.key==='Escape'){ if(overlay) closeOverlay(); else if(pageHist){ pageHist=false; render(); } } });
+
+function render(){ renderRows(); renderDetail(); }
+refreshOpts(); render();
+</script>
+</body>
+</html>

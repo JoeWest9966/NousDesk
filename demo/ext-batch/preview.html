@@ -1,0 +1,542 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>demo · 扩展批量操作</title>
+<style>
+:root{
+  --panel:#fff; --line:#e6e6e6; --line-soft:#eee;
+  --text:#1a1a1a; --text2:#333; --muted:#999; --faint:#aaa;
+  --accent:#07c160; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
+  --amber:#d97a00; --amber-soft:#fdf3e3; --amber-fg:#a35d00;
+  --danger:#e64340; --danger-soft:#fdecec; --danger-fg:#b02a28;
+  --hover:#f2f2f2;
+}
+*{box-sizing:border-box;}
+html,body{margin:0;padding:0;}
+body{background:#fbfbfa;color:var(--text);
+  font-family:"Noto Sans CJK SC","Source Han Sans SC","PingFang SC",system-ui,sans-serif;
+  font-size:14px;line-height:1.55;padding:36px 44px 90px;}
+header.page{max-width:1480px;margin:0 auto 26px;}
+header.page h1{font-size:22px;font-weight:600;letter-spacing:-.02em;margin:0 0 8px;}
+header.page .lede{font-size:13px;color:#555;max-width:100ch;margin:0;}
+
+.ctrls{max-width:1480px;margin:0 auto 18px;display:flex;gap:26px;flex-wrap:wrap;
+  background:#fff;border:1px solid #e8e8e6;border-radius:12px;padding:12px 16px;}
+.ctrl h3{margin:0 0 6px;font-size:11.5px;font-weight:600;color:#888;letter-spacing:.03em;}
+.ctrl .opts{display:flex;gap:5px;}
+.opt{height:26px;padding:0 10px;border:1px solid var(--line);border-radius:7px;
+  font-size:12px;color:var(--text2);background:#fff;cursor:pointer;white-space:nowrap;}
+.opt.on{background:#1a1a1a;color:#fff;border-color:#1a1a1a;}
+
+.win{max-width:1480px;margin:0 auto;display:flex;border:1px solid #dcdcda;
+  border-radius:10px;overflow:hidden;background:var(--panel);height:600px;position:relative;}
+.rail{width:60px;flex:none;background:#2e2e2e;display:flex;flex-direction:column;
+  align-items:center;padding:12px 0 10px;gap:19px;}
+.ri{width:18px;height:18px;border-radius:5px;background:#3f3f3f;}
+.ri.on{background:var(--accent);}
+.grow{flex:1;}
+
+.tree{width:226px;flex:none;border-right:1px solid var(--line);}
+.tree-hd{padding:12px 12px 8px;font-size:13px;}
+.segs{margin:0 10px 6px;display:flex;gap:3px;background:var(--hover);border-radius:7px;}
+.seg{flex:1;text-align:center;padding:7px 0;font-size:12px;color:var(--muted);background:var(--panel);}
+.seg.on{background:var(--accent-soft);color:var(--accent-fg);}
+.tree-body{padding:6px 8px;display:flex;flex-direction:column;gap:1px;}
+.staterow{display:flex;align-items:center;gap:6px;padding:5px 8px;font-size:12px;color:var(--text2);border-radius:5px;}
+.staterow .n{margin-left:auto;color:var(--muted);font-size:12px;}
+.staterow.on{background:var(--accent-soft);color:var(--accent-fg);}
+
+.list{width:360px;flex:none;border-right:1px solid var(--line);display:flex;flex-direction:column;position:relative;}
+.list-hd{display:flex;align-items:center;gap:8px;padding:10px 12px 0;}
+.sect{font-size:12px;}
+.hd-r{margin-left:auto;display:flex;gap:6px;align-items:center;}
+.new{height:24px;padding:0 9px;border-radius:6px;background:var(--accent);color:#fff;font-size:11.5px;display:flex;align-items:center;cursor:pointer;}
+.selbtn{height:24px;padding:0 9px;border-radius:6px;border:1px solid var(--line);background:#fff;color:var(--text2);font-size:11.5px;display:flex;align-items:center;cursor:pointer;gap:4px;}
+.selbtn.on{background:var(--accent-soft);border-color:#bfe6cf;color:var(--accent-fg);}
+.tabs{display:flex;gap:4px;padding:8px 12px 0;border-bottom:1px solid var(--line-soft);}
+.tab{font-size:12px;padding:4px 8px 7px;color:var(--muted);border-bottom:2px solid transparent;cursor:pointer;}
+.tab.on{color:var(--text);border-bottom-color:var(--accent);}
+.search{margin:8px 12px;height:28px;border:1px solid var(--line);border-radius:6px;display:flex;align-items:center;gap:6px;padding:0 8px;color:var(--muted);}
+.ph{font-size:12px;flex:1;} .sc{font-size:11px;color:var(--faint);}
+
+.selectbar{display:flex;align-items:center;gap:8px;padding:7px 12px;border-bottom:1px solid var(--line-soft);background:#fafafa;font-size:12px;color:var(--text2);}
+.selectbar .cbwrap{display:flex;align-items:center;gap:6px;cursor:pointer;}
+.selectbar .cnt{color:var(--accent-fg);font-weight:600;}
+.rows{flex:1;overflow:auto;}
+
+.row{display:flex;align-items:flex-start;gap:9px;padding:8px 12px;border-bottom:1px solid var(--line-soft);cursor:pointer;}
+.row:hover{background:#fafaf8;}
+.row.on{background:var(--accent-soft);}
+.row.core{background:#fafafa;}
+.ck{width:16px;height:16px;flex:none;margin-top:2px;border:1.5px solid #bcbcbc;border-radius:4px;background:#fff;display:flex;align-items:center;justify-content:center;font-size:11px;color:#fff;}
+.ck.on{background:var(--accent);border-color:var(--accent);}
+.ck.dis{background:#f0f0f0;border-color:#d6d6d6;cursor:not-allowed;}
+.row-main{flex:1;min-width:0;}
+.rtop{display:flex;align-items:center;gap:8px;}
+.rname{font-size:12.5px;}
+.badge{font-size:10px;padding:0 5px;border-radius:4px;border:1px solid var(--line);color:var(--muted);}
+.badge.core{border-color:#d8d8d8;color:#8a8a8a;background:#f4f4f4;}
+.badge.failed{border-color:#f0c9c7;color:var(--danger-fg);background:var(--danger-soft);}
+.refmini{margin-left:auto;font-size:10.5px;color:var(--amber-fg);white-space:nowrap;}
+.sum{margin-top:2px;font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.tag{font-size:10.5px;color:var(--faint);margin-top:2px;}
+
+.bottom{position:absolute;left:0;right:0;bottom:0;height:52px;background:#fff;border-top:1px solid var(--line);
+  display:flex;align-items:center;gap:8px;padding:0 14px;font-size:12px;z-index:3;box-shadow:0 -4px 14px rgba(0,0,0,.04);}
+.bottom .c{color:var(--accent-fg);font-weight:600;margin-right:2px;}
+.bbtn{height:28px;padding:0 12px;border-radius:7px;font-size:12px;cursor:pointer;border:1px solid var(--line);background:#fff;color:var(--text2);}
+.bbtn.pri{background:var(--accent);border-color:var(--accent);color:#fff;}
+.bbtn.warn{color:var(--danger-fg);border-color:#ecc;}
+.bbtn.ghost{border-color:transparent;background:transparent;color:var(--muted);}
+.bottom .sp{margin-left:auto;}
+
+.detail{flex:1;display:flex;flex-direction:column;overflow:auto;}
+.d-hd{padding:14px 18px 10px;border-bottom:1px solid var(--line-soft);}
+.d-name{font-size:15px;font-weight:600;}
+.d-body{padding:12px 18px;font-size:12.5px;color:var(--text2);}
+.hintbox{margin-top:14px;border:1px dashed var(--line);border-radius:9px;padding:11px 13px;color:var(--muted);font-size:12px;}
+
+/* 弹层 */
+.scrim{position:absolute;inset:0;background:rgba(0,0,0,.32);display:flex;align-items:center;justify-content:center;z-index:8;}
+.picker{width:420px;background:#fff;border-radius:12px;padding:16px 18px 14px;box-shadow:0 18px 40px rgba(0,0,0,.22);}
+.picker h3{margin:0 0 4px;font-size:14.5px;font-weight:600;}
+.picker .sub{font-size:12px;color:var(--muted);margin:0 0 10px;}
+.cats{display:flex;flex-direction:column;gap:4px;margin-bottom:12px;max-height:220px;overflow:auto;}
+.cat{padding:7px 10px;border:1px solid var(--line);border-radius:7px;font-size:12px;color:var(--text2);cursor:pointer;display:flex;gap:8px;align-items:center;}
+.cat.on{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-fg);}
+.cat .ct{margin-left:auto;font-size:11px;color:var(--faint);}
+.note{background:var(--accent-soft);color:var(--accent-fg);border-radius:7px;padding:7px 10px;font-size:11.5px;margin-bottom:11px;}
+.note.skip{background:#f5f5f3;color:#777;}
+
+.confirm{width:480px;background:#fff;border-radius:12px;padding:16px 18px 14px;box-shadow:0 18px 40px rgba(0,0,0,.22);}
+.confirm h3{margin:0 0 4px;font-size:14.5px;font-weight:600;}
+.confirm .sub{font-size:12px;color:var(--muted);margin:0 0 10px;}
+.namelist{border:1px solid var(--line);border-radius:9px;margin:0 0 10px;overflow:hidden;max-height:190px;overflow:auto;}
+.nl-row{display:flex;align-items:center;gap:8px;padding:6px 11px;font-size:12px;border-bottom:1px solid var(--line-soft);}
+.nl-row:last-child{border-bottom:0;}
+.nl-row .nm{font-family:ui-monospace,monospace;font-size:11.5px;}
+.nl-row .ct{margin-left:auto;font-size:10.5px;color:var(--muted);}
+.refwarn{border:1px solid #f0d9b8;background:var(--amber-soft);border-radius:9px;padding:9px 11px;margin:0 0 10px;}
+.refwarn .h{font-size:11.5px;font-weight:600;color:var(--amber-fg);margin-bottom:4px;}
+.refwarn .li{font-size:11.5px;color:#7a5417;padding:1px 0;}
+.refwarn code{font-family:ui-monospace,monospace;font-size:11px;}
+.c-btns{display:flex;justify-content:flex-end;gap:8px;}
+.cb{height:27px;padding:0 14px;border-radius:7px;font-size:12.5px;cursor:pointer;border:1px solid var(--line);background:#fff;color:var(--text2);}
+.cb.danger{background:var(--danger);border-color:var(--danger);color:#fff;}
+.cb.pri{background:var(--accent);border-color:var(--accent);color:#fff;}
+
+.result{width:500px;background:#fff;border-radius:12px;padding:16px 18px 14px;box-shadow:0 18px 40px rgba(0,0,0,.22);}
+.result h3{margin:0 0 4px;font-size:14.5px;font-weight:600;display:flex;align-items:center;gap:8px;}
+.tally{font-size:11.5px;font-weight:400;color:var(--muted);}
+.rlist{border:1px solid var(--line);border-radius:9px;margin:10px 0 12px;overflow:hidden;max-height:230px;overflow:auto;}
+.rrow{display:flex;align-items:flex-start;gap:9px;padding:7px 11px;font-size:12px;border-bottom:1px solid var(--line-soft);}
+.rrow:last-child{border-bottom:0;}
+.rrow .ic{width:16px;flex:none;text-align:center;}
+.rrow.ok .ic{color:var(--accent-fg);}
+.rrow.bad{background:var(--danger-soft);}
+.rrow.bad .ic{color:var(--danger);}
+.rrow .nm{font-family:ui-monospace,monospace;font-size:11.5px;}
+.rrow .why{margin-left:auto;font-size:11px;color:var(--danger-fg);text-align:right;max-width:220px;}
+
+.toast{position:absolute;bottom:64px;left:50%;transform:translateX(-50%);background:#1a1a1a;color:#fff;font-size:12px;border-radius:8px;padding:7px 14px;z-index:9;opacity:0;transition:opacity .25s;pointer-events:none;}
+.toast.show{opacity:1;}
+
+.lens{position:fixed;right:16px;top:16px;width:232px;background:#fff;border:1px solid #e0e0dc;border-radius:11px;padding:11px 13px;z-index:20;box-shadow:0 8px 26px rgba(0,0,0,.09);font-size:12px;}
+.lens h4{margin:0 0 7px;font-size:11.5px;color:#888;letter-spacing:.03em;}
+.lens .li{padding:4px 7px;border-radius:6px;color:var(--text2);cursor:pointer;}
+.lens .li:hover{background:var(--hover);}
+.lens .li b{color:var(--text);}
+.hint{max-width:1480px;margin:14px auto 0;font-size:12px;color:#888;}
+</style>
+</head>
+<body>
+<header class="page">
+  <h1>扩展 · 批量操作</h1>
+  <p class="lede">列表进「选择」模式后勾多条，底部条一次性归档 / 换类别 / 从垃圾站恢复。引擎端点全是单条的，所以批量 = 客户端并发 N 次 + <b>把每一条的结果逐条汇总</b>——半失败（核心扩展 403、正在发布 409）必须点名，不能一句「部分失败」糊过去。核心扩展（nous / skills / prompts）勾选框永久禁用。</p>
+</header>
+
+<div class="ctrls">
+  <div class="ctrl">
+    <h3>多选怎么进</h3>
+    <div class="opts" id="c1">
+      <button class="opt" data-v="a">A · 每行常驻勾选框</button>
+      <button class="opt on" data-v="b">B · 点「选择」才出现</button>
+    </div>
+  </div>
+  <div class="ctrl">
+    <h3>半失败怎么报</h3>
+    <div class="opts" id="c2">
+      <button class="opt on" data-v="a">A · 结果面板逐条点名</button>
+      <button class="opt" data-v="b">B · toast 一句「部分失败」</button>
+    </div>
+  </div>
+  <div class="ctrl">
+    <h3>当前在哪</h3>
+    <div class="opts" id="c3">
+      <button class="opt on" data-v="a">A · 启用中清单</button>
+      <button class="opt" data-v="b">B · 垃圾站</button>
+    </div>
+  </div>
+</div>
+
+<div class="win" id="win">
+  <div class="rail">
+    <div class="ri"></div><div class="ri"></div><div class="ri"></div>
+    <div class="ri on"></div><div class="ri"></div><div class="ri"></div>
+    <div class="grow"></div><div class="ri"></div>
+  </div>
+  <div class="tree">
+    <div class="tree-hd">资源</div>
+    <div class="segs">
+      <div class="seg">技能&nbsp;&nbsp;6</div>
+      <div class="seg">提示词&nbsp;&nbsp;7</div>
+      <div class="seg on">扩展&nbsp;&nbsp;7</div>
+    </div>
+    <div class="tree-body" id="tree"></div>
+  </div>
+  <div class="list" id="list"></div>
+  <div class="detail" id="detail"></div>
+  <div id="overlay"></div>
+  <div class="toast" id="toast"></div>
+</div>
+<p class="hint">右上「镜头」按场景跳；<b>B</b> 是定下来的多选入口（浏览态不挂勾选框，双击行进详情不会误选）。半失败以 <b>A</b> 结果面板为准 —— 每行原文透出 <code>403 核心扩展不能卸载</code> / <code>409 正在发布</code>。</p>
+
+<div class="lens">
+  <h4>镜头</h4>
+  <div class="li" data-l="1"><b>浏览态</b>（没有任何多选，对照）</div>
+  <div class="li" data-l="2"><b>选择模式</b>：已勾 3 条 + 底部条</div>
+  <div class="li" data-l="3"><b>全选</b>：表头三态 + 核心禁用</div>
+  <div class="li" data-l="4"><b>批量换类别</b>：选类别 + 跳过提示</div>
+  <div class="li" data-l="5"><b>批量归档确认</b>：被引用警告</div>
+  <div class="li" data-l="6"><b>半失败结果</b>：3 成 · 2 未变</div>
+  <div class="li" data-l="7"><b>垃圾站</b>：多选恢复</div>
+</div>
+
+<script>
+// ── 数据 ──
+const ACTIVE = [
+  { name:"nous",         kind:"builtin", cat:"Core",        core:true,  refs:0, sum:"核心：agent 的自我介绍与工作目录" },
+  { name:"tool-journal", kind:"native",  cat:"Basics · Logs", core:false, refs:2, sum:"把每次工具调用写进会话日志（追加模式）" },
+  { name:"combo-panel",  kind:"native",  cat:"Tools",       core:false, refs:0, sum:"组合技能的面板：一次带三个技能" },
+  { name:"nameplate",    kind:"native",  cat:"Fun",         core:false, refs:1, sum:"给会话挂名牌" },
+  { name:"handle-demo",  kind:"native",  cat:"Tools",       core:false, refs:0, sum:"演示 handle 申请写权限的样例" },
+  { name:"evil",         kind:"failed",  cat:null,          core:false, refs:0, sum:"沙盒逃逸探针（故意失败的样本）" },
+  { name:"section-demo", kind:"native",  cat:"Tools",       core:false, refs:0, sum:"演示 sections 分区的样例" },
+];
+const TRASH = [
+  { name:"demo",     kind:"trashed", cat:"Fun",   core:false, refs:0, sum:"早期演示：给会话挂名牌" },
+  { name:"old-card", kind:"trashed", cat:"Fun",   core:false, refs:1, sum:"旧卡片样式，被触发器引用着" },
+];
+const CATS = ["Basics · Logs","Tools","Fun","Search","Net"];
+
+let st = {
+  tab:"active",          // active | trash
+  mode:false,            // 选择模式
+  sel:new Set(),
+  opts:{c1:"b", c2:"a", c3:"a"},
+  overlay:null,          // catpick | archive | result
+  catPick:null,
+  result:null,
+  detail:null,
+  toast:null,
+};
+
+// ── 工具 ──
+const $=id=>document.getElementById(id);
+const rows=()=> st.tab==="active" ? ACTIVE : TRASH;
+const selectable=()=> rows().filter(e=>!e.core);
+function toast(m){ st.toast=m; renderToast(); clearTimeout(toast._t); toast._t=setTimeout(()=>{st.toast=null;renderToast();},2200); }
+function renderToast(){ const t=$('toast'); if(!t)return; t.textContent=st.toast||''; t.classList.toggle('show',!!st.toast); }
+
+document.querySelectorAll('.ctrl').forEach(c=>{
+  const id=c.querySelector('.opts').id;
+  c.querySelectorAll('.opt').forEach(b=>b.onclick=()=>{
+    st.opts[id]=b.dataset.v;
+    if(id==="c3"){ st.tab=b.dataset.v==="a"?"active":"trash"; st.mode=false; st.sel.clear(); st.overlay=null; }
+    render();
+  });
+});
+document.querySelectorAll('.lens .li').forEach(li=>li.onclick=()=>scene(+li.dataset.l));
+
+function scene(n){
+  st.tab="active"; st.mode=false; st.sel.clear(); st.overlay=null; st.result=null; st.detail=null;
+  st.opts={c1:"b", c2:"a", c3:"a"};
+  if(n===1){ /* browse */ }
+  if(n===2){ st.mode=true; ["tool-journal","combo-panel","evil"].forEach(x=>st.sel.add(x)); }
+  if(n===3){ st.mode=true; selectable().forEach(e=>st.sel.add(e.name)); }
+  if(n===4){ st.mode=true; ["tool-journal","combo-panel","handle-demo"].forEach(x=>st.sel.add(x));
+             st.overlay="catpick"; st.catPick="Tools"; }
+  if(n===5){ st.mode=true; ["tool-journal","combo-panel","nameplate"].forEach(x=>st.sel.add(x));
+             st.overlay="archive"; }
+  if(n===6){ st.mode=true;
+             st.result={ ok:["tool-journal","combo-panel","handle-demo"],
+                         fail:[{name:"evil",why:"403 · 加载失败的扩展不能归档，先修好再卸"},
+                               {name:"nameplate",why:"409 · 正在发布（另一个发布任务占着锁）"}] };
+             st.overlay="result"; }
+  if(n===7){ st.tab="trash"; st.mode=true; st.sel.add("demo"); st.sel.add("old-card"); st.overlay="restore"; }
+  render();
+}
+
+// ── 渲染 ──
+function render(){
+  document.querySelectorAll('.ctrl').forEach(c=>{
+    const id=c.querySelector('.opts').id;
+    c.querySelectorAll('.opt').forEach(b=>b.classList.toggle('on',b.dataset.v===st.opts[id]));
+  });
+  renderTree(); renderList(); renderDetail(); renderOverlay(); renderToast();
+}
+
+function renderTree(){
+  const active=ACTIVE, trash=TRASH;
+  const counts={ on:active.filter(e=>e.kind==="native").length,
+                 builtin:active.filter(e=>e.kind==="builtin").length,
+                 fail:active.filter(e=>e.kind==="failed").length,
+                 trash:trash.length };
+  $('tree').innerHTML = `
+    <div class="staterow ${st.tab==="active"?"on":""}" data-t="active">启用中<span class="n">${counts.on}</span></div>
+    <div class="staterow">内置<span class="n">${counts.builtin}</span></div>
+    <div class="staterow">加载失败<span class="n">${counts.fail}</span></div>
+    <div class="staterow" style="color:var(--muted)">本机没装<span class="n">1</span></div>
+    <div class="staterow ${st.tab==="trash"?"on":""}" data-t="trash">垃圾站<span class="n">${counts.trash}</span></div>`;
+  document.querySelectorAll('#tree .staterow[data-t]').forEach(el=>el.onclick=()=>{
+    st.tab=el.dataset.t; st.mode=false; st.sel.clear(); st.overlay=null; render(); });
+}
+
+function renderList(){
+  const list=rows();
+  const selCount=st.sel.size;
+  const allSel=selectable().length>0 && selectable().every(e=>st.sel.has(e.name));
+  const someSel=selCount>0 && !allSel;
+  const showCk = st.mode || st.opts.c1==="a";
+
+  const head = `
+    <div class="list-hd">
+      <div class="sect">${st.tab==="active"?"扩展":"垃圾站"}</div>
+      <div class="hd-r">
+        ${st.tab==="active"?`<div class="new">+ 新建</div>`:""}
+        <div class="selbtn ${st.mode?"on":""}" id="selbtn">${st.mode?"退出选择":"选择"}</div>
+      </div>
+    </div>
+    <div class="tabs">
+      <div class="tab ${st.tab==="active"?"on":""}" data-t="active">启用中</div>
+      <div class="tab ${st.tab==="trash"?"on":""}" data-t="trash">垃圾站 ${TRASH.length}</div>
+    </div>
+    <div class="search"><span class="ph">搜扩展：名字 / 摘要</span><span class="sc">${list.length}</span></div>`;
+
+  const selectbar = st.mode ? `
+    <div class="selectbar">
+      <div class="cbwrap" id="selall">
+        <div class="ck ${allSel?"on":""} ${someSel?"some":""}">${allSel?"✓":(someSel?"–":"")}</div>
+        <span>全选</span>
+      </div>
+      <span style="margin-left:auto">已选 <span class="cnt">${selCount}</span> 项</span>
+    </div>` : "";
+
+  const body = list.map(e=>{
+    const on=st.sel.has(e.name);
+    const ck = showCk ? `<div class="ck ${on?"on":""} ${e.core?"dis":""}">${on?"✓":""}</div>` : "";
+    const kindBadge = e.kind==="failed"?`<span class="badge failed">加载失败</span>`
+                    : e.core?`<span class="badge core">核心</span>`
+                    : e.kind==="trashed"?`<span class="badge">已删除</span>`:"";
+    const ref = e.refs>0?`<span class="refmini">${e.refs} 处引用</span>`:"";
+    return `<div class="row ${st.detail===e.name?"on":""} ${e.core?"core":""}" data-n="${e.name}">
+      ${ck}
+      <div class="row-main">
+        <div class="rtop"><span class="rname">${e.name}</span>${kindBadge}${ref}</div>
+        <div class="sum">${e.sum}</div>
+        <div class="tag">${e.cat?e.cat:"—"}</div>
+      </div></div>`;
+  }).join("");
+
+  const bottom = st.mode ? `
+    <div class="bottom">
+      <span><span class="c">${selCount}</span> 项已选</span>
+      ${st.tab==="active"
+        ? `<div class="bbtn" id="b-cat">换类别</div>
+           <div class="bbtn warn" id="b-arch">归档</div>`
+        : `<div class="bbtn pri" id="b-restore">从垃圾站恢复</div>`}
+      <span class="sp"></span>
+      <div class="bbtn ghost" id="b-clear">清除</div>
+      <div class="bbtn ghost" id="b-exit">退出</div>
+    </div>` : "";
+
+  $('list').innerHTML = head + selectbar + `<div class="rows" ${st.mode?'style="padding-bottom:56px"':""}>${body}</div>` + bottom;
+
+  // 事件
+  $('selbtn').onclick=()=>{ st.mode=!st.mode; if(!st.mode) st.sel.clear(); render(); };
+  document.querySelectorAll('#list .tab').forEach(t=>t.onclick=()=>{ st.tab=t.dataset.t; st.mode=false; st.sel.clear(); st.overlay=null; render(); });
+  document.querySelectorAll('#list .row').forEach(r=>r.onclick=()=>{
+    const e=list.find(x=>x.name===r.dataset.n);
+    if(st.mode){
+      if(e.core){ toast("核心扩展不能批量操作"); return; }
+      st.sel.has(e.name)?st.sel.delete(e.name):st.sel.add(e.name);
+      render();
+    } else { st.detail=e.name; render(); }
+  });
+  const sa=$('selall'); if(sa) sa.onclick=()=>{
+    if(allSel) st.sel.clear(); else selectable().forEach(e=>st.sel.add(e.name)); render(); };
+  const on=(id,fn)=>{ const el=$(id); if(el) el.onclick=fn; };
+  on('b-cat',()=>{ if(st.sel.size===0) return toast("先勾几条"); st.overlay="catpick"; st.catPick=null; render(); });
+  on('b-arch',()=>{ if(st.sel.size===0) return toast("先勾几条"); st.overlay="archive"; render(); });
+  on('b-restore',()=>{ if(st.sel.size===0) return toast("先勾几条"); st.overlay="restore"; render(); });
+  on('b-clear',()=>{ st.sel.clear(); render(); });
+  on('b-exit',()=>{ st.mode=false; st.sel.clear(); render(); });
+}
+
+function renderDetail(){
+  const e = ACTIVE.concat(TRASH).find(x=>x.name===st.detail);
+  const d=$('detail');
+  if(!e){
+    d.innerHTML = `<div class="d-hd"><span class="d-name">扩展</span></div>
+      <div class="d-body">
+        <p>左边列表进入「选择」模式后，勾多条，用底部条一次性处理。</p>
+        <div class="hintbox">
+          <b>批量 = 逐条请求 + 汇总结果。</b><br>
+          引擎只有单条端点（archive / category / trash restore），客户端并发 N 次；
+          每一条的成/败都留原文，核心扩展 403、正在发布 409 都点名，绝不合并成「部分失败」。
+        </div>
+      </div>`;
+    return;
+  }
+  d.innerHTML = `<div class="d-hd"><span class="d-name">${e.name}</span></div>
+    <div class="d-body"><p>${e.sum}。类别：${e.cat||"—"}${e.refs?`；被 ${e.refs} 处引用`:""}。</p>
+    <p style="color:var(--muted)">这份 demo 只演示列表的批量选择与结果汇总，详情页其他块不动。</p></div>`;
+}
+
+// ── 弹层 ──
+function renderOverlay(){
+  const o=$('overlay');
+  if(!st.overlay){ o.innerHTML=""; return; }
+  if(st.overlay==="catpick"){ o.innerHTML=catPicker(); bindCatPicker(); }
+  else if(st.overlay==="archive"){ o.innerHTML=archiveConfirm(); bindArchive(); }
+  else if(st.overlay==="restore"){ o.innerHTML=restoreConfirm(); bindRestore(); }
+  else if(st.overlay==="result"){ o.innerHTML=resultPanel(); bindResult(); }
+}
+
+function selNames(){ return [...st.sel]; }
+
+function catPicker(){
+  const names=selNames();
+  const skips = names.filter(n=>{ const e=ACTIVE.find(x=>x.name===n); return e && e.cat===st.catPick; });
+  return `<div class="scrim"><div class="picker">
+    <h3>把 ${names.length} 项换成同一类别</h3>
+    <p class="sub">${names.map(n=>`<code>${n}</code>`).join("、")}</p>
+    <div class="cats">
+      ${CATS.map(c=>`<div class="cat ${st.catPick===c?"on":""}" data-c="${c}">${c}
+        <span class="ct">${ACTIVE.filter(e=>e.cat===c).length} 条</span></div>`).join("")}
+    </div>
+    ${st.catPick && skips.length?`<div class="note skip">其中 ${skips.length} 项已经是「${st.catPick}」，会跳过（不重复写）：${skips.join("、")}</div>`:""}
+    ${st.catPick && !skips.length?`<div class="note">${names.length} 项都会改成「${st.catPick}」，各自写一次 nous.json。</div>`:""}
+    <div class="c-btns">
+      <div class="cb" id="cp-cancel">取消</div>
+      <div class="cb pri" id="cp-ok" ${st.catPick?`style="opacity:1"`:`style="opacity:.45;pointer-events:none"`}>应用到 ${names.length} 项</div>
+    </div></div></div>`;
+}
+function bindCatPicker(){
+  document.querySelectorAll('.cat').forEach(c=>c.onclick=()=>{ st.catPick=c.dataset.c; render(); });
+  $('cp-cancel').onclick=()=>{ st.overlay=null; render(); };
+  $('cp-ok').onclick=()=>{
+    const names=selNames(); const cat=st.catPick;
+    const changed=names.filter(n=>{ const e=ACTIVE.find(x=>x.name===n); if(e.cat===cat) return false; e.cat=cat; return true; });
+    st.overlay=null; st.mode=false; st.sel.clear();
+    toast(`已把 ${changed.length} 项改为「${cat}」${names.length-changed.length?` · ${names.length-changed.length} 项原本就是，跳过`:""}`);
+    render();
+  };
+}
+
+function refTotal(){
+  return selNames().reduce((a,n)=>{ const e=ACTIVE.find(x=>x.name===n)||TRASH.find(x=>x.name===n); return a+(e?e.refs:0); },0);
+}
+function refNames(){ return selNames().filter(n=>{ const e=ACTIVE.find(x=>x.name===n)||TRASH.find(x=>x.name===n); return e&&e.refs>0; }); }
+
+function archiveConfirm(){
+  const names=selNames(); const refs=refTotal(); const rn=refNames();
+  return `<div class="scrim"><div class="confirm">
+    <h3>归档 ${names.length} 项？</h3>
+    <p class="sub">目录移进垃圾站，可随时恢复（不是永久删除）。</p>
+    <div class="namelist">
+      ${names.map(n=>{ const e=ACTIVE.find(x=>x.name===n); return `<div class="nl-row"><span class="nm">${n}</span>
+        <span class="ct">${e&&e.refs?`${e.refs} 处引用`:""}</span></div>`; }).join("")}
+    </div>
+    ${refs>0?`<div class="refwarn">
+      <div class="h">其中 ${rn.length} 项被引用，共 ${refs} 处 —— 归档后这些会变红</div>
+      ${rn.map(n=>`<div class="li"><code>${n}</code> 被 ${(ACTIVE.find(x=>x.name===n)||TRASH.find(x=>x.name===n)).refs} 个触发器 / 会话用着</div>`).join("")}
+      <div class="li" style="margin-top:3px;color:#7a5417">（引用清单来自 #110 的 <code>GET /v1/extensions/refs</code>，批量时对每条各查一次）</div>
+    </div>`:""}
+    <div class="c-btns">
+      <div class="cb" id="ar-cancel">取消</div>
+      <div class="cb danger" id="ar-ok">归档 ${names.length} 项</div>
+    </div></div></div>`;
+}
+function bindArchive(){
+  $('ar-cancel').onclick=()=>{ st.overlay=null; render(); };
+  $('ar-ok').onclick=()=>{
+    const names=selNames();
+    // 演示确定性半失败：nameplate 409、其余成功
+    const ok=[], fail=[];
+    names.forEach(n=>{
+      if(n==="nameplate") fail.push({name:n, why:"409 · 正在发布（另一个发布任务占着锁）"});
+      else ok.push(n);
+    });
+    st.result={ok,fail}; st.overlay="result"; render();
+  };
+}
+
+function restoreConfirm(){
+  const names=selNames(); const refs=refTotal(); const rn=refNames();
+  return `<div class="scrim"><div class="confirm">
+    <h3>从垃圾站恢复 ${names.length} 项？</h3>
+    <p class="sub">目录搬回扩展根，重新参与加载。</p>
+    <div class="namelist">${names.map(n=>`<div class="nl-row"><span class="nm">${n}</span></div>`).join("")}</div>
+    ${refs>0?`<div class="refwarn"><div class="h">其中 ${rn.length} 项原被引用，恢复后引用自动接上</div>
+      ${rn.map(n=>`<div class="li"><code>${n}</code> 被 ${(TRASH.find(x=>x.name===n)||ACTIVE.find(x=>x.name===n)).refs} 处用着</div>`).join("")}</div>`:""}
+    <div class="c-btns">
+      <div class="cb" id="rs-cancel">取消</div>
+      <div class="cb pri" id="rs-ok">恢复 ${names.length} 项</div>
+    </div></div></div>`;
+}
+function bindRestore(){
+  $('rs-cancel').onclick=()=>{ st.overlay=null; render(); };
+  $('rs-ok').onclick=()=>{
+    const names=selNames();
+    names.forEach(n=>{ const i=TRASH.findIndex(x=>x.name===n); if(i>=0){ TRASH.splice(i,1); ACTIVE.push({name:n,kind:"native",cat:"Fun",core:false,refs:0,sum:"（刚恢复）"}); } });
+    st.overlay=null; st.mode=false; st.sel.clear(); st.tab="active";
+    toast(`已恢复 ${names.length} 项`); render();
+  };
+}
+
+function resultPanel(){
+  const r=st.result; const total=r.ok.length+r.fail.length;
+  if(st.opts.c2==="b"){ /* B：只给一句 toast，仍显示面板但极简 */ }
+  return `<div class="scrim"><div class="result">
+    <h3>归档完成 <span class="tally">${r.ok.length} 成功 · ${r.fail.length} 未变 · 共 ${total} 项</span></h3>
+    <div class="rlist">
+      ${r.ok.map(n=>`<div class="rrow ok"><span class="ic">✓</span><span class="nm">${n}</span></div>`).join("")}
+      ${r.fail.map(f=>`<div class="rrow bad"><span class="ic">✕</span><span class="nm">${f.name}</span>
+        <span class="why">${f.why}</span></div>`).join("")}
+    </div>
+    <div class="c-btns"><div class="cb pri" id="rr-close">知道了</div></div>
+  </div></div>`;
+}
+function bindResult(){
+  $('rr-close').onclick=()=>{
+    const r=st.result;
+    r.ok.forEach(n=>{ const i=ACTIVE.findIndex(x=>x.name===n); if(i>=0){ const e=ACTIVE.splice(i,1)[0]; TRASH.push({...e,kind:"trashed"}); } });
+    st.result=null; st.overlay=null; st.mode=false; st.sel.clear();
+    toast(`已归档 ${r.ok.length} 项${r.fail.length?` · ${r.fail.length} 项未变（见上方原因）`:""}`);
+    render();
+  };
+}
+
+document.addEventListener('keydown',ev=>{
+  if(ev.key==="Escape"){
+    if(st.overlay){ st.overlay=null; st.result=null; render(); }
+    else if(st.mode){ st.mode=false; st.sel.clear(); render(); }
+  }
+});
+
+render();
+</script>
+</body>
+</html>
