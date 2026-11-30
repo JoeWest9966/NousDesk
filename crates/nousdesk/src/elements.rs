@@ -1473,7 +1473,17 @@ fn element_row(
             .map(|d| !d.resolved.missing_in(&e.id).is_empty())
             .unwrap_or(false);
 
-    let name_color = if broken || dangling {
+    // Nous#33：组名 ≠ 包 host 的凭证包挂在这组里（引擎判的 `mismatched`）。
+    // Desk 只消费不自己判；和断链同款红，行尾多一句说明（形状照断链的红字）。
+    let mismatched = kind == ElementKind::Groups
+        && desk
+            .elements_state
+            .data
+            .as_ref()
+            .map(|d| !d.resolved.mismatched_in(&e.id).is_empty())
+            .unwrap_or(false);
+
+    let name_color = if broken || dangling || mismatched {
         t().p.danger
     } else if on {
         t().p.accent
@@ -1569,8 +1579,17 @@ fn element_row(
             div()
                 .flex_none()
                 .text_size(t().fs(10.))
-                .text_color(rgb(if broken || dangling { t().p.danger } else { t().p.faint }))
-                .child(if broken { "坏 JSON".to_string() } else { tail }),
+                .text_color(
+                    rgb(if broken || dangling || mismatched { t().p.danger } else { t().p.faint }),
+                )
+                .child(if broken {
+                    "坏 JSON".to_string()
+                } else if mismatched {
+                    // 一行说明，照断链那行的口径：引擎判的，只报不代做。
+                    String::from("凭证包组名 ≠ 域")
+                } else {
+                    tail
+                }),
         )
         .into_any_element()
 }

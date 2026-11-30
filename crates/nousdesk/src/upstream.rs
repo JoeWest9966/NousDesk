@@ -398,6 +398,18 @@ pub(crate) struct UrlForm {
     pub(crate) err: Option<String>,
 }
 
+/// 换凭证包（Desk#33 review）：auth-failed 死链的第三个出口改成换**已有**的包。
+/// 候选照订阅表单的 `credential_picks`（含过期/缺值灰显），选完走既有
+/// write_sources 腿改那一行的 `credential` —— 不跳元素页，不造新调用。
+pub(crate) struct SwitchCredForm {
+    /// 哪个源（`sources.json` 里的 `name`）。
+    pub(crate) name: String,
+    /// 选中的包 id；`None` = 匿名（把那行的 `credential` 摘掉）。
+    pub(crate) picked: Option<String>,
+    pub(crate) busy: bool,
+    pub(crate) err: Option<String>,
+}
+
 /// #34：版本选择器弹层（形式②）。打开时问一次 `GET …/upstream/:id/tags`。
 /// 无 tag 仓（`tags` 空）退化成「提交历史」提示 + 快照行，切换仍走同一条 pin 腿
 /// （钉 commit，只是没有门面）。
@@ -454,6 +466,10 @@ pub(crate) struct UpstreamState {
     pub(crate) import: Option<ImportView>,
     /// 换地址（#31）：只改 url 一格。
     pub(crate) change_url: Option<UrlForm>,
+    /// 换凭证包（Desk#33 review）：auth-failed 死链的「换一个凭证包…」出口 ——
+    /// 从现有的 credential 包里挑一颗，选中后走既有 write_sources 腿改
+    /// `sources.json` 那行的 `credential`。`None` = 浮层关着。
+    pub(crate) switch_cred: Option<SwitchCredForm>,
     /// 多选态（M1）：左栏头变「已选 N · 全选 · 取消」，每行前长出方框。
     pub(crate) sel_mode: bool,
     pub(crate) sel: HashSet<String>,
@@ -499,6 +515,7 @@ impl UpstreamState {
             export: None,
             import: None,
             change_url: None,
+            switch_cred: None,
             sel_mode: false,
             sel: HashSet::new(),
             delete: None,
@@ -1630,6 +1647,7 @@ impl Desktop {
     pub(crate) fn upstream_cancel_adopt(&mut self, cx: &mut Context<Self>) {
         // #38：邻居段出现过 = 第一条已落仓（adopt 成功后才亮段）。「只导这条」/
         // 「一起导入」结束时得说一句，别让人以为没导成；列表也要重拉才看得见它。
+        // 票面：批量跑完仍可用「只导这条」关闭 —— 邻居段的按钮走的就是这里。
         let Some(confirm) = self.upstream.adopt.take() else {
             cx.notify();
             return;
@@ -3196,6 +3214,103 @@ impl Desktop {
         cx.notify();
     }
 
+    /// 换凭证包（Desk#33 review）：打开选包浮层。候选项不在本地存一份 ——
+    /// 渲染时照元素页现拉的数据现算（同订阅表单那套，`credential_picks`）。
+    pub(crate) fn upstream_open_switch_cred(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.upstream.switch_cred.is_some() {
+            return;
+        }
+        // 现在那行引用的包当默认选中（没写 = 匿名）。
+        let current = self
+            .upstream
+            .sources
+            .as_ref()
+            .and_then(|list| list.iter().find(|s| s.name == name))
+            .and_then(|s| s.credential.clone());
+        self.upstream.switch_cred = Some(SwitchCredForm {
+            name,
+            picked: current,
+            busy: false,
+            err: None,
+        });
+        // 候选要列凭证包：元素页还没拉过就拉一次（同「添加订阅」的口径）。
+        if !self.elements_state.hydrated() {
+            self.load_elements(false, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn upstream_close_switch_cred(&mut self, cx: &mut Context<Self>) {
+        self.upstream.switch_cred = None;
+        cx.notify();
+    }
+
+    /// 存新选的凭证包：**整份替换** `sources.json`（内核不做增量合并），
+    /// 只改这一行的 `credential`（选「匿名」= 摘掉那个键）。存完 refresh 一次 ——
+    /// 死链是不是真修好了要看引擎下一次拉镜像，不在这里猜。
+    pub(crate) fn upstream_save_switch_cred(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = self.upstream.switch_cred.as_ref() else { return };
+        let name = form.name.clone();
+        let picked = form.picked.clone();
+        let fail = |this: &mut Self, why: String| {
+            if let Some(form) = this.upstream.switch_cred.as_mut() {
+                form.busy = false;
+                form.err = Some(why);
+            }
+        };
+        let mut all: Vec<Source> = self.upstream.sources.clone().unwrap_or_default();
+        let Some(pos) = all.iter().position(|s| s.name == name) else {
+            fail(self, "订阅表里没这个源了 —— 关掉重开".into());
+            cx.notify();
+            return;
+        };
+        // 没变就不发第二次写（write_sources 是整份替换，不必重放）。
+        if all[pos].credential == picked {
+            fail(self, "凭证包没变 —— 换一颗再存".into());
+            cx.notify();
+            return;
+        }
+        all[pos].credential = picked;
+        let Some(client) = self.up_client() else { return };
+        if let Some(form) = self.upstream.switch_cred.as_mut() {
+            form.busy = true;
+            form.err = None;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let res = handle.spawn(async move { client.write_sources(&all).await }).await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(Ok(_)) => {
+                        this.upstream.switch_cred = None;
+                        this.notify(
+                            format!("{name} 的凭证包换好了 —— 重拉镜像后再看死链转不转绿"),
+                            NoticeKind::Info,
+                            cx,
+                        );
+                        // 订阅表整份变了（credential 那一格），本地副本也要重读。
+                        this.upstream_load(cx);
+                    }
+                    Ok(Err(e)) => {
+                        if let Some(form) = this.upstream.switch_cred.as_mut() {
+                            form.busy = false;
+                            form.err = Some(format!("{e}"));
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(form) = this.upstream.switch_cred.as_mut() {
+                            form.busy = false;
+                            form.err = Some(format!("任务挂了：{e}"));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// 存新地址：**整份替换** `sources.json`（内核不做增量合并），只改这一行的 url。
     ///
     /// 存完必须 `check` 一次：不出网就宣布「修好了」是在猜。通了再 `purge` 旧镜像
@@ -3394,8 +3509,9 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         );
     }
 
-    // 八块浮层：切换确认层（#34）/ 版本选择器（#34）/ 确认层（A2）/ 添加订阅（E2）/
-    // 换地址（#31）/ 删除（#29）/ 导出（F1）/ 导入（F2）。都挂在整页上面。
+    // 九块浮层：切换确认层（#34）/ 版本选择器（#34）/ 确认层（A2）/ 添加订阅（E2）/
+    // 换地址（#31）/ 换凭证包（Desk#33 review）/ 删除（#29）/ 导出（F1）/ 导入（F2）。
+    // 都挂在整页上面。
     let overlay = if desk.upstream.switch_confirm.is_some() {
         Some(switch_confirm_overlay(desk, cx))
     } else if desk.upstream.picker.is_some() {
@@ -3405,6 +3521,8 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         Some(add_overlay(desk, cx))
     } else if desk.upstream.change_url.is_some() {
         Some(change_url_overlay(desk, cx))
+    } else if desk.upstream.switch_cred.is_some() {
+        Some(switch_cred_overlay(desk, cx))
     } else if desk.upstream.delete.is_some() {
         Some(delete_overlay(desk, cx))
     } else if desk.upstream.export.is_some() {
@@ -4156,8 +4274,8 @@ fn dead_box(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     let (why, what) = dead_copy(row.dead_reason.as_deref(), mirror_ready);
     // 标题与左栏行尾同一个口径：镜像还在只说「远端失联」。
     let label = if mirror_ready { "远端失联" } else { "上游失联" };
-    // Nous#33：auth-failed 的三个出口里两个指回元素页 ——
-    // 「去补齐」（这源引用的那颗包）和「换一颗」（跳元素页新建）。
+    // Nous#33：auth-failed 的三个出口：去元素页补齐 / 换一个凭证包（review 后
+    // 不再跳元素页新建，而是就地从**现有**包里挑一颗换上）/ 删除这份订阅。
     // 引用的包 id 在订阅表那行（`credential` 键）；没写 = 匿名（拉不动就是地址那头的事，不提凭证）。
     let auth_failed = row.dead_reason.as_deref() == Some("auth-failed");
     let cred_pkg = if auth_failed {
@@ -4274,8 +4392,10 @@ fn dead_box(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                                 .text_color(rgb(t().p.danger_fg))
                                 .hover(|h| h.bg(rgb(t().p.danger_soft)))
                                 .child("换一个凭证包…")
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.go_elements_new_credential(window, cx);
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    let Some(row) = this.upstream.row() else { return };
+                                    let name = row.name.clone();
+                                    this.upstream_open_switch_cred(name, cx);
                                 })),
                         )
                     },
@@ -5414,6 +5534,8 @@ fn adopt_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                         .map(batch_line),
                 ),
         );
+        // 「只导这条」永远是主按钮（票面：默认主按钮不变 —— 只报不代做）：
+        // 关确认层收尾，批量跑完照样能关。次按钮 ghost 才是「一起导入（N）」。
         let all_label = if adopt.batch_running {
             String::from("导入中…")
         } else {
@@ -5424,14 +5546,14 @@ fn adopt_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                 .flex()
                 .justify_end()
                 .gap(t().d(8.))
-                .child(ghost("adopt-done", "完成", cx, |this, cx| {
-                    this.upstream_cancel_adopt(cx)
+                .child(ghost("adopt-all", &all_label, cx, |this, cx| {
+                    this.upstream_adopt_neighbors(cx)
                 }))
                 .child(pri(
-                    "adopt-all",
-                    &all_label,
+                    "adopt-done",
+                    "只导这条",
                     cx,
-                    |this, cx| this.upstream_adopt_neighbors(cx),
+                    |this, cx| this.upstream_cancel_adopt(cx),
                 )),
         );
     } else {
@@ -6447,6 +6569,99 @@ fn change_url_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
             }))
             .child(pri("url-yes", "保存并检查", cx, |this, cx| {
                 this.upstream_save_url(cx)
+            })),
+    );
+    scrim(dialog)
+}
+
+/// 换凭证包（Desk#33 review）：auth-failed 死链的「换一个凭证包…」浮层。
+/// 候选就是订阅表单那套 `credential_picks`（含过期/缺值灰显），选中后走
+/// 既有 write_sources 腿改那一行的 `credential`，不跳元素页。
+fn switch_cred_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let Some(form) = desk.upstream.switch_cred.as_ref() else {
+        return div().into_any_element();
+    };
+    let mut dialog = div()
+        .flex()
+        .flex_col()
+        .gap(t().d(10.))
+        .w(t().d(420.))
+        .p(t().d(20.))
+        .rounded(t().r(12.))
+        .bg(rgb(t().p.overlay))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .shadow_lg()
+        .child(div().text_size(t().fs(13.5)).child(format!(
+            "换凭证包 · {}",
+            form.name
+        )))
+        .child(
+            div()
+                .text_size(t().fs(11.5))
+                .line_height(t().d(18.))
+                .text_color(rgb(t().p.muted))
+                .child(
+                    "从元素页现有的凭证包里挑一颗换上：只改 sources.json 那行的 credential，
+                     别的都不动。过期 / 缺值的露出来但灰掉 —— 选了也挂不上点。",
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(t().d(6.))
+                .children(
+                    credential_picks(desk.elements_state.data.as_ref())
+                        .iter()
+                        .map(|pick| {
+                            credential_chip(
+                                pick,
+                                form.picked.as_deref(),
+                                |this, cx| {
+                                    if let Some(f) = this.upstream.switch_cred.as_mut() {
+                                        f.picked = None;
+                                    }
+                                    cx.notify();
+                                },
+                                |id, this, cx| {
+                                    if let Some(f) = this.upstream.switch_cred.as_mut() {
+                                        f.picked = Some(id.to_string());
+                                    }
+                                    cx.notify();
+                                },
+                                cx,
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+        );
+    if let Some(err) = form.err.as_ref() {
+        dialog = dialog.child(
+            div()
+                .text_size(t().fs(11.))
+                .text_color(rgb(t().p.danger_fg))
+                .child(err.clone()),
+        );
+    }
+    dialog = dialog.child(
+        div()
+            .flex()
+            .items_center()
+            .gap(t().d(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(t().d(0.))
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(t().p.muted))
+                    .child(if form.busy { "正在写订阅表…" } else { "" }),
+            )
+            .child(ghost("cred-no", "取消", cx, |this, cx| {
+                this.upstream_close_switch_cred(cx)
+            }))
+            .child(pri("cred-yes", "换上", cx, |this, cx| {
+                this.upstream_save_switch_cred(cx)
             })),
     );
     scrim(dialog)
