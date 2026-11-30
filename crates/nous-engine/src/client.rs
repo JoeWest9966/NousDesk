@@ -17,7 +17,7 @@ use crate::types::{
     Updates, ArchiveGens, CategoriesResult, ComboChanged, Combos, ConfigPatch, CreateSession, CreatedSession, Device,
     DefaultSet, Dirs, Entries, ExtCategories, Extensions, Forked, Machines, Models, ModelRef,
     ModuleEnabled, NewPreset, PluginReadme, PresetFile, PresetValidation, Presets, Prompts, ReadReceipt, Renamed, ReorderedPreset,
-    RepoArchive, RepoVariants,
+    ProbeOut, RepoArchive, RepoVariants,
     SessionConfig, Sessions, Skills, Submission, Triggers, Unread,
 };
 use crate::resource::{RepoPending, RepoStatus};
@@ -405,6 +405,21 @@ impl EngineClient {
         let resp = self
             .http
             .post(self.url("v1/extensions/duplicate")?)
+            .json(&body)
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
+    /// 跑一次只读扩展探针（`POST /v1/extensions/probe`，Desk#43）。
+    ///
+    /// 引擎一次回话给全五步，`detail` / 非 2xx 的 `error` 都原文带出来 ——
+    /// 客户端不装进度帧、不改写错误文案。
+    pub async fn probe(&self, name: &str) -> Result<ProbeOut, EngineError> {
+        let body = serde_json::json!({ "name": name });
+        let resp = self
+            .http
+            .post(self.url("v1/extensions/probe")?)
             .json(&body)
             .send()
             .await?;
@@ -1459,6 +1474,7 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("GET", "v1/extensions/trash"),
     ("POST", "v1/extensions/trash/purge"),
     ("POST", "v1/extensions/reload"),
+    ("POST", "v1/extensions/probe"),
     ("POST", "v1/extensions/duplicate"),
     ("POST", "v1/extensions/category"),
     ("GET", "v1/repos/extend/variants"),

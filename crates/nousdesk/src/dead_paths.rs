@@ -161,6 +161,9 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     // （写面 archive/restore/purge 一直在，缺读 → 「归档了就再也看不见」）。
     ("GET", "v1/extensions/categories"),
     ("POST", "v1/extensions/reload"),
+    // Desk#43 / Nous#111：只读五步探针。夹具 2026-12-05 手加、等真产物复核；
+    // 它已在夹具（=活路由）里，不能同时进 DEAD_PATHS 的等票台账。
+    ("POST", "v1/extensions/probe"),
     ("POST", "v1/extensions/duplicate"),
     ("GET", "v1/repos/extend/variants"),
     ("GET", "v1/repos/extend/archive"),
@@ -422,13 +425,15 @@ mod tests {
         // 2026-11-28：并入 /v1/{skills,prompts}/duplicate 2 条（内核 feat/skill-prompt-duplicate）。
         // 2026-12-03：并入 POST …/upstream/preview 与 GET …/upstream/states（170 → 172）。
         // 2026-12-04：并入 POST …/upstream/purge（Nous#100，172 → 173，Desk#31 换地址 / #29 删订阅）。
+        // 2026-12-05：并入 Desk#43 / Nous#111 的 POST /v1/extensions/probe（173 → 174，手加）。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            173,
+            174,
             "0.1.21 真路由器整份重抓 167 条；\
              2026-12-02 并入 Nous#95 的 POST /v1/modules/{{name}}/enabled（Desk#25，手加，合并部署后复核，168）；\
              main 并入 skills/prompts 的 duplicate 2 条（169/170）；\
-             2026-12-03 并入上游 preview / states（170 → 172），再并入 purge（172 → 173），手加"
+             2026-12-03 并入上游 preview / states（170 → 172），再并入 purge（172 → 173）；\
+             2026-12-05 并入 POST /v1/extensions/probe（173 → 174，手加，等真产物复核）"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }
@@ -549,7 +554,7 @@ mod tests {
         assert_eq!(
             DEAD_PATHS.iter().filter(|e| e.disposition == Disposition::WaitTicket).count(),
             2,
-            "剩 presets 2 条等票"
+            "剩 presets 2 条等票；Desk#43 probe 是夹具手加的活路由，不进死路径台账"
         );
         assert_eq!(
             DEAD_PATHS.iter().filter(|e| e.disposition == Disposition::Gray).count(),
