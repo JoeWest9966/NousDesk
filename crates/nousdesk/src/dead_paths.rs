@@ -213,6 +213,9 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     // Desk#14：recovery 夹具里没有 GET /v1/extensions，已从活路由移入死路径账本。
     ("GET", "v1/triggers"),
     ("POST", "v1/triggers/{code}/fire"),
+    // Desk#65：流水账本。**老路径**（`GET /v1/triggers/{code}/fires` 从 #58 就在），
+    // Nous#114 只是在同一路径上扩了回包（firedBy / event / params + counts + since 游标）——
+    // 不新增路径，所以这条从死路径台账挪进活路由表（夹具里本来就有）。
     ("GET", "v1/triggers/{code}/fires"),
     // Nous#95：触发器工程面（n8qkkj 的宿主）13 条。与上面的定义面不是一层。
     ("GET", "v1/trigger-projects"),
@@ -410,6 +413,18 @@ mod tests {
                 "{method} {path} 已落活，不许还挂在死路径台账里"
             );
         }
+        // Desk#65：流水账本走的是**定义面的老路径**（`/v1/triggers/{code}/fires`），
+        // 不是工程面。Nous#114 在同一路径上扩回包，所以它必须是「活」的 ——
+        // 还挂在死路径台账里，流水层就会被当成等票端点灰掉。
+        let (method, path) = ("GET", "v1/triggers/{code}/fires");
+        assert!(
+            ENGINE_ROUTES.iter().any(|(m, p)| *m == method && *p == path),
+            "{method} {path} 已落活却没进活路由表"
+        );
+        assert!(
+            !DEAD_PATHS.iter().any(|e| e.method == method && e.path == path),
+            "{method} {path} 已落活，不许还挂在死路径台账里"
+        );
         let removed: Vec<_> = DEAD_PATHS.iter().filter(|e| e.disposition == Disposition::Removed).collect();
         assert_eq!(removed.len(), 8, "删只允许 3 条旧拓扑化石 + 5 条旧面板");
         assert_eq!(removed.iter().filter(|e| e.path.ends_with("/{op}")).count(), 3, "三仓旧拓扑化石应在删里");

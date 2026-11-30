@@ -929,6 +929,38 @@ body  { name, manifest }        // manifest 是**草稿**：对象或原文串�
   / 淡红底 + 行尾气泡（只读回看）；头部 chip `N 错` / `校验中` / `清单没问题`；红态点保存
   **不发 PUT**，notice 说「清单不合法，先修 N 处（发布也会拦）」。
 
+#### 触发流水 `GET /v1/triggers/{code}/fires`（Desk#65，引擎半边 Nous#114）
+
+```
+?limit=&since=            // limit 默认 50、上限 1000；since 是 fire_at 游标
+→ { code,
+    counts: { done, skipped, orphaned, pending },
+    fires: [ { fireAt, state, firedBy, event, params, note,
+               requestId, paramsTruncated } ] }
+```
+
+- **老路径、新回包**：`GET /v1/triggers/{code}/fires` 从 #58 就在（定义面那一层，
+  **不是** `/v1/trigger-projects/*`）。Nous#114 在**同一路径**上补了三列 + 游标 + 计数，
+  所以 `CLIENT_PATHS` / 活路由表都不新增路径，只扩回包。`{code}` 是路径段、不是 query。
+- **`since` 是 `fire_at` 的严格上界**（`fire_at < since`），不是 offset：翻页期间账本还在长
+  （新触发不断插到最前面），offset 会让第二页漏行或重复。客户端拿**已拉到的最旧那一行**
+  的 `fire_at` 当游标，原样带回去；第一页不发这个键（发 `since=0` 会被当成「比 0 小」翻出空页）。
+- **`counts` 是整本账**（引擎一次 `GROUP BY`），**不随游标缩水**：否则「共 N 条」会跟着
+  翻页变，读的人没法判断翻到头了没有。客户端**不重数** —— 这一页只有 20 行，数出来的数
+  会跟「共 N 条」打架。
+- **老引擎（#114 之前）回 null 照收**：`firedBy` / `event` / `params` 全 `Option`，
+  `counts` 缺省全 0。账本半空的触发器照常显示，列里是 `—`，不灰层、不炸。
+- `params` 是**引擎落库的 JSON 原文串**（不是对象）：客户端原样显示，不解析、不美化 ——
+  排障要的是引擎当时收到的那一份。`paramsTruncated` 恒在：`true` = 落库时砍过尾巴
+  （只有前 4KB）；**`false` 不等于「没参数」**，那看 `params` 是不是 null。
+- **404（code 不存在）→ `Err` 原文**：不许折成空账本 —— 那等于告诉人「这触发器还没被敲过」。
+  Desk 侧第一页失败整层说原文（带「重新拉一次」），翻页失败只丢这一页、已有行留着。
+- Desk 侧交互（`decisions.md` 2026-12-04 钉死，demo E）：详情面板只留**一行概要**
+  （`最近 14:32 · webhook:github · 成` / `坏了 N 条`）+ 打开 820px 宽层；层里 FireCounts 四格
+  + 筛选段（全部/失败/跳过）+ **六列真表格**（状态/时间/谁/事件/参数/结果）+ **点行就地展开**
+  （完整事件、参数整段、note 原文红、requestId）+ 底部 `since` 游标「再拉更早 20 条」。
+  卡片脚那行「流水 N 条 · 坏 M」只在**清单回包带 `counts`** 时画（没有就不画，不猜）。
+
 ### 统计 / 默认 / 选择 / 文档（客户端在用，字段合同在正文或协议层）
 
 | 方法 | 路径 | 形状来源 |
@@ -948,7 +980,7 @@ body  { name, manifest }        // manifest 是**草稿**：对象或原文串�
 | `GET` | `/v1/combos/{section}` | 组合清单。**段只有一个值：`Ultimate-Template`**（`Session-Template` 的条目是「开一条会话用什么」，不是组合；传它会 `400`）。回 `{ combos: [{ name, trigger, params, session, enabled, problem, version }] }`；`enabled` / `problem` 由引擎算，`version` 是下面 `PATCH` 的 `If-Match` 料 |
 | `PATCH` | `/v1/combos/{section}/{name}` | 只翻 `{enabled}`，必带 `If-Match` + `requestId`；回包是**平铺的一条**（不是 `{combo:{…}}`），带新 `version` |
 | `GET` | `/v1/extensions` | **不是空清单**（0.1.9 起 `#81` 已解冻）。回 `{ items: [{name, version, kind, category, summary, loaded, pid, state, error}] }`；`kind` 是装载形态（`native` / `legacy-js` / `invalid` / `absent`），**不是分类**（`absent` = 装过又卸了，目录在 `<data>/extend-trash`，这条只为了让「安装」有个入口）。旧形状（`catalog` / `builtin` / `variants` / `archived`）新引擎不再回，客户端只在 `items` 为空时兜底 |
-| `GET` | `/v1/triggers` | 定义面的观测清单（`code` / `nextFireAt` / `lastFire` / `counts`）+ 点火账；盘上项目面见上一节 |
+| `GET` | `/v1/triggers` | 定义面的观测清单（`code` / `nextFireAt` / `lastFire` / `counts`）+ 点火账；盘上项目面见上一节。每条上的 `counts`（`{done,skipped,orphaned,pending}`）**有就画卡片脚那行「流水 N 条 · 坏 M」，没有就不画**（Desk#65） |
 | `POST` | `/v1/selection` | 写当前选择（板 / 机器 / 模型） |
 | `GET` | `/v1/fs/dirs` | 列的是 **引擎那台机器**的目录，不是客户端的 |
 
