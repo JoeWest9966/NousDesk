@@ -1,0 +1,560 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NousDesk · 触发器沙箱试跑（dry-run）· 3 套</title>
+<style>
+@font-face { font-family: Inter; src: url(fonts/inter-400.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: JBMono; src: url(fonts/jetbrainsmono-400.woff2) format("woff2"); font-display: swap; }
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+body {
+  background: #0a0b0c; color: #e7e9ea;
+  font: 400 12.5px/1.5 Inter, "Noto Sans CJK SC", "Source Han Sans SC", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased; display: flex; overflow: hidden;
+}
+:root {
+  --sidebar: #2e2e2e; --sidebar-hover: #3a3a3a; --sidebar-idle: #9a9a9a;
+  --panel: #fff; --panel2: #fafafa; --surface: #f6f6f6;
+  --ink: #1a1a1a; --ink2: #333; --muted: #999; --faint: #aaa;
+  --line: #e6e6e6; --line-soft: #eee;
+  --accent: #07c160; --accent-hover: #06ad56; --accent-soft: #e8f7ee; --accent-fg: #0a7a3f;
+  --danger: #d32f2f; --danger-soft: #fff1f0; --warn: #c77700; --warn-soft: #fff8ee;
+  --ok: #079c50; --ok-fg: #2e7d32; --hover: #f2f2f2;
+  --mono: JBMono, ui-monospace, monospace;
+}
+
+/* ── picker ─────────────────────────────────────────────── */
+.picker { width: 262px; flex: 0 0 262px; height: 100vh; overflow: auto; background: #111315;
+  border-right: 1px solid #202428; padding: 22px 16px 18px; }
+.picker::-webkit-scrollbar { width: 0; }
+.picker h1 { font-size: 13px; font-weight: 600; letter-spacing: .01em; }
+.picker .sub { font-size: 10.5px; line-height: 1.75; color: #7c848a; margin: 7px 0 16px; }
+.plist { display: flex; flex-direction: column; gap: 1px; }
+.plist button { display: flex; align-items: baseline; gap: 9px; padding: 6px 8px; border: 0;
+  border-left: 2px solid transparent; background: transparent; color: #98a0a6; font: inherit;
+  text-align: left; cursor: pointer; }
+.plist button:hover { color: #e7e9ea; background: #171a1d; }
+.plist button.on { border-left-color: var(--accent); color: #fff; background: #1b1f22; }
+.plist b { font: 500 9.5px/1 var(--mono); color: #5f676d; min-width: 18px; }
+.plist button.on b { color: var(--accent); }
+.plist span { font-size: 11px; }
+.states { display: flex; flex-direction: column; gap: 4px; margin-top: 14px; padding-top: 13px;
+  border-top: 1px solid #22262a; }
+.states .lb { font-size: 9.5px; letter-spacing: .14em; text-transform: uppercase; color: #5f676d;
+  margin-bottom: 5px; }
+.states button { border: 1px solid #202428; background: #15181a; color: #8a9298; font: inherit;
+  font-size: 10.5px; text-align: left; padding: 5px 9px; border-radius: 5px; cursor: pointer; }
+.states button:hover { color: #e7e9ea; }
+.states button.on { border-color: #2f4a3a; background: #16211b; color: #cfe9da; }
+.pnote { margin-top: 16px; padding-top: 14px; border-top: 1px solid #22262a;
+  font-size: 10.5px; line-height: 1.85; color: #8a9298; }
+.pnote b { display: block; color: #e7e9ea; font-weight: 600; margin-bottom: 5px; }
+.pnote em { font-style: normal; color: #b9c0c5; }
+.pfoot { margin-top: 16px; padding-top: 12px; border-top: 1px solid #22262a;
+  font-size: 9.5px; line-height: 1.9; color: #5f676d; }
+.pfoot code { font-family: var(--mono); color: #8a9298; }
+
+/* ── stage ──────────────────────────────────────────────── */
+.stage { flex: 1; height: 100vh; display: grid; place-items: center; overflow: hidden;
+  background: radial-gradient(1300px 760px at 58% 42%, #15181a 0%, #0a0b0c 72%); padding: 22px; }
+.scaler { position: relative; }
+.app { position: absolute; top: 0; left: 0; width: 1280px; height: 800px; display: none;
+  overflow: hidden; background: var(--panel); color: var(--ink); transform-origin: top left;
+  box-shadow: 0 34px 100px rgba(0,0,0,.65), 0 0 0 1px rgba(255,255,255,.05); }
+.app.on { display: flex; }
+
+/* ── rail / 类别 / 网格 ─────────────────────────────────── */
+.rail { width: 60px; flex: 0 0 60px; height: 100%; background: var(--sidebar);
+  display: flex; flex-direction: column; align-items: center; padding: 10px 0; gap: 6px; }
+.rbtn { width: 40px; height: 40px; display: grid; place-items: center; border: 0; border-radius: 8px;
+  background: transparent; color: var(--sidebar-idle); cursor: pointer; flex: 0 0 40px; }
+.rbtn.on { color: var(--accent); }
+.ic { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7;
+  stroke-linecap: round; stroke-linejoin: round; }
+.rail .ic { width: 22px; height: 22px; }
+.rsp { flex: 1; }
+
+.v1 { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
+.v1-top { height: 56px; flex: 0 0 56px; display: flex; align-items: center; gap: 10px;
+  padding: 0 20px; border-bottom: 1px solid var(--line); background: #fff; }
+.brand { display: flex; align-items: center; gap: 9px; }
+.brand .mark { width: 26px; height: 26px; border-radius: 7px; background: #f3f3f1; display: grid;
+  place-items: center; color: var(--ink2); }
+.brand .mark .ic { width: 15px; height: 15px; }
+.brand h1 { font-size: 13.5px; font-weight: 600; }
+.brand p { font-size: 10px; color: var(--faint); margin-top: 1px; font-family: var(--mono); }
+.sync-chip { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; height: 26px;
+  padding: 0 9px; border: 1px solid var(--line); border-radius: 13px; font: 10.5px var(--mono);
+  color: var(--ink2); }
+.dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex: 0 0 6px; }
+.v1-body { flex: 1; display: flex; min-height: 0; }
+.v1-rail { width: 214px; flex: 0 0 214px; background: var(--panel2); border-right: 1px solid var(--line);
+  display: flex; flex-direction: column; padding: 12px 0 0; }
+.v1-rail .rh { display: flex; align-items: baseline; gap: 7px; padding: 0 14px 9px; }
+.v1-rail .rh h3 { font-size: 10px; letter-spacing: .13em; text-transform: uppercase; color: var(--faint);
+  font-weight: 600; }
+.v1-rail .rh .n { margin-left: auto; font: 10px var(--mono); color: var(--faint); }
+.frow { display: flex; align-items: center; gap: 6px; height: 29px; padding: 0 14px; font-size: 12px;
+  color: var(--ink2); white-space: nowrap; }
+.frow.on { background: #ececeb; font-weight: 500; box-shadow: inset 2px 0 0 var(--accent); }
+.frow .n { margin-left: auto; font: 10px var(--mono); color: var(--faint); }
+.frow .tw { width: 11px; color: var(--faint); font-size: 9px; }
+.frow.ind { padding-left: 30px; }
+.v1-rail .foot { margin-top: auto; padding: 11px 14px; border-top: 1px solid var(--line-soft);
+  font: 9.5px/1.8 var(--mono); color: var(--faint); }
+.v1-main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: #fff; }
+.v1-filters { height: 44px; flex: 0 0 44px; display: flex; align-items: center; gap: 2px;
+  padding: 0 20px; border-bottom: 1px solid var(--line-soft); }
+.fbtn { height: 26px; padding: 0 9px; border: 0; border-radius: 5px; background: transparent;
+  font: inherit; font-size: 11px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+.fbtn.on { background: var(--surface); color: var(--ink); font-weight: 500; }
+.fbtn .n { font: 10px var(--mono); color: var(--faint); }
+.v1-tools { display: flex; align-items: center; gap: 10px; padding: 12px 20px 10px; }
+.v1-tools .count { font: 10.5px var(--mono); color: var(--faint); }
+.v1-grid { flex: 1; overflow: hidden; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px; padding: 4px 20px 20px; align-content: start; }
+.v1-card { border: 1px solid var(--line); border-radius: 9px; background: #fff; padding: 13px 14px 11px;
+  display: flex; flex-direction: column; min-height: 148px; }
+.v1-card.on { border-color: #cfcfcf; box-shadow: 0 3px 12px rgba(0,0,0,.06); }
+.v1-card .ch { display: flex; align-items: flex-start; gap: 9px; }
+.tile { width: 30px; height: 30px; border-radius: 7px; display: grid; place-items: center;
+  color: #fff; font: 600 12px var(--mono); flex: none; }
+.v1-card .nm { font: 500 11.5px var(--mono); color: var(--ink); margin-top: 2px; }
+.v1-card .ver { font: 9.5px var(--mono); color: var(--faint); margin-left: auto; }
+.v1-card .sum { font-size: 11px; line-height: 1.65; color: var(--muted); margin-top: 10px; }
+.v1-card .tags { display: flex; gap: 4px; margin-top: 9px; flex-wrap: wrap; }
+.v1-card .cf { margin-top: auto; padding-top: 10px; display: flex; align-items: center; gap: 7px; }
+.v1-card .cf .params { font: 9.5px var(--mono); color: var(--faint); }
+.chip { display: inline-flex; align-items: center; height: 19px; padding: 0 6px; border-radius: 4px;
+  background: var(--surface); color: var(--muted); font-size: 10.5px; white-space: nowrap; }
+.chip.line { background: transparent; border: 1px solid var(--line); }
+.chip.accent { background: var(--accent-soft); color: var(--accent-fg); }
+.chip.warn { background: var(--warn-soft); color: var(--warn); }
+.chip.danger { background: var(--danger-soft); color: var(--danger); }
+.chip.mono { font-family: var(--mono); font-size: 9.5px; }
+
+/* ── 详情面板（464px，与 triggers.rs trigger_detail 同位同宽）── */
+.dpanel { position: absolute; top: 56px; right: 0; bottom: 0; width: 464px; display: flex;
+  flex-direction: column; background: var(--panel); border-left: 1px solid var(--line);
+  box-shadow: -18px 0 44px rgba(0,0,0,.09); }
+.d-head { padding: 20px; border-bottom: 1px solid var(--line-soft); }
+.d-head .r { display: flex; align-items: flex-start; gap: 10px; }
+.d-head .tile { width: 40px; height: 40px; border-radius: 9px; font-size: 16px; }
+.d-head h2 { font-size: 16px; font-weight: 500; letter-spacing: -.01em; }
+.d-head .meta { font-size: 10.5px; color: var(--faint); margin-top: 3px; font-family: var(--mono); }
+.d-head .sum { font-size: 12px; line-height: 1.7; color: var(--ink2); margin-top: 11px; }
+.d-head .acts { display: flex; gap: 7px; margin-top: 12px; align-items: center; }
+.sp { flex: 1; }
+.status { height: 19px; padding: 0 6px; display: inline-flex; align-items: center; gap: 4px;
+  border-radius: 4px; font-size: 9.5px; }
+.status i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.status.ok { background: var(--accent-soft); color: var(--ok-fg); }
+.xbtn { width: 24px; height: 24px; border-radius: 5px; display: grid; place-items: center;
+  color: var(--muted); border: 0; background: transparent; cursor: pointer; }
+.btn { height: 26px; padding: 0 9px; border: 1px solid var(--line); background: #fff; color: var(--ink2);
+  font: inherit; font-size: 11px; border-radius: 5px; display: inline-flex; align-items: center; gap: 5px;
+  white-space: nowrap; cursor: pointer; }
+.btn .ic { width: 13px; height: 13px; color: var(--muted); }
+.btn.sm { height: 22px; padding: 0 7px; font-size: 10.5px; border-radius: 4px; }
+.btn.sm .ic { width: 11px; height: 11px; }
+.btn.pri { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 500; }
+.btn.pri .ic { color: #fff; }
+.btn.danger { color: var(--danger); border-color: #f0c9c6; }
+.btn.danger .ic { color: var(--danger); }
+.d-body { flex: 1; overflow: auto; }
+.d-body::-webkit-scrollbar { width: 0; }
+.d-sec { padding: 14px 20px; border-bottom: 1px solid var(--line-soft); }
+.d-sec.hl { background: #fcfdfc; }
+.d-sec h4 { font-size: 9.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--faint);
+  font-weight: 600; margin-bottom: 9px; display: flex; align-items: center; gap: 7px; }
+.d-sec h4 .n { font-family: var(--mono); font-weight: 400; letter-spacing: 0; }
+.d-sec h4 .new { font-size: 8.5px; letter-spacing: 0; padding: 1px 4px; border-radius: 3px;
+  background: var(--accent-soft); color: var(--accent-fg); font-weight: 600; }
+.d-row { display: flex; align-items: baseline; gap: 10px; padding: 3px 0; font-size: 11px; }
+.d-row .k { width: 78px; flex: 0 0 78px; color: var(--faint); font-size: 10.5px; }
+.d-row .v { color: var(--ink2); font-family: var(--mono); font-size: 10.5px; }
+.d-row .v.plain { font-family: inherit; font-size: 11px; }
+.pcard { border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; margin-bottom: 6px; }
+.pcard .l1 { display: flex; align-items: center; gap: 7px; }
+.pcard .nm { font: 500 10.5px var(--mono); }
+.pcard .ty { font: 9.5px var(--mono); color: var(--faint); }
+.pcard .req { font-size: 9px; color: var(--warn); background: var(--warn-soft); border-radius: 3px;
+  padding: 1px 4px; }
+.d-foot { padding: 10px 20px; border-top: 1px solid var(--line-soft); display: flex; align-items: center;
+  gap: 8px; font: 9.5px var(--mono); color: var(--faint); }
+.d-foot .ic { width: 11px; height: 11px; }
+
+/* ══ 试跑共用件 ═══════════════════════════════════════════ */
+.spin { width: 11px; height: 11px; border: 1.5px solid var(--line); border-top-color: var(--accent);
+  border-radius: 50%; animation: sp .7s linear infinite; flex: none; }
+@keyframes sp { to { transform: rotate(360deg); } }
+.evta { width: 100%; border: 1px solid var(--line); border-radius: 7px; background: #fff;
+  font: 10px/1.7 var(--mono); color: var(--ink2); padding: 9px 10px; resize: vertical; min-height: 84px;
+  outline: none; }
+.evta:focus { border-color: var(--accent); }
+.evta.bad { border-color: #e9b6b3; background: #fffdfc; }
+.prow { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+.prow .pk { font: 500 10px var(--mono); color: var(--ink); width: 76px; flex: 0 0 76px; }
+.prow .pk .dotr { color: var(--warn); }
+.prow input, .prow select { height: 24px; flex: 1; min-width: 0; border: 1px solid var(--line);
+  border-radius: 5px; padding: 0 8px; font: 10px var(--mono); color: var(--ink2); background: #fff;
+  outline: none; }
+.prow input:focus, .prow select:focus { border-color: var(--accent); }
+.prow .pd { font-size: 9px; color: var(--faint); flex: 0 0 auto; }
+.runbar { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.runbar .hint { font-size: 9.5px; color: var(--faint); }
+.out { border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.out .oh { display: flex; align-items: center; gap: 7px; padding: 6px 10px; background: var(--panel2);
+  border-bottom: 1px solid var(--line); font: 9px var(--mono); color: var(--faint); letter-spacing: .08em; }
+.out .oh .sp2 { margin-left: auto; font-size: 9.5px; letter-spacing: 0; color: var(--ok-fg); }
+.out pre { padding: 9px 10px; font: 10px/1.7 var(--mono); color: var(--ink2); white-space: pre-wrap;
+  word-break: break-all; }
+.out pre .k { color: #8a6a33; }
+.out.err { border-color: #e9c9c6; }
+.out.err .oh { color: var(--danger); border-bottom-color: #f0d9d6; }
+.out.err .oh .sp2 { color: var(--danger); }
+.out.err pre { color: #a33; background: #fffdfc; }
+.busybox { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 7px;
+  padding: 10px 11px; font: 10.5px var(--mono); color: var(--ink2); background: #fff; }
+.resline { display: flex; align-items: center; gap: 8px; margin-top: 9px; padding: 8px 10px;
+  border-radius: 6px; background: var(--accent-soft); color: var(--accent-fg); font-size: 10.5px; }
+.resline.err { background: var(--danger-soft); color: var(--danger); }
+.resline .mono { font-family: var(--mono); }
+
+/* ══ A · 面板内嵌节 ═══════════════════════════════════════ */
+/* 试跑就在「参数」下面加一节，最短路径 */
+
+/* ══ B · 弹层盖住面板 ═════════════════════════════════════ */
+.tmodal { position: absolute; inset: 0; background: var(--panel); display: flex; flex-direction: column;
+  z-index: 2; }
+.tm-head { padding: 14px 20px 12px; border-bottom: 1px solid var(--line-soft); display: flex;
+  align-items: center; gap: 8px; }
+.tm-head h3 { font-size: 12px; font-weight: 600; }
+.tm-head .sub2 { font: 9.5px var(--mono); color: var(--faint); }
+.tm-body { flex: 1; overflow: auto; padding: 16px 20px; }
+.tm-body::-webkit-scrollbar { width: 0; }
+.tm-lb { font-size: 9.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--faint);
+  font-weight: 600; margin: 14px 0 7px; }
+.tm-lb:first-child { margin-top: 0; }
+
+/* ══ C · 宽层双栏（代码层同款） ═══════════════════════════ */
+.wide { position: absolute; top: 56px; right: 0; bottom: 0; width: 820px; background: var(--panel);
+  border-left: 1px solid var(--line); box-shadow: -18px 0 44px rgba(0,0,0,.12); display: flex;
+  flex-direction: column; }
+.w-head { height: 46px; flex: 0 0 46px; display: flex; align-items: center; gap: 9px; padding: 0 18px;
+  border-bottom: 1px solid var(--line-soft); }
+.w-head h3 { font-size: 12.5px; font-weight: 600; }
+.w-head .sub2 { font: 9.5px var(--mono); color: var(--faint); }
+.w-body { flex: 1; display: flex; min-height: 0; }
+.w-col { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 14px 18px; overflow: auto; }
+.w-col::-webkit-scrollbar { width: 0; }
+.w-col:first-child { border-right: 1px solid var(--line-soft); }
+.w-col .tm-lb:first-child { margin-top: 0; }
+</style>
+</head>
+<body>
+
+<nav class="picker">
+  <h1>触发器 · 沙箱试跑</h1>
+  <p class="sub">「改完不用发布就知道坏没坏」。3 套方案，都基于 POST test 端点（引擎跑、不落盘）。切状态看 输入 / 跑中 / 成功 / 失败。</p>
+  <div class="plist" id="plist"></div>
+  <div class="states" id="states">
+    <div class="lb">状态</div>
+    <button data-st="in" class="on">1 · 输入</button>
+    <button data-st="run">2 · 跑中</button>
+    <button data-st="ok">3 · 成功</button>
+    <button data-st="err">4 · 失败</button>
+  </div>
+  <div class="pnote" id="pnote"></div>
+  <div class="pfoot">
+    数据源（待引擎实现）<br>
+    <code>POST /v1/trigger-projects/test</code><br>
+    body <code>{name, event, params}</code><br>
+    → <code>{ok, exitCode, stdout, stderr, result, elapsedMs}</code><br>
+    不落盘 · 不提交 · 不触发真事件
+  </div>
+</nav>
+
+<main class="stage"><div class="scaler"><div id="apps"></div></div></main>
+
+<script>
+const PLANS = [
+  { id:'a', name:'面板内嵌节',
+    why:'最短路径：试跑就住在详情面板里，跟参数节并排。',
+    note:'<b>A · 面板内嵌</b>详情面板「参数」下面加一节「试跑」：事件 JSON 框 + 参数行 + 运行。运行完输出原位替换。<em>优点</em>零跳转，看参数顺手就跑了；<em>代价</em>464px 宽里挤输入和输出，长 stdout 要滚。' },
+  { id:'b', name:'弹层盖住面板',
+    why:'点「试跑」从面板头进，盖住整个面板 —— 输入上输出下。',
+    note:'<b>B · 面板弹层</b>头部加「试跑」按钮，点开一个盖满 464px 面板的层：事件、参数、运行在上半，输出在下半（可滚）。<em>优点</em>比 A 多一屏空间、边界清楚（关掉就回详情）；<em>代价</em>多一次进出，看参数得回头。' },
+  { id:'c', name:'宽层双栏',
+    why:'输入左、输出右，对照着调 —— 跟代码层一个交互位。',
+    note:'<b>C · 宽层双栏</b>像「代码 ›」一样滑出一个 820px 宽层：左栏事件 + 参数 + 运行，右栏输出（stdout/stderr/结果）常驻，改完再跑右边刷。<em>优点</em>来回调试最顺，stdout 再长也不挤输入；<em>代价</em>最重的一套，而且半屏被占。' },
+];
+
+const ICON = {
+  play:'<svg class="ic" viewBox="0 0 24 24"><path d="M7 5v14l12-7Z"/></svg>',
+  code:'<svg class="ic" viewBox="0 0 24 24"><path d="m9 8-4 4 4 4"/><path d="m15 8 4 4-4 4"/></svg>',
+  archive:'<svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11h14V8"/><path d="M10 12h4"/></svg>',
+  x:'<svg class="ic" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+  clock:'<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  search:'<svg class="ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+  chat:'<svg class="ic" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8Z"/></svg>',
+  bolt:'<svg class="ic" viewBox="0 0 24 24"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8Z"/></svg>',
+  file:'<svg class="ic" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/></svg>',
+  back:'<svg class="ic" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>',
+};
+
+const EVENT = `{
+  "type": "git.push",
+  "repo": "nous",
+  "commits": 2,
+  "pusher": "joe"
+}`;
+
+/* ── 试跑的输入块（A/B/C 共用同一个形状） ── */
+function inputBlock(){
+  return `
+  <div class="tm-lb">事件 · 假的，喂进去就完</div>
+  <textarea class="evta" spellcheck="false">${EVENT}</textarea>
+  <div class="tm-lb">参数</div>
+  <div class="prow"><span class="pk">repo<span class="dotr">·</span></span><input value="nous"><span class="pd">必填</span></div>
+  <div class="prow"><span class="pk">mode</span><select><option>single-shot</option><option>持续</option></select></div>
+  <div class="prow"><span class="pk">max_events</span><input value="10"><span class="pd">默认 10</span></div>
+  <div class="runbar"><button class="btn sm pri">${ICON.play}运行</button>
+    <span class="hint">不落盘 · 不提交 · 不触发真事件</span></div>`;
+}
+
+const OUT_OK = `
+<div class="out">
+  <div class="oh">STDOUT<span class="sp2">exit 0 · 812ms</span></div>
+  <pre>收到事件 git.push · repo=nous commits=2
+开新会话 s-1041 · 模式 single-shot
+1 个 entry 写入 inbox</pre>
+</div>
+<div class="out" style="margin-top:8px">
+  <div class="oh">RESULT<span class="sp2">JSON</span></div>
+  <pre>{ <span class="k">"ok"</span>: true, "session": "s-1041", "entries": 1 }</pre>
+</div>
+<div class="resline">✓ 试跑通过 · 会照这样开 s-1041<span class="sp"></span><span class="mono">0.81s</span></div>`;
+
+const OUT_ERR = `
+<div class="out err">
+  <div class="oh">STDERR<span class="sp2">exit 2 · 340ms</span></div>
+  <pre>参数校验失败：mode = "singl-shot"
+  └ 单-shot / 持续 之外没有这个值</pre>
+</div>
+<div class="resline err">✗ 试跑失败 · 引擎原文在上面<span class="sp"></span><button class="btn sm">回输入改</button></div>`;
+
+const BUSY = `
+<div class="busybox"><span class="spin"></span>试跑中 · 引擎一次跑完才回话<span class="sp"></span>已用 0.9s</div>`;
+
+/* ── 壳（A/B 用：详情面板 + d-sec.hl 是试跑节；B 再盖弹层）── */
+const shell = testArea => `
+<div class="rail">
+  <button class="rbtn">${ICON.chat}</button>
+  <button class="rbtn">${ICON.search}</button>
+  <button class="rbtn on">${ICON.bolt}</button>
+  <button class="rbtn">${ICON.file}</button>
+  <div class="rsp"></div>
+  <button class="rbtn">${ICON.archive}</button>
+</div>
+<div class="v1">
+  <div class="v1-top">
+    <div class="brand"><div class="mark">${ICON.bolt}</div>
+      <div><h1>触发器</h1><p>12 个项目 · HEAD a91f3c2</p></div></div>
+    <div class="sync-chip"><i class="dot"></i>清单已同步 · 8s</div>
+  </div>
+  <div class="v1-body">
+    <aside class="v1-rail">
+      <div class="rh"><h3>类别</h3><span class="n">12</span></div>
+      <div class="frow on"><span class="tw">▾</span>全部<span class="n">12</span></div>
+      <div class="frow ind"><span class="tw">▾</span>事件<span class="n">6</span></div>
+      <div class="frow" style="padding-left:44px">会话<span class="n">3</span></div>
+      <div class="frow ind"><span class="tw">▸</span>∅ 未分类<span class="n">2</span></div>
+      <div class="foot">清单 8 秒自动推<br>代码要发布</div>
+    </aside>
+    <div class="v1-main">
+      <div class="v1-filters">
+        <button class="fbtn on">全部<span class="n">12</span></button>
+        <button class="fbtn">已发布<span class="n">9</span></button>
+        <button class="fbtn">有改动<span class="n">2</span></button>
+        <button class="fbtn">未发布<span class="n">1</span></button>
+        <button class="fbtn">清单坏了<span class="n">0</span></button>
+      </div>
+      <div class="v1-tools"><span class="count">12 个 · 按置顶 → 名称</span></div>
+      <div class="v1-grid">
+        <div class="v1-card on">
+          <div class="ch"><div class="tile" style="background:#8b7355">R</div>
+            <div><div class="nm">repo-watch</div></div><span class="ver">v12</span></div>
+          <div class="sum">仓库有新 commit 时开会话，参数 mode 决定 single-shot 还是持续。</div>
+          <div class="tags"><span class="chip">事件</span><span class="chip line">git</span></div>
+          <div class="cf"><span class="params">3 参数</span><span class="sp"></span><span class="status ok"><i></i>已发布</span></div>
+        </div>
+        <div class="v1-card">
+          <div class="ch"><div class="tile" style="background:#5b7c99">D</div>
+            <div><div class="nm">daily-digest</div></div><span class="ver">v4</span></div>
+          <div class="sum">每天 09:00 汇总昨天的会话。</div>
+          <div class="tags"><span class="chip">定时</span></div>
+          <div class="cf"><span class="params">1 参数</span><span class="sp"></span><span class="status ok"><i></i>已发布</span></div>
+        </div>
+        <div class="v1-card">
+          <div class="ch"><div class="tile" style="background:#79945b">F</div>
+            <div><div class="nm">feed-pull</div></div><span class="ver">v2</span></div>
+          <div class="sum">拉 RSS，有新条目就投进 inbox。</div>
+          <div class="tags"><span class="chip">采集</span></div>
+          <div class="cf"><span class="params">2 参数</span><span class="sp"></span><span class="status ok"><i></i>已发布</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <aside class="dpanel">
+    <div class="d-head">
+      <div class="r">
+        <div class="tile" style="background:#8b7355">R</div>
+        <div class="sp"><h2>repo-watch</h2>
+          <div class="meta">v12 · 事件 / git · 产物 repo-watch</div></div>
+        <span class="status ok"><i></i>已发布</span>
+        <button class="xbtn">${ICON.x}</button>
+      </div>
+      <div class="sum">仓库有新 commit 时开会话，参数 mode 决定 single-shot 还是持续。</div>
+      <div class="acts">
+        <button class="btn">${ICON.code}代码 ›</button>
+        <button class="btn">${ICON.play}试跑</button>
+        <span class="sp"></span>
+        <button class="btn danger">${ICON.archive}归档</button>
+      </div>
+    </div>
+    <div class="d-body">
+      <div class="d-sec">
+        <h4>参数 <span class="n">3</span></h4>
+        <div class="pcard"><div class="l1"><span class="nm">repo</span><span class="ty">string</span>
+          <span class="req">必填</span><span class="sp"></span><span class="ty">仓库</span></div></div>
+        <div class="pcard"><div class="l1"><span class="nm">mode</span><span class="ty">enum</span>
+          <span class="sp"></span><span class="ty">触发模式</span></div></div>
+      </div>
+      ${testArea}
+      <div class="d-sec">
+        <h4>仓库</h4>
+        <div class="d-row"><span class="k">发布</span><span class="v plain">已进 HEAD</span></div>
+        <div class="d-row"><span class="k">改动</span><span class="v plain">没有</span></div>
+      </div>
+    </div>
+    <div class="d-foot">试跑不写任何东西<span class="sp"></span><span>${ICON.clock}</span></div>
+  </aside>
+</div>`;
+
+/* ── B 的弹层壳 ── */
+const modal = st => `
+<div class="tmodal">
+  <div class="tm-head">
+    <button class="btn sm">${ICON.back}返回</button>
+    <h3>试跑 repo-watch</h3><span class="sub2">v12 · 工作区版</span>
+    <span class="sp"></span>
+    <button class="btn sm">${ICON.play}再跑一次</button>
+  </div>
+  <div class="tm-body">
+    <div id="tv-host">${st === 'in' ? inputBlock() : st === 'run' ? BUSY : (st === 'ok' ? OUT_OK : OUT_ERR)}</div>
+    ${st !== 'in' ? `<div class="tm-lb" style="margin-top:16px">输入还在下面（B 的主张：改完直接再跑）</div>
+      <div style="opacity:.45; pointer-events:none">${inputBlock()}</div>` : ''}
+  </div>
+</div>`;
+
+/* ── C 的宽层壳 ── */
+const wide = st => `
+<div class="wide">
+  <div class="w-head">
+    <button class="btn sm">${ICON.back}详情</button>
+    <h3>试跑 repo-watch</h3><span class="sub2">v12 · 工作区版（不是 HEAD）</span>
+    <span class="sp"></span>
+    <button class="btn sm pri">${ICON.play}运行</button>
+  </div>
+  <div class="w-body">
+    <div class="w-col">
+      <div class="tm-lb">事件 · 假的</div>
+      <textarea class="evta" spellcheck="false">${EVENT}</textarea>
+      <div class="tm-lb">参数</div>
+      <div class="prow"><span class="pk">repo<span class="dotr">·</span></span><input value="nous"><span class="pd">必填</span></div>
+      <div class="prow"><span class="pk">mode</span><select><option>single-shot</option><option>持续</option></select></div>
+      <div class="prow"><span class="pk">max_events</span><input value="10"><span class="pd">默认 10</span></div>
+      <div class="runbar"><span class="hint" style="font-size:9.5px;color:var(--faint)">不落盘 · 不提交 · 不触发真事件</span></div>
+    </div>
+    <div class="w-col">
+      <div class="tm-lb">输出</div>
+      ${st === 'in' ? `<div class="busybox" style="border-style:dashed;background:transparent;color:var(--faint)">还没跑 · 左边填好点运行</div>`
+        : st === 'run' ? BUSY : (st === 'ok' ? OUT_OK : OUT_ERR)}
+    </div>
+  </div>
+</div>`;
+
+/* 状态 → 各方案的高亮节内容 */
+function aBody(st){
+  if (st === 'in') return `<div class="d-sec hl"><h4>试跑 <span class="new">新</span></h4>${inputBlock()}</div>`;
+  if (st === 'run') return `<div class="d-sec hl"><h4>试跑 <span class="new">新</span></h4>${BUSY}</div>`;
+  return `<div class="d-sec hl"><h4>试跑 <span class="new">新</span></h4>${st === 'ok' ? OUT_OK : OUT_ERR}</div>`;
+}
+
+const apps = document.getElementById('apps');
+document.getElementById('plist').innerHTML = PLANS.map((p,i)=>
+  `<button data-p="${p.id}" class="${i===0?'on':''}"><b>${String.fromCharCode(65+i)}</b><span>${p.name}</span></button>`).join('');
+
+PLANS.forEach((p,i)=>{
+  const d = document.createElement('div');
+  d.className = 'app' + (i===0?' on':'');
+  d.id = 'app-' + p.id;
+  if (p.id === 'c') d.innerHTML = shell(`<div class="d-sec"><h4>试跑 <span class="new">新</span></h4>
+    <div class="d-row"><span class="k">状态</span><span class="v plain">还没跑过</span></div>
+    <div style="margin-top:7px"><button class="btn sm">${ICON.play}打开试跑层 ›</button></div></div>`);
+  else if (p.id === 'b') d.innerHTML = shell('<div id="tv-slot"></div>');
+  else d.innerHTML = shell('<div id="tv-slot"></div>');
+  apps.appendChild(d);
+});
+/* C：宽层挂在 v1 里（跟 dpanel 同级） */
+document.getElementById('app-c').insertAdjacentHTML('beforeend','<div id="tv-wide" style="position:absolute;inset:0;pointer-events:none"></div>');
+
+const Q = new URLSearchParams(location.search);
+let sel = Q.get('plan') || 'a', st = Q.get('st') || 'in';
+
+function paint(){
+  PLANS.forEach(p=>document.getElementById('app-'+p.id).classList.toggle('on', p.id===sel));
+  document.getElementById('pnote').innerHTML = PLANS.find(p=>p.id===sel).note;
+  document.querySelectorAll('#plist button').forEach(b=>b.classList.toggle('on', b.dataset.p===sel));
+  document.querySelectorAll('#states button').forEach(b=>b.classList.toggle('on', b.dataset.st===st));
+
+  if (sel === 'a') {
+    const slot = document.querySelector('#app-a #tv-slot');
+    slot.outerHTML = aBody(st);
+  } else if (sel === 'b') {
+    const slot = document.querySelector('#app-b #tv-slot');
+    slot.innerHTML = `<div class="d-sec hl"><h4>试跑 <span class="new">新</span></h4>
+      <div class="d-row"><span class="k">状态</span><span class="v plain">${st==='in'?'还没跑过':st==='run'?'跑着':st==='ok'?'上次通过':'上次失败'}</span></div>
+      <div style="margin-top:7px"><button class="btn sm">${ICON.play}打开试跑 ›</button></div></div>`;
+    const panel = document.querySelector('#app-b .dpanel');
+    let m = panel.querySelector('.tmodal');
+    if (st !== 'in') { if (!m) { panel.insertAdjacentHTML('beforeend', modal(st)); } else { m.outerHTML = modal(st); } }
+    else if (m) m.remove();
+  } else {
+    const host = document.getElementById('tv-wide');
+    if (st !== 'in') { host.style.pointerEvents = ''; host.innerHTML = wide(st); }
+    else { host.style.pointerEvents = 'none'; host.innerHTML = ''; }
+  }
+}
+document.getElementById('plist').addEventListener('click', e=>{
+  const b = e.target.closest('button'); if(!b) return; sel = b.dataset.p; paint();
+});
+document.getElementById('states').addEventListener('click', e=>{
+  const b = e.target.closest('button'); if(!b) return; st = b.dataset.st; paint();
+});
+paint();
+
+function fit(){
+  const st = document.querySelector('.stage'), sc = document.querySelector('.scaler');
+  const k = Math.min((st.clientWidth-44)/1280, (st.clientHeight-44)/800);
+  sc.style.width = 1280*k+'px'; sc.style.height = 800*k+'px';
+  document.querySelectorAll('.app').forEach(a=>a.style.transform = `scale(${k})`);
+}
+addEventListener('resize', fit); fit();
+</script>
+</body>
+</html>
