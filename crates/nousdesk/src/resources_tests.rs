@@ -440,6 +440,67 @@ mod write_tests {
     }
 }
 
+/// Desk#42：扩展详情的引用段只认「当前选中那一条」的回包 ——
+/// 切走再切回时，旧请求后到不能盖掉新的一条（名字不匹配就整段不画）。
+/// 404 也是「没有情报」，跟空数组（一条明确干净文案）分开。
+#[test]
+fn 引用段只画当前选中的那份回包() {
+    use nous_engine::types::{ExtRef, ExtRefs};
+
+    let refs = ExtRefs {
+        refs: vec![
+            ExtRef {
+                kind: "trigger".into(), name: "deploy-alert".into(), detail: "每 09:00".into(),
+                extra: Default::default(),
+            },
+            ExtRef {
+                kind: "session".into(), name: "复盘".into(), detail: "今天".into(),
+                extra: Default::default(),
+            },
+        ],
+        extra: Default::default(),
+    };
+    let current = crate::resources::ExtRefState {
+        for_name: "nous".into(),
+        refs: Some(refs.clone()),
+    };
+    let got = current.for_selection("nous").expect("当前选中的回包要画");
+    assert_eq!(got.refs.len(), 2);
+    assert!(current.for_selection("skills").is_none(), "切走后旧回包不许盖新详情");
+
+    // 404 → refs 为 None：整段不出现；空数组 → Some(空)：画一句「卸载是干净动作」。
+    let missing = crate::resources::ExtRefState { for_name: "gone".into(), refs: None };
+    assert!(missing.for_selection("gone").is_none(), "404 / 未拉到不画段");
+    let empty = crate::resources::ExtRefState {
+        for_name: "empty".into(),
+        refs: Some(ExtRefs::default()),
+    };
+    assert!(empty.for_selection("empty").unwrap().refs.is_empty());
+}
+
+/// 引用行的 chip / 文案口径钉死：trigger 紫、session 蓝，未知档降级成普通行；
+/// 空表文案照 demo 逐字，不做第二套措辞。
+#[test]
+fn 引用段文案和chip口径() {
+    let (title, empty) = crate::resources::ext_refs_heading(2);
+    assert_eq!(title, "引用 · 2 处");
+    assert!(empty.is_empty());
+    let (title, empty) = crate::resources::ext_refs_heading(0);
+    assert_eq!(title, "引用");
+    assert_eq!(empty, "没有会话或触发器在用它 —— 卸载是干净动作。");
+
+    let chip = crate::resources::ext_ref_chip("trigger");
+    assert_eq!(chip.label, "触发器");
+    assert_eq!(chip.color, crate::resources::REF_TRIGGER_COLOR);
+    let chip = crate::resources::ext_ref_chip("session");
+    assert_eq!(chip.label, "会话");
+    assert_eq!(chip.color, crate::resources::REF_SESSION_COLOR);
+    assert!(crate::resources::ext_ref_chip("session").link);
+    assert!(!crate::resources::ext_ref_chip("trigger").link, "触发器走触发器工作台，不是会话链接");
+    let unknown = crate::resources::ext_ref_chip("future");
+    assert_eq!(unknown.label, "future");
+}
+
 /// 垃圾站的条目名是引擎切的 `<name>-<epochms>`，客户端只管显示；
 /// 时间口径只说「多久以前」——毫秒对人没有意义，但「刚刚 / 3 天前」有意义。
 #[test]

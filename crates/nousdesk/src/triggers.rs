@@ -415,6 +415,12 @@ impl Desktop {
         cx.notify();
     }
 
+    /// Desk#42：从扩展详情的引用 chip 跳触发器页。复用同一份选中状态机，
+    /// 不在跳转点另造一条选中逻辑（切页 + 选中 + 打开详情是一件事）。
+    pub(crate) fn select_trigger_named(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.select_trigger(name, cx);
+    }
+
     /// 右键菜单的出口（`trigger_menu.rs` 只管长相，动作全在这儿落）。
     pub(crate) fn on_trigger_menu(
         &mut self,

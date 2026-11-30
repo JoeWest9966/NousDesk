@@ -919,6 +919,28 @@ pub struct ExtItem {
     pub extra: HashMap<String, serde_json::Value>,
 }
 
+/// `GET /v1/extensions/refs?name=<name>`：一条引用（Desk#42）。
+///
+/// `kind` 只有 `trigger` / `session` 两档，但保持 `String`：老引擎多给一档时
+/// UI 按未知档降级成普通行，不该让整个详情解析失败。未知字段原样透传。
+#[derive(Debug, Clone, Deserialize)]
+pub struct ExtRef {
+    pub kind: String,
+    pub name: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ExtRefs {
+    #[serde(default)]
+    pub refs: Vec<ExtRef>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Extension {
