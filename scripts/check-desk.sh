@@ -41,6 +41,14 @@ mkdir -p "$WORK/presets/Session-Template/probe"
 # 那条 roster 断言从 2026-11-23 起一直是红的 —— 种子过期，不是端点坏了）。
 printf '%s\n' '{"v":1,"name":"probe","summary":"探针模板","category":[]}' \
   > "$WORK/presets/Session-Template/probe/preset.json"
+# #72：类别挪层级要能真验（词表按前缀改 + 每条预设的 `category` 跟着改）。
+# 种子是**一层真实的两级路径**：`写作/周报` 挂在 `probe-cat` 上，拖到 `研究` 下面
+# 应该变成 `研究/周报`。只给顶层类别的话，「整枝」这件事根本验不到。
+mkdir -p "$WORK/presets/Session-Template/probe-cat"
+printf '%s\n' '{"v":1,"name":"probe-cat","summary":"挂子类别的探针模板","category":["写作/周报"]}' \
+  > "$WORK/presets/Session-Template/probe-cat/preset.json"
+printf '%s\n' '{"v":1,"categories":["研究","写作","写作/周报"]}' \
+  > "$WORK/presets/Session-Template/categories.json"
 
 # 扩展页的三份数据要有东西可断言：临时源码根里放两条 —— 一条合法原生清单、
 # 一条 TS 时代（`index.js` + 字符串 sections）的老清单。没有种子，`kind` 一栏
@@ -185,7 +193,9 @@ else
 fi
 
 for assert_name in stats.usage.200.totals archive.200.gens presets.enabled presets.roster.200 presets.roster.items.nonempty \
-                  capabilities.elements.enabled; do
+                  capabilities.elements.enabled catmove.baseline catmove.vocab.rewritten \
+                  catmove.vocab.subtree_followed catmove.parent_first catmove.preset.category \
+                  catmove.touched catmove.replay.no_duplicate catmove.replay.preset_unchanged; do
   grep -q "^ASSERT OK $assert_name" "$WORK/positive.log" \
     || { echo "FAIL: 缺了判据 4 的断言：$assert_name"; exit 1; }
 done

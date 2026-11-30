@@ -845,6 +845,13 @@ MANIFEST」）：引擎 **0.1.42** 起 `capabilities.modules` 是 16 个，它�
 `presets[]` 的每行带 `name` / `summary` / `description` / `category` / `spec` / `specError` /
 `tracked` / `dir` / `resolved` / `version` / `sha` / `order`；`spec` 是**整份扁平清单**
 （不再包一层 `spec` 键）。写端点统一带 `requestId`，并发用 `If-Match`（ETag = version）。
+
+**例外：`POST .../categories` 没有幂等回执。** 体只认 `{ op, name, to }`（`requestId` 带上了也不读），
+回包是 `{ section, categories, touched, presets }` —— 没有 `version` / receipt。所以别把它当置顶那种
+「同锚重放回第一次回执」：`rename` 重放只是再跑一遍前缀改写（老路径已不在，第二次什么都不动），
+可验的证据只有结果层。客户端仍照「写端点统一带 `requestId`」发，将来对齐时有锚；
+**挪类别层级也走这条 `rename`**（`{name: 老路径, to: 新父/叶子}`），引擎按前缀改词表和每条预设的
+`category`，`touched` 就是被改写的预设条数。
 归档是**搬目录**（`<段>/<名>` ↔ `<段>/.archive/<名>`），不是 `archived.json`。
 发布 / 同步走 `nous-repo`（`POST /v1/repos/presets/commit` 仍是私库 git 面）。
 diff 由 Desk 对「当前原文 vs 第 n 版原文」做文本计算（`crates/nous-engine/src/diff.rs`）。

@@ -633,6 +633,111 @@ async fn main() {
         format!("{roster_json}"),
     );
 
+    // ── #72：类别挪层级 = `rename {name: 老路径, to: 新父路径/叶子}` ────────────────
+    //
+    // 种子（`check-desk.sh`）：词表里有 `写作` / `写作/周报` / `研究`，另有一条
+    // `probe-cat` 挂着 `写作/周报`。拖「写作/周报」到「研究」上 = 把整枝变成它的
+    // 子类别，叶子不变。四件东西都要真的变：词表按前缀改、父在子前、每条预设的
+    // `category` 跟着改、重放同锚不落第二份。
+    let move_from = "写作/周报";
+    let move_to = "研究/周报";
+    let move_rid = "desk-probe-cat-move";
+    let vocab_before = good
+        .preset_categories("Session-Template")
+        .await
+        .expect("类别名册可读");
+    assert_line(
+        vocab_before.categories.iter().any(|c| c == move_from),
+        "catmove.baseline",
+        format!("{:?}", vocab_before.categories),
+    );
+    let moved = good
+        .preset_categories_op(
+            "Session-Template",
+            "rename",
+            move_from,
+            Some(move_to),
+            move_rid,
+        )
+        .await
+        .expect("挪层级 200");
+    assert_line(
+        moved.categories.iter().any(|c| c == move_to)
+            && !moved.categories.iter().any(|c| c == move_from),
+        "catmove.vocab.rewritten",
+        format!("{:?}", moved.categories),
+    );
+    // 整枝跟着走：`写作/周报` 被挪走之后，`写作/周报` 的名字不该还留在词表里
+    // （前缀改了但旧条目没删 = 树里多一条孤零零的父级）。
+    assert_line(
+        !moved.categories.iter().any(|c| c.starts_with(&format!("{move_from}/"))),
+        "catmove.vocab.subtree_followed",
+        format!("{:?}", moved.categories),
+    );
+    let move_parent = move_to.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+    let parent_before_child = matches!(
+        (
+            moved.categories.iter().position(|c| c == move_parent),
+            moved.categories.iter().position(|c| c == move_to),
+        ),
+        (Some(parent), Some(child)) if parent < child,
+    );
+    assert_line(
+        parent_before_child,
+        "catmove.parent_first",
+        format!("{:?}", moved.categories),
+    );
+    let mounted_after = good
+        .presets("Session-Template")
+        .await
+        .expect("名册可读")
+        .presets
+        .iter()
+        .find(|p| p.name == "probe-cat")
+        .map(|p| p.category.clone());
+    assert_line(
+        mounted_after.as_deref() == Some([move_to.to_string()].as_slice()),
+        "catmove.preset.category",
+        format!("{mounted_after:?}"),
+    );
+    assert_line(
+        moved.touched.as_u64().unwrap_or(0) >= 1,
+        "catmove.touched",
+        format!("touched={}", moved.touched),
+    );
+    // 重放同锚。这条端点的回包**没有 `version` / receipt**（引擎侧 `mutate_categories`
+    // 没接幂等锚，`坑.md` 记了），所以可验的证据是结果层：词表里不出现两条一样的路径、
+    // 预设的类别没被改坏。`rename` 到新路径天然是幂等的 —— 老路径已经不在了。
+    let replay = good
+        .preset_categories_op(
+            "Session-Template",
+            "rename",
+            move_from,
+            Some(move_to),
+            move_rid,
+        )
+        .await
+        .expect("重放 200");
+    let dup = replay.categories.iter().filter(|c| **c == move_to).count();
+    assert_line(
+        dup == 1,
+        "catmove.replay.no_duplicate",
+        format!("{dup} 条 {move_to} / {:?}", replay.categories),
+    );
+    let mounted_replay = good
+        .presets("Session-Template")
+        .await
+        .expect("名册可读")
+        .presets
+        .iter()
+        .find(|p| p.name == "probe-cat")
+        .map(|p| p.category.clone());
+    assert_line(
+        mounted_replay == mounted_after,
+        "catmove.replay.preset_unchanged",
+        format!("{mounted_after:?} -> {mounted_replay:?}"),
+    );
+
     // 元素库（rail 第四个图标）：2026-11-27 引擎模块全名 `elements` → `Element_Core`。
     // Desk 的门只有一道 —— 清单里**有一个 enabled 模块声明 `GET /v1/elements`**。
     // 名字对不上时桌面端只会静默灰掉那颗图标（点了没反应、连 tooltip 都没有），
