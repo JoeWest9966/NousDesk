@@ -198,6 +198,34 @@ pub struct TriggerPublish {
     pub extra: HashMap<String, serde_json::Value>,
 }
 
+/// 发布历史的一条（`GET /v1/trigger-projects/history`）。
+///
+/// `version` 是引擎那份递增的发布号（回滚时按它定位），`commit` 是那一版落的 git 短哈希。
+/// 时间 / 摘要是引擎给的原文，客户端不重排、不翻译。
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerHistoryEntry {
+    pub version: i64,
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub time: Option<String>,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `GET /v1/trigger-projects/history?name=`。引擎已按从新到旧排好，客户端**不许**再排一次。
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerHistory {
+    #[serde(default)]
+    pub history: Vec<TriggerHistoryEntry>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct SaveBody<'a> {
     name: &'a str,
@@ -209,6 +237,16 @@ struct SaveBody<'a> {
 #[derive(Debug, Clone, Serialize)]
 struct NameBody<'a> {
     name: &'a str,
+}
+
+/// 回滚的请求体。`request_id` 是幂等锚（必填）：重放同一串拿回第一次的回执。
+#[derive(Debug, Clone, Serialize)]
+struct RollbackBody<'a> {
+    name: &'a str,
+    #[serde(rename = "toVersion")]
+    to_version: i64,
+    #[serde(rename = "requestId")]
+    request_id: &'a str,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -364,6 +402,40 @@ impl TriggerClient {
         self.json(resp).await
     }
 
+    /// 发布历史。名字走 query（和 `files`/`file` 同款），**不**做 `/:name/history` 路径段。
+    ///
+    /// 项目不存在 → 404（不许当空历史：界面会显示「还没发布过」）。
+    pub async fn history(&self, name: &str) -> Result<TriggerHistory, EngineError> {
+        let resp = self
+            .http
+            .get(self.url(&format!(
+                "v1/trigger-projects/history?name={}",
+                urlencoding(name)
+            ))?)
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
+    /// 一键回滚到第 `to_version` 版，回包与 [`publish`](Self::publish) 同形状。
+    ///
+    /// `request_id` 必填、是幂等锚（语义照 pin：重放同一串回第一次的回执）。
+    /// `to_version` 不存在 → 404；该触发器正在发布中 → 409；都不许当成功。
+    pub async fn rollback(
+        &self,
+        name: &str,
+        to_version: i64,
+        request_id: &str,
+    ) -> Result<TriggerPublish, EngineError> {
+        let resp = self
+            .http
+            .post(self.url("v1/trigger-projects/rollback")?)
+            .json(&RollbackBody { name, to_version, request_id })
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
     pub async fn archive(&self, name: &str) -> Result<TriggerMutation, EngineError> {
         let resp = self
             .http
@@ -505,6 +577,41 @@ mod tests {
         assert_eq!(list.triggers[0].name, "single-shot");
         assert_eq!(list.triggers[0].params[0].kind, "epoch");
         assert_eq!(list.repo.unwrap().head.as_deref(), Some("8517477"));
+    }
+
+    #[test]
+    fn 发布历史能落下() {
+        let raw = serde_json::json!({
+            "history": [
+                { "version": 12, "commit": "a91f3c2", "time": "2026-12-04T14:32:11Z",
+                  "summary": "新增 mode 参数", "files": ["src/main.rs"] },
+                { "version": 11 }
+            ],
+            "name": "repo-watch"
+        });
+        let got: TriggerHistory = serde_json::from_value(raw).unwrap();
+        assert_eq!(got.history[0].version, 12);
+        assert_eq!(got.history[0].commit.as_deref(), Some("a91f3c2"));
+        // 未知字段原样留着透传，不因为多一个 `files` 就整条解析失败。
+        assert!(got.history[0].extra.contains_key("files"));
+        // 缺字段的老引擎回包不炸：`commit` / `time` 缺省是 None，摘要退化成空串。
+        assert_eq!(got.history[1].commit, None);
+        assert_eq!(got.history[1].summary, "");
+        assert!(got.extra.contains_key("name"));
+    }
+
+    #[test]
+    fn 回滚请求体是驼峰字段() {
+        let body = serde_json::to_value(RollbackBody {
+            name: "repo-watch",
+            to_version: 11,
+            request_id: "rb-0001",
+        })
+        .unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({ "name": "repo-watch", "toVersion": 11, "requestId": "rb-0001" })
+        );
     }
 
     #[test]

@@ -857,11 +857,11 @@ diff 由 Desk 对「当前原文 vs 第 n 版原文」做文本计算（`crates/
 （body `{message?}`），以及三仓 `/{op}` 旧拓扑化石（不可再调用）。
 UI 入口在 `resource_write.rs`，形状在 `resource.rs`。
 
-### 触发器工程面（15；Nous#95 + 排序）
+### 触发器工程面（17；Nous#95 + 排序 + 历史/回滚）
 
 `GET /v1/trigger-projects`、`GET .../{files,file}`、`PUT .../file`、
 `POST .../create|publish|archive|restore|purge|category|categories|sync`、
-`GET|PUT .../order`。
+`GET|PUT .../order`、`GET .../history`、`POST .../rollback`。
 请求/回包类型在 `triggers.rs`（`TriggerClient`），页面在 `triggers.rs`。
 
 - 数据根是引擎那台机器的 `NOUS_TRIGGERS`（默认 `/opt/Nous-Trigger`），**不是**客户端路径；
@@ -877,6 +877,13 @@ UI 入口在 `resource_write.rs`，形状在 `resource.rs`。
   `PUT .../order`（body `{order:[...]}`）整段写盘，回包同 `GET`。两条都**不提交 git** ——
   和 `category` 一样等 `POST .../sync`/`publish` 一起提交，所以拖完一次要在「提交并推送」里落一次。
   `GET /v1/trigger-projects` 的 `triggers` 顺序就是这个顺序（引擎已排好，客户端**不许**再排一次）。
+- **发布历史 / 回滚**（Desk#36，引擎半边 Nous#107）：`GET .../history?name=<name>` →
+  `{"history":[{version, commit, time, summary}]}`（从新到旧，引擎排好，不重排）；
+  `POST .../rollback`（body `{name, toVersion, requestId}`）→ 与 `publish` **同形状**的回执。
+  名字走 query / body，**不**做 `/:name/history` 路径段（与 `publish`/`archive` 同款拓扑）。
+  `requestId` 必填、是幂等锚（语义照 pin：重放同一串回第一次的回执，证据看 `version` 不看 `changed`）。
+  错误：`toVersion` 不存在 → **404**；该触发器正在发布中 → **409**（Nous#109 的 busy 锁）；都不许当成功。
+  回滚本身也是同步长请求（复用发布那五步），超时口径同 `publish`（Desk#41）。
 
 ### 统计 / 默认 / 选择 / 文档（客户端在用，字段合同在正文或协议层）
 

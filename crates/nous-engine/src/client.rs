@@ -1533,6 +1533,9 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("GET", "v1/trigger-projects/categories"),
     ("POST", "v1/trigger-projects/categories"),
     ("POST", "v1/trigger-projects/sync"),
+    // Desk#36：发布历史 + 一键回滚（引擎半边 Nous#107）。
+    ("GET", "v1/trigger-projects/history"),
+    ("POST", "v1/trigger-projects/rollback"),
     ("GET", "v1/combos/{section}"),
     ("PATCH", "v1/combos/{section}/{name}"),
     ("GET", "v1/selection"),
