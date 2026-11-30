@@ -405,6 +405,18 @@ GET  /upstream/states              **逐条**状态 { skills: [{ name, source, p
                                             这条技能照常出现在 skills[] 里，不静默蒸发
 ```
 
+### 协议判定（内核 #105，Desk#35）
+
+`GET /upstream` 的 `sources[]` 每行带 `license`（**每行显式**：老数据没判过 =
+`null`，判过没文件 = `"none"`）+ 有文件时的 `license_file`。客户端只在 adopt
+确认层用它显一行：认出的协议 → `协议 MIT · 声明已随包拷入（LICENSE.upstream）`；
+`custom` → `有协议声明（非标准）`；`"none"` → 黄字 `上游无 LICENSE · 再分发前自行确认`。
+字段缺失 / `null` → 那行不显示，不猜。值域：MIT / Apache-2.0 / GPL-3.0 /
+GPL-2.0 / LGPL-3.0 / LGPL-2.1 / AGPL-3.0 / MPL-2.0 / BSD-3-Clause /
+BSD-2-Clause / custom / none（内核 refresh 时扫 HEAD 根树的协议文件头 8KB 判定）。
+`adopt` 在 `license != "none"` 且有文件时把声明逐字节拷成技能目录旁的
+`LICENSE.upstream`（不进 nous.json、不进文件清单）。
+
 ### 死链（内核 #102，Desk#31）
 
 `GET /upstream` 的 `sources[]` 多两个键 —— **老内核不回就是没死**，客户端不猜：

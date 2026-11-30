@@ -61,8 +61,31 @@ pub(crate) struct AdoptConfirm {
     pub(crate) path: String,
     pub(crate) name: String,
     pub(crate) files: Vec<String>,
+    /// #35：这个源上游的协议判定（概览行透传）。`None` = 旧引擎 / 老数据没判过
+    /// → 确认层少这一行，一切照旧（能力判定走「字段有没有」，不猜）。
+    pub(crate) license: Option<String>,
     pub(crate) busy: bool,
     pub(crate) err: Option<String>,
+}
+
+/// #35：adopt 确认层的协议一行长什么样。只说、不拦、不弹窗。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LicenseLine {
+    /// 认出的协议（值原样透传，如 `MIT`）—— 尾注「声明已随包拷入」。
+    Known(String),
+    /// `custom`：有声明但非标准。
+    Custom,
+    /// `none`：判过、上游无 LICENSE —— 黄字一行，不整框。
+    Warn,
+}
+
+/// `license` 字段 → 确认层那一行。字段没有（旧引擎 / 没判过）→ 不画。
+fn license_line(license: Option<&str>) -> Option<LicenseLine> {
+    match license? {
+        "none" => Some(LicenseLine::Warn),
+        "custom" => Some(LicenseLine::Custom),
+        other => Some(LicenseLine::Known(other.to_string())),
+    }
 }
 
 /// 批量导入的一条结果（B2 结果单）。
@@ -882,6 +905,10 @@ impl Desktop {
             .row()
             .and_then(|r| r.prefix.clone())
             .unwrap_or_default();
+        let license = self
+            .upstream
+            .row()
+            .and_then(|r| r.license.clone());
         let path = if prefix.is_empty() {
             home.clone()
         } else {
@@ -915,6 +942,7 @@ impl Desktop {
                     path: path.clone(),
                     name: home.rsplit('/').next().unwrap_or(&home).to_string(),
                     files: list,
+                    license,
                     busy: false,
                     err: None,
                 });
@@ -1596,6 +1624,57 @@ fn kv(k: &str, v: &str) -> AnyElement {
                 .min_w(t().d(0.))
                 .text_color(rgb(text_color()))
                 .child(v.to_string()),
+        )
+        .into_any_element()
+}
+
+/// #35：确认层的协议一行。有协议 → kv（值 mono）+ 尾注「声明已随包拷入」；
+/// 无协议 → 同 warnbox 文案色的黄字一行，不整框。字段没有时根本不会到这（不猜）。
+fn license_row(line: &LicenseLine) -> AnyElement {
+    match line {
+        LicenseLine::Known(kind) => license_kv(kind.clone()),
+        LicenseLine::Custom => license_kv(String::from("有协议声明（非标准）")),
+        LicenseLine::Warn => div()
+            .text_size(t().fs(11.5))
+            .text_color(rgb(t().p.warn))
+            .child(String::from("上游无 LICENSE · 再分发前自行确认"))
+            .into_any_element(),
+    }
+}
+
+/// 协议 kv：键同 `kv`，值走 mono（和文件清单一个字体），后面跟淡色尾注。
+fn license_kv(value: String) -> AnyElement {
+    div()
+        .flex()
+        .gap(t().d(12.))
+        .text_size(t().fs(12.))
+        .child(
+            div()
+                .w(t().d(56.))
+                .flex_none()
+                .text_color(rgb(muted()))
+                .child(String::from("协议")),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(t().d(0.))
+                .flex()
+                .items_center()
+                .gap(t().d(8.))
+                .child(
+                    div()
+                        .font_family("JetBrainsMono")
+                        .text_size(t().fs(11.))
+                        .text_color(rgb(text_color()))
+                        .child(value),
+                )
+                .child(
+                    div()
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(t().p.faint))
+                        .child(String::from("声明已随包拷入（LICENSE.upstream）")),
+                ),
         )
         .into_any_element()
 }
@@ -3390,6 +3469,9 @@ fn adopt_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         )
         .child(kv("来源", &format!("{} · {}", adopt.source, adopt.path)))
         .child(kv("文件", &files));
+    if let Some(line) = license_line(adopt.license.as_deref()) {
+        dialog = dialog.child(license_row(&line));
+    }
     if let Some(err) = adopt.err.as_ref() {
         dialog = dialog.child(
             div()
@@ -4462,9 +4544,9 @@ pub(crate) fn detail_row(skill: &nous_engine::types::Skill, cx: &mut Context<Des
 #[cfg(test)]
 mod tests {
     use super::{
-        dead_copy, derive_name, export_text, feet_to_strip, name_problem, parse_import,
+        dead_copy, derive_name, export_text, feet_to_strip, license_line, name_problem, parse_import,
         plan_import, remaining_sources, source_tail, strip_upstream, Story, UpstreamState,
-        MergeVerdict,
+        LicenseLine, MergeVerdict,
     };
     use nous_engine::upstream::{SkillState, Source, SourceVersion, UpstreamOverview, UpstreamStatus};
 
@@ -4486,6 +4568,8 @@ mod tests {
             check: None,
             dead,
             dead_reason: reason.map(str::to_string),
+            license: None,
+            license_file: None,
             extra: Default::default(),
         }
     }
@@ -4521,6 +4605,22 @@ mod tests {
         // 没死时一切照旧。
         assert_eq!(source_tail(&row("a", "ready", true, false, None)), "有新版");
         assert_eq!(source_tail(&row("a", "missing", false, false, None)), "没镜像");
+    }
+
+    /// #35：adopt 确认层的协议一行。字段没有（旧引擎 / 老数据没判过）→ 不画，不猜。
+    #[test]
+    fn adopt协议行只认字段不猜() {
+        assert_eq!(license_line(None), None, "缺字段 = 这行不显示");
+        assert_eq!(license_line(Some("none")), Some(LicenseLine::Warn));
+        assert_eq!(license_line(Some("custom")), Some(LicenseLine::Custom));
+        assert_eq!(
+            license_line(Some("MIT")),
+            Some(LicenseLine::Known(String::from("MIT")))
+        );
+        assert_eq!(
+            license_line(Some("Apache-2.0")),
+            Some(LicenseLine::Known(String::from("Apache-2.0")))
+        );
     }
 
     /// 死因翻成人话；不认识的 enum 值不编具体原因。

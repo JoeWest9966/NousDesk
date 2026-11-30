@@ -120,6 +120,15 @@ pub struct UpstreamStatus {
     /// 内核以后多一档，老客户端只当未知原因显示，不崩、也不猜。
     #[serde(default)]
     pub dead_reason: Option<String>,
+    /// #105 → Desk#35：这条订阅上游的协议判定（`MIT` / `Apache-2.0` / `GPL-3.0` / … /
+    /// `custom` / `none`）。**按值透传，客户端不猜**：`null`（老数据没判过）和
+    /// 缺键（旧内核）都是 `None`，确认层靠「字段有没有」决定显不显示这一行。
+    #[serde(default)]
+    pub license: Option<String>,
+    /// 有协议文件时的文件名（`LICENSE` / `COPYING` / …）；`license:"none"` 时必然是
+    /// `None`，没判过也没键。
+    #[serde(default)]
+    pub license_file: Option<String>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
