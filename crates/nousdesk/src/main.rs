@@ -76,6 +76,8 @@ mod trigger_history;
 // 触发器「流水」宽层（Desk#65）：纯逻辑那一半（游标 / 筛选 / 展开 / 空态）。
 mod trigger_fires;
 mod trigger_validate;
+// 触发器「试跑」宽层（Desk#40）：纯逻辑那一半（取值行 / 请求体 / 事件校验 / 显示行）。
+mod trigger_test;
 mod triggers;
 mod upstream;
 mod window_state;

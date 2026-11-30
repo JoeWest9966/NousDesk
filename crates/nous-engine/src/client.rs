@@ -1526,6 +1526,8 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("POST", "v1/trigger-projects/publish"),
     // Desk#66：清单校验（引擎半边 Nous#115）。草稿进、问题出行号，不落盘不编译。
     ("POST", "v1/trigger-projects/validate"),
+    // Desk#40：试跑（引擎半边 Nous#108）。跑工作区那一版、不落盘不提交。
+    ("POST", "v1/trigger-projects/test"),
     ("POST", "v1/trigger-projects/archive"),
     ("POST", "v1/trigger-projects/restore"),
     ("POST", "v1/trigger-projects/purge"),

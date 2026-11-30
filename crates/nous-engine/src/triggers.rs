@@ -283,6 +283,35 @@ pub struct TriggerValidation {
     pub extra: HashMap<String, serde_json::Value>,
 }
 
+/// `POST /v1/trigger-projects/test` 的回包：**六格**，一格不少（Desk#40，引擎半边 Nous#108）。
+///
+/// 跑的是**工作区那一版**（不是 HEAD）—— 所以发布前试跑看到的就是「改完会怎样」。
+/// `ok` 是引擎算的那一个布尔（= 产物退出 0），客户端**不重算**：`exitCode` 与 `ok` 由引擎
+/// 一起给出，两处各算一次就会出现「绿勾 + exit 2」。
+///
+/// **产物自己失败是 200 + `ok:false`**：那是「跑完了，它退了非 0」这个结果，不是协议错。
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerTestOut {
+    #[serde(default)]
+    pub ok: bool,
+    /// 产物退出码（引擎原文）。老引擎 / 字段缺席时 0 —— 界面按 `ok` 判成败，不靠它。
+    #[serde(default)]
+    pub exit_code: i64,
+    #[serde(default)]
+    pub stdout: String,
+    #[serde(default)]
+    pub stderr: String,
+    /// 产物打印的服务端结果（JSON）。**`None` = 没给 / `null`** → 界面不画 RESULT 盒。
+    #[serde(default)]
+    pub result: Option<serde_json::Value>,
+    /// 引擎那趟跑了多久（毫秒）。
+    #[serde(default)]
+    pub elapsed_ms: u64,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
 impl TriggerValidation {
     /// 头部 chip 上那个数字：**逐条问题**计数（不是去重后的行数）。
     pub fn count(&self) -> usize {
@@ -387,6 +416,15 @@ struct SaveBody<'a> {
 #[derive(Debug, Clone, Serialize)]
 struct NameBody<'a> {
     name: &'a str,
+}
+
+/// 试跑的请求体：`{name, event, params}`。`event` / `params` 是**用户填的原样**（解析在引擎，
+/// 客户端只把 JSON 交给它）—— 这里不裁剪、不补默认值。
+#[derive(Debug, Clone, Serialize)]
+struct TestBody<'a> {
+    name: &'a str,
+    event: &'a serde_json::Value,
+    params: &'a serde_json::Value,
 }
 
 /// 回滚的请求体。`request_id` 是幂等锚（必填）：重放同一串拿回第一次的回执。
@@ -563,6 +601,30 @@ impl TriggerClient {
             .http
             .post(self.url("v1/trigger-projects/validate")?)
             .json(&ValidateBody { name, manifest })
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
+    /// `POST /v1/trigger-projects/test`：拿**工作区那一版**跑一次假事件（Desk#40）。
+    ///
+    /// 不落盘、不提交、不触发真事件 —— 但它真跑产物，而且第一次可能要编译，所以走
+    /// [`Self::long`] 那条无总超时的通道（口径同 `publish`：只掐连不上和一直不来数据）。
+    ///
+    /// 三种回法别混：
+    /// - 200 + `ok:false` = 产物自己失败（结果，`Ok`）；
+    /// - 404 = 没有这个触发器；409 + `stage:"lock"` = 同名触发器正在发布。两条都是 `Err`，
+    ///   原文透出、不美化（`wire.md` 的 test 条目）。
+    pub async fn test(
+        &self,
+        name: &str,
+        event: &serde_json::Value,
+        params: &serde_json::Value,
+    ) -> Result<TriggerTestOut, EngineError> {
+        let resp = self
+            .long
+            .post(self.url("v1/trigger-projects/test")?)
+            .json(&TestBody { name, event, params })
             .send()
             .await?;
         self.json(resp).await
@@ -872,6 +934,52 @@ mod tests {
             body,
             serde_json::json!({ "name": "repo-watch", "toVersion": 11, "requestId": "rb-0001" })
         );
+    }
+
+    #[test]
+    fn 试跑请求体是驼峰外的原样三格() {
+        let event = serde_json::json!({ "type": "git.push" });
+        let params = serde_json::json!({ "repo": "nous" });
+        let body = serde_json::to_value(TestBody {
+            name: "repo-watch",
+            event: &event,
+            params: &params,
+        })
+        .unwrap();
+        // 三个键一个不多：`event` / `params` 是用户填的原文，客户端不许改形状。
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "name": "repo-watch",
+                "event": { "type": "git.push" },
+                "params": { "repo": "nous" }
+            })
+        );
+    }
+
+    #[test]
+    fn 试跑回包六格能落下且失败也是结果() {
+        let raw = serde_json::json!({
+            "ok": false, "exitCode": 2, "stdout": "",
+            "stderr": "参数校验失败：mode = \"singl-shot\"",
+            "result": null, "elapsedMs": 340, "stage": "run"
+        });
+        let out: TriggerTestOut = serde_json::from_value(raw).unwrap();
+        // ok:false 是**结果**：解析成功、六格都在、未知字段透传。
+        assert!(!out.ok);
+        assert_eq!(out.exit_code, 2);
+        assert_eq!(out.stderr, "参数校验失败：mode = \"singl-shot\"");
+        assert_eq!(out.elapsed_ms, 340);
+        // `result: null` 与字段缺席同一个答案：None（界面不画 RESULT 盒）。
+        assert!(out.result.is_none());
+        assert!(out.extra.contains_key("stage"));
+
+        // 老引擎缺格不炸：`ok` false / 码 0 / 空串，不是整条解析失败。
+        let out: TriggerTestOut = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(!out.ok);
+        assert_eq!(out.exit_code, 0);
+        assert!(out.stdout.is_empty() && out.stderr.is_empty());
+        assert!(out.result.is_none());
     }
 
     #[test]
