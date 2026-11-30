@@ -178,6 +178,25 @@ pub struct NewTrigger {
     pub category: Vec<String>,
 }
 
+/// 发布 / 回滚回执里的一条「谁受影响」（引擎半边 Nous#117）。
+///
+/// **判定全在引擎**：哪些组合的参数会因为这次发布 / 回滚失效，是引擎拿 combos 回包
+/// + 新旧 params schema 比出来的。客户端只渲染，不算 diff、不重排、不翻译 `reason`。
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerAffected {
+    /// 组合名（`GET /v1/combos/{section}` 那一行的 `name`）。
+    pub combo: String,
+    /// 这个组合现在传的 params。引擎给 `null` 就是 `None`（没传参数）。
+    #[serde(default)]
+    pub params: Option<serde_json::Value>,
+    /// 为什么它会坏 —— 引擎算的一句话，原样显示。
+    #[serde(default)]
+    pub reason: String,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
 /// 发布的结果。`committed=false` = 没有待提交的改动；`pushed=false` = 本地提交了但推送失败。
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -194,6 +213,10 @@ pub struct TriggerPublish {
     pub branch: Option<String>,
     #[serde(default)]
     pub ahead: i64,
+    /// 「谁受影响」（Nous#117）。**`None` = 引擎没给这个字段**（老引擎 / 117 未落地），
+    /// 界面据此**不画**这一节；`Some(vec![])` = 引擎明确说「没人受影响」。两者不许混。
+    #[serde(default)]
+    pub affected: Option<Vec<TriggerAffected>>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
@@ -266,6 +289,14 @@ pub struct TriggerMutation {
 #[derive(Debug, Clone)]
 pub struct TriggerClient {
     http: reqwest::Client,
+    /// **长请求专用**（发布 / 回滚）：无总超时。
+    ///
+    /// 踩过（Desk#41）：发布是同步长请求（cargo check → build → index → commit → push，
+    /// 1–3 分钟），原来和清单共用 `timeout(30s)` 的 client —— 30 秒后 reqwest 掐连接，
+    /// 界面报「任务挂了」，而引擎还在跑、跑完照样 commit + push。
+    /// 这条通道只掐「连不上」（`connect_timeout`）和「一直不来数据」（`read_timeout`），
+    /// 引擎那边每一步有自己的 `BUILD_TIMEOUT`（180s），卡死由它先报 422 + `stage`。
+    long: reqwest::Client,
     base: Url,
 }
 
@@ -293,9 +324,15 @@ impl TriggerClient {
         })?;
         let http = reqwest::Client::builder()
             .timeout(timeout)
+            .default_headers(headers.clone())
+            .build()?;
+        let long = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            // 引擎侧 BUILD_TIMEOUT 180s/步 × 2 步 + 余量：这条只管「连接活着但不出数据」。
+            .read_timeout(Duration::from_secs(420))
             .default_headers(headers)
             .build()?;
-        Ok(Self { http, base: url })
+        Ok(Self { http, long, base: url })
     }
 
     fn url(&self, path: &str) -> Result<Url, EngineError> {
@@ -392,9 +429,12 @@ impl TriggerClient {
         self.json(resp).await
     }
 
+    /// `POST /v1/trigger-projects/publish`：**同步长请求**，走 [`Self::long`] 那条无总超时的通道。
+    ///
+    /// 同名发布互斥（Nous#109）：正在发布中 → **409 + `stage:"lock"`**，不是网络错误。
     pub async fn publish(&self, name: &str) -> Result<TriggerPublish, EngineError> {
         let resp = self
-            .http
+            .long
             .post(self.url("v1/trigger-projects/publish")?)
             .json(&NameBody { name })
             .send()
@@ -427,8 +467,9 @@ impl TriggerClient {
         to_version: i64,
         request_id: &str,
     ) -> Result<TriggerPublish, EngineError> {
+        // 回滚复用发布那五步，所以超时口径同 `publish`（`wire.md`）：也走长通道。
         let resp = self
-            .http
+            .long
             .post(self.url("v1/trigger-projects/rollback")?)
             .json(&RollbackBody { name, to_version, request_id })
             .send()

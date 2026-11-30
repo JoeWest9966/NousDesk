@@ -25,7 +25,7 @@ use gpui_kit::*;
 
 use nous_engine::EngineError;
 use nous_engine::triggers::{
-    ArchivedTrigger, NewTrigger, TriggerFileMeta, TriggerItem, TriggerList,
+    ArchivedTrigger, NewTrigger, TriggerAffected, TriggerFileMeta, TriggerItem, TriggerList,
     TriggerParam, TriggerPublish,
 };
 
@@ -83,6 +83,10 @@ pub(crate) struct CodeState {
     /// 发布开始时刻（算「已用 37s」）；结束后换成总用时。
     pub publish_started: Option<std::time::Instant>,
     pub publish_elapsed: Option<u64>,
+    /// 上一次发布碰上了 409（Nous#109 的 busy 锁）—— 「引擎那一趟还在跑」。
+    ///
+    /// 不是失败：界面上是提示，且底部按钮换成「上一趟跑完了，看结果」而不是再打一次。
+    pub publish_busy: bool,
     /// 差异视图里被点开的那几段折叠（按折叠块起始下标记）。
     pub diff_open: std::collections::HashSet<usize>,
     /// 只读代码视图 → 编辑（Textarea）。保存后回到只读。
@@ -227,6 +231,7 @@ impl State {
                 preflight: false,
                 publish_started: None,
                 publish_elapsed: None,
+                publish_busy: false,
                 diff_open: std::collections::HashSet::new(),
                 editing: false,
             },
@@ -568,6 +573,7 @@ impl Desktop {
         self.triggers.code.path = None;
         self.triggers.code.publish = None;
         self.triggers.code.publish_error = None;
+        self.triggers.code.publish_busy = false;
         self.triggers.code.notice = None;
         self.triggers.code.base.clear();
         self.triggers.code.preflight = false;
@@ -719,6 +725,15 @@ impl Desktop {
     }
 
     fn publish_trigger(&mut self, cx: &mut Context<Self>) {
+        self.start_publish(None, cx);
+    }
+
+    /// 真正开跑的那一半。`resume = Some(out)` = 上一趟跑完了、这次只是「接着看结果」：
+    /// 把那份回执当成答案（包括 `affected`），不再打第二次 HTTP。
+    ///
+    /// 为什么要这条：409（正在发布）时上一趟还在跑，UI 已经提前把 `busy` 放下了；
+    /// 人再点一下发布应该看到**上一趟的结果**，而不是又碰一次 409。
+    fn start_publish(&mut self, resume: Option<TriggerPublish>, cx: &mut Context<Self>) {
         if let Some(reason) = self.trigger_write_gate("POST", "/v1/trigger-projects/publish") {
             self.notice(reason, true, cx);
             return;
@@ -739,12 +754,18 @@ impl Desktop {
         self.triggers.code.publish_elapsed = None;
         self.triggers.code.publish = None;
         self.triggers.code.publish_error = None;
+        self.triggers.code.publish_busy = false;
         self.triggers.code.notice = Some(("发布中：cargo check → build → index → commit → push".into(), false));
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let Some(handle) = crate::TOKIO.get().cloned() else { return };
-            let n = name.clone();
-            let res = handle.spawn(async move { client.publish(&n).await }).await;
+            let res = match resume {
+                Some(out) => Ok(Ok(out)),
+                None => {
+                    let Some(handle) = crate::TOKIO.get().cloned() else { return };
+                    let n = name.clone();
+                    handle.spawn(async move { client.publish(&n).await }).await
+                }
+            };
             let _ = this.update(cx, |this, cx| {
                 this.triggers.code.busy = false;
                 this.triggers.code.publish_elapsed = this
@@ -774,7 +795,14 @@ impl Desktop {
                         this.triggers.code.publish = Some(out);
                     }
                     Ok(Err(e)) => {
-                        this.triggers.code.publish_error = Some(format!("发布失败：{e}"));
+                        // 409（Nous#109 的 busy 锁）= 「正在发布，等这一趟跑完」——
+                        // 人要做的事就是等，不是修，所以不进红错栏（Desk#41）。
+                        if let Some(busy) = publish_busy_text(&e) {
+                            this.triggers.code.publish_busy = true;
+                            this.triggers.code.notice = Some((busy, false));
+                        } else {
+                            this.triggers.code.publish_error = Some(format!("发布失败：{e}"));
+                        }
                     }
                     Err(e) => {
                         this.triggers.code.publish_error = Some(format!("任务挂了：{e}"));
@@ -2385,6 +2413,68 @@ fn params_json<'a>(
     drafts.iter().filter_map(|d| param_json(d, cx)).collect()
 }
 
+// ── 发布 / 回滚共用的两个纯函数 ─────────────────────────────────────────────
+
+/// 这次失败到底是「正在发布，等这一趟跑完」还是真错误（Desk#41）。
+///
+/// 引擎同名发布互斥（Nous#109）：正在发布中再点发布 / 回滚 → **409 + `stage:"lock"`**。
+/// 它不是失败 —— 人要做的事就是等，所以不该跟网络错误一个待遇（红错 + 「发布失败：…」）。
+///
+/// 只有 409 **并且**文案看起来像 busy / 正在发布才认：保存那边也用 409 表示 etag 不符，
+/// 那条不能变成「正在发布」。返回 `Some(文案)` = 走提示（非红），`None` = 走真错误那条路。
+fn publish_busy_text(err: &EngineError) -> Option<String> {
+    let EngineError::Engine { status, message, body } = err else {
+        // 连接断了 / 任务挂了：这是真错误，不在这里拦。
+        return None;
+    };
+    if *status != 409 {
+        return None;
+    }
+    let body = body.as_deref().unwrap_or_default();
+    let stage = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("stage").and_then(|s| s.as_str()).map(str::to_owned))
+        .unwrap_or_default();
+    let busy = stage == "lock"
+        || message.contains("正在发布")
+        || message.contains("busy")
+        || body.contains("\"lock\"");
+    busy.then(|| "正在发布，等这一趟跑完再试".to_string())
+}
+
+/// 「谁受影响」那几行字（Desk#41 的补充，引擎半边 Nous#117）。
+///
+/// **一处实现三处用**（decisions.md 2026-12-04）：发布 preflight、发布结果、回滚确认屏
+/// 都调这一个。判定（哪些组合的参数会失效）**必须是引擎回包** —— 这里只摆字，不算 diff。
+///
+/// - `None`（引擎没给这个字段，老引擎 / 117 未落地）→ **空**，调用方整节不画；
+/// - `Some(&[])`（引擎明确说没人受影响）→ 一行说明，不是空白；
+/// - 每行：`组合名 · 参数 · 引擎给的原因 · 引擎回包`，参数过长截断（372px 侧栏放不下一行 JSON）。
+fn affected_rows(affected: Option<&[TriggerAffected]>) -> Vec<String> {
+    let Some(items) = affected else {
+        return Vec::new();
+    };
+    if items.is_empty() {
+        return vec!["没人受影响 · 引擎回包".to_string()];
+    }
+    items
+        .iter()
+        .map(|a| {
+            let params = match &a.params {
+                Some(v) if !v.is_null() => short(&v.to_string(), 60),
+                _ => "没传参数".to_string(),
+            };
+            let reason = if a.reason.trim().is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", short(a.reason.trim(), 80))
+            };
+            // 尾巴上挂「引擎回包」：判定是引擎算的，Desk 不算 diff（decisions.md 2026-12-04）。
+            format!("{} · {}{} · 引擎回包", a.combo, params, reason)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod param_tests {
     use super::PARAM_KINDS;
@@ -2399,7 +2489,6 @@ mod param_tests {
 #[cfg(test)]
 mod cat_pick_tests {
     use super::pick_vocab;
-
     fn v(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
     }
@@ -2422,6 +2511,110 @@ mod cat_pick_tests {
     fn duplicates_collapse() {
         let got = pick_vocab(&v(&["工程", "工程"]), &v(&["工程"]));
         assert_eq!(got, v(&["工程"]));
+    }
+}
+
+// ── 渲染 ───────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod publish_busy_tests {
+    use super::publish_busy_text;
+    use nous_engine::EngineError;
+
+    fn engine(status: u16, message: &str, body: Option<&str>) -> EngineError {
+        EngineError::Engine {
+            status,
+            message: message.to_string(),
+            body: body.map(str::to_owned),
+        }
+    }
+
+    /// 票面验收 2：409（Nous#109 的 busy 锁）不许跟网络错误一个待遇。
+    #[test]
+    fn publish_busy_lock_is_not_an_error() {
+        let text = publish_busy_text(&engine(
+            409,
+            "[lock] 正在发布中：repo-watch",
+            Some(r#"{"error":"正在发布中：repo-watch","stage":"lock"}"#),
+        ));
+        let text = text.expect("409 要认成「正在发布」");
+        assert!(text.contains("正在发布"), "文案要说是正在发布：{text}");
+        assert!(text.contains("等这一趟跑完"), "要给出可做的事：{text}");
+        // 不许把引擎原文混进去当红错（那是「发布失败」的样子）。
+        assert!(!text.contains("发布失败"), "409 不该写成失败：{text}");
+    }
+
+    /// 没带 `stage` 的 409 也认 —— 引擎只要说「busy / 正在发布」就够。
+    #[test]
+    fn plain_409_counts_as_busy() {
+        assert!(publish_busy_text(&engine(409, "正在发布中", None)).is_some());
+        assert!(publish_busy_text(&engine(409, "busy: repo-watch", None)).is_some());
+        // 但 409 说别的（比如保存的 etag 冲突）不算「正在发布」。
+        assert!(publish_busy_text(&engine(409, "etag 不符", None)).is_none());
+    }
+
+    /// 422 带 `stage:check|build|index|commit` 是真失败，要走红错那条路。
+    #[test]
+    fn stage_failures_stay_errors() {
+        assert!(publish_busy_text(&engine(422, "[build] 编不过", None)).is_none());
+        assert!(publish_busy_text(&engine(500, "炸了", None)).is_none());
+    }
+}
+
+#[cfg(test)]
+mod affected_tests {
+    use super::affected_rows;
+    use nous_engine::triggers::TriggerAffected;
+
+    fn row(combo: &str, params: Option<serde_json::Value>, reason: &str) -> TriggerAffected {
+        TriggerAffected {
+            combo: combo.to_string(),
+            params,
+            reason: reason.to_string(),
+            extra: Default::default(),
+        }
+    }
+
+    /// 引擎没给 `affected` → 这一节**不画**（不是画「没人受影响」）。
+    #[test]
+    fn absent_affected_draws_nothing() {
+        assert!(affected_rows(None).is_empty());
+    }
+
+    /// 引擎明确说「没人受影响」→ 一行说明，不是空白。
+    #[test]
+    fn empty_affected_says_nobody() {
+        let rows = affected_rows(Some(&[]));
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].contains("没人受影响"), "{} ", rows[0]);
+    }
+
+    /// 两条受影响 → 两行，组合名 + 参数 + 引擎的原因都在（引擎算的判定，Desk 只摆）。
+    #[test]
+    fn affected_rows_show_combo_params_and_reason() {
+        let items = vec![
+            row("team-review", Some(serde_json::json!({"mode":"digest"})), "新增必填参数 mode，这个组合没传"),
+            row("nightly-archive", None, "删掉的参数 epoch 还在用"),
+        ];
+        let rows = affected_rows(Some(&items));
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].contains("team-review"));
+        assert!(rows[0].contains("mode"), "params 要露出来：{}", rows[0]);
+        assert!(rows[0].contains("新增必填参数"), "原因原样：{}", rows[0]);
+        assert!(rows[1].contains("nightly-archive"));
+        assert!(rows[1].contains("没传参数"), "params 缺省要写清楚：{}", rows[1]);
+        // 判定标签写「引擎回包」：客户端不算 diff（decisions.md 2026-12-04）。
+        assert!(rows[0].contains("引擎"), "判定来源要标出来：{}", rows[0]);
+    }
+
+    /// 参数太长要截断 —— 372px 的侧栏放不下一行 JSON。
+    #[test]
+    fn long_params_are_truncated() {
+        let long = serde_json::json!({ "a": "x".repeat(400) });
+        let items = vec![row("c", Some(long), "r")];
+        let rows = affected_rows(Some(&items));
+        assert!(rows[0].chars().count() < 200, "没截断：{}", rows[0]);
+        assert!(rows[0].contains('…'));
     }
 }
 
@@ -5110,6 +5303,20 @@ impl Desktop {
             .collect();
         let file_count = code.files.len();
 
+        // 「谁受影响」：引擎回包里的 `affected`（Nous#117）。**字段缺席就整节不画** ——
+        // 不能把「引擎没说」画成「没人受影响」（那是两句不同的话）。
+        // 发布结果回来后用结果里那份（引擎已经算过一遍）；没结果时用上一次的。
+        let affected_lines = affected_rows(
+            code.publish
+                .as_ref()
+                .and_then(|p| p.affected.as_deref()),
+        );
+        let affected_known = code
+            .publish
+            .as_ref()
+            .map(|p| p.affected.is_some())
+            .unwrap_or(false);
+
         let repo_line = match &repo {
             Some(r) => {
                 let mut bits = vec![r.branch.clone().unwrap_or_else(|| "—".into())];
@@ -5200,6 +5407,39 @@ impl Desktop {
                          推送失败则本地提交留着，不会丢。",
                     ),
             )
+            .when(affected_known, |el| {
+                let rows: Vec<AnyElement> = affected_lines
+                    .iter()
+                    .map(|line| {
+                        div()
+                            .text_size(t().fs(9.5))
+                            .line_height(t().d(14.))
+                            .text_color(rgb(if line.contains("没人受影响") {
+                                t().p.accent_fg
+                            } else {
+                                t().p.warn
+                            }))
+                            .child(line.clone())
+                            .into_any_element()
+                    })
+                    .collect();
+                el.child(
+                    div()
+                        .pt(t().d(7.))
+                        .border_t(t().d(1.))
+                        .border_color(rgb(t().p.line_soft))
+                        .flex()
+                        .flex_col()
+                        .gap(t().d(3.))
+                        .child(
+                            div()
+                                .text_size(t().fs(9.5))
+                                .text_color(rgb(t().p.muted))
+                                .child("谁受影响 · 引擎回包"),
+                        )
+                        .children(rows),
+                )
+            })
             .when(running || elapsed.is_some(), |el| {
                 el.child(
                     div()
@@ -5427,7 +5667,11 @@ impl Desktop {
                                 div()
                                     .text_size(t().fs(10.5))
                                     .text_color(rgb(t().p.muted))
-                                    .child("点下面的「发布」开始。")
+                                    .child(if self.triggers.code.publish_busy {
+                                        "引擎那一趟还在跑。跑完点下面那颗按钮看结果。"
+                                    } else {
+                                        "点下面的「发布」开始。"
+                                    })
                             })),
                     ),
             )
@@ -5505,6 +5749,14 @@ impl Desktop {
                                     if this.triggers.code.busy {
                                         return;
                                     }
+                                    // 上一趟碰了 409：引擎那边还在跑，别又打一次 —— 直接刷新看结果。
+                                    if this.triggers.code.publish_busy {
+                                        this.triggers.code.publish_busy = false;
+                                        this.triggers.code.notice = None;
+                                        this.load_trigger_list(true, cx);
+                                        cx.notify();
+                                        return;
+                                    }
                                     // 先出检查单，别让人对着一个五步流水线干等。
                                     this.triggers.code.preflight = true;
                                     cx.notify();
@@ -5518,7 +5770,13 @@ impl Desktop {
                                     div()
                                         .text_size(t().fs(11.))
                                         .text_color(rgb(t().p.on_accent))
-                                        .child(if busy { "发布中…" } else { "发布…" }),
+                                        .child(if busy {
+                                            "发布中…"
+                                        } else if self.triggers.code.publish_busy {
+                                            "看上一趟的结果"
+                                        } else {
+                                            "发布…"
+                                        }),
                                 ),
                         )
                     }),
