@@ -842,8 +842,8 @@ impl Desktop {
     }
 
     /// 详情头点「试跑 ›」：先查门控（等票 / 模块没开就不发请求），再把这条的参数
-    /// 铺成取值行。**每次开都重铺**：清单可能刚拉过（参数变了），旧那几行就不对了；
-    /// 事件文本不重置（改完再跑是这个层的主张）。
+    /// 铺成取值行。事件文本不重置（改完再跑是这个层的主张）；参数行只在**清单声明变了**
+    /// 的时候重铺（`trigger_test::same_shape`）—— 关一次层再打开，草稿不该丢。
     fn open_test(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(reason) = self.trigger_write_gate("POST", "/v1/trigger-projects/test") {
             self.notice(reason, true, cx);
@@ -854,21 +854,27 @@ impl Desktop {
             let Some(item) = self.triggers.current() else { return };
             item.params.clone()
         };
-        let rows = crate::trigger_test::rows(&params);
-        let mut inputs: Vec<Option<Entity<InputState>>> = Vec::with_capacity(rows.len());
-        for row in &rows {
-            // `select` 行走下拉（点选项就定值），不开输入框。
-            if row.kind == "select" {
-                inputs.push(None);
-                continue;
+        // 同一条触发器、清单声明也没动：**不重铺** —— 改过的取值与建好的输入框都留着
+        // （关一次层再打开，草稿不该丢）；声明变了才重建，否则框和参数对不上号。
+        let keep_draft = self.triggers.test_name.as_deref() == Some(name)
+            && crate::trigger_test::same_shape(&self.triggers.test_params, &params);
+        if !keep_draft {
+            let rows = crate::trigger_test::rows(&params);
+            let mut inputs: Vec<Option<Entity<InputState>>> = Vec::with_capacity(rows.len());
+            for row in &rows {
+                // `select` 行走下拉（点选项就定值），不开输入框。
+                if row.kind == "select" {
+                    inputs.push(None);
+                    continue;
+                }
+                let hint: &'static str = if row.required { "必填" } else { "值" };
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
+                input.update(cx, |s, cx| s.set_value(&row.value, window, cx));
+                inputs.push(Some(input));
             }
-            let hint: &'static str = if row.required { "必填" } else { "值" };
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
-            input.update(cx, |s, cx| s.set_value(&row.value, window, cx));
-            inputs.push(Some(input));
+            self.triggers.test_params = rows;
+            self.triggers.test_inputs = inputs;
         }
-        self.triggers.test_params = rows;
-        self.triggers.test_inputs = inputs;
         self.triggers.test_name = Some(name.to_string());
         self.triggers.test_open = true;
         self.triggers.test_busy = false;
@@ -7490,8 +7496,9 @@ impl Desktop {
                 .items_center()
                 .justify_center()
                 .p(t().d(22.))
-                .rounded(t().r(7.)
-                )
+                .rounded(t().r(7.))
+                // 虚线：这是「还没有东西」的占位，不是一格输出（demo C 的空盒）。
+                .border_dashed()
                 .border(t().d(1.))
                 .border_color(rgb(t().p.line))
                 .child(

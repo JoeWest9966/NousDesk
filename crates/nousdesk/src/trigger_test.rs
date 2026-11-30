@@ -86,6 +86,18 @@ fn scalar_text(v: &serde_json::Value) -> Option<String> {
     }
 }
 
+/// 清单参数声明与现在这几行是不是**同一份**（名字 + 类型，按顺序）。
+///
+/// 同一个触发器再打开试跑层时用：同一份就不重铺 —— 改过的取值、建好的输入框都留着
+/// （关一次层不该丢一次草稿）；声明变了就必须重铺，否则输入框和参数对不上号。
+pub(crate) fn same_shape(rows: &[Row], params: &[TriggerParam]) -> bool {
+    rows.len() == params.len()
+        && rows
+            .iter()
+            .zip(params)
+            .all(|(row, p)| row.name == p.name && row.kind == p.kind)
+}
+
 /// 取值行 → 请求体的 `params` 对象。
 ///
 /// **类型按清单声明的 `type` 转**（`number` / `epoch` 给数字、`boolean` 给布尔、其余给串）；
@@ -209,6 +221,25 @@ mod tests {
         // 下拉不许空着：没默认就选第一项。
         assert_eq!(rows[2].value, "single-shot");
         assert!(rows[2].note.is_empty());
+    }
+
+    #[test]
+    fn same_shape_keeps_a_draft_when_the_manifest_has_not_moved() {
+        let params = vec![
+            param("repo", "string", true, None),
+            param("max_events", "number", false, Some(serde_json::json!(10))),
+        ];
+        // 同一份清单：层再打开时不重铺，改过的取值与建好的输入框都留着。
+        assert!(same_shape(&rows(&params), &params));
+        // 名字 / 类型 / 顺序动了：重铺（不然输入框和参数对不上号）。
+        let renamed = vec![params[0].clone(), param("count", "number", false, None)];
+        assert!(!same_shape(&rows(&params), &renamed));
+        let retyped = vec![params[0].clone(), param("max_events", "epoch", false, None)];
+        assert!(!same_shape(&rows(&params), &retyped));
+        let swapped = vec![params[1].clone(), params[0].clone()];
+        assert!(!same_shape(&rows(&params), &swapped));
+        // 第一次打开（还没铺过）：必须铺。
+        assert!(!same_shape(&[], &params));
     }
 
     #[test]
