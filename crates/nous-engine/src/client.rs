@@ -1538,6 +1538,8 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     // Desk#36：发布历史 + 一键回滚（引擎半边 Nous#107）。
     ("GET", "v1/trigger-projects/history"),
     ("POST", "v1/trigger-projects/rollback"),
+    // Desk#69：发布前的引用面（引擎半边 Nous#117）。名字走**路径段**，不是 query。
+    ("GET", "v1/trigger-projects/{name}/preflight"),
     ("GET", "v1/combos/{section}"),
     ("PATCH", "v1/combos/{section}/{name}"),
     ("GET", "v1/selection"),

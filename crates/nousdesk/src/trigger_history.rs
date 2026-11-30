@@ -260,7 +260,9 @@ fn current_index(entries: &[TriggerHistoryEntry], item_version: &str) -> Option<
 /// 历史条目里引擎给的参数快照（`params`，对象数组或名字数组）。
 /// 读不出来就是 `None` —— 不拿摘要人写的字去凑一份 diff。
 fn params_snapshot(entry: &TriggerHistoryEntry) -> Option<Vec<String>> {
-    let arr = entry.extra.get("params")?.as_array()?;
+    // `params` 是类型字段（Nous#117 起）；老回包只把它留在 `extra` 里 → 两处都认。
+    let value = entry.params.as_ref().or_else(|| entry.extra.get("params"))?;
+    let arr = value.as_array()?;
     let mut out = Vec::with_capacity(arr.len());
     for it in arr {
         match it {

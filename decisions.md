@@ -2384,3 +2384,21 @@ trigger 之间能互相调用（现在没有），左栏要变成树 —— 那�
 
 **反悔点**：引擎给 fires 加 SSE 增量时，`Fires::absorb` 换成「按 `fire_at` 插入到表头」，
 `exhausted` / `cursor` 两处不动；真给回包正文时，展开块里补一行 `fires_kv("回包", …)`。
+## 2026-12-04 · 引用层的「谁受影响」在确认屏用反向清单，回执才用引擎的 `affected`
+
+**决定**（Desk#69，在 demo B 的选择之后落一个执行细节）：
+
+- **回滚确认屏**（#37 那张屏）的「谁受影响」表用**同一份反向清单**（`GET /v1/combos/{section}`
+  按 `trigger` 投影）：组合 / 传的参数 / 引擎算的当前状态。表头标签写「引擎回包 · 反向清单」。
+- **`affected` 只在回包里有**：引擎在 `POST /v1/trigger-projects/rollback` 的**动作里**才算
+  「这次变更会弄坏谁」（Nous#117 的 `affected_between`），确认屏下手之前拿不到。
+  `GET /v1/trigger-projects/{name}/preflight` 比的是 **HEAD vs 盘上草稿**（发布方向），
+  不是「盘上 vs 目标版本」—— 拿它回答回滚影响面等于撒谎，所以**不用**。
+- 所以确认屏第三列写组合**现在**的引擎判定 + 一句「回滚后会坏谁，引擎在回包 `affected` 里说。
+  Desk 不算 diff」；回执回来时（发布 / 回滚同一张表）第三列换成引擎的 `reason`。
+- 表格只有一处渲染（`trigger_refs::impact` + `triggers::impact_table`）：发布回执、回滚回执、
+  回滚确认屏三处共用 —— 改列头改一次。
+
+**反悔点**：如果内核给 `preflight` 加 `?toVersion=`（按目标版本算），确认屏改成调它、
+第三列直接写引擎的判定，反向清单退回「谁钉着它」那一栏；那时删掉 `impact()` 的
+`ReverseList` 分支即可，表结构不动。
