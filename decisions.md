@@ -2194,3 +2194,47 @@ HEAD —— demo 里那几行是从源码树抄的，不是 `/v1/*` 回包，贴
   没有硬编码色值。空历史给一行「还没有快照」——入口常驻，不做「看不见的入口」。
 - **反悔点**：真要「右键 composer 出草稿历史」，先 `TextareaState::context_menu(false)` 接管整个右键菜单
   （剪切/复制/粘贴 + 草稿历史一起画），一次做全；别只在组件自己的菜单上再叠一层。
+
+## 2026-12-04 · 长粘贴：先问一句 + 「转附件」走能力门，**不假装有上传端点**（Desk#63 · demo 08-B）
+
+**决定**（照 demo 08-B 方案 B「粘贴前询问」；票面写着「不可逆多走一步」）：
+
+- **阈值 2000 字**（字符数，不是字节），**含等号**：1999 不问、2000 就问。理由：2000 字 ≈ 一屏半
+  日志、约 2000 tokens 量级 —— 小到聊天不心疼，大到每轮都带着它就贵了。判定只有
+  `attachments::should_ask` 一份，`composer.rs` 里不出现阈值常量（有单测钉住）。
+- **拦截点**是 `Textarea::on_paste`（库的正规钩子，返回 `true` = 吃掉这次粘贴）。`composer::render`
+  多收一个 `composer::Paste { bar, on_paste }`（由调用方注入，composer 自己不持状态），唯一调用点
+  `app.rs::render_chat` 补一处。
+- **这条粘贴的内容落在客户端状态里，不进输入框**（`Bar::Ask` 暂存原文）。三条出口：
+  「整段入消息」原样落进输入框（不截断、不改写，补一行 `⚠ 占约 M tokens/轮（估算）`，**不阻塞发送**）、
+  「转附件（推荐）」、「取消」。**取消是唯一允许粘贴文本消失的出口**（用户明确选的），其余路径一律
+  不许静默吞掉。
+- **`on_paste` 拿不到光标位置**（`ClipboardItem` 里没有），所以「整段入消息」贴在输入框**末尾**；
+  已有内容不清空（不吃掉用户已经打的字）。这条限制记在 `验证.md` 的人工验收里。
+- **异步兜底**：Wayland 上同步读剪贴板一般给 `Some`；万一走库的异步路径，那次粘贴**不经过**
+  `on_paste` —— 用 `InputEvent::Change` 的字数增量补同一条代价提示，不撤销、不改写。
+- **图片 / 文件不吞**：`ClipboardItem::text() == None` → 保持库的默认行为，另给一行「暂时只支持
+  文本转附件」。
+
+**「转附件」这一半：能力门 + 诚实降级**（这是本决定的核心）：
+
+- `POST /v1/resources` **在内核、`wire.md`、`CLIENT_PATHS`、`dead_paths.rs` 里都不存在**（notes
+  `engine.md` §5 / `desk-ui.md` §4.3 查实）。所以客户端**不写**任何这条端点的调用 —— 写了会让
+  Desk#14 的 `route_drift` 每次连上都喊「客户端认得但引擎没有」、`dead_paths` 的守卫测试直接红。
+- 判定放在协议层：`Capabilities::resources_upload()` 读 `/v1/capabilities` 顶层的
+  `resources.upload`（原样透传在 `extra` 里），**缺省 `false`**；Desk 侧的唯一门是
+  `capability::attachments_enabled` / `attachments_disabled_reason`（理由只有这一份）。
+- 引擎没声明时**按钮灰着、不挂点击、不画可点光标**，选择条里一行理由
+  「转附件：引擎还没有附件接口（缺 POST /v1/resources）」。**不许假成功**、不许把粘贴内容悄悄丢进
+  一个「已转附件」的假状态。
+- 万一引擎已声明、客户端还没接上（将来中间态），点了「转附件」的出口是：文本**还回输入框** +
+  一行「客户端还没接上（缺 POST /v1/resources）」—— 老实说，不假装成功。那一支代码上有
+  `TODO(kernel)` 注释点名缺口。
+
+**反悔点（什么时候把门打开）**：内核落地 `POST /v1/resources` 那天，按顺序做四件事 ——
+① `client.rs` 加方法并在 `CLIENT_PATHS` 登记 `("POST","v1/resources")`；② `dead_paths.rs` 的
+`ENGINE_ROUTES` 补这条（守卫测试同时放开）；③ `wire.md` 的「合同外调用」写清形状；
+④ 把 `Desktop::paste_choice` 的 `Choice::Attach` 分支从「还回输入框」换成真上传（并把引用塞进
+消息），同时删掉那条 `TODO(kernel)`。只有做到 ④ 才算「转附件」真的成立；①②③ 是那一步的前提，
+不是另一张票的尾巴。另外：等回包形状定死（而不是「大概这样」）之后，可以把
+`resources_upload()` 从「读 `extra`」升级成强类型字段 —— 在那之前加 `struct` 等于替内核决定回包。

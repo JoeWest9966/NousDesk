@@ -1,0 +1,551 @@
+//! 长粘贴（> 阈值）先问一句：整段入消息 / 转附件 / 取消（Desk#63 · demo 08-B 方案 B）。
+//!
+//! 为什么是「粘贴前询问」而不是静默转附件：6000 字的日志贴进去，之后**每一轮**都带着
+//! 它算 token、进上下文。不可逆的动作多走一步，钱留在用户手里（AGENTS「先删后加」）。
+//!
+//! 这一层的分工：
+//!
+//! - **纯逻辑全在这里、全可单测**：[`should_ask`]（阈值）、[`est_tokens`]（估算）、
+//!   [`intake`]（这次粘贴走哪条路）、[`hot`]（哪颗按钮挂点击）、[`thousand`]（数字排版）。
+//! - **状态**是 `Option<Bar>`，由 `Desktop` 持有（`app.rs`）；这里只提供类型和文案。
+//! - **渲染**是 [`bar`]：输入区上方一条，选择条本身不持状态、不碰 HTTP。
+//!
+//! 三条硬边界：
+//!
+//! 1. **没有假成功。** 引擎今天没有 `POST /v1/resources`（`wire.md` / `CLIENT_PATHS` /
+//!    `dead_paths.rs` 里都没有），所以「转附件」**恒为灰**（`capability::attachments_enabled`
+//!    缺省 `false`），理由一行可见。不许假上传、不许静默吞掉粘贴内容。
+//! 2. **不许静默丢文本。** 走到「整段入消息」就原样落进输入框（不截断、不改写），
+//!    只补一行「⚠ 占约 M tokens/轮（估算）」；`on_paste` 没拦到（异步剪贴板）时靠
+//!    `InputEvent::Change` 的字数增量补同一条提示。
+//! 3. **图片 / 文件不吞。** 剪贴板里没有文本（`ClipboardItem::text() == None`）→
+//!    [`Intake::NotText`]，保持库的默认行为，另给一行「暂时只支持文本」。
+//!
+//! TODO(kernel)：`POST /v1/resources`。等内核落地后要做的是 —— 打开
+//! [`crate::capability::attachments_enabled`] 这条门、在 `client.rs` 加方法并在
+//! `CLIENT_PATHS` 登记、`dead_paths.rs` 白名单、`wire.md` 补一节，然后把
+//! `Desktop::paste_choice` 的 `Choice::Attach` 分支从「老实说没钱」换成真上传。
+//! 现在**一处都不要先写**（`route_drift` / `dead_paths` 的守卫测试会红）。
+
+use std::rc::Rc;
+
+use gpui_kit::prelude::{FluentBuilder as _, StatefulInteractiveElement as _};
+use gpui_kit::*;
+
+/// 这一帧的皮。和 `composer.rs` / `slash.rs` 同一个写法：渲染层不自己存主题。
+fn t() -> crate::theme::Skin {
+    crate::theme::cur()
+}
+
+/// 多大的粘贴值得先问一句（**字**，不是字节）。
+///
+/// 2000 字 ≈ 一屏半的日志、约 2000 tokens 量级 —— 小到聊天不心疼，大到每轮都带着它就贵了。
+/// 边界按「阈值本身就算超」：1999 不问、2000 就问（`should_ask` 的单测钉住这三档）。
+pub const ASK_THRESHOLD_CHARS: usize = 2000;
+
+/// 这次粘贴要不要先问一句。`chars` 是**字符数**（`text.chars().count()`，中文一个字算一个）。
+pub fn should_ask(chars: usize) -> bool {
+    chars >= ASK_THRESHOLD_CHARS
+}
+
+/// token 估算 —— **是估算，不是精确值**（界面上必须带「估算」两个字）。
+///
+/// 公式：CJK 字符 1 个算 1 token，其余字符 4 个算 1 token（向上取整）。
+/// 真实的切分由各家的 tokenizer 决定，同一段中文不同 provider 差 10~30%；
+/// 这里只需要「量级对不对」，所以故意简单到能一眼看懂、能单测。
+pub fn est_tokens(text: &str) -> usize {
+    let mut cjk = 0usize;
+    let mut other = 0usize;
+    for ch in text.chars() {
+        if is_cjk(ch) {
+            cjk += 1;
+        } else {
+            other += 1;
+        }
+    }
+    // 向上取整：4 个非 CJK 字符算一个 token（不足 4 个也算一个，别让 1 个字估成 0）。
+    cjk + other.div_ceil(4)
+}
+
+/// 中日韩文字 / 全角标点 / 扩展区的汉字。够用就行：漏判只会让估算偏小一点。
+fn is_cjk(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x2E80..=0x9FFF      // 部首扩展 ~ CJK 统一表意文字（含 3000–303F 全角标点）
+            | 0xF900..=0xFAFF // 兼容汉字
+            | 0xFE30..=0xFE4F // 兼容形式
+            | 0xFF00..=0xFF60 // 全角 ASCII
+            | 0x20000..=0x2FA1F // 扩展 B 及以后（surrogate pair 在 char 层已经是一个字）
+    )
+}
+
+/// 数字排版：`6214` → `6,214`。只给「粘贴了 N 字」这种一眼要读量级的地方用。
+pub fn thousand(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// 一次粘贴的内容。超阈值才建，`None` 时连文本都不留（别让每次粘贴都存一份）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ask {
+    /// 粘贴进来的原文。选「整段入消息」时**原样**落进输入框，不截断、不改写。
+    pub text: String,
+    /// 字符数（`text.chars().count()`）。
+    pub chars: usize,
+    /// token 估算（见 [`est_tokens`]）。
+    pub tokens: usize,
+}
+
+impl Ask {
+    /// 超阈值就地建一条；没到阈值返回 `None`（调用方就当普通粘贴放行）。
+    pub fn new(text: impl Into<String>) -> Option<Self> {
+        let text = text.into();
+        let chars = text.chars().count();
+        should_ask(chars).then(|| Self {
+            tokens: est_tokens(&text),
+            chars,
+            text,
+        })
+    }
+
+    /// 选择条上那句：「📋 粘贴了 6,214 字（约 2,900 tokens · 估算）」。
+    pub fn header(&self) -> String {
+        format!(
+            "📋 粘贴了 {} 字（约 {} tokens · 估算）",
+            thousand(self.chars),
+            thousand(self.tokens)
+        )
+    }
+}
+
+/// 「整段入消息」之后留在状态区的那一行：这一轮要花多少（**不阻塞发送**）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cost {
+    /// 整条消息的字数（不是只算粘贴那一段 —— 每轮带的是整条）。
+    pub chars: usize,
+    pub tokens: usize,
+}
+
+impl Cost {
+    /// 从整条消息现算。`chars` 与 `tokens` 同一份来源，不会出现「字数按粘贴、token 按全文」。
+    pub fn for_text(text: &str) -> Self {
+        Self {
+            chars: text.chars().count(),
+            tokens: est_tokens(text),
+        }
+    }
+
+    /// 「⚠ 占约 2,900 tokens/轮（估算）· 输入框 6,214 字」。
+    pub fn line(&self) -> String {
+        format!(
+            "⚠ 占约 {} tokens/轮（估算）· 输入框 {} 字",
+            thousand(self.tokens),
+            thousand(self.chars)
+        )
+    }
+}
+
+/// 输入区上方那条（一次只有一条）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Bar {
+    /// 刚粘贴了超阈值文本，等用户选路。
+    Ask(Ask),
+    /// 已经决定「整段入消息」（或 `on_paste` 没拦到的兜底）：留一行代价，不阻塞。
+    Cost(Cost),
+    /// 一行提示（剪贴板里不是文本、以及「引擎声明了但客户端还没接上」这种实话）。
+    Note(String),
+}
+
+/// 选择条上的三颗按钮。`Cancel` 在 [`Bar::Cost`] / [`Bar::Note`] 上就是「收起」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    /// 整段入消息：原样落进输入框，补一行代价提示。
+    Full,
+    /// 转附件（推荐）：**引擎今天没有这条接口** → 灰着。
+    Attach,
+    Cancel,
+}
+
+/// 这颗按钮挂不挂点击。**唯一的判定**（渲染从它派生，单测钉住）：
+/// 转附件在能力没声明时不挂 handler —— 灰且真按不动，不是「灰着还能点」。
+pub fn hot(choice: Choice, attach_enabled: bool) -> bool {
+    match choice {
+        Choice::Attach => attach_enabled,
+        Choice::Full | Choice::Cancel => true,
+    }
+}
+
+/// 一次粘贴往哪走（纯函数；真正的剪贴板读取在 `app.rs` 的 `on_paste`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Intake {
+    /// 拦下来先问（返回 `true` = 吃掉这次粘贴）。
+    Ask(Ask),
+    /// 短文本：放行，交给库自己插（返回 `false`）。
+    Insert,
+    /// 剪贴板里没有文本（图片 / 文件）：放行（库有自己的默认行为），另给一行提示。
+    NotText,
+}
+
+/// `on_paste` 拿到的那段文本 → 走哪条路。
+///
+/// 只有「文本 + 超阈值」才拦。图片（`ClipboardItem::Image`，`text()` 为 `None`）和
+/// 复制文件（`text()` 给的是路径文本，通常很短）都走默认行为 —— 不静默吞掉。
+pub fn intake(text: Option<&str>) -> Intake {
+    match text {
+        None => Intake::NotText,
+        Some(text) => match Ask::new(text) {
+            Some(ask) => Intake::Ask(ask),
+            None => Intake::Insert,
+        },
+    }
+}
+
+/// 点一颗按钮的回调。`Rc` 是为了三颗按钮共用同一个闭包（照 `slash::OnPick` 的写法）。
+pub type OnChoice = Rc<dyn Fn(&Choice, &mut Window, &mut App) + 'static>;
+
+/// 画输入区上方那条。`attach_reason` = 转附件为什么按不动（`None` = 能按）。
+pub fn bar(state: &Bar, attach_reason: Option<String>, on_choice: OnChoice) -> AnyElement {
+    match state {
+        Bar::Ask(ask) => ask_bar(ask, attach_reason, &on_choice),
+        // 代价提示是警告色：它说的是「这一轮会贵」，不是「出错了」。
+        Bar::Cost(cost) => line_bar(cost.line(), Tone::Warn, "收起", &on_choice),
+        Bar::Note(text) => line_bar(text.clone(), Tone::Info, "关闭", &on_choice),
+    }
+}
+
+/// 一条提示的底色：信息（主色浅底）/ 警告（警告浅底）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    Info,
+    Warn,
+}
+
+impl Tone {
+    fn bg(self) -> u32 {
+        match self {
+            Tone::Info => t().p.accent_soft,
+            Tone::Warn => t().p.warn_soft,
+        }
+    }
+
+    fn fg(self) -> u32 {
+        match self {
+            Tone::Info => t().p.accent_fg,
+            Tone::Warn => t().p.warn,
+        }
+    }
+}
+
+/// 「📋 粘贴了 N 字…」+ 三颗按钮（demo 08-B 的 `sysbar info` 那一行）。
+fn ask_bar(ask: &Ask, attach_reason: Option<String>, on_choice: &OnChoice) -> AnyElement {
+    let attach_enabled = attach_reason.is_none();
+    div()
+        .flex()
+        .flex_col()
+        .gap(t().d(4.))
+        .w_full()
+        .rounded(t().r(6.))
+        .border(t().d(1.))
+        .border_color(rgba(t().p.accent_tint))
+        .bg(rgb(Tone::Info.bg()))
+        .px(t().d(10.))
+        .py(t().d(8.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(t().d(8.))
+                .w_full()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(t().d(0.))
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .text_size(t().fs(12.5))
+                        .text_color(rgb(Tone::Info.fg()))
+                        .child(ask.header()),
+                )
+                .child(paste_button(
+                    "paste-full",
+                    "整段入消息",
+                    BtnStyle::Plain,
+                    handler(on_choice, Choice::Full, true),
+                ))
+                .child(paste_button(
+                    "paste-attach",
+                    "转附件（推荐）",
+                    BtnStyle::Primary,
+                    handler(on_choice, Choice::Attach, attach_enabled),
+                ))
+                .child(paste_button(
+                    "paste-cancel",
+                    "取消",
+                    BtnStyle::Ghost,
+                    handler(on_choice, Choice::Cancel, true),
+                )),
+        )
+        // 理由一行可见：灰按钮旁边必须说清为什么灰（AGENTS：理由另一处给，不许只写在注释里）。
+        .children(
+            attach_reason.map(|reason| {
+                div()
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(t().p.muted))
+                    .child(reason)
+            }),
+        )
+        .into_any_element()
+}
+
+/// 一行提示 + 一颗「收起 / 关闭」（`Bar::Cost` / `Bar::Note`）。
+fn line_bar(text: String, tone: Tone, dismiss: &'static str, on_choice: &OnChoice) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(t().d(8.))
+        .w_full()
+        .rounded(t().r(6.))
+        .border(t().d(1.))
+        .border_color(rgb(tone.bg()))
+        .bg(rgb(tone.bg()))
+        .px(t().d(10.))
+        .py(t().d(6.))
+        .child(
+            div()
+                .flex_1()
+                .min_w(t().d(0.))
+                .overflow_hidden()
+                .text_ellipsis()
+                .text_size(t().fs(12.))
+                .text_color(rgb(tone.fg()))
+                .child(text),
+        )
+        .child(paste_button(
+            "paste-dismiss",
+            dismiss,
+            BtnStyle::Ghost,
+            handler(on_choice, Choice::Cancel, true),
+        ))
+        .into_any_element()
+}
+
+/// 一颗按钮的点击回调。`None` = 灰掉：不挂 handler、不画可点光标。
+type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// 一颗按钮挂不挂 handler。`hot()` 是唯一判定；灰掉的那颗拿到 `None` = 真按不动。
+fn handler(on_choice: &OnChoice, choice: Choice, enabled: bool) -> Option<OnClick> {
+    if !hot(choice, enabled) {
+        return None;
+    }
+    let cb = Rc::clone(on_choice);
+    Some(Rc::new(move |_event: &ClickEvent, window, cx| {
+        cb(&choice, window, cx)
+    }))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BtnStyle {
+    /// 白底描边（「整段入消息」）。
+    Plain,
+    /// 主色实心（「转附件（推荐）」）。
+    Primary,
+    /// 只有字（「取消 / 收起」）。
+    Ghost,
+}
+
+/// 选择条上的按钮。用 `div` 手搓（和 `composer::action_button` 同理）：这几颗的
+/// 尺寸 / 圆角 / 禁用三态都是 demo 08-B 的，套组件反而要一层层覆盖。
+///
+/// **`pending` 为 `None` 时这里不挂 `on_click`、不画可点光标** —— 这是「灰且按不动」
+/// 的唯一渲染入口（`hot()` 的判定经 `handler()` 递进来）。
+fn paste_button(
+    id: &'static str,
+    label: &'static str,
+    style: BtnStyle,
+    pending: Option<OnClick>,
+) -> AnyElement {
+    let enabled = pending.is_some();
+    let (bg, fg, border) = match (style, enabled) {
+        (BtnStyle::Primary, true) => (t().p.accent, t().p.on_accent, t().p.accent),
+        (BtnStyle::Primary, false) => (t().p.hover, t().p.disabled, t().p.hover),
+        (BtnStyle::Plain, _) => (t().p.panel, t().p.text_2, t().p.line_strong),
+        (BtnStyle::Ghost, _) => (Tone::Info.bg(), Tone::Info.fg(), Tone::Info.bg()),
+    };
+    div()
+        .id(ElementId::Name(id.into()))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(t().d(22.))
+        .px(t().d(10.))
+        .rounded(t().r(4.))
+        .border(t().d(1.))
+        .border_color(rgb(border))
+        .bg(rgb(bg))
+        .text_size(t().fs(11.5))
+        .text_color(rgb(fg))
+        .when(enabled, |el| el.cursor_pointer())
+        .when_some(pending, |el, cb| {
+            el.on_click(move |event: &ClickEvent, window, cx| cb(event, window, cx))
+        })
+        .child(label)
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    // 不 `use super::*`：gpui 的重导出宏在测试 mod 里再展开一层会撞递归上限
+    // （`composer.rs` 的测试也是这么写的）。
+    use super::{
+        ASK_THRESHOLD_CHARS, Ask, Bar, Choice, Cost, Intake, est_tokens, hot, intake, should_ask,
+        thousand,
+    };
+
+    /// 阈值边界三档：1999 不问、2000 就问、2001 也问。
+    /// 这条是「不可逆多走一步」的判据 —— 边界漂一格，6000 字的日志就可能悄悄全进上下文。
+    #[test]
+    fn should_ask_edge_is_exactly_the_threshold() {
+        assert_eq!(ASK_THRESHOLD_CHARS, 2000);
+        assert!(!should_ask(0));
+        assert!(!should_ask(1999));
+        assert!(should_ask(2000), "阈值本身算超：贴满 2000 字就该问");
+        assert!(should_ask(2001));
+        assert!(should_ask(6000));
+    }
+
+    /// token 估算是**估算**：公式写死在文档里，这里钉住量级 + 「不足一个 token 也算 1」。
+    #[test]
+    fn est_tokens_is_a_documented_estimate() {
+        assert_eq!(est_tokens(""), 0);
+        // 非 CJK：4 个算 1 个 token，向上取整。
+        assert_eq!(est_tokens("abcd"), 1);
+        assert_eq!(est_tokens("abcde"), 2);
+        assert_eq!(est_tokens("abcdefgh"), 2);
+        // CJK：一个字算一个。
+        assert_eq!(est_tokens("你好"), 2);
+        // 混排相加：2 个汉字 + 4 个 ASCII。
+        assert_eq!(est_tokens("你好abcd"), 3);
+        // 全角标点按 CJK 算（`，` 是 U+FF0C）。
+        assert_eq!(est_tokens("，"), 1);
+        // 量级锚：6000 个汉字 ≈ 6000，不该估成 1500（那是按 4 字符/token 一刀切）。
+        let cjk = "汉".repeat(6000);
+        assert_eq!(est_tokens(&cjk), 6000);
+        // 6000 个 ASCII ≈ 1500。
+        assert_eq!(est_tokens(&"a".repeat(6000)), 1500);
+    }
+
+    /// 数字排版：一眼读量级用，别让 6214 和 621 混成一样长。
+    #[test]
+    fn thousand_groups_digits() {
+        assert_eq!(thousand(0), "0");
+        assert_eq!(thousand(999), "999");
+        assert_eq!(thousand(1000), "1,000");
+        assert_eq!(thousand(6214), "6,214");
+        assert_eq!(thousand(1_234_567), "1,234,567");
+    }
+
+    /// 一次粘贴走哪条路：短文本放行、超阈值拦下、没有文本（图片 / 文件）放行并提示。
+    #[test]
+    fn intake_picks_the_route_for_one_paste() {
+        assert_eq!(intake(Some("短")), Intake::Insert);
+        assert_eq!(
+            intake(Some(&"a".repeat(1999))),
+            Intake::Insert,
+            "没到阈值就是普通粘贴，别问"
+        );
+        assert_eq!(intake(None), Intake::NotText, "图片 / 文件不许静默吞掉");
+
+        let text = "日".repeat(2001);
+        match intake(Some(&text)) {
+            Intake::Ask(ask) => {
+                assert_eq!(ask.chars, 2001);
+                assert_eq!(ask.tokens, 2001);
+                assert_eq!(ask.text, text, "原文必须原样留着（整段入消息要一字不差）");
+            }
+            other => panic!("2001 字必须拦下来问一句，实际 {other:?}"),
+        }
+    }
+
+    /// 选择条文案：字数和 token 都要带着，「估算」两个字必须在 —— 别假装精确。
+    #[test]
+    fn ask_header_says_how_much_and_that_it_is_an_estimate() {
+        let ask = Ask::new("汉".repeat(6214)).unwrap();
+        let header = ask.header();
+        assert_eq!(header, "📋 粘贴了 6,214 字（约 6,214 tokens · 估算）");
+        assert!(header.contains("估算"), "token 是估算，界面上必须说出来");
+
+        let mixed = Ask::new("汉".repeat(1999) + "abcd").unwrap();
+        assert_eq!(mixed.chars, 2003);
+        assert_eq!(mixed.tokens, 2000);
+    }
+
+    /// 「整段入消息」之后那行代价：按**整条消息**算，不阻塞。
+    #[test]
+    fn cost_line_counts_the_whole_message() {
+        let cost = Cost::for_text(&("汉".repeat(6000) + &"a".repeat(400)));
+        assert_eq!(cost.chars, 6400);
+        assert_eq!(cost.tokens, 6100);
+        assert_eq!(cost.line(), "⚠ 占约 6,100 tokens/轮（估算）· 输入框 6,400 字");
+    }
+
+    /// 灰掉的按钮真的按不动：`hot()` 是唯一判定，渲染从它派生。
+    #[test]
+    fn attach_is_only_hot_when_the_engine_declares_upload() {
+        assert!(!hot(Choice::Attach, false), "引擎没声明 → 不挂 handler");
+        assert!(hot(Choice::Attach, true));
+        for choice in [Choice::Full, Choice::Cancel] {
+            assert!(hot(choice, false), "{choice:?} 跟上传能力无关");
+            assert!(hot(choice, true));
+        }
+    }
+
+    /// 三种条各有各的出口；`Bar` 是 `Desktop` 的字段，克隆一份不该改变语义。
+    #[test]
+    fn bar_variants_are_what_they_say() {
+        let ask = Ask::new("汉".repeat(3000)).unwrap();
+        assert_eq!(Bar::Ask(ask.clone()).clone(), Bar::Ask(ask));
+        assert_eq!(
+            Bar::Cost(Cost::for_text("汉")).clone(),
+            Bar::Cost(Cost { chars: 1, tokens: 1 })
+        );
+        assert_eq!(Bar::Note("图片".into()).clone(), Bar::Note("图片".into()));
+    }
+
+    /// 结构断言：`paste_button` 是**唯一**挂 `on_click` 的地方，且只在
+    /// `when_some(pending, …)` 里挂 —— 灰掉的按钮没有 handler 可跑。
+    /// 改渲染时若在别处另挂一个点击（比如给「转附件」硬塞 handler），这条会红。
+    #[test]
+    fn disabled_paste_button_has_no_click_handler() {
+        let src = include_str!("attachments.rs");
+        let body = src
+            .split("fn paste_button(")
+            .nth(1)
+            .expect("选择条的按钮有唯一渲染入口")
+            .split("\n}\n")
+            .next()
+            .expect("函数体闭合");
+        assert_eq!(
+            body.matches("on_click").count(),
+            1,
+            "`paste_button` 里只许有一处 `on_click`（在 `when_some(pending, …)` 内）"
+        );
+        assert!(
+            body.contains("when_some(pending"),
+            "点击必须由 `pending` 决定：`None` = 灰且按不动"
+        );
+        assert!(
+            body.contains(".when(enabled, |el| el.cursor_pointer())"),
+            "只有能按的那颗才画可点光标"
+        );
+        // 判定只有一处：`hot()` 不许在渲染里被再实现一遍。
+        assert!(body.contains("let enabled = pending.is_some()"));
+    }
+}

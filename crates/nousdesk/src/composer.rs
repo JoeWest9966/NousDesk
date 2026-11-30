@@ -81,6 +81,20 @@ pub struct State {
     pub pulse: u32,
 }
 
+/// 粘贴钩子 + 输入区上方那条选择条（Desk#63 · demo 08-B「粘贴前询问」）。
+///
+/// 两样都由调用方造好递进来：`on_paste` 返回 `true` = **吃掉这次粘贴**（库的
+/// `Textarea::on_paste` 语义），`bar` 是选择条本身（`None` = 不渲染、不占高度）。
+/// composer 仍然不持状态：阈值判定、文本暂存、“哪条路”全在 `attachments.rs` +
+/// `Desktop`（`app.rs`）。
+pub struct Paste {
+    pub bar: Option<AnyElement>,
+    pub on_paste: PasteHook,
+}
+
+/// 粘贴回调。`Rc` 是因为它要进 `Textarea` 的 `on_paste`（`Fn`，可重复调用）。
+pub type PasteHook = std::rc::Rc<dyn Fn(&gpui::ClipboardItem, &mut Window, &mut App) -> bool>;
+
 /// 画输入区。
 ///
 /// `hint_shown` / `hovered` 决定那行悬停提示字：不在场就不渲染（渲染一个透明的会
@@ -106,6 +120,8 @@ pub fn render(
     // 工具行最左边那颗图标。它现在点开「这条对话的设置」，有开关状态、有回调，
     // 所以不在这里硬编码了 —— 由调用方连状态一起造好递进来。
     first_tool: AnyElement,
+    // 长粘贴的拦截 + 上方那条选择条（Desk#63）。见 [`Paste`]。
+    paste: Paste,
     // 工具行里第二颗真按钮：「草稿历史」（票 #59 · demo 02-C）。
     // 跟 `first_tool` 同一个注入方式：状态与回调全在 `app.rs`，这里只负责摆位置。
     //
@@ -118,6 +134,7 @@ pub fn render(
     draft_tool: AnyElement,
 ) -> impl IntoElement {
     let dimmed = state.streaming;
+    let Paste { bar: paste_bar, on_paste } = paste;
 
     div()
         .flex()
@@ -130,6 +147,11 @@ pub fn render(
         .pb(t().d(10.))
         // `/` 面板是**跟着输入框走**的：占位、把卡片往上推，跟微信那种一致。
         .children(slash_panel.map(|p| div().px(t().d(0.)).pb(t().d(6.)).child(p).into_any_element()))
+        // 长粘贴选择条（Desk#63）：同一个位置、同一个道理 —— 占位、把卡片往上推，
+        // 不遮输入框。紧贴卡片（在 `/` 面板下面），因为它是关于「刚贴进来的字」。
+        .children(
+            paste_bar.map(|p| div().px(t().d(0.)).pb(t().d(6.)).child(p).into_any_element()),
+        )
         .child(
             div()
                 .flex()
@@ -170,7 +192,12 @@ pub fn render(
                                     Textarea::new(input)
                                         .appearance(false)
                                         .bordered(false)
-                                        .text_size(px(TEXT_SIZE)),
+                                        .text_size(px(TEXT_SIZE))
+                                        // 长粘贴在这里被拦下来（Desk#63）：返回 `true`
+                                        // = 这次粘贴什么都不插，交给上面的选择条。
+                                        .on_paste(move |item, window, cx| {
+                                            on_paste(item, window, cx)
+                                        }),
                                 )
                                 .child(hint_layer(hint_shown, hovered, state.can_send)),
                         )
@@ -508,6 +535,38 @@ mod tests {
         let mid = pulse_color(accent, warn, 0.5);
         // 7 与 240 的中点是 123.5：允许四舍五入的一格误差，别把断言写成抄实现。
         assert!((mid >> 16 & 0xFF).abs_diff((0x07 + 0xf0) / 2) <= 1, "{mid:#08x}");
+    }
+
+    /// Desk#63（demo 08-B）：长粘贴必须**真**被拦在输入框外，选择条必须**真**画出来。
+    ///
+    /// GPUI 元素树没有 headless 测试缝，这里钉源码里的接线（和 #15 的工具图标同一个手法）：
+    /// - `Textarea` 上少了 `.on_paste` ⇒ 6000 字直接落进输入框，选择条永远不出现；
+    /// - 少了 `paste_bar` 那个 `children` ⇒ 粘贴被吃掉、文字却不见了（比不拦更糟）；
+    /// - `composer.rs` 自己出现阈值常量 ⇒ 判定被拆成两份，两边会漂。
+    #[test]
+    fn long_paste_is_intercepted_and_its_bar_is_rendered() {
+        let src = include_str!("composer.rs");
+        let textarea = src
+            .split("Textarea::new(input)")
+            .nth(1)
+            .expect("输入框在")
+            .split(".child(hint_layer")
+            .next()
+            .expect("输入框那段有界");
+        assert!(
+            textarea.contains(".on_paste("),
+            "Textarea 上没挂 on_paste：长粘贴拦不住"
+        );
+        assert!(
+            src.contains(".children(\n            paste_bar.map("),
+            "选择条没画：粘贴被吃掉会变成“字没了”"
+        );
+        // 阈值 / 估算的判定只在 `attachments.rs` 一份（断言串自己拆开拼，
+        // 否则会命中这条测试自己的源码 —— 哨兵自指坑）。
+        let threshold_fn = ["should", "_ask"].concat();
+        assert!(!src.contains(&threshold_fn), "composer 不该自己判阈值");
+        let threshold_num = ["20", "00"].concat();
+        assert!(!src.contains(&threshold_num), "阈值常量在 attachments.rs");
     }
 
     /// #15 判据 1/5：这张表是**生产代码里的表**，render 从它派生。
