@@ -19,6 +19,30 @@ pub struct Capabilities {
     pub extra: HashMap<String, serde_json::Value>,
 }
 
+impl Capabilities {
+    /// 附件上传（Desk#63 / demo 08-B 的「转附件」）开没开。
+    ///
+    /// **内核还没有 `POST /v1/resources`**（`wire.md` 的「合同外调用」里也没有这条），
+    /// 所以这里读的是内核将来会在 `/v1/capabilities` 顶层声明的那一位：
+    ///
+    /// ```json
+    /// { "resources": { "upload": true } }
+    /// ```
+    ///
+    /// 缺省 `false` —— 老引擎、以及还没落地这条端点的内核，一律按「没有」处理。
+    /// 客户端不许把「没声明」猜成「大概能用」：那会让按钮亮着、点下去 404（Desk#17 的老毛病）。
+    ///
+    /// 只读 `extra`，不在这里新加强类型字段：形状定死之前加 `struct` 等于替内核决定
+    /// 回包（AGENTS「未知字段用 `serde_json::Value` 收着原样透传」）。
+    pub fn resources_upload(&self) -> bool {
+        self.extra
+            .get("resources")
+            .and_then(|r| r.get("upload"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Server {
     pub name: String,
@@ -256,5 +280,48 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(caps.runtime.provider.kind, "real");
+    }
+
+    /// Desk#63 / 08-B：附件上传的门只认引擎声明的 `resources.upload`。
+    ///
+    /// 今天的内核没有 `POST /v1/resources`（也就不声明它）—— 所以缺省必须是 `false`：
+    /// 判成 `true` 就是“按钮亮着、点下去 404”。等内核落地后，这一条测试反过来钉住的
+    /// 就是“声明了才开”。
+    #[test]
+    fn resources_upload_defaults_to_false_and_follows_the_declaration() {
+        let base = serde_json::json!({
+            "contract": 1,
+            "server": { "name": "nous", "version": "0.1.0" },
+            "modules": [],
+            "runtime": { "provider": { "configured": false } }
+        });
+        let caps: Capabilities = serde_json::from_value(base.clone()).unwrap();
+        assert!(!caps.resources_upload(), "引擎没声明时必须是 false");
+
+        // 声明成 false / 非布尔 / 半边字段：一律按没有。
+        for declared in [
+            serde_json::json!({ "resources": { "upload": false } }),
+            serde_json::json!({ "resources": { "upload": "true" } }),
+            serde_json::json!({ "resources": {} }),
+            serde_json::json!({ "resources": null }),
+            serde_json::json!({ "upload": true }),
+        ] {
+            let mut body = base.clone();
+            body.as_object_mut()
+                .unwrap()
+                .extend(declared.as_object().unwrap().clone());
+            let caps: Capabilities = serde_json::from_value(body).unwrap();
+            assert!(!caps.resources_upload(), "{declared} 不该算“有上传接口”");
+        }
+
+        // 真声明了才开。
+        let mut body = base;
+        body.as_object_mut().unwrap().insert(
+            "resources".into(),
+            serde_json::json!({ "upload": true, "future": "x" }),
+        );
+        let caps: Capabilities = serde_json::from_value(body).unwrap();
+        assert!(caps.resources_upload());
+        assert_eq!(caps.extra["resources"]["future"], "x", "未知字段原样透传");
     }
 }

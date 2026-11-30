@@ -391,7 +391,7 @@ fn parse_extensions_items() {
     let json = r#"{
       "items": [
         {"name":"native-one","version":"0.1.0","kind":"native","category":"工具",
-         "summary":"原生那条","core":false,"loaded":true,"pid":4821,"state":"running","error":null},
+         "summary":"原生那条","core":false,"loaded":true,"pid":4821,"state":"running","error":null,"draft":2},
         {"name":"nous","version":"0.1.0","kind":"native","category":null,"summary":null,
          "core":true,"loaded":true,"pid":99,"state":"running","error":null},
         {"name":"123","version":"","kind":"legacy-js","category":null,"summary":null,
@@ -406,6 +406,8 @@ fn parse_extensions_items() {
     assert_eq!(exts.items[0].summary.as_deref(), Some("原生那条"));
     assert_eq!(exts.items[0].state.as_deref(), Some("running"));
     assert_eq!(exts.items[0].pid, Some(4821));
+    assert_eq!(exts.items[0].draft, Some(2), "草稿数跟着列表同一次响应回来，不另发 GET");
+    assert_eq!(exts.items[1].draft, None, "缺失 = 没有草稿，不是 0 也不是报错");
     assert!(!exts.items[0].core, "不带 core 就是 false，不是「未知」");
     assert_eq!(exts.items[1].name, "nous");
     assert!(exts.items[1].core, "核心三条靠字段认，不靠客户端硬编码名字");

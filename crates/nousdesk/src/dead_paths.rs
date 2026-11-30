@@ -83,6 +83,12 @@ pub const DEAD_PATHS: &[DeadPath] = &[
     DeadPath::gray("POST", "v1/sessions/{id}/purge"),
     // fs/dirs 1 —— 灰（Nous#68）
     DeadPath::gray("GET", "v1/fs/dirs"),
+    // 「转附件」（Desk#63）：**客户端一个调用都不写**（写了 `route_drift` 每次连上都喊
+    // 「客户端认得但引擎没有」），但入口在 UI 上（长粘贴选择条那颗按钮）、今天恒灰着，
+    // 理由走能力通道。所以它是「灰」：入口保留、按不动、理由来自 capabilities。
+    // 内核落地 `POST /v1/resources` 那天，这条移进 `ENGINE_ROUTES`、`attachments_enabled`
+    // 翻 `CLIENT_ATTACHMENTS_READY`（见 `decisions.md` 2026-12-05 的反悔点）。
+    DeadPath::gray("POST", "v1/resources"),
     // presets 的 `{op}`（archive/restore/purge）与 `categories` 同属上面 18 条
     // 等票族；这里按模板去重，不重复计数。
     // 旧面板 REST 路径 5 —— 删（旧面板客户端整文件删）
@@ -142,6 +148,8 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("POST", "v1/prompts/publish"),
     ("POST", "v1/prompts/duplicate"),
     ("GET", "v1/extensions"),
+    // Desk#42 / Nous#110：扩展引用扫描。内核端点尚未落地 → 夹具手加，等真产物复核。
+    ("GET", "v1/extensions/refs"),
     // 元素库（Nous 侧 `crates/nous/server/src/elements.rs`）：两段 + 单条 + 写 + 补推。
     ("GET", "v1/elements"),
     ("GET", "v1/elements/{kind}"),
@@ -161,6 +169,9 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     // （写面 archive/restore/purge 一直在，缺读 → 「归档了就再也看不见」）。
     ("GET", "v1/extensions/categories"),
     ("POST", "v1/extensions/reload"),
+    // Desk#43 / Nous#111：只读五步探针。夹具 2026-12-05 手加、等真产物复核；
+    // 它已在夹具（=活路由）里，不能同时进 DEAD_PATHS 的等票台账。
+    ("POST", "v1/extensions/probe"),
     ("POST", "v1/extensions/duplicate"),
     ("GET", "v1/repos/extend/variants"),
     ("GET", "v1/repos/extend/archive"),
@@ -299,16 +310,35 @@ mod tests {
             .filter(|e| e.disposition == Disposition::Gray)
             .map(|e| e.path)
             .collect();
-        assert_eq!(gray.len(), 6);
-        // 映射表覆盖全部 6 条（fs/dirs 走 device，其余 archive / sessions）。
+        assert_eq!(gray.len(), 7);
+        // 映射表覆盖全部 7 条（fs/dirs 走 device，其余 archive / sessions，
+        // `v1/resources` 走 `Feature::Attachments` 那条能力门）。
         for path in gray {
             assert!(
                 matches!(path, "v1/archive" | "v1/archive/{id}/restore"
                     | "v1/sessions/{id}/archive" | "v1/sessions/{id}/purge"
-                    | "v1/sessions/{id}/config" | "v1/fs/dirs"),
+                    | "v1/sessions/{id}/config" | "v1/fs/dirs" | "v1/resources"),
                 "{path} 没有灰理由通道"
             );
         }
+    }
+
+    /// Desk#42：引用扫描端点必须同时进活路由表、客户端清单与夹具，
+    /// 且按 extensions 前缀归到 Ext —— 前缀已覆盖，不许另开映射分支。
+    #[test]
+    fn ext_refs_route_is_registered_and_mapped_to_ext() {
+        assert!(
+            ENGINE_ROUTES.iter().any(|(m, p)| *m == "GET" && *p == "v1/extensions/refs"),
+            "GET v1/extensions/refs 没进活路由表"
+        );
+        assert!(
+            engine_call_paths().iter().any(|(m, p)| *m == "GET" && *p == "v1/extensions/refs"),
+            "GET v1/extensions/refs 没进 CLIENT_PATHS"
+        );
+        assert_eq!(
+            crate::capability::feature_for_path("GET", "/v1/extensions/refs"),
+            Some(crate::capability::Feature::Ext),
+        );
     }
 
     #[test]
@@ -455,12 +485,15 @@ mod tests {
         // 2026-11-28：并入 /v1/{skills,prompts}/duplicate 2 条（内核 feat/skill-prompt-duplicate）。
         // 2026-12-03：并入 POST …/upstream/preview 与 GET …/upstream/states（170 → 172）。
         // 2026-12-04：并入 POST …/upstream/purge（Nous#100，172 → 173，Desk#31 换地址 / #29 删订阅）。
+        // 2026-12-04：并入触发器历史 / 回滚 2 条（Desk#36 + 内核 Nous#107，173 → 175），手加。
         // 2026-12-04：并入清单校验 1 条（Desk#66 + 内核 Nous#115，175 → 176），手加。
         // 2026-12-04：并入试跑 1 条（Desk#40 + 内核 Nous#108，176 → 177），手加。
         // 2026-12-04：并入 GET …/trigger-projects/{{name}}/preflight（Desk#69 + 内核 Nous#117，177 → 178）。
+        // 2026-12-05：并入 Desk#43 / Nous#111 的 POST /v1/extensions/probe（178 → 179，手加）。
+        // 2026-12-05：并入 Desk#42 的 GET /v1/extensions/refs（179 → 180，手加）。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            178,
+            180,
             "0.1.21 真路由器整份重抓 167 条；\
              2026-12-02 并入 Nous#95 的 POST /v1/modules/{{name}}/enabled（Desk#25，手加，合并部署后复核，168）；\
              main 并入 skills/prompts 的 duplicate 2 条（169/170）；\
@@ -468,7 +501,9 @@ mod tests {
              2026-12-04 并入触发器历史 / 回滚 2 条（Desk#36 + 内核 Nous#107，173 → 175），手加；\
              2026-12-04 并入清单校验 1 条（Desk#66 + 内核 Nous#115，175 → 176），手加；\
              2026-12-04 并入试跑 1 条（Desk#40 + 内核 Nous#108，176 → 177），手加；\
-             2026-12-04 并入发布前 preflight 1 条（Desk#69 + 内核 Nous#117，177 → 178），手加"
+             2026-12-04 并入发布前 preflight 1 条（Desk#69 + 内核 Nous#117，177 → 178），手加；\
+             2026-12-05 并入 Desk#43 的 POST /v1/extensions/probe（178 → 179，等真产物复核），手加；\
+             2026-12-05 并入 Desk#42 的 GET /v1/extensions/refs（179 → 180，等 Nous#110 真产物复核），手加"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }
@@ -583,18 +618,20 @@ mod tests {
     fn catalog_covers_every_dead_path_family() {
         assert_eq!(
             DEAD_PATHS.len(),
-            16,
-            "27 条减去触发器工程面 11 条（Nous#95 落活，移进 ENGINE_ROUTES）"
+            17,
+            "27 条减去触发器工程面 11 条（Nous#95 落活，移进 ENGINE_ROUTES）+ 转附件 1 条"
         );
+        // 「转附件」那条（Desk#63，`POST /v1/resources`）是**入口灰着、客户端没写调用**
+        // 的一行，见上面 `DeadPath::gray` 的注释。
         assert_eq!(
             DEAD_PATHS.iter().filter(|e| e.disposition == Disposition::WaitTicket).count(),
             2,
-            "剩 presets 2 条等票"
+            "剩 presets 2 条等票；Desk#43 probe 是夹具手加的活路由，不进死路径台账"
         );
         assert_eq!(
             DEAD_PATHS.iter().filter(|e| e.disposition == Disposition::Gray).count(),
-            6,
-            "archive 2 + sessions 3 + fs/dirs 1"
+            7,
+            "archive 2 + sessions 3 + fs/dirs 1 + 转附件 1"
         );
         assert_eq!(
             DEAD_PATHS.iter().filter(|e| e.disposition == Disposition::Removed).count(),

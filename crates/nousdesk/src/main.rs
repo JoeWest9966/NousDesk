@@ -9,6 +9,7 @@ mod app;
 mod archive_confirm;
 mod archive_menu;
 mod archive_page;
+mod attachments;
 mod board;
 mod board_art;
 mod capability;
@@ -25,14 +26,18 @@ mod data_console;
 mod dead_paths;
 #[cfg(test)]
 mod data_console_tests;
+mod draft_store;
 mod editor;
 mod editor_presets;
 mod elements;
 #[cfg(test)]
 mod elements_tests;
+mod export;
 mod fonts;
+mod link_bar;
 mod live;
 mod list_action_icons;
+mod local_store;
 mod md;
 mod nav_ui;
 #[cfg(test)]
@@ -40,6 +45,7 @@ mod nav_toggle_tests;
 mod new_entry;
 // 发布结果桌面通知（Desk#71）。
 mod notifier;
+mod outbox;
 mod perf;
 mod plugin_chain;
 mod plugin_doc;
@@ -60,6 +66,9 @@ mod recent;
 mod rename_box;
 mod resource_write;
 mod resources;
+mod retry;
+#[cfg(test)]
+mod resources_probe_tests;
 #[cfg(test)]
 mod resources_tests;
 mod search;

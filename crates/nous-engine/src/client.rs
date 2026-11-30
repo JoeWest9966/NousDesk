@@ -15,9 +15,9 @@ use crate::elements::{
 };
 use crate::types::{
     Updates, ArchiveGens, CategoriesResult, ComboChanged, Combos, ConfigPatch, CreateSession, CreatedSession, Device,
-    DefaultSet, Dirs, Entries, ExtCategories, Extensions, Forked, Machines, Models, ModelRef,
+    DefaultSet, Dirs, Entries, ExtCategories, ExtRefs, Extensions, Forked, Machines, Models, ModelRef,
     ModuleEnabled, NewPreset, PluginReadme, PresetFile, PresetValidation, Presets, Prompts, ReadReceipt, Renamed, ReorderedPreset,
-    RepoArchive, RepoVariants,
+    ProbeOut, RepoArchive, RepoVariants,
     SessionConfig, Sessions, Skills, Submission, Triggers, Unread,
 };
 use crate::resource::{RepoPending, RepoStatus};
@@ -36,6 +36,28 @@ pub enum EngineError {
         /// 但 409 的磁盘版本等未知字段在这里原样保留（documents 的乐观锁要用）。
         body: Option<String>,
     },
+}
+
+impl EngineError {
+    /// 这一条错**值不值得原样重发**（Desk#61 静默幂等重试的判据）。
+    ///
+    /// 变体的分界线是「拿到响应了没有」（`client.rs` 的分诊就是这么分的）：
+    /// - [`EngineError::Http`]：连不上 / DNS / 连接被 reset / 客户端超时 ——
+    ///   一个字节都没落地，最该重试；
+    /// - [`EngineError::Engine`] 且 `status` 是 5xx（反代 502/503/504、引擎自己 500）
+    ///   或 429（限流，等一会儿再来）：值得重试；
+    /// - 其余一律**不重试**：4xx 是「问错了」（400 参数、401 token、404 没这条会话、
+    ///   409 版本不符），重发只会拿到同样的答案；`Url` 是本地配置写错；
+    ///   2xx 但 JSON 解不动是协议漂移 —— 这三种再试三次只是把错误拖成三倍等待。
+    ///
+    /// 重试**循环**不在这层：`client.rs` 一次调用就是一次 HTTP，退避与次数归 UI。
+    pub fn retryable(&self) -> bool {
+        match self {
+            Self::Http(_) => true,
+            Self::Url(_) => false,
+            Self::Engine { status, .. } => *status >= 500 || *status == 429,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -250,6 +272,17 @@ impl EngineClient {
         self.json(resp).await
     }
 
+    /// `GET /v1/extensions/refs?name=<name>`：谁在引用这个扩展（Desk#42）。
+    ///
+    /// 404（没装 / 已归档 / 老引擎没有这条端点）由调用方让整段消失 ——
+    /// 不折叠成空列表，也不画红：空列表是说「没人用」，404 是说「不知道」。
+    pub async fn refs(&self, name: &str) -> Result<ExtRefs, EngineError> {
+        let mut url = self.url("v1/extensions/refs")?;
+        url.query_pairs_mut().append_pair("name", name);
+        let resp = self.http.get(url).send().await?;
+        self.json(resp).await
+    }
+
     // ── 元素库（组 / 包，一份 JSON 一个元素） ─────────────────────────────
 
     /// `GET /v1/elements`：两段全量 + 引用解析 + 私库状态。
@@ -405,6 +438,21 @@ impl EngineClient {
         let resp = self
             .http
             .post(self.url("v1/extensions/duplicate")?)
+            .json(&body)
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
+    /// 跑一次只读扩展探针（`POST /v1/extensions/probe`，Desk#43）。
+    ///
+    /// 引擎一次回话给全五步，`detail` / 非 2xx 的 `error` 都原文带出来 ——
+    /// 客户端不装进度帧、不改写错误文案。
+    pub async fn probe(&self, name: &str) -> Result<ProbeOut, EngineError> {
+        let body = serde_json::json!({ "name": name });
+        let resp = self
+            .http
+            .post(self.url("v1/extensions/probe")?)
             .json(&body)
             .send()
             .await?;
@@ -674,9 +722,15 @@ impl EngineClient {
         content: &str,
         request_id: &str,
     ) -> Result<Submission, EngineError> {
+        // **键名必须是 camelCase `requestId`**：内核 `SubmitBody` 是
+        // `#[serde(rename_all = "camelCase")]` 且没有 alias，发 `request_id` 会被
+        // 当成未知字段**静默丢掉** → 幂等分支根本不进，重发就落两条（Desk#61）。
+        // 显式 `rename` 而不是给整份 Body 加 `rename_all`：content 本来就是单个小写词，
+        // 显式写出来也免得后人「整理」成 snake。
         #[derive(Serialize)]
         struct Body<'a> {
             content: &'a str,
+            #[serde(rename = "requestId")]
             request_id: &'a str,
         }
         let resp = self
@@ -1002,18 +1056,22 @@ impl EngineClient {
     ///
     /// 与 `PATCH /v1/presets/{section}/{name}` 的 `category` 位不是一件事：那个给一条预设
     /// 挂类别，这个动词表 `categories.json`；`rename` / `remove` 会连带改写所有挂着它的
-    /// 预设，所以是宽操作。桌面端三个 op 都接了（新建 / 改名 / 删除）。
+    /// 预设，所以是宽操作。桌面端三个 op 都接了（新建 / 改名 / 删除），
+    /// 拖类别挪层级也走 `rename` —— 引擎按前缀改词表和每条预设的 `category`。
+    ///
+    /// `request_id` 跟其他写端点一样必带（一次用户动作一个锚）。
     pub async fn preset_categories_op(
         &self,
         section: &str,
         op: &str,
         name: &str,
         to: Option<&str>,
+        request_id: &str,
     ) -> Result<CategoriesResult, EngineError> {
         let resp = self
             .http
             .post(self.url(&format!("v1/presets/{section}/categories"))?)
-            .json(&serde_json::json!({ "op": op, "name": name, "to": to }))
+            .json(&serde_json::json!({ "op": op, "name": name, "to": to, "requestId": request_id }))
             .send()
             .await?;
         self.json(resp).await
@@ -1446,6 +1504,7 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("PUT", "v1/extensions/file"),
     ("POST", "v1/extensions/publish"),
     ("GET", "v1/extensions"),
+    ("GET", "v1/extensions/refs"),
     ("GET", "v1/elements"),
     ("GET", "v1/elements/{kind}"),
     ("GET", "v1/elements/{kind}/{id}"),
@@ -1459,6 +1518,7 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("GET", "v1/extensions/trash"),
     ("POST", "v1/extensions/trash/purge"),
     ("POST", "v1/extensions/reload"),
+    ("POST", "v1/extensions/probe"),
     ("POST", "v1/extensions/duplicate"),
     ("POST", "v1/extensions/category"),
     ("GET", "v1/repos/extend/variants"),
@@ -1611,4 +1671,38 @@ fn element_body(
         body["requestId"] = serde_json::Value::String(rid.to_string());
     }
     body
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EngineError;
+    use url::Url;
+
+    /// 造一条 `Engine{status}`（message/body 对判定没影响）。
+    fn engine(status: u16) -> EngineError {
+        EngineError::Engine {
+            status,
+            message: String::new(),
+            body: None,
+        }
+    }
+
+    /// Desk#61：5xx 与 429 该重试；其余 4xx / 2xx-解不动 不重试。
+    #[test]
+    fn retryable_covers_every_engine_status_class() {
+        for status in [500, 502, 503, 504, 599] {
+            assert!(engine(status).retryable(), "{status} 该重试");
+        }
+        assert!(engine(429).retryable(), "429 限流该重试（等一会儿再来）");
+        for status in [200, 400, 401, 403, 404, 409, 422, 499] {
+            assert!(!engine(status).retryable(), "{status} 不该重试");
+        }
+    }
+
+    /// 地址拼不起来是本地配置写错：重发三次也不会自己好。
+    #[test]
+    fn url_error_is_not_retryable() {
+        let err = EngineError::Url(Url::parse("").unwrap_err());
+        assert!(!err.retryable(), "{err}");
+    }
 }

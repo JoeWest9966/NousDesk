@@ -23,6 +23,14 @@ pub enum Feature {
     Ext,
     /// 元素库（组 / 包）：一份 JSON 一个元素（旧面板 `k3skws` 块）。
     Elements,
+    /// 长粘贴的「转附件」（Desk#63）。
+    ///
+    /// **不在 [`Feature::ALL`] 里**：`ALL` 是「引擎模块 → 桌面页」的那张对照表
+    /// （插件页按它判「已登记 / 未登记」），而附件没有自己的引擎模块 —— 硬塞进去会让
+    /// 插件页凭空多一行、`module_feature()` 也开始觊觎一个不存在的模块名。
+    /// 它的门是**两半**（引擎声明 `resources.upload` + 客户端已接），见
+    /// [`attachments_enabled`]；理由只从 `Desktop::disabled_reason` 一处出去。
+    Attachments,
 }
 
 impl Feature {
@@ -42,6 +50,9 @@ impl Feature {
             Self::Stats => ("GET", "v1/stats/usage"),
             Self::Ext => ("GET", "v1/extensions"),
             Self::Elements => ("GET", "v1/elements"),
+            // 内核还没有这条端点（`TODO(kernel)`）：probe 一定 `Unknown`，与
+            // `attachments_enabled()` 的结论一致（今天恒不可用）。
+            Self::Attachments => ("POST", "v1/resources"),
         }
     }
 
@@ -60,6 +71,7 @@ impl Feature {
             Self::Stats => "数据监控",
             Self::Ext => "扩展",
             Self::Elements => "元素库",
+            Self::Attachments => "附件",
         }
     }
 
@@ -109,10 +121,16 @@ impl Feature {
             // 同一个插件家族里 `Models`（`crates/Element/Models`，`/v1/models/elements`）
             // 不是这一页 —— 它是编目，不是元素库本体。
             Self::Elements => "Element_Core",
+            // 内核今天没有 `resources` 模块；名字先登记成它将来该叫的那个，
+            // 反正 `module_feature()` 只扫 `Feature::ALL`，这个变体不在里面。
+            Self::Attachments => "resources",
         }
     }
 
-    /// 全部已登记的功能面（唯一一份）。`module_feature()` 只扫它。
+    /// 全部**有引擎模块**的功能面（唯一一份）。`module_feature()` 只扫它。
+    ///
+    /// 例外只有一个：[`Feature::Attachments`] 不在表内 —— 它没有自己的引擎模块，
+    /// 门也不是模块门（见那个变体的注释）。新增**页面**时必须同时进来。
     pub const ALL: &'static [Feature] = &[
         Self::Sessions, Self::Presets, Self::Archive,
         Self::Combos, Self::Triggers, Self::Skills, Self::Prompts,
@@ -375,6 +393,11 @@ pub fn feature_for_path(method: &str, path: &str) -> Option<Feature> {
     if path.starts_with("v1/triggers") || path.starts_with("v1/trigger-projects") {
         return Some(Feature::Triggers);
     }
+    // 内核还没有 `POST /v1/resources`（`TODO(kernel)`）：这条映射先立在这儿，
+    // 免得将来往 `ENGINE_ROUTES` 里一加，路径掉进下面那句「其余归会话面」。
+    if path == "v1/resources" || path.starts_with("v1/resources/") {
+        return Some(Feature::Attachments);
+    }
     if path == "v1/selection" {
         return Some(Feature::Selection);
     }
@@ -451,6 +474,12 @@ impl crate::app::Desktop {
     /// 给渲染层的一句话：可用 → `None`；不可用 → 按 `code` 分支的人话。
     /// UI 只拿这一句去灰入口 / 出 tooltip，不许自己再判 `code`。
     pub(crate) fn disabled_reason(&self, feature: Feature) -> Option<String> {
+        // 「转附件」不是模块门（引擎侧那半是 `resources.upload`，客户端侧那半是一个
+        // 常量）。结论和理由**仍然只从这一处出去**：不许再开第二个 UI 消费口
+        // （AGENTS：「能力判定只有一处」）。
+        if matches!(feature, Feature::Attachments) {
+            return attachments_disabled_reason(self.caps.as_ref());
+        }
         match self.feature_gate(feature) {
             Some(Gate::Enabled) => None,
             Some(Gate::Disabled { code, reason }) => Some(disabled_text(code, &reason.message)),
@@ -525,6 +554,68 @@ pub fn dead_path_disabled_reason(caps: Option<&Capabilities>, path: &str) -> Opt
 /// 本客户端认的合同主版本。**只有这一处**：横幅上的「客户端 contract N」也从这里取，
 /// 别在 UI 里再写一个 1 —— 涨版本时改一处，另一处忘改就是自欺的横幅。
 pub const CLIENT_CONTRACT: u32 = 1;
+
+/// 「转附件」这一条门**要两半**（Desk#63 · demo 08-B）：
+///
+/// 1. 引擎在 `/v1/capabilities` 里声明 `resources.upload = true`（读法在
+///    `nous_engine::Capabilities::resources_upload`，缺省 `false`）；
+/// 2. **客户端自己接上了** [`CLIENT_ATTACHMENTS_READY`]。
+///
+/// 只判第 1 条的后果是：引擎一声明，按钮就亮成「转附件（推荐）」，点下去却只把字
+/// 还回输入框 —— 标签许诺上传、行为不上传（评审 2026-12-05 P0-4）。
+///
+/// **内核今天还没有 `POST /v1/resources`**（`wire.md` / `CLIENT_PATHS` 里都没有，
+/// `dead_paths.rs` 里是「灰」那一行账：入口在、不写调用），客户端也没接，所以今天
+/// **恒为 `false`**：选择条上那颗按钮灰着、理由一行可见 —— 不许假成功，也不许静默
+/// 把粘贴内容丢掉。
+///
+/// 输入是 `Option`：没连上引擎（`caps` 还没拉回来）也是「不可用」，
+/// 和 `Desktop::disabled_reason` 同一个语义。
+pub fn attachments_enabled(caps: Option<&Capabilities>) -> bool {
+    CLIENT_ATTACHMENTS_READY && caps.is_some_and(|c| c.resources_upload())
+}
+
+/// 客户端这一半接上了没有。**今天恒 `false`**：`POST /v1/resources` 不在
+/// `client.rs` / `CLIENT_PATHS` / `wire.md` 任何一处（`dead_paths.rs` 里那条是
+/// 「灰」账：入口灰着、客户端不写调用）。
+///
+/// TODO(kernel)：内核落地 `POST /v1/resources` 那天按 `decisions.md`
+/// （2026-12-04「长粘贴」那条的反悔点）四步走完，把这里翻成 `true`，同时把
+/// `Desktop::paste_choice` 的 `Choice::Attach` 分支换成真上传 —— 只翻这个常量
+/// 不接上传，就会回到「标签许诺上传、行为不上传」。
+pub const CLIENT_ATTACHMENTS_READY: bool = false;
+
+/// 「转附件」按不动时那一行人话。能用 → `None`（跟 `disabled_reason` 一样，
+/// UI 只消费这一句，不许自己再拼理由）。
+///
+/// **三档，各说各的**（评审 2026-12-05 P0-3：未连上 ≠ 引擎没有）：
+///
+/// | 情形 | 这一行怎么写 |
+/// | --- | --- |
+/// | `caps` 还没拉回来 | 「还没连上引擎」—— 不替引擎回答「有没有」 |
+/// | 引擎没声明 `/v1/resources` | 「引擎没有 POST /v1/resources」，走 [`disabled_text`] 的同一套通道 |
+/// | 引擎声明了、客户端还没接 | 「内核端点已声明，客户端还没接上」+ `TODO(kernel)` |
+///
+/// 后两档的区别就是「该等内核」还是「该等客户端」，混成一句会让人修错地方。
+pub fn attachments_disabled_reason(caps: Option<&Capabilities>) -> Option<String> {
+    // 两半都成立 → 能按，不给理由（`attachments_enabled` 是它唯一的判据）。
+    if attachments_enabled(caps) {
+        return None;
+    }
+    let Some(caps) = caps else {
+        // 未连上：**不许**说成「引擎还没有附件接口」—— 那是在替引擎答一句没证据的话。
+        return Some("转附件：还没连上引擎（能力表还没拉回来）".to_string());
+    };
+    if !caps.resources_upload() {
+        return Some(disabled_text(
+            ReasonCode::NotImplemented,
+            "转附件：引擎没有 POST /v1/resources",
+        ));
+    }
+    // 客户端自己这一半没做完：不是服务端的话，所以不走 `disabled_text` 的
+    // `code` 前缀（那几档说的是「服务端为什么没给」）。
+    Some("转附件：内核端点已声明，客户端还没接上（TODO(kernel)）".to_string())
+}
 
 /// 客户端与引擎的主版本不匹配时出横幅，不做降级猜测。
 pub fn contract_mismatch(caps: &Capabilities, client_major: u32) -> bool {
@@ -1119,6 +1210,17 @@ mod tests {
         assert_eq!(feature_for_path("GET", "/v1/repos/nope/archive"), None);
     }
 
+    /// Desk#43：探针端点归扩展这一面，不多开一个 Feature（`Extend-Probe` 是库不是模块）。
+    /// 判定走同一条前缀，不另写映射分支。
+    #[test]
+    fn probe_path_maps_to_ext_feature() {
+        assert_eq!(
+            feature_for_path("POST", "/v1/extensions/probe"),
+            Some(Feature::Ext),
+            "探针的 gate 必须跟扩展清单同一面，不许按库名单开"
+        );
+    }
+
     /// 引擎声明的是路由模板（`/v1/repos/:repo/archive`），客户端打的是具体仓名。
     /// 只按字符串相等比，所有带路径参数的端点都会被判成「服务端没声明」。
     #[test]
@@ -1533,5 +1635,95 @@ mod tests {
         for (method, path) in PATHS {
             assert!(feature_for_path(method, path).is_some(), "{method} {path} 没映射");
         }
+    }
+
+    /// Desk#63 / 08-B：「转附件」的门要两半 —— 引擎声明 + 客户端已接。
+    ///
+    /// 内核**今天还没落** `POST /v1/resources`，客户端也没接 —— 所以缺省（包括
+    /// 「还没拿到 capabilities」）必须是「按不动 + 一行理由」，不能亮着等 404；
+    /// 引擎单独声明也不许亮（评审 2026-12-05 P0-4：标签许诺上传、行为不上传）。
+    #[test]
+    fn attachments_gate_needs_both_the_engine_and_the_client() {
+        let declared: Capabilities = serde_json::from_value(serde_json::json!({
+            "contract": 1,
+            "server": { "name": "nous", "version": "9.9.9" },
+            "modules": [],
+            "runtime": { "provider": { "configured": true } },
+            "resources": { "upload": true }
+        }))
+        .unwrap();
+
+        // ① 还没连上：不可用，且理由**不许**替引擎回答「有没有附件接口」。
+        assert!(!attachments_enabled(None));
+        assert_eq!(
+            attachments_disabled_reason(None).as_deref(),
+            Some("转附件：还没连上引擎（能力表还没拉回来）")
+        );
+
+        // ② 连上了、引擎没声明（= 今天所有引擎）：走 `disabled_text` 的同一套通道。
+        let plain = caps();
+        assert!(!attachments_enabled(Some(&plain)));
+        assert_eq!(
+            attachments_disabled_reason(Some(&plain)).as_deref(),
+            Some("转附件：引擎没有 POST /v1/resources（服务端未提供）")
+        );
+
+        // ③ 引擎声明了、客户端还没接（`CLIENT_ATTACHMENTS_READY` 今天恒 false）：
+        // 仍然不可用，但话换一句（该等客户端了）。翻了常量这条会先红 —— 那时
+        // 必须先接上传，否则就是「标签许诺上传、行为不上传」。
+        assert!(!attachments_enabled(Some(&declared)));
+        assert_eq!(
+            attachments_disabled_reason(Some(&declared)).as_deref(),
+            Some("转附件：内核端点已声明，客户端还没接上（TODO(kernel)）")
+        );
+
+        // 两半都成立才开，且开了就不给理由。（今天走不到：客户端那半是常量 false。）
+        if CLIENT_ATTACHMENTS_READY {
+            assert!(attachments_enabled(Some(&declared)));
+            assert_eq!(attachments_disabled_reason(Some(&declared)), None);
+        }
+    }
+
+    /// 附件这一条**没有引擎模块**，所以不许混进 `Feature::ALL`（插件页按它判
+    /// 「已登记 / 未登记」）；但 `Feature` 该给的标签 / 探针路径一样不缺。
+    #[test]
+    fn attachments_is_a_feature_without_an_engine_module() {
+        assert!(
+            !Feature::ALL.contains(&Feature::Attachments),
+            "附件没有引擎模块：进 ALL 会让插件页凭空多一行"
+        );
+        assert_eq!(module_feature("resources"), None, "内核没有 resources 模块");
+        assert_eq!(Feature::Attachments.label(), "附件");
+        assert_eq!(Feature::Attachments.module_name(), "resources");
+        assert_eq!(
+            Feature::Attachments.probe_path(),
+            ("POST", "v1/resources"),
+            "探针路径就是内核那条还没落的端点"
+        );
+        assert_eq!(
+            feature_for_path("POST", "/v1/resources"),
+            Some(Feature::Attachments),
+            "将来把它登记进 ENGINE_ROUTES 时，路径归属得先在这儿"
+        );
+        // 模块门这条对它是 `Unknown`（不可用）——不猜。
+        assert_eq!(gate(&caps(), Feature::Attachments), Gate::Unknown);
+    }
+
+    /// 结构断言（AGENTS「能力判定只有一处」）：附件那条门的 UI 消费口只有
+    /// `disabled_reason()` 一个；`Desktop::attach_disabled_reason` 那条第二出口已删。
+    #[test]
+    fn the_attachment_gate_has_exactly_one_ui_entry_point() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("app.rs");
+        let src = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            src.contains("self.disabled_reason(crate::capability::Feature::Attachments)"),
+            "app.rs 该消费 `disabled_reason(Feature::Attachments)`"
+        );
+        assert!(
+            !src.contains("attach_disabled_reason"),
+            "第二个人口还在：理由与判定都该走 `disabled_reason()`"
+        );
     }
 }
