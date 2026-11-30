@@ -74,6 +74,11 @@ pub struct State {
     pub streaming: bool,
     /// 输入框里有非空白文字。false 时「发送」是灰的（视觉上按不动）。
     pub can_send: bool,
+    /// 静默重试的第几次（Desk#61，demo 04-B）。`0` = 没在重试，不画脉冲。
+    ///
+    /// 每加一次就换一个 `ElementId`，动画才会**重播**一次 —— 一次重试一次脉冲，
+    /// 不是循环闪。重试期间这块位置上是「停止」那颗（正在生成），脉冲就给它。
+    pub pulse: u32,
 }
 
 /// 画输入区。
@@ -220,32 +225,36 @@ pub fn render(
                             action_button(
                                 "composer-stop",
                                 "停 止",
-                                stop_bg(),
-                                stop_text(),
-                                true,
-                                12.,
+                                ActionStyle {
+                                    bg: stop_bg(),
+                                    fg: stop_text(),
+                                    enabled: true,
+                                    pad_x: 12.,
+                                },
+                                state.pulse,
                                 on_stop,
                             )
-                            .into_any_element()
                         } else {
                             action_button(
                                 "composer-send",
                                 "发送",
-                                if state.can_send {
-                                    send_bg()
-                                } else {
-                                    send_bg_idle()
+                                ActionStyle {
+                                    bg: if state.can_send {
+                                        send_bg()
+                                    } else {
+                                        send_bg_idle()
+                                    },
+                                    fg: if state.can_send {
+                                        t().p.panel
+                                    } else {
+                                        send_text_idle()
+                                    },
+                                    enabled: state.can_send,
+                                    pad_x: 14.,
                                 },
-                                if state.can_send {
-                                    t().p.panel
-                                } else {
-                                    send_text_idle()
-                                },
-                                state.can_send,
-                                14.,
+                                state.pulse,
                                 on_send,
                             )
-                            .into_any_element()
                         }),
                 ),
         )
@@ -381,19 +390,35 @@ fn tool_icon_button(icon: ToolIcon) -> impl IntoElement {
             )
         })
 }
-/// 底行按钮。用 `div` 手搓而不是 `Button`：这里的尺寸/圆角/四态色值都是
-/// 微信的，套组件反而要一层层覆盖样式。`pad_x` 是左右内边距（发送 14、停止 12，
-/// 跟 demo 对齐）。
-fn action_button(
-    id: &'static str,
-    label: &'static str,
+/// 底行按钮的样式。发送 / 停止两颗只在这四项上不同 —— 打包成一个结构
+/// 是为了不把 `action_button` 撑成八个参数（clippy 的 `too_many_arguments`）。
+struct ActionStyle {
     bg: u32,
     fg: u32,
     enabled: bool,
     pad_x: f32,
+}
+
+/// 底行按钮。用 `div` 手搓而不是 `Button`：这里的尺寸/圆角/四态色值都是
+/// 微信的，套组件反而要一层层覆盖样式。`pad_x` 是左右内边距（发送 14、停止 12，
+/// 跟 demo 对齐）。
+///
+/// `pulse` 是静默重试的第几次（0 = 不脉冲）。脉冲照 demo 04-B：**一次短闪**，
+/// 底色沿 `warn` 上下走一遍（0.5s，35% 处最亮），不是循环动画。
+fn action_button(
+    id: &'static str,
+    label: &'static str,
+    style: ActionStyle,
+    pulse: u32,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    div()
+) -> AnyElement {
+    let ActionStyle {
+        bg,
+        fg,
+        enabled,
+        pad_x,
+    } = style;
+    let base = div()
         .flex()
         .items_center()
         .justify_center()
@@ -406,13 +431,73 @@ fn action_button(
         .id(ElementId::Name(id.into()))
         .when(enabled, |el| el.cursor_pointer())
         .on_click(on_click)
-        .child(label)
+        .child(label);
+    if pulse == 0 {
+        return base.into_any_element();
+    }
+    // id 里带第几次：重试一次换一个 id，动画才重播（同 id 的第二帧不会重头开始）。
+    let warn = t().p.warn;
+    base.with_animation(
+        ElementId::Name(format!("composer-pulse-{id}-{pulse}").into()),
+        Animation::new(std::time::Duration::from_millis(500)).with_easing(ease_out_quint()),
+        move |el, delta| el.bg(rgb(pulse_color(bg, warn, pulse_curve(delta)))),
+    )
+    .into_any_element()
+}
+
+/// 脉冲的强度曲线：0 → 1（35%）→ 0。照 demo 04-B 那三帧关键帧
+/// （`0%{1} 35%{warn/0.92} 100%{1}`），只是这里用颜色强度表达。
+pub(crate) fn pulse_curve(delta: f32) -> f32 {
+    let peak = 0.35;
+    if delta < peak {
+        delta / peak
+    } else {
+        (1. - delta) / (1. - peak)
+    }
+}
+
+/// 两色线性插值（**纯函数**，单测钉住）：`k = 0` 原色、`k = 1` 目标色。
+pub(crate) fn pulse_color(from: u32, to: u32, k: f32) -> u32 {
+    let k = k.clamp(0., 1.);
+    let mix = |shift: u32| {
+        let a = ((from >> shift) & 0xFF) as f32;
+        let b = ((to >> shift) & 0xFF) as f32;
+        ((a + (b - a) * k).round() as u32 & 0xFF) << shift
+    };
+    mix(16) | mix(8) | mix(0)
 }
 
 #[cfg(test)]
 mod tests {
     // 不 `use super::*`：gpui 的重导出宏在测试 mod 里再展开一层会撞递归上限。
-    use super::{ToolIcon, icon_disabled_reason};
+    use super::{ToolIcon, icon_disabled_reason, pulse_color, pulse_curve};
+
+    /// Desk#61（demo 04-B）：脉冲是一次**短闪**——0 开始、35% 最亮、1 结束回到原色。
+    /// 钉住这三帧：它是「重试了」的唯一视觉信号，闪两下或闪不停都是 bug。
+    #[test]
+    fn pulse_curve_starts_and_ends_at_rest_and_peaks_at_35_percent() {
+        assert_eq!(pulse_curve(0.), 0.);
+        assert_eq!(pulse_curve(0.35), 1.);
+        assert_eq!(pulse_curve(1.), 0.);
+        // 中途单调：前半段只升、后半段只降（不能闪回来）。
+        assert!(pulse_curve(0.1) < pulse_curve(0.2));
+        assert!(pulse_curve(0.5) > pulse_curve(0.8));
+    }
+
+    /// 底色插值：k=0 是原色、k=1 是警告色，中间按通道线性走，不溢出。
+    #[test]
+    fn pulse_color_walks_from_the_button_colour_to_the_warning_colour() {
+        let accent = 0x07c160;
+        let warn = 0xf0a020;
+        assert_eq!(pulse_color(accent, warn, 0.), accent);
+        assert_eq!(pulse_color(accent, warn, 1.), warn);
+        // k 落在 0..1 之外也只会夹在原色/警告色之间，不会出现负色值。
+        assert_eq!(pulse_color(accent, warn, -1.), accent);
+        assert_eq!(pulse_color(accent, warn, 2.), warn);
+        let mid = pulse_color(accent, warn, 0.5);
+        // 7 与 240 的中点是 123.5：允许四舍五入的一格误差，别把断言写成抄实现。
+        assert!((mid >> 16 & 0xFF).abs_diff((0x07 + 0xf0) / 2) <= 1, "{mid:#08x}");
+    }
 
     /// #15 判据 1/5：这张表是**生产代码里的表**，render 从它派生。
     /// 每一颗禁用图标都必须有非空理由且没有 handler；可点的只有发送 / 停止 / 设置。
