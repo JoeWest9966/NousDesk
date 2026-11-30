@@ -344,6 +344,9 @@ const PLANS = [
   { id:'d', name:'专属宽层（820px 双栏）',
     why:'排障要对照参数和结果：左流水列表，右点选详情，像试跑层。',
     note:'<b>D · 宽层</b>头部「流水」按钮 → 820px 层（跟代码/试跑同一交互位）：左栏带筛选（全部/失败/pending）的流水表，右栏点选后的完整一条（参数整段 JSON、note 原文、requestId 可复制）。<em>优点</em>参数超长也不折行、失败排查信息全平铺；<em>代价</em>多一层进出，面板里只剩一个入口 + 概要。' },
+  { id:'e', name:'E · 统计头宽层（C 嫁接 D）',
+    why:'统计头 + 紧凑表整体搬进 820px 宽层：左体检表+可滚长表，右点选详情。',
+    note:'<b>E · 统计头宽层</b>你要的组合：FireCounts 四格做层头的「体检表」，左栏是可滚的长紧凑表（点行选中），右栏平铺整条。面板里只留「流水 6 · 坏 1 ›」概要行。<em>优点</em>表能滚几十条、统计在最显眼处、详情不折行；<em>代价</em>三个宽层（代码/试跑/流水）都挂在面板头 —— 交互位开始拥挤。' },
 ];
 
 const ICON = {
@@ -493,6 +496,54 @@ function wide(fires, selIdx){
   </div>`;
 }
 
+/* ── E：统计头宽层（C 的头 + 表，塞进 D 的宽层）── */
+function wideE(fires, selIdx){
+  const sel = fires[selIdx];
+  const c = {done:0,skipped:0,orphaned:0,pending:0};
+  fires.forEach(f=>c[f.st]++);
+  const listRows = fires.map((f,i)=>`
+    <div class="fr ${i===selIdx?'sel':''}"><span class="t">${f.t}</span><span class="who">${f.who}</span>
+      <span class="ev">${f.ev}</span>
+      <span class="st"><span class="stw"><i style="background:${stColor[f.st]}"></i>${stName[f.st]}</span></span></div>`).join('');
+  return `
+  <div class="wide">
+    <div class="w-head">
+      <button class="btn sm">${ICON.back}详情</button>
+      <h3>流水 repo-watch</h3><span class="sub2">fires · 11-16 起</span>
+      <span class="sp"></span>
+      <span class="sub2">${fires.length} 条 · 失败 ${c.orphaned}</span>
+    </div>
+    <div class="w-body">
+      <div class="w-col">
+        <div class="c-stat">
+          <div class="s done"><div class="n">${c.done}</div><div class="l">成</div></div>
+          <div class="s skipped"><div class="n">${c.skipped}</div><div class="l">跳过</div></div>
+          <div class="s orphaned"><div class="n">${c.orphaned}</div><div class="l">坏</div></div>
+          <div class="s pending"><div class="n">${c.pending}</div><div class="l">跑着</div></div>
+        </div>
+        <div class="w-tools">
+          <span class="seg"><button class="on">全部</button><button>失败</button><button>跳过</button></span>
+          <span class="cnt">${fires.length} 条</span>
+        </div>
+        <div class="fbig">${listRows}</div>
+        <div style="font:10px var(--mono);color:var(--faint);margin-top:8px">since=fire_at 游标 · 再拉更早的 20 条</div>
+      </div>
+      <div class="w-col f-big-right">
+        ${sel ? `
+        <h5>${sel.who} <span style="font:9.5px var(--mono);color:${stColor[sel.st]};font-weight:400">· ${stName[sel.st]}</span></h5>
+        <div class="mt">${sel.t} · ${sel.rid}</div>
+        <div class="kv"><b>事件</b><span>${sel.ev}</span></div>
+        <div class="kv"><b>参数</b><span>${sel.params}</span></div>
+        ${sel.note?`<div class="kv"><b>note</b><span style="color:#a33">${sel.note}</span></div>`:''}
+        <div class="code ${sel.st==='orphaned'?'err':''}">${sel.st==='orphaned'
+          ? 'orphaned：tick 命中但产物跑不起来\nfired_at=11-16 08:40 · 产物 target/debug/repo-watch 不存在\n  └ 上次 publish 在 11-16 之后（v11），没重跑 build'
+          : '{ "ok": true, "session": "s-1041", "entries": 1 }'}</div>
+        ` : `<div class="f-empty">左边点一条<br>参数 / note / requestId 在这里平铺</div>`}
+      </div>
+    </div>
+  </div>`;
+}
+
 /* ── 大壳 ── */
 const shell = extra => `
 <div class="rail">
@@ -582,7 +633,7 @@ PLANS.forEach((p,i)=>{
   d.className = 'app' + (i===0?' on':'');
   d.id = 'app-' + p.id;
   d.innerHTML = shell();
-  if (p.id === 'd') d.insertAdjacentHTML('beforeend','<div id="tv-wide" style="position:absolute;inset:0;pointer-events:none"></div>');
+  if (p.id === 'd' || p.id === 'e') d.insertAdjacentHTML('beforeend','<div id="tv-wide" style="position:absolute;inset:0;pointer-events:none"></div>');
   apps.appendChild(d);
 });
 
@@ -611,14 +662,14 @@ function paint(){
       sec = `<div class="d-sec hl"><h4>触发流水 <span class="n">6</span><span class="new">新</span></h4>${statHead(fires)}${aTable(fires, -1)}</div>`;
     }
     document.querySelector('#app-'+sel+' .d-body').innerHTML = panelBody(sec);
-  } else if (sel === 'd') {
-    document.querySelector('#app-d .d-body').innerHTML = panelBody(
+  } else if (sel === 'd' || sel === 'e') {
+    document.querySelector('#app-'+sel+' .d-body').innerHTML = panelBody(
       `<div class="d-sec hl"><h4>触发流水 <span class="n">6</span><span class="new">新</span></h4>
         <div class="d-row"><span class="k">最近</span><span class="v plain">14:32 · webhook:github · 成</span></div>
         <div class="d-row"><span class="k">坏了</span><span class="v plain" style="color:${st==='bad'?'var(--danger)':'var(--ink2)'}">${st==='bad'?'2 条（点开看）':'1 条（昨天的孤儿）'}</span></div>
         <div style="margin-top:7px"><button class="btn sm">${ICON.list}打开流水层 ›</button></div></div>`);
     const host = document.getElementById('tv-wide');
-    if (st !== 'empty') { host.style.pointerEvents=''; host.innerHTML = wide(fires, st==='bad'?2:0); }
+    if (st !== 'empty') { host.style.pointerEvents=''; host.innerHTML = sel==='e' ? wideE(fires, st==='bad'?2:0) : wide(fires, st==='bad'?2:0); }
     else { host.style.pointerEvents='none'; host.innerHTML=''; }
   }
 }
