@@ -1028,18 +1028,22 @@ impl EngineClient {
     ///
     /// 与 `PATCH /v1/presets/{section}/{name}` 的 `category` 位不是一件事：那个给一条预设
     /// 挂类别，这个动词表 `categories.json`；`rename` / `remove` 会连带改写所有挂着它的
-    /// 预设，所以是宽操作。桌面端三个 op 都接了（新建 / 改名 / 删除）。
+    /// 预设，所以是宽操作。桌面端三个 op 都接了（新建 / 改名 / 删除），
+    /// 拖类别挪层级也走 `rename` —— 引擎按前缀改词表和每条预设的 `category`。
+    ///
+    /// `request_id` 跟其他写端点一样必带（一次用户动作一个锚）。
     pub async fn preset_categories_op(
         &self,
         section: &str,
         op: &str,
         name: &str,
         to: Option<&str>,
+        request_id: &str,
     ) -> Result<CategoriesResult, EngineError> {
         let resp = self
             .http
             .post(self.url(&format!("v1/presets/{section}/categories"))?)
-            .json(&serde_json::json!({ "op": op, "name": name, "to": to }))
+            .json(&serde_json::json!({ "op": op, "name": name, "to": to, "requestId": request_id }))
             .send()
             .await?;
         self.json(resp).await
