@@ -2116,10 +2116,11 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
         if r.batch.mode {
             list = list.child(crate::ext_batch::select_bar(desk, selectable, cx));
         }
+        // 底部条压在**最底下**（demo 里它盖在仓片上面）：先仓片、后条，顺序反了条就悬在半空。
         return list
             .child(body)
-            .when(r.batch.mode, |el| el.child(crate::ext_batch::bottom_bar(desk, false, cx)))
             .child(repo_plaque(r, cx))
+            .when(r.batch.mode, |el| el.child(crate::ext_batch::bottom_bar(desk, false, cx)))
             .into_any_element();
     }
     list.child(body).child(repo_plaque(r, cx)).into_any_element()
