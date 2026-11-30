@@ -42,6 +42,7 @@ mod nav_ui;
 #[cfg(test)]
 mod nav_toggle_tests;
 mod new_entry;
+mod outbox;
 mod perf;
 mod plugin_chain;
 mod plugin_doc;
