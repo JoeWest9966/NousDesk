@@ -465,6 +465,9 @@ impl Desktop {
         self.triggers.selected = Some(name.to_string());
         self.triggers.layer = Layer::Detail;
         self.load_trigger_history(name, cx);
+        // 面板里那行「最近 14:32 · webhook:github · 成」得有一页账才画得出来：
+        // 惰性拉一次（同一条拉过 / 拉失败都不再自动重试，与历史同一套规矩）。
+        self.load_fires_preview(name, cx);
         cx.notify();
     }
 
@@ -609,6 +612,23 @@ impl Desktop {
     }
 
     // ── 触发流水（Desk#65）：打开宽层 / 再拉更早 20 条 ─────────
+
+    /// 详情面板打开时惰性拉一页：面板里那行概要要有账才画得出来。
+    /// 同一条拉过 / 拉失败都不再自动重试（`Fires::should_load`），否则每帧一个请求。
+    fn load_fires_preview(&mut self, name: &str, cx: &mut Context<Self>) {
+        if !self.triggers.fires.should_load(name) {
+            return;
+        }
+        if self
+            .trigger_write_gate("GET", "/v1/triggers/{code}/fires")
+            .is_some()
+        {
+            return;
+        }
+        self.triggers.fires.begin(name);
+        cx.notify();
+        self.load_trigger_fires(name, None, cx);
+    }
 
     /// 详情头点「流水 ›」：先查门控（**只读不灰** —— 只读端点能打就开），再起第一页。
     fn open_fires(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -5768,8 +5788,8 @@ impl Desktop {
                     .items_center()
                     .gap(t().d(4.))
                     .h(t().d(26.))
-                    .px(t().d(8.)).
-                    rounded(t().r(6.))
+                    .px(t().d(8.))
+                    .rounded(t().r(6.))
                     .border(t().d(1.))
                     .border_color(rgb(t().p.line))
                     .cursor_pointer()
