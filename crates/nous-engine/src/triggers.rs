@@ -43,6 +43,34 @@ impl TriggerParam {
     }
 }
 
+/// 正向引用面（Nous#117）：这个触发器钉着的那个模板。
+///
+/// wire 形状 `{"kind":"preset","ref":"nightly"}`。`ref` 是 Rust 关键字 → 字段名
+/// `ref_name` + serde `rename`。**`kind` 不做封闭词表**：引擎现在只发 `preset`，以后
+/// 多一种（`element` / `prompt`）也不该让整条清单解析失败，客户端照原文显示。
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct TemplateRef {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default, rename = "ref")]
+    pub ref_name: String,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+impl TemplateRef {
+    /// 那一格字：`preset / nightly`。kind 缺了就只写名字 —— 不替引擎编一个种类。
+    pub fn label(&self) -> String {
+        if self.kind.is_empty() {
+            self.ref_name.clone()
+        } else if self.ref_name.is_empty() {
+            self.kind.clone()
+        } else {
+            format!("{} / {}", self.kind, self.ref_name)
+        }
+    }
+}
+
 /// 一个触发器 = 一个目录 = 一个独立 Rust 项目。
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -64,6 +92,14 @@ pub struct TriggerItem {
     pub dirty_files: usize,
     #[serde(default)]
     pub error: Option<String>,
+    /// 钉着的模板（Nous#117）。`None` = 引擎没给（老引擎 / 库里还没有这条定义）——
+    /// 界面据此说「引用信息引擎没给」，不猜盘上的目录名。
+    #[serde(default)]
+    pub template_ref: Option<TemplateRef>,
+    /// 谁可以点火（Nous#117）：`["system:cron", "human:joe"]`，**字符串数组**，
+    /// 顺序就是定义里的顺序。客户端**不解析、不排序、不去重** —— 只按 `:` 前一截上色。
+    #[serde(default)]
+    pub fires_allowed_by: Vec<String>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
@@ -197,6 +233,27 @@ pub struct TriggerAffected {
     pub extra: HashMap<String, serde_json::Value>,
 }
 
+/// `GET /v1/trigger-projects/{name}/preflight`：**发布前**的引用面（Nous#117）。
+///
+/// 引擎拿 HEAD 里那一版 `nous.json` 与盘上草稿比，先说这次改动会弄坏谁。与回滚回包里的
+/// [`TriggerPublish::affected`] 是**同一个判据**，所以行形状也共用 [`TriggerAffected`]。
+///
+/// **`affected` 三态**（界面必须分开说）：
+/// - `Some(rows)` 非空 = 这些组合会坏；
+/// - `Some(vec![])` = 引擎明确说「没人受影响」；
+/// - `None` = `affected: null`（组合根没装配，判不了）**或**字段缺席（老引擎）。
+///   `None` 不许画成「没人受影响」—— 那是两句相反的话。
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerPreflight {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub affected: Option<Vec<TriggerAffected>>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
 /// 发布的结果。`committed=false` = 没有待提交的改动；`pushed=false` = 本地提交了但推送失败。
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -235,6 +292,10 @@ pub struct TriggerHistoryEntry {
     pub time: Option<String>,
     #[serde(default)]
     pub summary: String,
+    /// 那一版 `nous.json` 的参数声明**快照**（Nous#107/#117）。历史行之间比参数增减靠它，
+    /// 不靠人写的 `summary`。老引擎没有这一格 → `None`（那时不编 diff）。
+    #[serde(default)]
+    pub params: Option<serde_json::Value>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
@@ -601,6 +662,25 @@ impl TriggerClient {
                 "v1/trigger-projects/history?name={}",
                 urlencoding(name)
             ))?)
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
+    /// `GET /v1/trigger-projects/{name}/preflight`：**只读**问一句「这次改动会弄坏谁」。
+    ///
+    /// 名字是**路径段**（`{name}`），不是 `?name=` —— 与 `files` / `history` 那批 query 拓扑
+    /// 不同，与 `{code}/fires` 同款。只查不写：不编译、不碰 git、不提交，所以走短超时通道。
+    ///
+    /// 工程不存在 → 404 变 `Err`；`params` 读不出来 → 400 变 `Err`（判不了就别说「没人坏」）。
+    /// 组合根没装配时回包里的 `affected` 是 `null` → [`TriggerPreflight::affected`] 是 `None`。
+    pub async fn preflight(&self, name: &str) -> Result<TriggerPreflight, EngineError> {
+        // 字面量用 `{name}` 命名占位：Desk#14 的路径台账按源码字面量对夹具，
+        // 写成匿名的 `{}` 会被归一成 `{op}` 而与真路由 `{name}` 对不上。
+        let name = urlencoding(name);
+        let resp = self
+            .http
+            .get(self.url(&format!("v1/trigger-projects/{name}/preflight"))?)
             .send()
             .await?;
         self.json(resp).await

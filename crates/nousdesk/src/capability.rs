@@ -345,8 +345,17 @@ pub fn feature_for_path(method: &str, path: &str) -> Option<Feature> {
     if path == "v1/archive" || path.starts_with("v1/archive/") {
         return Some(Feature::Archive);
     }
-    if path.strip_prefix(concat!("v1/presets", "/")).is_some() || path.starts_with("v1/combos") {
-        return Some(if path.starts_with("v1/combos") { Feature::Combos } else { Feature::Presets });
+    if path.strip_prefix(concat!("v1/presets", "/")).is_some() {
+        return Some(Feature::Presets);
+    }
+    // Desk#69：组合清单是触发器「引用」层的**反向数据源**（`GET /v1/combos/{section}` 按
+    // `trigger` 投影出来）。这条路径归**触发器**功能面，不归 Combos：Combos 模块没声明 /
+    // 关着的时候，触发器页的引用层不许因此整块灰掉 —— 它只是触发器页的一条只读投影
+    // （拉不到就降级「引用信息引擎没给」，见 `trigger_refs.rs`）。
+    //
+    // Combos 页自己的门仍按**模块**判定（`feature_enabled` → `gate`），与这条路径归属无关。
+    if path.starts_with("v1/combos") {
+        return Some(Feature::Triggers);
     }
     if path.starts_with("v1/stats/") {
         return Some(Feature::Stats);
@@ -474,8 +483,10 @@ impl crate::app::Desktop {
         let Some(caps) = self.caps.as_ref() else {
             return false;
         };
-        let (method, path) = feature.probe_path();
-        matches!(gate_for_path(caps, method, path), Gate::Enabled)
+        // **按模块判**，不绕 `feature_for_path`：路径归属是「这条请求算谁的功能面」
+        // （Desk#69 把 `v1/combos` 归给触发器，因为它是引用层的反向数据源），而入口能不能用
+        // 是「这个模块在不在、开着没」。两件事不能互相顶替 —— 否则组合页会跟着触发器模块亮 / 灰。
+        matches!(gate(caps, feature), Gate::Enabled)
     }
 
     /// 演示角标只认一个判定（[`is_demo_mode`]），device 在场时以它为准。
@@ -1046,6 +1057,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Desk#69：组合清单是触发器「引用」层的反向数据源，那条路径归**触发器**功能面。
+    ///
+    /// 为什么不能归 Combos：Combos 模块在 capabilities 里没声明 / 关着时，
+    /// 引用层（触发器页的一部分）会跟着整块灰掉 —— 它只是一次只读投影，
+    /// 拉不到就降级成「引用信息引擎没给」。而 Combos 页自己的门仍是模块判定。
+    #[test]
+    fn combos_paths_belong_to_the_triggers_feature() {
+        assert_eq!(
+            feature_for_path("GET", "/v1/combos/{section}"),
+            Some(Feature::Triggers)
+        );
+        assert_eq!(
+            feature_for_path("PATCH", "/v1/combos/Ultimate-Template/team-review"),
+            Some(Feature::Triggers),
+            "拼好的具体路径也得归触发器（日志 / 错误回放里是这个形）"
+        );
+        // 预设面没有被顺手带走。
+        assert_eq!(feature_for_path("GET", "/v1/presets/Ultimate-Template"), Some(Feature::Presets));
+    }
+
+    /// 路径归触发器，但**模块门**仍各算各的：这与 `feature_enabled` 改成按模块判是同一条。
+    #[test]
+    fn combos_module_gate_is_independent_of_the_path_ownership() {
+        let caps = caps();
+        assert!(
+            matches!(gate(&caps, Feature::Combos), Gate::Disabled { .. }),
+            "组合模块关着就该灰 —— 跟 `v1/combos` 归谁无关"
+        );
+        // 引用层走的是触发器模块：触发器开着 → 引用层不灰（combos 拉不到就降级）。
+        let enabled: Capabilities = serde_json::from_value(serde_json::json!({
+            "contract": 1,
+            "server": { "name": "nous", "version": "0.1.0" },
+            "modules": [{ "name": "Trigger_Core", "enabled": true, "endpoints": [] }],
+            "runtime": { "provider": { "configured": false, "kind": "real", "message": "没凭证" } }
+        }))
+        .unwrap();
+        assert_eq!(gate(&enabled, Feature::Triggers), Gate::Enabled);
+        assert_eq!(gate(&enabled, Feature::Combos), Gate::Unknown, "模块没声明 → Unknown，不降级猜");
+        assert_eq!(
+            gate_for_path(&enabled, "GET", "/v1/combos/{section}"),
+            Gate::Enabled,
+            "引用层拿这条路径问「能不能拉」，答案该是触发器模块说的"
+        );
     }
 
     /// 仓级端点按**仓**归功能面，不再一律「没登记 = 不可用」。

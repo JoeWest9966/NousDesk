@@ -75,6 +75,8 @@ mod theme;
 mod trigger_history;
 // 触发器「流水」宽层（Desk#65）：纯逻辑那一半（游标 / 筛选 / 展开 / 空态）。
 mod trigger_fires;
+// 触发器「引用」宽层（Desk#69）：纯逻辑那一半（反向投影 / 概览 / 影响面三列）。
+mod trigger_refs;
 mod trigger_validate;
 mod triggers;
 mod upstream;

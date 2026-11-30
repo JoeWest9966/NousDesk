@@ -857,11 +857,12 @@ diff 由 Desk 对「当前原文 vs 第 n 版原文」做文本计算（`crates/
 （body `{message?}`），以及三仓 `/{op}` 旧拓扑化石（不可再调用）。
 UI 入口在 `resource_write.rs`，形状在 `resource.rs`。
 
-### 触发器工程面（18；Nous#95 + 排序 + 历史/回滚 + 清单校验）
+### 触发器工程面（19；Nous#95 + 排序 + 历史/回滚 + 清单校验 + 发布前 preflight）
 
 `GET /v1/trigger-projects`、`GET .../{files,file}`、`PUT .../file`、
 `POST .../create|publish|validate|archive|restore|purge|category|categories|sync`、
-`GET|PUT .../order`、`GET .../history`、`POST .../rollback`。
+`GET|PUT .../order`、`GET .../history`、`POST .../rollback`、
+`GET .../{name}/preflight`。
 请求/回包类型在 `triggers.rs`（`TriggerClient`），页面在 `triggers.rs`。
 
 - 数据根是引擎那台机器的 `NOUS_TRIGGERS`（默认 `/opt/Nous-Trigger`），**不是**客户端路径；
@@ -877,9 +878,10 @@ UI 入口在 `resource_write.rs`，形状在 `resource.rs`。
   **409 + `stage:"lock"`**，界面展示成「正在发布，等这一趟跑完」，不是红错、不当失败。
 - **`affected`（Nous#117，Desk#41 的补充）**：publish / rollback 回执里可带
   `affected:[{combo, params, reason}]` —— 发 v12 前引擎先说「谁会坏」（改参数面）。
-  判定是**引擎算的**（publish / rollback 同一个函数），Desk 只渲染（`affected_rows` 一处实现、
-  发布 preflight / 发布结果 / 回滚确认屏三处用）。**字段缺席 = `None`**（老引擎 / 117 未落地）
-  → 这一节不画；`[]` = 引擎明确说没人受影响。两者不许混。
+  判定是**引擎算的**（publish / rollback 同一个函数），Desk 只渲染
+  （`trigger_refs::impact` + `impact_table` 一处实现，发布回执 / 回滚回执 / 回滚确认屏三处用）。
+  **字段缺席 = `None`**（老引擎 / 117 未落地）→ 这一节不画；`[]` = 引擎明确说没人受影响。
+  两者不许混。`affected: null`（组合根没装配，判不了）也是 `None` —— **不许画成「没人坏」**。
 - `base` 是保存的并发闸：它等于上次读到的 `etag`，不符 → **409**，盘上不动。
 - `sync` 只提交词表 / 清单（`categories.json`、`index.json`、各 `nous.json`），不碰 `.rs`。
 - 与 `GET /v1/triggers`（定义 + 调度 + 点火账）是**两层**：那边是库里的行，这边是盘上的项目。
@@ -904,6 +906,36 @@ UI 入口在 `resource_write.rs`，形状在 `resource.rs`。
 - **影响面是引擎的**：确认屏上「谁会被覆盖、哪个参数会没、几个文件要回」全部来自
   回包字段；客户端只把字段拼成句子。哪天后端能算「哪些调用方会坏」（Nous#117 的
   `affected`），那是引擎的事 —— Desk 不自己比调用方参数。
+
+#### 触发器引用面 `templateRef` / `firesAllowedBy` / `preflight`（Desk#69，引擎半边 Nous#117）
+
+```
+GET /v1/trigger-projects            → triggers[].templateRef / firesAllowedBy（老回包没有照收）
+GET /v1/trigger-projects/{name}/preflight
+→ { name, affected: [{ combo, params, reason }] | null }
+```
+
+- **正向两格**（在**既有**清单回包上加）：
+  - `templateRef`：`{ "kind": "preset", "ref": "nightly" }` 或 `null`。`ref` 是关键字，
+    客户端字段名 `ref_name` + serde `rename`；`kind` 不做封闭词表（引擎以后多一种也别炸）。
+  - `firesAllowedBy`：**字符串数组**，形状 `"<kind>:<id>"`（`["system:cron","human:joe"]`），
+    顺序即定义里的顺序。客户端**不解析、不排序、不去重** —— 只按 `:` 前那一截上色。
+  - 两格都 `#[serde(default)]`：老引擎缺字段 → `None` / `[]`，界面说「引用信息引擎没给」。
+- **反向清单不新增端点**：拿既有 `GET /v1/combos/{section}` 的 `trigger` 字段投影
+  （`trigger == 本触发器 code`，逐字相等）。**纯投影**：不算状态、不缓存过滤结果；
+  `enabled` / `problem` 是引擎算的，原样显示；**关着的、坏了的组合照样列** —— 删/改这个触发器
+  之前要知道。缓存的是整份 combos 回包，清单刷新（发布 / 回滚 / 归档）时作废重拉。
+- **`preflight` 是只读的发布前问话**：名字走**路径段**（不是 `?name=`），引擎拿 HEAD 里那版
+  `nous.json` 与盘上草稿比，先说这次改动会弄坏谁；判据与 `rollback` 回执里的 `affected` 同一个函数。
+  工程不存在 → **404**；`params` 读不出来 → **400**（判不了就别说「没人坏」）；
+  组合根没装配 → 回包里 `affected: null`（客户端收成 `None`，**不是** `[]`）。
+- **回滚确认屏拿不到 `affected`**：引擎在回滚动作里才算（回执才有），所以那一屏的
+  「谁受影响」表用**同一份反向清单**渲染，第三列说组合**现在**的引擎判定，并注明
+  「回滚后会坏谁，引擎在回包 `affected` 里说。Desk 不算 diff」。
+- **能力面归属**：`GET/PATCH /v1/combos/*` 在 `capability::feature_for_path` 里归
+  **`Feature::Triggers`**（引用层是触发器页的一部分），Combos 页自己的入口仍按
+  `combos` 模块判定（`feature_enabled` → `gate`，不看路径归属）。两边分开才不会
+  「组合模块没声明」把触发器页的引用层整块灰掉。
 
 #### 清单校验 `POST /v1/trigger-projects/validate`（Desk#66，引擎半边 Nous#115）
 
@@ -977,7 +1009,7 @@ body  { name, manifest }        // manifest 是**草稿**：对象或原文串�
 
 | 方法 | 路径 | 备注 |
 |---|---|---|
-| `GET` | `/v1/combos/{section}` | 组合清单。**段只有一个值：`Ultimate-Template`**（`Session-Template` 的条目是「开一条会话用什么」，不是组合；传它会 `400`）。回 `{ combos: [{ name, trigger, params, session, enabled, problem, version }] }`；`enabled` / `problem` 由引擎算，`version` 是下面 `PATCH` 的 `If-Match` 料 |
+| `GET` | `/v1/combos/{section}` | 组合清单。**段只有一个值：`Ultimate-Template`**（`Session-Template` 的条目是「开一条会话用什么」，不是组合；传它会 `400`）。回 `{ combos: [{ name, trigger, params, session, enabled, problem, version }] }`；`enabled` / `problem` 由引擎算，`version` 是下面 `PATCH` 的 `If-Match` 料。Desk#69 起它还是**触发器引用层的反向数据源**（按 `trigger` 投影出「谁钉着这个触发器」），该路径在能力面上归 `Feature::Triggers` |
 | `PATCH` | `/v1/combos/{section}/{name}` | 只翻 `{enabled}`，必带 `If-Match` + `requestId`；回包是**平铺的一条**（不是 `{combo:{…}}`），带新 `version` |
 | `GET` | `/v1/extensions` | **不是空清单**（0.1.9 起 `#81` 已解冻）。回 `{ items: [{name, version, kind, category, summary, loaded, pid, state, error}] }`；`kind` 是装载形态（`native` / `legacy-js` / `invalid` / `absent`），**不是分类**（`absent` = 装过又卸了，目录在 `<data>/extend-trash`，这条只为了让「安装」有个入口）。旧形状（`catalog` / `builtin` / `variants` / `archived`）新引擎不再回，客户端只在 `items` 为空时兜底 |
 | `GET` | `/v1/triggers` | 定义面的观测清单（`code` / `nextFireAt` / `lastFire` / `counts`）+ 点火账；盘上项目面见上一节。每条上的 `counts`（`{done,skipped,orphaned,pending}`）**有就画卡片脚那行「流水 N 条 · 坏 M」，没有就不画**（Desk#65） |

@@ -25,8 +25,8 @@ use gpui_kit::*;
 
 use nous_engine::EngineError;
 use nous_engine::triggers::{
-    ArchivedTrigger, NewTrigger, TriggerAffected, TriggerFileMeta, TriggerIssue, TriggerItem,
-    TriggerList, TriggerParam, TriggerPublish,
+    ArchivedTrigger, NewTrigger, TriggerFileMeta, TriggerItem, TriggerList, TriggerParam,
+    TriggerPublish,
 };
 
 use crate::app::Desktop;
@@ -37,13 +37,15 @@ const ARCHIVED: &str = "__archived__";
 const UNCATEGORIZED: &str = "∅";
 
 /// 三层 + 主界面。
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Layer {
     Main,
     Detail,
     Code,
     /// Desk#65：触发流水宽层（820px，和代码层同一个交互位）。
     Fires,
+    /// Desk#69：引用宽层（820px，左正向 / 右反向）。
+    Refs,
     Wizard,
 }
 
@@ -203,6 +205,8 @@ pub(crate) struct State {
     pub history: History,
     /// Desk#65：触发流水宽层（FireCounts 四格 + 六列真表格 + 点行展开 + since 翻页）。
     pub fires: crate::trigger_fires::Fires,
+    /// Desk#69：引用宽层的数据（反向清单 = combos 回包的投影，缓存到下一次清单刷新）。
+    pub refs: crate::trigger_refs::Refs,
     /// 代码层那个 `Textarea` 的订阅（Desk#66 的防抖靠它）。
     /// 掉了就收不到 `InputEvent::Change`，校验永远不会被触发 —— 必须留字段。
     pub code_subs: Vec<Subscription>,
@@ -280,6 +284,7 @@ impl State {
             conflict: None,
             history: History::new(),
             fires: crate::trigger_fires::Fires::new(),
+            refs: crate::trigger_refs::Refs::new(),
             code_subs: Vec::new(),
             scroll: ScrollHandle::new(),
         }
@@ -363,6 +368,10 @@ impl Desktop {
                     Ok(Ok(data)) => {
                         this.triggers.data = Some(data);
                         this.triggers.error = None;
+                        // 引用层的数据源（combos 回包）跟着清单一起换：卡片脚那个数、
+                        // 反向清单都是拿它投影的。拉不到就降级，不阻塞清单。
+                        this.triggers.refs.clear();
+                        this.load_refs(cx);
                     }
                     Ok(Err(e)) => this.triggers.error = Some(format!("拉触发器失败：{e}")),
                     Err(e) => this.triggers.error = Some(format!("任务挂了：{e}")),
@@ -394,6 +403,9 @@ impl Desktop {
                     Ok(Ok(data)) => {
                         this.triggers.data = Some(data);
                         this.triggers.error = None;
+                        // 清单变了（发布 / 回滚 / 归档都走这里）：组合名单可能跟着变，重拉。
+                        this.triggers.refs.clear();
+                        this.load_refs(cx);
                     }
                     Ok(Err(e)) => this.triggers.error = Some(format!("拉触发器失败：{e}")),
                     Err(e) => this.triggers.error = Some(format!("任务挂了：{e}")),
@@ -457,6 +469,13 @@ impl Desktop {
         self.open_fires(name, cx);
     }
 
+    /// 只为验界面（`NOUS_DESKTOP_OPEN=triggers-refs`）：直接落到引用宽层，
+    /// 把双栏（左正向 / 右反向）截图对照 demo B（Desk#69）。
+    pub(crate) fn open_refs_for_verify(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.select_trigger(name, cx);
+        self.open_refs(name, cx);
+    }
+
     fn select_trigger(&mut self, name: &str, cx: &mut Context<Self>) {
         log::info!("触发器：选中 {name}");
         // 换了触发器：上一条的历史表不许挂在新触发器下面（`History::reset` 在回滚飞着时
@@ -468,6 +487,9 @@ impl Desktop {
             if self.triggers.layer == Layer::Fires {
                 self.triggers.layer = Layer::Detail;
             }
+            if self.triggers.layer == Layer::Refs {
+                self.triggers.layer = Layer::Detail;
+            }
         }
         self.triggers.selected = Some(name.to_string());
         self.triggers.layer = Layer::Detail;
@@ -475,6 +497,8 @@ impl Desktop {
         // 面板里那行「最近 14:32 · webhook:github · 成」得有一页账才画得出来：
         // 惰性拉一次（同一条拉过 / 拉失败都不再自动重试，与历史同一套规矩）。
         self.load_fires_preview(name, cx);
+        // 引用那行概览与卡片脚都要 combos 名单（反向清单的数据源）：没拉过就拉一次。
+        self.load_refs(cx);
         cx.notify();
     }
 
@@ -653,6 +677,57 @@ impl Desktop {
         self.triggers.layer = Layer::Fires;
         cx.notify();
         self.load_trigger_fires(name, None, cx);
+    }
+
+    // ── 引用层（Desk#69）：拉组合名单 / 开宽层 ──────────────
+
+    /// 拉一次组合名单（反向清单的唯一数据源）。**纯读**：不算状态、不缓存过滤结果。
+    ///
+    /// 老引擎 404 → 记错误、不自动重试（`Refs::should_load`）：引用层照开，只是画
+    /// 「引用信息引擎没给」——不许把触发器页整块灰掉（票面验收 2）。
+    fn load_refs(&mut self, cx: &mut Context<Self>) {
+        if !self.triggers.refs.should_load() {
+            return;
+        }
+        let Some(engine) = self.engine.clone() else {
+            return;
+        };
+        self.triggers.refs.begin();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            // 组合只活在终极模板那一段（引擎的段白名单就一个值），与 Template 页同一个常量。
+            let section = crate::templates::COMBO_SECTION;
+            let res = handle.spawn(async move { engine.combos(section).await }).await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(Ok(list)) => this.triggers.refs.loaded(list.combos),
+                    // 404 / 网络都走这里：原文贴到层里，卡片脚与概览降级（不假装「没人用」）。
+                    Ok(Err(e)) => {
+                        log::info!("触发器引用：组合名单拉不到：{e}");
+                        this.triggers.refs.failed(e.to_string());
+                    }
+                    Err(e) => this.triggers.refs.failed(format!("任务挂了：{e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 层里那颗「重新拉一次」：清掉「拉过一轮」的印记，再拉。
+    fn refs_retry(&mut self, cx: &mut Context<Self>) {
+        self.triggers.refs.clear();
+        cx.notify();
+        self.load_refs(cx);
+    }
+
+    /// 详情头点「引用 ›」：开宽层 + 确保名单在（**不灰层** —— 拉不到就降级）。
+    fn open_refs(&mut self, name: &str, cx: &mut Context<Self>) {
+        log::info!("触发器：打开引用层 {name}");
+        self.triggers.layer = Layer::Refs;
+        self.load_refs(cx);
+        cx.notify();
     }
 
     /// 再拉更早 20 条：游标是**已拉到的最旧那一行**的 `fire_at`（不是 offset）。
@@ -1465,6 +1540,15 @@ impl Desktop {
                 }
             }
             Layer::Fires => {
+                if key == "escape" {
+                    self.triggers.layer = Layer::Detail;
+                    cx.notify();
+                    true
+                } else {
+                    false
+                }
+            }
+            Layer::Refs => {
                 if key == "escape" {
                     self.triggers.layer = Layer::Detail;
                     cx.notify();
@@ -2891,39 +2975,6 @@ fn publish_busy_text(err: &EngineError) -> Option<String> {
     busy.then(|| "正在发布，等这一趟跑完再试".to_string())
 }
 
-/// 「谁受影响」那几行字（Desk#41 的补充，引擎半边 Nous#117）。
-///
-/// **一处实现三处用**（decisions.md 2026-12-04）：发布 preflight、发布结果、回滚确认屏
-/// 都调这一个。判定（哪些组合的参数会失效）**必须是引擎回包** —— 这里只摆字，不算 diff。
-///
-/// - `None`（引擎没给这个字段，老引擎 / 117 未落地）→ **空**，调用方整节不画；
-/// - `Some(&[])`（引擎明确说没人受影响）→ 一行说明，不是空白；
-/// - 每行：`组合名 · 参数 · 引擎给的原因 · 引擎回包`，参数过长截断（372px 侧栏放不下一行 JSON）。
-fn affected_rows(affected: Option<&[TriggerAffected]>) -> Vec<String> {
-    let Some(items) = affected else {
-        return Vec::new();
-    };
-    if items.is_empty() {
-        return vec!["没人受影响 · 引擎回包".to_string()];
-    }
-    items
-        .iter()
-        .map(|a| {
-            let params = match &a.params {
-                Some(v) if !v.is_null() => short(&v.to_string(), 60),
-                _ => "没传参数".to_string(),
-            };
-            let reason = if a.reason.trim().is_empty() {
-                String::new()
-            } else {
-                format!(" · {}", short(a.reason.trim(), 80))
-            };
-            // 尾巴上挂「引擎回包」：判定是引擎算的，Desk 不算 diff（decisions.md 2026-12-04）。
-            format!("{} · {}{} · 引擎回包", a.combo, params, reason)
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod param_tests {
     use super::PARAM_KINDS;
@@ -3010,64 +3061,112 @@ mod publish_busy_tests {
     }
 }
 
-#[cfg(test)]
-mod affected_tests {
-    use super::affected_rows;
-    use nous_engine::triggers::TriggerAffected;
-
-    fn row(combo: &str, params: Option<serde_json::Value>, reason: &str) -> TriggerAffected {
-        TriggerAffected {
-            combo: combo.to_string(),
-            params,
-            reason: reason.to_string(),
-            extra: Default::default(),
-        }
+/// 「谁受影响」那张三列表（Desk#69）：组合 / 传的参数 / 回滚后。
+///
+/// **一处实现三处用**：发布 preflight 的回执、回滚回执、回滚确认屏都调这一个。
+/// 判定（哪些组合会坏）**必须是引擎回包** —— 这里只摆字，不算 diff。
+/// 表头那枚标签由调用方写（`Impact::source` 的 `tag()`），因为它要和节名拼在一起。
+fn impact_table(table: &crate::trigger_refs::Impact) -> AnyElement {
+    fn col(label: &str, width: Option<f32>) -> AnyElement {
+        let mut el = div()
+            .text_size(t().fs(9.))
+            .text_color(rgb(t().p.faint));
+        el = match width {
+            Some(w) => el.w(t().d(w)).flex_none(),
+            None => el.flex_1().min_w(t().d(0.)),
+        };
+        el.child(label.to_string()).into_any_element()
     }
 
-    /// 引擎没给 `affected` → 这一节**不画**（不是画「没人受影响」）。
-    #[test]
-    fn absent_affected_draws_nothing() {
-        assert!(affected_rows(None).is_empty());
-    }
+    let rows: Vec<AnyElement> = table
+        .rows
+        .iter()
+        .map(|r| {
+            div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap(t().d(8.))
+                .px(t().d(7.))
+                .py(t().d(4.))
+                .border_b(t().d(1.))
+                .border_color(rgb(t().p.line_soft))
+                .when(r.bad, |el| el.bg(rgb(t().p.warn_soft)))
+                .child(
+                    div()
+                        .w(t().d(96.))
+                        .flex_none()
+                        .text_size(t().fs(9.5))
+                        .text_color(rgb(t().p.text))
+                        .whitespace_nowrap()
+                        .text_overflow(TextOverflow::Truncate("…".into()))
+                        .child(r.combo.clone()),
+                )
+                .child(
+                    div()
+                        .w(t().d(128.))
+                        .flex_none()
+                        .text_size(t().fs(9.5))
+                        .text_color(rgb(t().p.muted))
+                        .whitespace_nowrap()
+                        .text_overflow(TextOverflow::Truncate("…".into()))
+                        .child(r.params.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(t().d(0.))
+                        .text_size(t().fs(9.5))
+                        .line_height(t().d(14.))
+                        .text_color(rgb(if r.bad { t().p.warn } else { t().p.text_2 }))
+                        .child(r.verdict.clone()),
+                )
+                .into_any_element()
+        })
+        .collect();
 
-    /// 引擎明确说「没人受影响」→ 一行说明，不是空白。
-    #[test]
-    fn empty_affected_says_nobody() {
-        let rows = affected_rows(Some(&[]));
-        assert_eq!(rows.len(), 1);
-        assert!(rows[0].contains("没人受影响"), "{} ", rows[0]);
-    }
-
-    /// 两条受影响 → 两行，组合名 + 参数 + 引擎的原因都在（引擎算的判定，Desk 只摆）。
-    #[test]
-    fn affected_rows_show_combo_params_and_reason() {
-        let items = vec![
-            row("team-review", Some(serde_json::json!({"mode":"digest"})), "新增必填参数 mode，这个组合没传"),
-            row("nightly-archive", None, "删掉的参数 epoch 还在用"),
-        ];
-        let rows = affected_rows(Some(&items));
-        assert_eq!(rows.len(), 2);
-        assert!(rows[0].contains("team-review"));
-        assert!(rows[0].contains("mode"), "params 要露出来：{}", rows[0]);
-        assert!(rows[0].contains("新增必填参数"), "原因原样：{}", rows[0]);
-        assert!(rows[1].contains("nightly-archive"));
-        assert!(rows[1].contains("没传参数"), "params 缺省要写清楚：{}", rows[1]);
-        // 判定标签写「引擎回包」：客户端不算 diff（decisions.md 2026-12-04）。
-        assert!(rows[0].contains("引擎"), "判定来源要标出来：{}", rows[0]);
-    }
-
-    /// 参数太长要截断 —— 372px 的侧栏放不下一行 JSON。
-    #[test]
-    fn long_params_are_truncated() {
-        let long = serde_json::json!({ "a": "x".repeat(400) });
-        let items = vec![row("c", Some(long), "r")];
-        let rows = affected_rows(Some(&items));
-        assert!(rows[0].chars().count() < 200, "没截断：{}", rows[0]);
-        assert!(rows[0].contains('…'));
-    }
+    div()
+        .flex()
+        .flex_col()
+        .rounded(t().r(5.))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .overflow_hidden()
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(t().d(8.))
+                .px(t().d(7.))
+                .py(t().d(5.))
+                .bg(rgb(t().p.panel_alt))
+                .child(col("组合", Some(96.)))
+                .child(col("传的参数", Some(128.)))
+                .child(col("回滚后", None)),
+        )
+        .children(rows)
+        .children(table.rows.is_empty().then(|| {
+            div()
+                .px(t().d(7.))
+                .py(t().d(6.))
+                .text_size(t().fs(9.5))
+                .text_color(rgb(t().p.faint))
+                .child(table.empty.unwrap_or("没人受影响"))
+        }))
+        .children(table.note.map(|note| {
+            div()
+                .px(t().d(7.))
+                .py(t().d(5.))
+                .border_t(t().d(1.))
+                .border_color(rgb(t().p.line_soft))
+                .text_size(t().fs(9.))
+                .line_height(t().d(13.))
+                .text_color(rgb(t().p.faint))
+                .child(note)
+        }))
+        .into_any_element()
 }
-
-// ── 渲染 ───────────────────────────────────────────────────────────────────
 
 fn short(text: &str, max: usize) -> String {
     let n = text.chars().count();
@@ -3143,6 +3242,9 @@ impl Desktop {
         }
         if layer == Layer::Fires {
             root = root.child(self.trigger_fires(cx));
+        }
+        if layer == Layer::Refs {
+            root = root.child(self.trigger_refs(cx));
         }
         if layer == Layer::Wizard {
             root = root.child(self.trigger_wizard(cx));
@@ -3993,6 +4095,21 @@ impl Desktop {
                                             .whitespace_nowrap()
                                             .child(line)
                                     }),
+                            )
+                            // Desk#69：「被 N 个组合用」—— 反向清单的条数（combos 回包的投影）。
+                            // 名单没到就不画，不拿 0 充「没人用」。
+                            .children(
+                                self.triggers
+                                    .refs
+                                    .count(&item.name)
+                                    .filter(|n| *n > 0)
+                                    .map(|n| {
+                                        div()
+                                            .text_size(t().fs(10.))
+                                            .text_color(rgb(t().p.muted))
+                                            .whitespace_nowrap()
+                                            .child(format!("{n} 个组合用"))
+                                    }),
                             ),
                     ),
             )
@@ -4652,6 +4769,7 @@ impl Desktop {
         let name = item.name.clone();
         let archive_name = item.name.clone();
         let fires_name = item.name.clone();
+        let refs_name = item.name.clone();
         let params: Vec<AnyElement> = item
             .params
             .iter()
@@ -4834,6 +4952,35 @@ impl Desktop {
                                             .child("流水 ›"),
                                     ),
                             )
+                            // Desk#69：引用层入口（与「代码 ›」同排；图标 Link）。【820px 宽层双欄】
+                            .child(
+                                div()
+                                    .id("trigger-detail-refs")
+                                    .flex()
+                                    .items_center()
+                                    .gap(t().d(5.))
+                                    .h(t().d(26.))
+                                    .px(t().d(9.))
+                                    .rounded(t().r(5.))
+                                    .border(t().d(1.))
+                                    .border_color(rgb(t().p.line))
+                                    .cursor_pointer()
+                                    .hover(|h| h.bg(rgb(t().p.hover)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_refs(&refs_name.clone(), cx);
+                                    }))
+                                    .child(
+                                        Icon::new(IconName::Link)
+                                            .size(t().d(13.))
+                                            .text_color(rgb(t().p.muted)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(t().fs(11.))
+                                            .text_color(rgb(t().p.text_2))
+                                            .child("引用 ›"),
+                                    ),
+                            )
                             .child(div().flex_1())
                             .child(
                                 div()
@@ -4938,6 +5085,9 @@ impl Desktop {
                             .into_any_element(),
                     ))
                     .child(detail_section("参数", div().flex().flex_col().gap(t().d(6.)).children(params).into_any_element()))
+                    // Desk#69：引用只在面板里留**一行概览**（左正向 / 右反向都在 820px 宽层里）。
+                    // 入口只有一个：头部那颗「引用 ›」。
+                    .child(self.trigger_refs_summary(&item, cx))
                     // Desk#65：流水只在面板里留**一行概要** + 打开层，不长第二份表
                     // （二稿被否的教训：两处同构、滚动位置不共享）。
                     .child(self.trigger_fires_summary(&item, cx))
@@ -5161,6 +5311,25 @@ impl Desktop {
                             .text_color(rgb(t().p.text_2))
                             .child(l)
                     }))
+                    // Desk#69：「谁受影响」用**同一份反向清单**（组合 / 传的参数 / 回滚后）。
+                    // 确认屏下手之前引擎还没算过这次变更（`affected` 要回包才有），
+                    // 所以第三列是引擎 current 的状况 + 一句「回滚后要回包才知道」。
+                    .child({
+                        let uses = self.triggers.refs.uses(&item.name).unwrap_or_default();
+                        let table = crate::trigger_refs::impact(None, &uses);
+                        div()
+                            .mt(t().d(9.))
+                            .flex()
+                            .flex_col()
+                            .gap(t().d(5.))
+                            .child(
+                                div()
+                                    .text_size(t().fs(9.5))
+                                    .text_color(rgb(t().p.muted))
+                                    .child(format!("谁受影响 · {}", table.source.tag())),
+                            )
+                            .child(impact_table(&table))
+                    })
                     // 引擎原文（404 / 409）：直接贴，不美化、不翻译。
                     .children(h.err.clone().map(|e| {
                         div()
@@ -5659,8 +5828,132 @@ fn kv(key: &str, value: String) -> AnyElement {
         .into_any_element()
 }
 
+// ── 引用层的几个小组件（Desk#69）──────────────────────────────────────
+
+/// 小节头上那枚灰 chip：`正向` / `反向` / 组合数。
+fn refs_tag(text: &str) -> AnyElement {
+    div()
+        .h(t().d(17.))
+        .px(t().d(5.))
+        .flex()
+        .items_center()
+        .rounded(t().r(4.))
+        .bg(rgb(t().p.line_soft))
+        .text_size(t().fs(9.))
+        .text_color(rgb(t().p.muted))
+        .child(text.to_string())
+        .into_any_element()
+}
+
+/// 左欄的一格：标题 + 值 + 一行说明（说明可以没有）。
+fn refs_kv(label: &str, value: AnyElement, note: Option<String>) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(t().d(4.))
+        .child(
+            div()
+                .text_size(t().fs(9.5))
+                .text_color(rgb(t().p.faint))
+                .child(label.to_string()),
+        )
+        .child(value)
+        .children(note.map(|n| {
+            div()
+                .text_size(t().fs(9.5))
+                .line_height(t().d(15.))
+                .text_color(rgb(t().p.faint))
+                .child(n)
+        }))
+        .into_any_element()
+}
+
+/// `firesAllowedBy` 的一个 actor chip：原文一字不改，只看 kind 上色。
+fn refs_actor_chip(actor: &crate::trigger_refs::Actor) -> AnyElement {
+    use crate::trigger_refs::ActorTone;
+    let (bg, fg) = match actor.tone() {
+        ActorTone::System => (t().p.surface, t().p.text_2),
+        ActorTone::Agent => (t().p.accent_soft, t().p.accent_fg),
+        ActorTone::Human => (t().p.hover, t().p.ok_fg),
+        ActorTone::Other => (t().p.line_soft, t().p.muted),
+    };
+    div()
+        .h(t().d(19.))
+        .px(t().d(6.))
+        .flex()
+        .items_center()
+        .gap(t().d(4.))
+        .rounded(t().r(4.))
+        .bg(rgb(bg))
+        .child(div().size(t().d(5.)).rounded(t().r(2.5)).bg(rgb(fg)))
+        .child(
+            div()
+                .text_size(t().fs(9.5))
+                .text_color(rgb(fg))
+                .child(actor.raw.clone()),
+        )
+        .into_any_element()
+}
+
+/// 反向行的状态徽标：字就是 `State::label`，颜色只区分「可跑 / 关着 / 跑不起来」。
+fn refs_state_pill(state: crate::trigger_refs::State) -> AnyElement {
+    use crate::trigger_refs::State;
+    let (bg, fg) = match state {
+        State::Running => (t().p.line_soft, t().p.ok_fg),
+        State::Off => (t().p.hover, t().p.muted),
+        State::Broken => (t().p.danger_soft, t().p.danger),
+    };
+    div()
+        .h(t().d(18.))
+        .flex_none()
+        .px(t().d(6.))
+        .flex()
+        .items_center()
+        .rounded(t().r(4.))
+        .bg(rgb(bg))
+        .text_size(t().fs(9.5))
+        .text_color(rgb(fg))
+        .child(state.label().to_string())
+        .into_any_element()
+}
+
+/// 右欄还没数据时的占位（一句灰字，不是空白）。
+fn refs_placeholder(text: &str) -> AnyElement {
+    div()
+        .px(t().d(18.))
+        .py(t().d(10.))
+        .text_size(t().fs(10.5))
+        .text_color(rgb(t().p.faint))
+        .child(text.to_string())
+        .into_any_element()
+}
+
+/// 左欄最后一行「目标」。
+///
+/// `/v1/trigger-projects` 的每条**没有** target 这一格（Nous#117 只补了 `templateRef` /
+/// `firesAllowedBy`）。引擎以后补了就从 `extra` 原样读（未知字段本来就透传）；
+/// 没补就写引擎的行为事实：一次点火一条新会话，血缘记在 `origins` 里（`trigger:<code>`）。
+fn refs_target(item: &TriggerItem) -> (String, String) {
+    if let Some(session) = item
+        .extra
+        .get("session")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return (
+            format!("指定会话 {session}"),
+            "这一条固定往那条会话里投，不新开。".to_string(),
+        );
+    }
+    (
+        format!("新会话（trigger:{}）", item.name),
+        "每次点火开一条新会话，血缘记在 origins。".to_string(),
+    )
+}
+
 impl Desktop {
-    // ── 触发流水（Desk#65，demo E）──────────────────────────
+    // ── 触发流水（Desk#65，demo E）──────────────────────────────────
 
     /// 详情面板里那一节：**只有一行概要 + 打开层**，不长第二份表。
     ///
@@ -5765,6 +6058,454 @@ impl Desktop {
                 )
                 .into_any_element(),
         )
+    }
+
+    // ── 引用（Desk#69，demo B：概览一行 + 820 宽层双欄）────────────
+
+    /// 详情面板里那一行概览：`被 3 个组合用 · 模板 preset / daily · 点火 system/human`。
+    ///
+    /// 面板里**只有这一行**：464px 摆不下组合名 + 参数，铺开就是每行都被截断
+    /// （decisions.md 2026-12-04）。入口也只有头部那颗「引用 ›」（同一个动作不进两个按钮）。
+    fn trigger_refs_summary(&self, item: &TriggerItem, _cx: &mut Context<Self>) -> AnyElement {
+        let refs = &self.triggers.refs;
+        let uses = refs.uses(&item.name);
+        let line = crate::trigger_refs::overview(item, uses.as_deref());
+        // 名单拉不到 / 老引擎没 combos：那句降级照说，再补一句引擎原文 —— 不灰、不炸。
+        let err = refs.error_text();
+        detail_section(
+            "引用",
+            div()
+                .flex()
+                .flex_col()
+                .gap(t().d(3.))
+                .child(
+                    div()
+                        .text_size(t().fs(10.5))
+                        .line_height(t().d(16.))
+                        .text_color(rgb(t().p.text_2))
+                        .child(line),
+                )
+                .children(err.map(|e| {
+                    div()
+                        .text_size(t().fs(10.))
+                        .line_height(t().d(15.))
+                        .text_color(rgb(t().p.faint))
+                        .child(e)
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// 820px 宽层（`top(56)`，与代码 / 试跑 / 流水同一个交互位）：左**正向** 300px、
+    /// 右**反向**。引擎算的（模板 / 名单 / `problem`）左侧原样摆，Desk 不算状态。
+    fn trigger_refs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let item = self.triggers.current().cloned();
+        let name = item.as_ref().map(|i| i.name.clone()).unwrap_or_default();
+        let refs = &self.triggers.refs;
+        let uses = item.as_ref().and_then(|i| refs.uses(&i.name));
+
+        let head = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(t().d(9.))
+            .h(t().d(46.))
+            .px(t().d(18.))
+            .border_b(t().d(1.))
+            .border_color(rgb(t().p.line_soft))
+            .child(
+                div()
+                    .id("trigger-refs-back")
+                    .flex()
+                    .items_center()
+                    .gap(t().d(4.))
+                    .h(t().d(26.))
+                    .px(t().d(8.))
+                    .rounded(t().r(6.))
+                    .border(t().d(1.))
+                    .border_color(rgb(t().p.line))
+                    .cursor_pointer()
+                    .hover(|h| h.bg(rgb(t().p.hover)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.triggers.layer = Layer::Detail;
+                        cx.notify();
+                    }))
+                    .child(
+                        Icon::new(IconName::ChevronLeft)
+                            .size(t().d(13.))
+                            .text_color(rgb(t().p.muted)),
+                    )
+                    .child(
+                        div()
+                            .text_size(t().fs(11.))
+                            .text_color(rgb(t().p.text_2))
+                            .child("详情"),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(t().fs(12.5))
+                    .text_color(rgb(t().p.text))
+                    .child(format!("{name} / 引用")),
+            )
+            .child(div().flex_1())
+            .child(
+                // 这层一个字都不算：判定全在引擎。
+                div()
+                    .text_size(t().fs(9.5))
+                    .text_color(rgb(t().p.faint))
+                    .child("引擎算的 · 客户端只摆"),
+            );
+
+        let body = div()
+            .flex_1()
+            .min_h(t().d(0.))
+            .flex()
+            .flex_row()
+            .child(self.refs_forward(item.as_ref(), cx))
+            .child(self.refs_reverse(uses.as_deref(), cx));
+
+        div()
+            .absolute()
+            .top(t().d(56.))
+            .right_0()
+            .bottom_0()
+            .w(t().d(820.))
+            // 浮层要挡住下层（`坑.md` 59：层里的空白没 hitbox，不加这行点击会穿过去）。
+            .block_mouse_except_scroll()
+            .flex()
+            .flex_col()
+            .bg(rgb(t().p.panel))
+            .border_l(t().d(1.))
+            .border_color(rgb(t().p.line))
+            .shadow_lg()
+            .child(head)
+            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(t().d(6.))
+                    .h(t().d(30.))
+                    .px(t().d(18.))
+                    .border_t(t().d(1.))
+                    .border_color(rgb(t().p.line_soft))
+                    .child(
+                        div()
+                            .text_size(t().fs(9.5))
+                            .text_color(rgb(t().p.faint))
+                            .child(crate::trigger_refs::HINT_TEXT),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// 左欄（300px）：模板 ref / `firesAllowedBy` 逐个 chip / 目标。
+    ///
+    /// 引擎没给的那几格写「引擎没给」并保留行位 —— 老引擎不把左欄画成空白。
+    fn refs_forward(&self, item: Option<&TriggerItem>, _cx: &mut Context<Self>) -> AnyElement {
+        let template = item
+            .and_then(|i| i.template_ref.as_ref())
+            .map(|t| t.label())
+            .filter(|s| !s.is_empty());
+        let chips: Vec<AnyElement> = item
+            .map(|i| {
+                crate::trigger_refs::actors(&i.fires_allowed_by)
+                    .iter()
+                    .map(refs_actor_chip)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (target, target_note) = match item {
+            Some(i) => refs_target(i),
+            None => ("—".to_string(), String::new()),
+        };
+        let missing = || {
+            div()
+                .text_size(t().fs(10.5))
+                .text_color(rgb(t().p.faint))
+                .child(crate::trigger_refs::NO_FORWARD)
+                .into_any_element()
+        };
+
+        div()
+            .id("trigger-refs-forward")
+            .w(t().d(300.))
+            .flex_none()
+            .h_full()
+            .min_h(t().d(0.))
+            .overflow_y_scroll()
+            .border_r(t().d(1.))
+            .border_color(rgb(t().p.line_soft))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(t().d(6.))
+                    .px(t().d(18.))
+                    .pt(t().d(14.))
+                    .pb(t().d(4.))
+                    .child(
+                        div()
+                            .text_size(t().fs(10.))
+                            .text_color(rgb(t().p.muted))
+                            .child("钉在哪"),
+                    )
+                    .child(refs_tag("正向")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(t().d(12.))
+                    .px(t().d(18.))
+                    .py(t().d(8.))
+                    .child(refs_kv(
+                        "模板 ref",
+                        template.clone().map(|label| {
+                            div()
+                                .text_size(t().fs(12.))
+                                .text_color(rgb(t().p.text))
+                                .child(label)
+                                .into_any_element()
+                        }).unwrap_or_else(missing),
+                        Some("渲染时只替换 {{code}} / {{fire_at}}。".to_string()),
+                    ))
+                    .child(refs_kv(
+                        "谁点火（firesAllowedBy）",
+                        if chips.is_empty() {
+                            missing()
+                        } else {
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap(t().d(4.))
+                                .children(chips)
+                                .into_any_element()
+                        },
+                        Some("不在名单里的 actor 点火会被引擎拒（fire-denied），Desk 不判。".to_string()),
+                    ))
+                    .child(refs_kv(
+                        "目标",
+                        div()
+                            .text_size(t().fs(11.))
+                            .text_color(rgb(t().p.text_2))
+                            .child(target)
+                            .into_any_element(),
+                        (!target_note.is_empty()).then_some(target_note),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    /// 右欄（flex 1）：反向清单（谁钉着这个触发器）。
+    ///
+    /// 数据是 `Refs::uses` 的纯投影：引擎顺序原样、坏了的行黄底 + 原因。
+    /// 名单没到 / 拉不到就明说（「正在读」/ 引擎原文 + 重拉），**不画成「没人用」**。
+    fn refs_reverse(&self, uses: Option<&[crate::trigger_refs::Use]>, cx: &mut Context<Self>) -> AnyElement {
+        let refs = &self.triggers.refs;
+        let count = uses.map(|u| u.len()).unwrap_or(0);
+
+        let head = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(t().d(6.))
+            .px(t().d(18.))
+            .pt(t().d(14.))
+            .pb(t().d(4.))
+            .child(
+                div()
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(t().p.muted))
+                    .child("谁在用"),
+            )
+            .when(uses.is_some(), |el| el.child(refs_tag(&count.to_string())))
+            .child(div().flex_1())
+            .when(uses.is_some_and(|u| !u.is_empty()), |el| {
+                el.child(
+                    div()
+                        .text_size(t().fs(9.))
+                        .text_color(rgb(t().p.faint))
+                        .child("点一行去组合"),
+                )
+            });
+
+        let list: AnyElement = if let Some(uses) = uses {
+            if uses.is_empty() {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(t().d(6.))
+                    .px(t().d(18.))
+                    .py(t().d(10.))
+                    .child(
+                        div()
+                            .text_size(t().fs(11.))
+                            .line_height(t().d(18.))
+                            .text_color(rgb(t().p.faint))
+                            .child(crate::trigger_refs::EMPTY_USES),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(uses.iter().map(|u| self.refs_use_row(u, cx)))
+                    .into_any_element()
+            }
+        } else if refs.loading {
+            refs_placeholder("正在读组合名单…")
+        } else if let Some(err) = refs.error_text() {
+            // 404 / 网络：引擎原文照贴 + 一颗「重新拉一次」，不假装「没人用」。
+            div()
+                .flex()
+                .flex_col()
+                .gap(t().d(8.))
+                .px(t().d(18.))
+                .py(t().d(10.))
+                .child(
+                    div()
+                        .text_size(t().fs(10.5))
+                        .line_height(t().d(17.))
+                        .text_color(rgb(t().p.danger))
+                        .child(err),
+                )
+                .child(
+                    div()
+                        .id("trigger-refs-retry")
+                        .flex()
+                        .items_center()
+                        .h(t().d(24.))
+                        .px(t().d(9.))
+                        .rounded(t().r(5.))
+                        .border(t().d(1.))
+                        .border_color(rgb(t().p.line))
+                        .cursor_pointer()
+                        .hover(|h| h.bg(rgb(t().p.hover)))
+                        .on_click(cx.listener(|this, _, _, cx| this.refs_retry(cx)))
+                        .child(
+                            div()
+                                .text_size(t().fs(11.))
+                                .text_color(rgb(t().p.text_2))
+                                .child("重新拉一次"),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            refs_placeholder("组合名单还没到")
+        };
+
+        div()
+            .flex_1()
+            .min_w(t().d(0.))
+            .h_full()
+            .min_h(t().d(0.))
+            .flex()
+            .flex_col()
+            .child(head)
+            .child(
+                div()
+                    .id("trigger-refs-uses")
+                    .flex_1()
+                    .min_h(t().d(0.))
+                    .overflow_y_scroll()
+                    .child(list),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(t().d(6.))
+                    .h(t().d(30.))
+                    .px(t().d(18.))
+                    .border_t(t().d(1.))
+                    .border_color(rgb(t().p.line_soft))
+                    .child(
+                        div()
+                            .text_size(t().fs(9.5))
+                            .text_color(rgb(t().p.faint))
+                            .child(if uses.is_some() {
+                                crate::trigger_refs::uses_hint(uses.unwrap_or(&[]))
+                            } else {
+                                "名单没到 — 不算「没人用」".to_string()
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// 反向清单的一行：名 / 参数 / 状态 / ›。坏了的行（`problem` 非空）黄底 + 原因一行。
+    fn refs_use_row(&self, u: &crate::trigger_refs::Use, cx: &mut Context<Self>) -> AnyElement {
+        let state = u.state();
+        div()
+            .id(ElementId::Name(format!("refs-use-{}", u.name).into()))
+            .flex()
+            .flex_col()
+            .gap(t().d(2.))
+            .px(t().d(18.))
+            .py(t().d(7.))
+            .border_b(t().d(1.))
+            .border_color(rgb(t().p.line_soft))
+            .when(state.bad(), |el| el.bg(rgb(t().p.warn_soft)))
+            .cursor_pointer()
+            .hover(|h| h.bg(rgb(t().p.hover)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                // 组合页还没做（现在只有 Template 页的组合开关）。做了就把这一句换成
+                // `this.open_combo(&name, cx)` —— 行已经是可点的，只差一个去处。
+                this.notice("组合页还没做", false, cx);
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(t().d(10.))
+                    .child(
+                        div()
+                            .w(t().d(150.))
+                            .flex_none()
+                            .text_size(t().fs(11.5))
+                            .text_color(rgb(if state.bad() { t().p.warn } else { t().p.text }))
+                            .whitespace_nowrap()
+                            .text_overflow(TextOverflow::Truncate("…".into()))
+                            .child(u.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(t().d(0.))
+                            .text_size(t().fs(10.5))
+                            .text_color(rgb(t().p.muted))
+                            .whitespace_nowrap()
+                            .text_overflow(TextOverflow::Truncate("…".into()))
+                            .child(u.params_line()),
+                    )
+                    .child(refs_state_pill(state))
+                    .child(
+                        Icon::new(IconName::ChevronRight)
+                            .size(t().d(12.))
+                            .text_color(rgb(t().p.faint)),
+                    ),
+            )
+            .when(state.bad(), |el| {
+                el.child(
+                    div()
+                        .pl(t().d(160.))
+                        .text_size(t().fs(10.))
+                        .line_height(t().d(15.))
+                        .text_color(rgb(t().p.warn))
+                        .child(format!(
+                            "{} —— 是它自己的模板 / 引用没了，跟这个触发器无关，但删 / 改之前要知道。",
+                            u.problem.trim()
+                        )),
+                )
+            })
+            .into_any_element()
     }
 
     /// 820px 宽层（`top(56)`，和代码 / 试跑同一个交互位）：
@@ -7239,16 +7980,14 @@ impl Desktop {
         // 「谁受影响」：引擎回包里的 `affected`（Nous#117）。**字段缺席就整节不画** ——
         // 不能把「引擎没说」画成「没人受影响」（那是两句不同的话）。
         // 发布结果回来后用结果里那份（引擎已经算过一遍）；没结果时用上一次的。
-        let affected_lines = affected_rows(
-            code.publish
-                .as_ref()
-                .and_then(|p| p.affected.as_deref()),
-        );
+        let affected = code.publish.as_ref().and_then(|p| p.affected.as_deref());
         let affected_known = code
             .publish
             .as_ref()
             .map(|p| p.affected.is_some())
             .unwrap_or(false);
+        // 三列表的渲染只有一处（Desk#69：`trigger_refs::impact` + `impact_table`）。
+        let impact = crate::trigger_refs::impact(affected, &[]);
 
         let repo_line = match &repo {
             Some(r) => {
@@ -7341,21 +8080,6 @@ impl Desktop {
                     ),
             )
             .when(affected_known, |el| {
-                let rows: Vec<AnyElement> = affected_lines
-                    .iter()
-                    .map(|line| {
-                        div()
-                            .text_size(t().fs(9.5))
-                            .line_height(t().d(14.))
-                            .text_color(rgb(if line.contains("没人受影响") {
-                                t().p.accent_fg
-                            } else {
-                                t().p.warn
-                            }))
-                            .child(line.clone())
-                            .into_any_element()
-                    })
-                    .collect();
                 el.child(
                     div()
                         .pt(t().d(7.))
@@ -7363,14 +8087,17 @@ impl Desktop {
                         .border_color(rgb(t().p.line_soft))
                         .flex()
                         .flex_col()
-                        .gap(t().d(3.))
+                        .gap(t().d(5.))
                         .child(
                             div()
                                 .text_size(t().fs(9.5))
                                 .text_color(rgb(t().p.muted))
-                                .child("谁受影响 · 引擎回包"),
+                                .child(format!(
+                                    "谁受影响 · {}",
+                                    crate::trigger_refs::ENGINE_TAG
+                                )),
                         )
-                        .children(rows),
+                        .child(impact_table(&impact)),
                 )
             })
             .when(running || elapsed.is_some(), |el| {
