@@ -53,7 +53,7 @@ pub struct RouteEntry {
     pub extra: std::collections::HashMap<String, serde_json::Value>,
 }
 pub use client::{EngineClient, EngineError};
-pub use client::{client_paths, CLIENT_PATHS};
+pub use client::{client_paths, CLIENT_PATHS, EXT_HISTORY_PATHS};
 pub use console::{StatsClient, STATS_PATHS};
 pub use conflict::{Conflict, conflict_of};
 
@@ -69,9 +69,9 @@ pub use elements::{
 pub use types::{ProbeOut, ProbeStep, PROBE_STEPS};
 pub use pins::{PinClient, PinError, pin_paths};
 pub use resource::{
-    ellipsis_middle, is_repo_level_file, pending_unit_count, NewExtension, NewPrompt, NewSkill, Repo,
-    RepoPending, RepoPendingUnit, RepoStatus, ResourceFile, ResourceFileEntry, ResourceFiles, SaveFile,
-    REPO_LEVEL_NAMES,
+    ellipsis_middle, is_repo_level_file, pending_unit_count, HistoryItem, NewExtension, NewPrompt,
+    NewSkill, Repo, RepoHistory, RepoPending, RepoPendingUnit, RepoStatus, ResourceFile,
+    ResourceFileEntry, ResourceFiles, RollbackResult, SaveFile, REPO_LEVEL_NAMES,
 };
 pub use sse::{Change, SseError, SseEvent};
 pub use triggers::TriggerClient;

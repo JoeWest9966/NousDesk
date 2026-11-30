@@ -410,6 +410,9 @@ pub(crate) struct ResourceState {
     pub(crate) probe: [RepoProbe; 3],
     /// 详情里的只读探针卡：结果按扩展名留着，切走再切回不重跑。
     pub(crate) ext_probe: ExtProbeState,
+    /// Desk#67 发布历史 + 一键回滚：历史 / 整页 / 回滚后态都在这里。
+    /// 渲染与动作在 `ext_history.rs` —— 这一页只留字段与三处接线。
+    pub(crate) hist: crate::ext_history::ExtHistoryState,
     /// 三个 tab 各自的类别筛选，切来切去能回到原来那一行。
     cat: [Option<String>; 3],
     /// 三段各自的搜索框。**各存一份**，切段时词还在（跟 `cat` 同款语义）。
@@ -466,6 +469,7 @@ impl ResourceState {
             ext_refs: ExtRefState::default(),
             probe: Default::default(),
             ext_probe: Default::default(),
+            hist: Default::default(),
             cat: [None, None, None],
             search: [
                 box_for("搜技能：名字 / 描述"),
@@ -997,7 +1001,10 @@ impl Desktop {
         // 回包按 for_name 对照，切走时旧请求后到也不会盖掉新的一条。
         if is_ext {
             self.resources.ext_refs = ExtRefState { for_name: name.clone(), refs: None };
-            self.refresh_ext_refs(name, cx);
+            self.refresh_ext_refs(name.clone(), cx);
+            // Desk#67：进详情拉一次发布历史（详情段只要最近 3 行，一次拉 50 条够整页用）。
+            // 拉不到 = 段里一句话，不画空表、也不猜「没发布过」。
+            self.load_ext_history(name, cx);
         }
         cx.notify();
     }
@@ -1132,6 +1139,15 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) ->
         View::Categories => crate::resource_write::render_categories(desk, cx),
         View::Trash => crate::resource_write::render_trash(desk, cx),
         View::Upstream => crate::upstream::render(desk, cx),
+        // Desk#67：发布历史整页 —— 列表 + 详情那一块整块让位（左树留着，
+        // 不然「我在哪个段」会丢）。Esc / 「← 回详情」返回。
+        View::Browse if desk.resources.hist.page => {
+            let mut root = div().flex().flex_row().flex_1().h_full().min_w(t().d(0.));
+            if !narrow {
+                root = root.child(render_tree(desk, cx, false));
+            }
+            root.child(crate::ext_history::render_page(desk, cx)).into_any_element()
+        }
         View::Browse => {
             let mut root = div().flex().flex_row().flex_1().h_full().min_w(t().d(0.));
             if !narrow {
@@ -2578,8 +2594,18 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
 
     // 9-C：草稿横幅在头部按钮行**下方**、详情正文上方；点「去发布」复用既有入口。
     // ext_row 由同一份 ext_rows() 归一得来，跟行尾链接的 N 永远是同一个数。
+    // Desk#67：回滚后的蓝横幅压在 amber 那条之前 —— 刚做过回滚这件事比
+    // 「有改动没发布」更该先说，两条同时挂着时蓝色在上（两种颜色，两件事）。
+    // 只在扩展段画：`rolled` 是扩展的回滚后态，别把蓝横幅挂到技能 / 提示词的详情上。
+    let roll_banner = if desk.resources.section == Section::Extensions {
+        crate::ext_history::render_roll_banner(desk, cx)
+    } else {
+        None
+    };
     let banner_draft = ext_row.as_ref().and_then(|row| row.draft);
-    if let Some(text) = pending_banner(banner_draft) {
+    if let Some(banner) = roll_banner {
+        body = body.child(banner);
+    } else if let Some(text) = pending_banner(banner_draft) {
         body = body.child(
             div()
                 .mt(t().d(2.))
@@ -2697,6 +2723,15 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                 // 照 demo 的详情段序：引用段在前，探针卡在后。
                 let legacy = e.legacy;
                 let can_run = e.kind == ExtKind::On;
+
+                // Desk#67：发布历史段（demo 的入口 A：常驻最近 3 版 + 「全部 N 版 ›」）。
+                // 段序照 demo：历史段在引用段之前（demo 镜头 1 的 `d-body`：摘要 → 历史 → 引用）。
+                // 只对 `kind == on` 画历史行；其余三档段里一句话说明（见 `render_section`）。
+                body = body.child(crate::ext_history::render_section(
+                    desk,
+                    crate::ext_history::kind_has_history(e.kind),
+                    cx,
+                ));
 
                 // Desk#42：常驻引用段 —— 404 / 未拉到时 r.ext_refs.for_selection 为 None，
                 // 整段不出现（不画红）；空数组是明确没人用，画一句话；有引用就逐行 chip + 名字 + detail。

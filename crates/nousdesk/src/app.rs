@@ -904,6 +904,23 @@ impl Desktop {
                     }
                 }
                 if key == "escape" {
+                    // Desk#67：资源页的确认层（归档 / 真删 / 回滚）与发布历史整页。
+                    // 两层叠着时先收上面那层：确认层开着 → 只取消确认层；否则整页返回。
+                    // 两条都 `stop_propagation`，不让 Esc 再落下去关设置页 / 抽屉。
+                    if weak
+                        .update(app, |this, cx| {
+                            if this.resources.confirm.is_some() {
+                                this.resources.hist.plan = None;
+                                this.resource_confirm_no(cx);
+                                return true;
+                            }
+                            this.ext_history_esc(cx)
+                        })
+                        .unwrap_or(false)
+                    {
+                        app.stop_propagation();
+                        return;
+                    }
                     // 插件复制浮层比文档阅读列更上面：Esc 先收它。
                     if weak
                         .update(app, |this, cx| {
@@ -5497,6 +5514,7 @@ async fn load_engine(
         Ok(snapshot) => {
             let mut client = nous_engine::client_paths()
                 .iter()
+                .chain(nous_engine::EXT_HISTORY_PATHS)
                 .chain(nous_engine::stats_paths())
                 .chain(nous_engine::pin_paths())
                 .map(|(m, p)| format!("{m} {p}"))

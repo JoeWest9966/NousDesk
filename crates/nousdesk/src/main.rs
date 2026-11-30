@@ -28,6 +28,9 @@ mod data_console_tests;
 mod editor;
 mod editor_presets;
 mod elements;
+mod ext_history;
+#[cfg(test)]
+mod ext_history_tests;
 #[cfg(test)]
 mod elements_tests;
 mod fonts;

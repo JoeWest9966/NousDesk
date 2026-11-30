@@ -219,6 +219,12 @@ pub(crate) enum ConfirmAct {
     CategoryRemove,
     /// 彻底删垃圾站里的一份（按条目，不按名字）。
     TrashPurge,
+    /// 把扩展目录 checkout 回某一版（Desk#67）。**停在盘上**，不 commit、不 push。
+    ///
+    /// 这一条不走 `resource_confirm_yes` 那条通用链：回滚要带 `hash`、要看
+    /// `repo_pending` 点名的草稿路径，确认层的形状也是 460 宽 + 红框（见
+    /// `ext_history::render_roll_confirm`）。这里只借 `Confirm` 那层壳做闸门 / busy / 错误原文。
+    Rollback,
 }
 
 pub(crate) struct Confirm {
@@ -244,6 +250,9 @@ impl Confirm {
             ConfirmAct::Prune => format!("清理变体 {}？", self.name),
             ConfirmAct::CategoryRemove => format!("删掉类别 {}？", self.name),
             ConfirmAct::TrashPurge => format!("彻底删除 {} 的这份副本？", self.name),
+            // 回滚的标题带版本号，那份内容在 `ext_history::RollPlan` 里 —— 这里只兜一句，
+            // 真渲染走 `render_roll_confirm`（460 宽 + 红框，与这里的三行版不同）。
+            ConfirmAct::Rollback => format!("回到 {} 的某一版？", self.name),
         }
     }
 
@@ -270,6 +279,9 @@ impl Confirm {
             ConfirmAct::TrashPurge => {
                 "只删垃圾站里的这一份，源码根和删除名单都不动。不可逆 —— 删完只能从 HEAD 装回。".into()
             }
+            ConfirmAct::Rollback => {
+                "盘上这个目录被覆盖成那一版的快照，不 commit、不 push —— 停在工作区等你点发布。".into()
+            }
         }
     }
 
@@ -284,9 +296,15 @@ impl Confirm {
             ConfirmAct::Prune => "清理",
             ConfirmAct::CategoryRemove => "删类别",
             ConfirmAct::TrashPurge => "彻底删除",
+            ConfirmAct::Rollback => "回到这版",
         }
     }
 
+    /// 通用确认层要不要画成危险色。
+    ///
+    /// **回滚不在这一份名单里**：它的红取决于盘上有没有草稿（`ext_history::roll_is_danger`），
+    /// 而草稿要现查 `repo_pending`。回滚的确认层也不走这条渲染（460 宽 + 红框，见
+    /// `ext_history::render_roll_confirm`），所以这里给它非危险色只是兜底。
     pub(crate) fn danger(&self) -> bool {
         matches!(
             self.act,
@@ -1573,6 +1591,7 @@ impl Desktop {
             Some(ConfirmAct::Prune) => "/v1/repos/extend/variants/prune",
             Some(ConfirmAct::CategoryRemove) => "/v1/extensions/categories",
             Some(ConfirmAct::TrashPurge) => "/v1/extensions/trash/purge",
+            Some(ConfirmAct::Rollback) => "/v1/repos/extend/rollback",
             _ => match kind {
                 Some(Kind::Skill) => "/v1/repos/skills/archive",
                 Some(Kind::Prompt) => "/v1/repos/prompts/archive",
@@ -1586,6 +1605,14 @@ impl Desktop {
         let Some(engine) = self.engine.clone() else { return };
         let Some(c) = self.resources.confirm.as_mut() else { return };
         let (kind, name, act, entry) = (c.kind, c.name.clone(), c.act, c.entry.clone());
+        // 回滚有自己那条路（带 hash + 草稿点名 + 460 宽确认层），不挤进这条通用链：
+        // 挤进来就得在这里再判一次「盘上有没有草稿」，那是第二处判定。
+        // 放在「闸门之后、拿 engine 之前」：闸门（`resource_write_gate`）已经跑过，
+        // 灰掉的理由进确认层；`engine` 由 `ext_history_rollback` 自己取，这里少一份克隆。
+        if act == ConfirmAct::Rollback {
+            self.ext_history_rollback(window, cx);
+            return;
+        }
         if act == ConfirmAct::DiscardEdit {
             self.resources.confirm = None;
             self.resources.edit = None;
@@ -1603,7 +1630,7 @@ impl Desktop {
                 ConfirmAct::Archive => "archive",
                 ConfirmAct::Restore => "restore",
                 ConfirmAct::Purge => "purge",
-                ConfirmAct::DiscardEdit => unreachable!(),
+                ConfirmAct::DiscardEdit | ConfirmAct::Rollback => unreachable!(),
                 ConfirmAct::PublishVariant => "publish",
                 ConfirmAct::Unbind => "unbind",
                 ConfirmAct::Prune => "prune",
@@ -1671,7 +1698,7 @@ impl Desktop {
                             ConfirmAct::Prune => "清理了（工作树与分支都删了）",
                             ConfirmAct::CategoryRemove => "类别删了（挂着它的扩展清成未分类）",
                             ConfirmAct::TrashPurge => "垃圾站那份真删了",
-                            ConfirmAct::DiscardEdit => unreachable!(),
+                            ConfirmAct::DiscardEdit | ConfirmAct::Rollback => unreachable!(),
                         };
                         this.resources.confirm = None;
                         // 词表 / 垃圾站不是「选中某条扩展」的动作，别把选中清掉 ——
@@ -2935,6 +2962,11 @@ pub(crate) fn render_confirm(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyEl
     let Some(c) = desk.resources.confirm.as_ref() else {
         return div().into_any_element();
     };
+    // 回滚的确认层是 460 宽 + 红框点名草稿（demo 定稿），跟这一层通用形状不同 ——
+    // 分派到 `ext_history`，别在这里再长一个 if 分支的三种变体。
+    if c.act == ConfirmAct::Rollback {
+        return crate::ext_history::render_roll_confirm(desk, cx);
+    }
     let busy = c.busy;
     let err = c.err.clone();
     let danger = c.danger();

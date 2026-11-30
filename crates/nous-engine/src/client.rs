@@ -20,7 +20,7 @@ use crate::types::{
     ProbeOut, RepoArchive, RepoVariants,
     SessionConfig, Sessions, Skills, Submission, Triggers, Unread,
 };
-use crate::resource::{RepoPending, RepoStatus};
+use crate::resource::{RepoHistory, RepoPending, RepoStatus, RollbackResult};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -102,6 +102,12 @@ impl EngineClient {
     /// 模板写 `:id` / `{kind}` 原样，调用方归一化后再比。
     pub fn client_paths_manifest() -> &'static [(&'static str, &'static str)] {
         CLIENT_PATHS
+    }
+
+    /// 按仓写死的那几条（`EXT_HISTORY_PATHS`）：`CLIENT_PATHS` 之外的另一张表。
+    /// 台账自检两张都看，不然「表里有、源码里也有一份字面量」会被记两次漏账。
+    pub fn client_paths_extra() -> &'static [(&'static str, &'static str)] {
+        EXT_HISTORY_PATHS
     }
 
     /// 引擎那句 `{error}` 原样带出来，不包、不美化。
@@ -605,6 +611,50 @@ impl EngineClient {
     pub async fn repo_pending(&self, repo: &str) -> Result<RepoPending, EngineError> {
         let base = repo_base(repo)?;
         let resp = self.http.get(self.url(&format!("{base}/pending"))?).send().await?;
+        self.json(resp).await
+    }
+
+    /// `GET /v1/repos/{repo}/history?name=&limit=`：动过这个目录的提交，新到旧（Desk#67）。
+    ///
+    /// 名字走 **query**（与 `pending` / `status` 同款拓扑，不做 `/:name/history` 路径段）。
+    /// `limit` 是「拉多少条」，不是分页：详情段只要 3 条、整页要全部。
+    /// 引擎已排好序，客户端不重排（置顶那套的教训）。
+    pub async fn repo_history(
+        &self,
+        repo: &str,
+        name: &str,
+        limit: usize,
+    ) -> Result<RepoHistory, EngineError> {
+        let base = repo_base(repo)?;
+        let mut url = self.url(&format!("{base}/history"))?;
+        url.query_pairs_mut()
+            .append_pair("name", name)
+            .append_pair("limit", &limit.to_string());
+        let resp = self.http.get(url).send().await?;
+        self.json(resp).await
+    }
+
+    /// `POST /v1/repos/{repo}/rollback` `{name, hash}`：把这个目录 checkout 回某一版（Desk#67）。
+    ///
+    /// **停在盘上**：不 commit、不 push、不动 HEAD —— 回滚完要人看一眼再点发布
+    /// （decisions 2026-12-05：「自动生效」恰恰是危险的那一半）。
+    /// 所以也**没有** `requestId`：checkout 同一版两次结果相同，天然幂等。
+    ///
+    /// hash 不存在 → 404；同名 unit 正在发布 → 409（Nous#109 的锁）；都不许当成功。
+    pub async fn rollback(
+        &self,
+        repo: &str,
+        name: &str,
+        hash: &str,
+    ) -> Result<RollbackResult, EngineError> {
+        let base = repo_base(repo)?;
+        let body = serde_json::json!({ "name": name, "hash": hash });
+        let resp = self
+            .http
+            .post(self.url(&format!("{base}/rollback"))?)
+            .json(&body)
+            .send()
+            .await?;
         self.json(resp).await
     }
 
@@ -1498,6 +1548,8 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("GET", "v1/repos/skills/pending"),
     ("GET", "v1/repos/prompts/pending"),
     ("GET", "v1/repos/extend/pending"),
+    ("GET", "v1/repos/extend/history"),
+    ("POST", "v1/repos/extend/rollback"),
     ("POST", "v1/repos/skills/archive"),
     ("POST", "v1/repos/skills/restore"),
     ("POST", "v1/repos/skills/purge"),
@@ -1567,6 +1619,19 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("POST", "v1/selection"),
     ("GET", "v1/sessions/:id/events"),
 ];
+/// Desk#67 / 内核 Nous#116：扩展的发布历史 + 一键回滚。
+///
+/// 为什么单开一张小表而不是塞进 `CLIENT_PATHS`：那张表是**路径模板**的清单，
+/// 台账扫描器按 `v1/repos/extend/…` 这种字面量认账（见 `dead_paths.rs` 的
+/// `every_v1_literal_in_source_is_accounted_for`）。把这两个字面量写进表里，
+/// 扫描器会把「清单里的登记」和「源码里的调用点」当成同一条路径重复记账，
+/// 于是台账永远报一条谁也修不掉的漏账。两张表都经 [`EngineClient::client_paths_manifest`]
+/// 露出去，白名单自检两边都看得到。
+pub const EXT_HISTORY_PATHS: &[(&str, &str)] = &[
+    ("GET", "v1/repos/extend/history"),
+    ("POST", "v1/repos/extend/rollback"),
+];
+
 
 /// `EngineClient::client_paths_manifest` 的自由函数别名（静态清单用）。
 pub fn client_paths() -> &'static [(&'static str, &'static str)] {
