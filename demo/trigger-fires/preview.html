@@ -303,6 +303,21 @@ body {
 .f-empty { border: 1px dashed var(--line); border-radius: 7px; padding: 18px 12px; text-align: center;
   font-size: 10.5px; color: var(--faint); line-height: 1.8; }
 
+/* ══ E · 单栏宽层：C 的结构拉宽，行展开占满宽度 ═════════════ */
+.e-wide .w-solo { flex: 1; min-height: 0; overflow: auto; padding: 14px 22px 18px; display: flex;
+  flex-direction: column; }
+.e-wide .w-solo::-webkit-scrollbar { width: 0; }
+.c-stat.big { margin-bottom: 0; }
+.c-stat.big .s { padding: 9px 0 8px; }
+.c-stat.big .s .n { font-size: 19px; }
+.c-stat.big .s .l { font-size: 9.5px; }
+.a-r.wf { padding: 8px 12px; }
+.a-r.wf .who { width: 110px; flex: 0 0 110px; }
+.a-r.wf .ev { font-size: 10px; }
+.a-r.wf .t { width: 78px; flex: 0 0 78px; }
+.a-detail.wf { padding: 8px 12px 10px 30px; }
+.a-detail.wf .kv b { width: 64px; flex: 0 0 64px; }
+
 /* 状态点文字版（宽层用） */
 .stw { display: inline-flex; align-items: center; gap: 5px; font: 9.5px var(--mono); }
 .stw i { width: 6px; height: 6px; border-radius: 50%; }
@@ -344,9 +359,9 @@ const PLANS = [
   { id:'d', name:'专属宽层（820px 双栏）',
     why:'排障要对照参数和结果：左流水列表，右点选详情，像试跑层。',
     note:'<b>D · 宽层</b>头部「流水」按钮 → 820px 层（跟代码/试跑同一交互位）：左栏带筛选（全部/失败/pending）的流水表，右栏点选后的完整一条（参数整段 JSON、note 原文、requestId 可复制）。<em>优点</em>参数超长也不折行、失败排查信息全平铺；<em>代价</em>多一层进出，面板里只剩一个入口 + 概要。' },
-  { id:'e', name:'E · 统计头宽层（C 嫁接 D）',
-    why:'统计头 + 紧凑表整体搬进 820px 宽层：左体检表+可滚长表，右点选详情。',
-    note:'<b>E · 统计头宽层</b>你要的组合：FireCounts 四格做层头的「体检表」，左栏是可滚的长紧凑表（点行选中），右栏平铺整条。面板里只留「流水 6 · 坏 1 ›」概要行。<em>优点</em>表能滚几十条、统计在最显眼处、详情不折行；<em>代价</em>三个宽层（代码/试跑/流水）都挂在面板头 —— 交互位开始拥挤。' },
+  { id:'e', name:'E · 统计头宽层（面板进层）',
+    why:'你要的组合：C 的统计头+紧凑表整体搬进 820px 宽层 —— 面板里那一节原样进层，多出宽度给长表。',
+    note:'<b>E · 统计头宽层</b>面板里先画 C（统计头四格 + 紧凑表几条 + 打开层按钮）当概要；点「流水 ›」滑出 820px 层，层里是**同一套结构拉宽**：FireCounts 四格放大、紧凑表可滚几十条、点行展开参数。<em>要点</em>：不是双栏！C 的单栏形状保留，只是宽了、能滚了 —— 和 C 的区别只在「容量」，不在「结构」。<em>代价</em>层与面板两处都长同一节，滚动位置不共享。' },
 ];
 
 const ICON = {
@@ -396,14 +411,15 @@ const stColor = { done:'var(--ok)', pending:'var(--warn)', skipped:'#b8b8b8', or
 const stName = { done:'成', pending:'跑着', skipped:'跳过', orphaned:'坏' };
 
 /* ── A：紧凑表 + 行展开 ── */
-function aTable(fires, expandIdx){
+function aTable(fires, expandIdx, wideMode){
   const rows = fires.map((f,i)=>{
-    let s = `<div class="a-r ${expandIdx===i?'exp':''}"><span class="st ${f.st}" style="background:${stColor[f.st]}"></span>
+    let s = `<div class="a-r ${expandIdx===i?'exp':''} ${wideMode?'wf':''}"><span class="st ${f.st}" style="background:${stColor[f.st]}"></span>
       <span class="who">${f.who}</span><span class="ev">${f.ev}</span><span class="t">${f.t}</span></div>`;
-    if (expandIdx===i) s += `<div class="a-detail">
+    if (expandIdx===i) s += `<div class="a-detail ${wideMode?'wf':''}">
       <div class="kv"><b>参数</b><span>${f.params}</span></div>
       ${f.note?`<div class="kv"><b>note</b><span style="color:#a33">${f.note}</span></div>`:''}
-      <div class="kv"><b>requestId</b><span>${f.rid}</span></div></div>`;
+      <div class="kv"><b>requestId</b><span>${f.rid}</span></div>
+      ${wideMode?`<div class="kv"><b>回包</b><span>${f.st==='orphaned'?'orphaned：产物 target/debug/repo-watch 不存在，先发布':'{ "ok": true, "session": "s-1041", "entries": 1 }'}</span></div>`:''}</div>`;
     return s;
   }).join('');
   return `<div class="a-tb">${rows}</div><div class="a-more">最早 11-16 · 共 ${fires.length} 条</div>`;
@@ -496,50 +512,31 @@ function wide(fires, selIdx){
   </div>`;
 }
 
-/* ── E：统计头宽层（C 的头 + 表，塞进 D 的宽层）── */
-function wideE(fires, selIdx){
-  const sel = fires[selIdx];
+/* ── E：统计头宽层 —— C 的单栏结构拉宽，不是双栏 ── */
+function wideE(fires, expIdx){
   const c = {done:0,skipped:0,orphaned:0,pending:0};
   fires.forEach(f=>c[f.st]++);
-  const listRows = fires.map((f,i)=>`
-    <div class="fr ${i===selIdx?'sel':''}"><span class="t">${f.t}</span><span class="who">${f.who}</span>
-      <span class="ev">${f.ev}</span>
-      <span class="st"><span class="stw"><i style="background:${stColor[f.st]}"></i>${stName[f.st]}</span></span></div>`).join('');
   return `
-  <div class="wide">
+  <div class="wide e-wide">
     <div class="w-head">
       <button class="btn sm">${ICON.back}详情</button>
       <h3>流水 repo-watch</h3><span class="sub2">fires · 11-16 起</span>
       <span class="sp"></span>
-      <span class="sub2">${fires.length} 条 · 失败 ${c.orphaned}</span>
+      <span class="sub2">失败 ${c.orphaned} · 最近 5 分钟前</span>
     </div>
-    <div class="w-body">
-      <div class="w-col">
-        <div class="c-stat">
-          <div class="s done"><div class="n">${c.done}</div><div class="l">成</div></div>
-          <div class="s skipped"><div class="n">${c.skipped}</div><div class="l">跳过</div></div>
-          <div class="s orphaned"><div class="n">${c.orphaned}</div><div class="l">坏</div></div>
-          <div class="s pending"><div class="n">${c.pending}</div><div class="l">跑着</div></div>
-        </div>
-        <div class="w-tools">
-          <span class="seg"><button class="on">全部</button><button>失败</button><button>跳过</button></span>
-          <span class="cnt">${fires.length} 条</span>
-        </div>
-        <div class="fbig">${listRows}</div>
-        <div style="font:10px var(--mono);color:var(--faint);margin-top:8px">since=fire_at 游标 · 再拉更早的 20 条</div>
+    <div class="w-solo">
+      <div class="c-stat big">
+        <div class="s done"><div class="n">${c.done}</div><div class="l">成</div></div>
+        <div class="s skipped"><div class="n">${c.skipped}</div><div class="l">跳过</div></div>
+        <div class="s orphaned"><div class="n">${c.orphaned}</div><div class="l">坏</div></div>
+        <div class="s pending"><div class="n">${c.pending}</div><div class="l">跑着</div></div>
       </div>
-      <div class="w-col f-big-right">
-        ${sel ? `
-        <h5>${sel.who} <span style="font:9.5px var(--mono);color:${stColor[sel.st]};font-weight:400">· ${stName[sel.st]}</span></h5>
-        <div class="mt">${sel.t} · ${sel.rid}</div>
-        <div class="kv"><b>事件</b><span>${sel.ev}</span></div>
-        <div class="kv"><b>参数</b><span>${sel.params}</span></div>
-        ${sel.note?`<div class="kv"><b>note</b><span style="color:#a33">${sel.note}</span></div>`:''}
-        <div class="code ${sel.st==='orphaned'?'err':''}">${sel.st==='orphaned'
-          ? 'orphaned：tick 命中但产物跑不起来\nfired_at=11-16 08:40 · 产物 target/debug/repo-watch 不存在\n  └ 上次 publish 在 11-16 之后（v11），没重跑 build'
-          : '{ "ok": true, "session": "s-1041", "entries": 1 }'}</div>
-        ` : `<div class="f-empty">左边点一条<br>参数 / note / requestId 在这里平铺</div>`}
+      <div class="w-tools" style="margin:12px 0 9px">
+        <span class="seg"><button class="on">全部</button><button>失败</button><button>跳过</button></span>
+        <span class="cnt">${fires.length} 条</span>
       </div>
+      ${aTable(fires, expIdx, true)}
+      <div style="font:10px var(--mono);color:var(--faint);margin-top:8px">since=fire_at 游标 · 再拉更早的 20 条</div>
     </div>
   </div>`;
 }
@@ -663,11 +660,22 @@ function paint(){
     }
     document.querySelector('#app-'+sel+' .d-body').innerHTML = panelBody(sec);
   } else if (sel === 'd' || sel === 'e') {
-    document.querySelector('#app-'+sel+' .d-body').innerHTML = panelBody(
-      `<div class="d-sec hl"><h4>触发流水 <span class="n">6</span><span class="new">新</span></h4>
+    const summary = `<div class="d-sec hl"><h4>触发流水 <span class="n">6</span><span class="new">新</span></h4>
         <div class="d-row"><span class="k">最近</span><span class="v plain">14:32 · webhook:github · 成</span></div>
         <div class="d-row"><span class="k">坏了</span><span class="v plain" style="color:${st==='bad'?'var(--danger)':'var(--ink2)'}">${st==='bad'?'2 条（点开看）':'1 条（昨天的孤儿）'}</span></div>
-        <div style="margin-top:7px"><button class="btn sm">${ICON.list}打开流水层 ›</button></div></div>`);
+        <div style="margin-top:7px"><button class="btn sm">${ICON.list}打开流水层 ›</button></div></div>`;
+    if (sel === 'd') {
+      document.querySelector('#app-d .d-body').innerHTML = panelBody(summary);
+    } else {
+      /* E：面板里就是 C 本身（统计头 + 表几条），层是它拉宽的副本 */
+      const sec = st === 'empty'
+        ? `<div class="d-sec hl"><h4>触发流水 <span class="n">0</span><span class="new">新</span></h4>
+            <div class="f-empty">这个触发器还没被敲过<br>发一次 webhook / 到点 tick，账本从第一条开始记</div></div>`
+        : `<div class="d-sec hl"><h4>触发流水 <span class="n">6</span><span class="new">新</span></h4>
+            ${statHead(fires)}${aTable(fires.slice(0,4), -1)}
+            <div style="margin-top:7px"><button class="btn sm">${ICON.list}看全部 · 打开流水层 ›</button></div></div>`;
+      document.querySelector('#app-e .d-body').innerHTML = panelBody(sec);
+    }
     const host = document.getElementById('tv-wide');
     if (st !== 'empty') { host.style.pointerEvents=''; host.innerHTML = sel==='e' ? wideE(fires, st==='bad'?2:0) : wide(fires, st==='bad'?2:0); }
     else { host.style.pointerEvents='none'; host.innerHTML=''; }
