@@ -29,6 +29,7 @@ use nous_engine::upstream::{
     Compared, ComparedFile, Preview, Source, TreeItem, UpstreamClient, UpstreamError,
     UpstreamOverview, UpstreamStatus,
 };
+use nous_engine::Elements;
 
 use crate::app::{Desktop, NoticeKind};
 
@@ -160,11 +161,18 @@ pub(crate) struct DeleteConfirm {
 }
 
 /// 添加订阅（E2）：**先看货再订**。地址 → 解析 → 预览条数 / 体积 → 订阅。
+///
+/// Nous#33：多一格「凭证」—— 引用元素页里一颗 `kind:"credential"` 的包
+/// （`selected: None` = 匿名）。**没有输入框**：不在订阅页造第二个填 token 的地方，
+/// 值的家在元素页 + 内核的 0600 文件。下拉里过期 / 缺值的包露出来但灰掉；
+/// 想要新的去元素页「新建」（下拉尾行跳元素页）。
 pub(crate) struct AddForm {
     pub(crate) url: Entity<InputState>,
     pub(crate) name: Entity<InputState>,
     pub(crate) branch: Entity<InputState>,
     pub(crate) prefix: Entity<InputState>,
+    /// 选中的凭证包 id；`None` = 匿名（默认）。不存状态副本 —— 灰不灰每次照引擎现算。
+    pub(crate) credential: Option<String>,
     pub(crate) preview: Option<Preview>,
     pub(crate) busy: bool,
     pub(crate) err: Option<String>,
@@ -239,6 +247,77 @@ pub(crate) enum AvatarCell {
     Ok(Arc<RenderImage>),
     /// 取不到 / 解不动：会话内不再重试，永远首字母方块。
     Fail,
+}
+
+/// 订阅表单里那份「凭证下拉」的一行（Nous#103 → Desk#33）。
+/// `id` 是元素库里 credential 包的 id；匿名那行不在表里 —— 它是缺省态，单独画。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum CredentialPick {
+    /// 匿名（默认）。引擎那边就是「不写 `credential` 键」。
+    Anonymous,
+    /// 一颗现成的凭证包（灰不灰由 `usable` 说，但**露出来**：过期/缺值的也要看得见）。
+    Package {
+        id: String,
+        /// `package_kind()` 那套映射翻出来的中文类型（HTTPS token / SSH key / …）。
+        label: String,
+        /// 引擎现算的就绪状态；老引擎没回 `credential` 块 = `None`（不猜，不灰）。
+        state: Option<String>,
+        /// 有值（`ready`）才可选；过期 / 缺值 / 未知状态 → 灰（露出但不挂点）。
+        usable: bool,
+    },
+}
+
+/// 订阅表单里那个凭证下拉的候选项：匿名永远是第一项，之后是元素库里全部
+/// `kind:"credential"` 的包（顺序照引擎回包，不重排）。
+///
+/// 纯函数，不碰 `Desktop` —— 元素页数据没拉到 / 引擎不带 credential 时表里只有匿名，
+/// 一切照旧（票面验收 1：faux 引擎不带 credential 时一切照旧）。
+pub(crate) fn credential_picks(data: Option<&Elements>) -> Vec<CredentialPick> {
+    let mut picks = vec![CredentialPick::Anonymous];
+    if let Some(data) = data {
+        for e in &data.packages {
+            if !e.is_credential() {
+                continue;
+            }
+            let state = e.credential().map(|c| c.state().to_string());
+            picks.push(CredentialPick::Package {
+                id: e.id.clone(),
+                label: credential_kind_label(e.ckind()),
+                usable: e.credential().is_some_and(|c| c.is_ready()),
+                state,
+            });
+        }
+    }
+    picks
+}
+
+/// 凭证类型的中文标签：行尾那一格 / 下拉里那一行共用一份映射
+/// （票面：`HTTPS token` / `SSH key` / `用户+密码` / `API key`，未知 `ckind` 照实透传）。
+pub(crate) fn credential_kind_label(ckind: Option<&str>) -> String {
+    match ckind {
+        Some("token") => "HTTPS token".into(),
+        Some("ssh-key") => "SSH key".into(),
+        Some("userpass") => "用户+密码".into(),
+        Some("api-key") => "API key".into(),
+        Some(other) => other.to_string(),
+        None => "凭证".into(),
+    }
+}
+
+/// 地址的域（订阅表单里「为这个域建组」的那句提示用）：
+/// `https://git.acme.local/scm/x.git` → `git.acme.local`。
+/// ssh / 裸路径 → `None`（提示不弹，不猜域）。
+pub(crate) fn host_of_url(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    let port = parsed.port();
+    Some(match port {
+        Some(p) => format!("{host}:{p}"),
+        None => host.to_string(),
+    })
 }
 
 /// owner 只从 http(s) 地址的**第一段**取；ssh 内网仓 / 裸路径 / 空路径 → `None`
@@ -1984,12 +2063,14 @@ impl Desktop {
             return;
         }
         let mut all: Vec<Source> = self.upstream.sources.clone().unwrap_or_default();
+        let credential = form.credential.clone();
         let source = Source::new(
             name.clone(),
             url,
             (!branch.is_empty()).then_some(branch.as_str()),
             (!prefix.is_empty()).then_some(prefix.as_str()),
-        );
+        )
+        .with_credential(credential.as_deref());
         all.push(source);
         let Some(client) = self.up_client() else { return };
         cx.spawn(async move |this, cx| {
@@ -3049,6 +3130,10 @@ fn source_column(desk: &Desktop, cx: &mut Context<Desktop>, width: f32) -> AnyEl
 }
 impl Desktop {
     /// 打开「添加订阅」：四个输入框 + 一个「先看货」。
+    ///
+    /// 凭证下拉候选项不在这里存一份 —— 渲染时照元素页现拉的数据现算（两份状态必然分叉）。
+    /// 但元素页还没拉过时得拉一次，不然下拉里只有匿名（列表页订个私有仓，
+    /// 得先看得见有哪几颗包才能选）。
     pub(crate) fn upstream_open_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.upstream.add.is_some() {
             return;
@@ -3061,10 +3146,15 @@ impl Desktop {
             name: box_for("小写 · ≤ 32 字"),
             branch: box_for("main"),
             prefix: box_for("skills/（可空）"),
+            credential: None,
             preview: None,
             busy: false,
             err: None,
         });
+        // 下拉要列凭证包：元素页还没拉过就拉一次（拉过就不重拉，`load_elements` 自己的口径）。
+        if !self.elements_state.hydrated() {
+            self.load_elements(false, cx);
+        }
         cx.notify();
     }
 
@@ -4066,6 +4156,19 @@ fn dead_box(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     let (why, what) = dead_copy(row.dead_reason.as_deref(), mirror_ready);
     // 标题与左栏行尾同一个口径：镜像还在只说「远端失联」。
     let label = if mirror_ready { "远端失联" } else { "上游失联" };
+    // Nous#33：auth-failed 的三个出口里两个指回元素页 ——
+    // 「去补齐」（这源引用的那颗包）和「换一颗」（跳元素页新建）。
+    // 引用的包 id 在订阅表那行（`credential` 键）；没写 = 匿名（拉不动就是地址那头的事，不提凭证）。
+    let auth_failed = row.dead_reason.as_deref() == Some("auth-failed");
+    let cred_pkg = if auth_failed {
+        desk.upstream
+            .sources
+            .as_ref()
+            .and_then(|list| list.iter().find(|s| s.name == name))
+            .and_then(|s| s.credential.clone())
+    } else {
+        None
+    };
     let open = name.clone();
     div()
         .mx(t().d(22.))
@@ -4105,6 +4208,22 @@ fn dead_box(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                 .text_color(rgb(t().p.danger_fg))
                 .child(what),
         )
+        // auth-failed 多一句：这源引用的是哪颗包（没写 = 匿名，那是换地址的事）。
+        .when_some(
+            if auth_failed {
+                Some(cred_pkg.clone().unwrap_or_else(|| "（匿名 — 这源没挂凭证包）".into()))
+            } else {
+                None
+            },
+            |el, pkg| {
+                el.child(
+                    div()
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(t().p.danger_fg))
+                        .child(format!("引用的凭证包：{pkg}")),
+                )
+            },
+        )
         .child(
             div()
                 .mt(t().d(4.))
@@ -4112,6 +4231,55 @@ fn dead_box(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                 .items_center()
                 .gap(t().d(8.))
                 .child(div().flex_1())
+                // 401 的前两个出口（Nous#33）：补齐 / 换一颗 —— 都指回元素页，
+                // 不在订阅页造第二个填 token 的框。补齐后下一次 refresh 自动转绿（不自动重试）。
+                .when_some(
+                    cred_pkg.clone(),
+                    |el, pkg| {
+                        el.child(
+                            div()
+                                .id("up-dead-fix-cred")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .h(t().d(28.))
+                                .px(t().d(10.))
+                                .rounded(t().r(7.))
+                                .bg(rgb(t().p.danger))
+                                .text_size(t().fs(11.5))
+                                .text_color(rgb(t().p.on_accent))
+                                .hover(|h| h.bg(rgb(t().p.danger)))
+                                .child("去元素页补齐凭证")
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.go_elements_credential(&pkg, window, cx);
+                                }))
+                        )
+                    },
+                )
+                .when(
+                    auth_failed,
+                    |el| {
+                        el.child(
+                            div()
+                                .id("up-dead-new-cred")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .h(t().d(28.))
+                                .px(t().d(10.))
+                                .rounded(t().r(7.))
+                                .border(t().d(1.))
+                                .border_color(rgb(t().p.danger))
+                                .text_size(t().fs(11.5))
+                                .text_color(rgb(t().p.danger_fg))
+                                .hover(|h| h.bg(rgb(t().p.danger_soft)))
+                                .child("换一个凭证包…")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.go_elements_new_credential(window, cx);
+                                })),
+                        )
+                    },
+                )
                 .child(change_url_btn(open, cx))
                 .child(danger_ghost("ask-delete", "删除这份订阅…", cx, |this, cx| {
                     this.upstream_ask_delete(cx)
@@ -5558,6 +5726,195 @@ fn merge_sources(existing: &[Source], plan: &MergePlan) -> Vec<Source> {
 }
 
 /// E2 的「添加订阅」：先看货再订。表单在右栏，货在下面。
+/// 凭证那一格（Nous#33）：下拉 = 匿名（默认）/ 现有的 credential 包（过期、缺值的
+/// 露出来但灰掉）/ ＋ 新建一个凭证包…（跳元素页）。
+///
+/// **不是 `Input`**：填值的入口只有一个 —— 元素页。这里只挑现成的包，
+/// 不在订阅页造第二个填 token 的框（票面的红线）。
+///
+/// 选中一颗后，地址域在凭证库里没有组时就地提示「为 <host> 新建一组」→ 跳元素页
+/// （引擎按「组名 = 域」校验，挂错组 = mismatch 标红，不替用户搬）。
+fn credential_field(desk: &Desktop, form: &AddForm, cx: &mut Context<Desktop>) -> AnyElement {
+    let picks = credential_picks(desk.elements_state.data.as_ref());
+    let selected = form.credential.as_deref();
+    let mut col = div()
+        .flex()
+        .flex_col()
+        .gap(t().d(5.))
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(t().d(6.))
+                .text_size(t().fs(11.5))
+                .text_color(rgb(t().p.text_2))
+                .child("凭证")
+                .child(
+                    div()
+                        .text_size(t().fs(10.))
+                        .text_color(rgb(t().p.faint))
+                        .child("从元素页的凭证包里挑；不选 = 匿名"),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(t().d(6.))
+                .children(
+                    picks
+                        .iter()
+                        .map(|pick| {
+                            credential_chip(
+                                pick,
+                                selected,
+                                |this, cx| {
+                                    if let Some(form) = this.upstream.add.as_mut() {
+                                        form.credential = None;
+                                    }
+                                    cx.notify();
+                                },
+                                |id, this, cx| {
+                                    if let Some(form) = this.upstream.add.as_mut() {
+                                        form.credential = Some(id.to_string());
+                                    }
+                                    cx.notify();
+                                },
+                                cx,
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+        )
+        // 没有现成的可用（或库里干脆没有凭证包）时，尾行永远给一个
+        // 「＋ 新建一个凭证包…」——跳元素页新建，不在订阅页内嵌输入框。
+        .child(
+            div()
+                .id("up-cred-new")
+                .h(t().d(26.))
+                .flex()
+                .items_center()
+                .gap(t().d(4.))
+                .text_size(t().fs(11.))
+                .text_color(rgb(t().p.accent))
+                .hover(|el| el.text_color(rgb(text_color())))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.go_elements_new_credential(window, cx);
+                }))
+                .child("＋ 新建一个凭证包…"),
+        );
+    // 域提示：这颗包所在的域在元素库里还没有组时，就地给一条「建组」的口子。
+    // 组名 = 域是引擎校验的（挂错组 mismatch 标红），这里只看「有没有同名组」，不自己判对错。
+    // 票面：**地址的域**在凭证库里没有组时就地提示「为 <host> 新建一组」→ 跳元素页。
+    // 组名 = 域是引擎校验的；这里只看「有没有同名组」，不判对错。ssh / 裸路径没有域
+    //（`host_of_url` = None）就不提示 —— 不猜。
+    let url_host = host_of_url(form.url.read(cx).value().trim());
+    if let Some(host) = url_host {
+        let has_group = desk
+            .elements_state
+            .data
+            .as_ref()
+            .is_some_and(|d| d.groups.iter().any(|g| g.name() == host));
+        if !has_group {
+            col = col
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t().d(6.))
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(t().p.warn))
+                        .child(format!("为 {host} 新建一组？凭证库里还没有叫「{host}」的组"))
+                        .child(
+                            div()
+                                .id("up-add-cred-group")
+                                .text_color(rgb(t().p.accent))
+                                .hover(|el| el.text_color(rgb(text_color())))
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.go_elements_new_group(window, cx);
+                                }))
+                                .child("去元素页建一组 ›"),
+                        ),
+                );
+        }
+    }
+    col.into_any_element()
+}
+
+/// 一颗凭证 chip。选中 = 强调色底；过期 / 缺值（引擎现算）= 灰但露出（看得见才想得起来去补）
+///
+/// `set_anon` / `set_pkg` 是点下去的动作（拿 `cx` 的事交给调用方 —— 这里只摆形状）。
+fn credential_chip(
+    pick: &CredentialPick,
+    selected: Option<&str>,
+    set_anon: impl Fn(&mut Desktop, &mut Context<Desktop>) + Clone + 'static,
+    set_pkg: impl Fn(&str, &mut Desktop, &mut Context<Desktop>) + 'static,
+    cx: &mut Context<Desktop>,
+) -> AnyElement {
+    let CredentialPick::Package { id, label, state, usable } = pick else {
+        let on = selected.is_none();
+        let set_anon = set_anon.clone();
+        return div()
+            .id("up-cred-anon")
+            .px(t().d(9.))
+            .h(t().d(26.))
+            .flex()
+            .items_center()
+            .rounded(t().r(5.))
+            .text_size(t().fs(11.))
+            .text_color(rgb(if on { t().p.accent_fg } else { t().p.text_2 }))
+            .when(on, |el| el.bg(rgb(t().p.accent_soft)))
+            .hover(|el| el.bg(rgb(if on { t().p.accent_soft_hover } else { t().p.hover })))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| set_anon(this, cx)))
+            .child("匿名（默认）")
+            .into_any_element();
+    };
+    let on = selected == Some(id.as_str());
+    let dim = !*usable;
+    let mut chip = div()
+        .id(ElementId::Name(format!("up-cred-{id}").into()))
+        .px(t().d(9.))
+        .h(t().d(26.))
+        .flex()
+        .items_center()
+        .gap(t().d(6.))
+        .rounded(t().r(5.))
+        .text_size(t().fs(11.))
+        .text_color(rgb(if on {
+            t().p.accent_fg
+        } else if dim {
+            t().p.faint
+        } else {
+            t().p.text_2
+        }))
+        .when(on, |el| el.bg(rgb(t().p.accent_soft)))
+        .hover(|el| el.bg(rgb(if on { t().p.accent_soft_hover } else { t().p.hover })));
+    if !dim {
+        let id = id.clone();
+        let set_pkg = set_pkg;
+        chip = chip.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| set_pkg(&id, this, cx)));
+    }
+    chip = chip
+        .child(format!("{label}（{id}）"))
+        .when_some(
+            state
+                .as_ref()
+                .map(|s| cred_state_label(s))
+                .filter(|s| !s.is_empty()),
+            |el, s| el.child(div().text_size(t().fs(9.5)).text_color(rgb(t().p.faint)).child(s)),
+        );
+    chip.into_any_element()
+}
+
+/// 引擎给的就绪档位 → chip 尾巴上那一小字。没回 `credential` 块 = 空（不画不猜）。
+fn cred_state_label(state: &str) -> String {
+    match state {
+        "ready" => "就绪".into(),
+        "missing" => "缺值".into(),
+        other => other.to_string(),
+    }
+}
+
 fn add_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     let Some(form) = desk.upstream.add.as_ref() else {
         return div().into_any_element();
@@ -5642,7 +5999,9 @@ fn add_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                                 .into_any_element(),
                         )),
                 ),
-        );
+        )
+        // 凭证一格（Nous#33）：引用元素页里的一颗包，不在这里填值。
+        .child(credential_field(desk, form, cx));
     if let Some(preview) = form.preview.as_ref() {
         // #30：看货区带 40 头像 —— 订之前就认出这是谁的仓（E2）。
         let owner = owner_of(form.url.read(cx).value().trim());
@@ -6691,6 +7050,7 @@ mod tests {
             prefix: None,
             tag: None,
             avatar: None,
+            credential: None,
             version: commit.map(|c| SourceVersion {
                 commit: c.into(),
                 at: String::new(),
@@ -7085,5 +7445,102 @@ mod tests {
             switch_request_id("anthropic", "2d8cafe")
         );
         assert!(switch_request_id("mattpocock", "2d8cafe").starts_with("desk-up-"));
+    }
+}
+
+/// Nous#33：订阅表单凭证下拉 + 死链出口的纯逻辑。
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod credential_tests {
+    use super::{CredentialPick, credential_kind_label, credential_picks, host_of_url};
+    use nous_engine::Elements;
+
+    /// 一份最小回包：两颗凭证包（一颗就绪、一颗缺值）+ 一颗普通包 + 一个组。
+    fn elements() -> Elements {
+        serde_json::from_value(serde_json::json!({
+            "kind": "elements",
+            "repo": {"root": "/tmp/x", "present": true},
+            "groups": [{ "id": "github-com", "state": "ok",
+                "fields": {"id": "github-com", "name": "github.com", "packages": ["gh-pat", "gh-old"]} }],
+            "packages": [
+                { "kind": "packages", "id": "gh-pat", "etag": "e1", "state": "ok",
+                  "fields": {"id": "gh-pat", "name": "只读 PAT", "kind": "credential",
+                             "host": "github.com", "ckind": "token"},
+                  "credential": {"state": "ready", "ckind": "token", "host": "github.com"} },
+                { "kind": "packages", "id": "gh-old", "etag": "e2", "state": "ok",
+                  "fields": {"id": "gh-old", "name": "旧机器人的", "kind": "credential",
+                             "host": "github.com", "ckind": "ssh-key"} },
+                { "kind": "packages", "id": "react-rules", "etag": "e3", "state": "ok",
+                  "fields": {"id": "react-rules", "name": "React", "kind": "prompt" } },
+            ],
+            "resolved": {"groups": {}, "missing": []},
+        }))
+        .expect("形状")
+    }
+
+    /// 下拉的第一项永远是匿名；只有 credential 包进表（普通包不来）；
+    /// 引擎给了 `credential` 块的才能判 usable —— 没给的不猜、但照样露出来。
+    #[test]
+    fn 下拉第一项匿名_只有凭证包_灰不灰听引擎() {
+        let picks = credential_picks(Some(&elements()));
+        assert_eq!(picks.len(), 3, "匿名 + 两颗凭证包；普通包不进表");
+        assert!(matches!(picks[0], CredentialPick::Anonymous));
+        match &picks[1] {
+            CredentialPick::Package {
+                id, usable, state, ..
+            } => {
+                assert_eq!(id, "gh-pat");
+                assert!(*usable, "ready 才可选");
+                assert_eq!(state.as_deref(), Some("ready"));
+            }
+            other => panic!("第二项该是包：{other:?}"),
+        }
+        match &picks[2] {
+            CredentialPick::Package {
+                id, usable, ..
+            } => {
+                assert_eq!(id, "gh-old");
+                assert!(!*usable, "老引擎/没回状态块的不给选（缺值也会 401）");
+            }
+            other => panic!("第三项该是包：{other:?}"),
+        }
+    }
+
+    /// faux 引擎 / 元素页还没拉到 → 表里只有匿名那一项，订阅页一切照旧。
+    #[test]
+    fn 没有元素数据时表里只有匿名() {
+        assert_eq!(credential_picks(None).len(), 1);
+        assert!(matches!(
+            credential_picks(None)[0],
+            CredentialPick::Anonymous
+        ));
+    }
+
+    /// 凭证类型的中文标签：四个字面量翻成票面那四个词，未知照实透传，缺省「凭证」。
+    #[test]
+    fn 类型标签四档加兜底() {
+        assert_eq!(credential_kind_label(Some("token")), "HTTPS token");
+        assert_eq!(credential_kind_label(Some("ssh-key")), "SSH key");
+        assert_eq!(credential_kind_label(Some("userpass")), "用户+密码");
+        assert_eq!(credential_kind_label(Some("api-key")), "API key");
+        assert_eq!(credential_kind_label(Some("pat")), "pat");
+        assert_eq!(credential_kind_label(None), "凭证");
+    }
+
+    /// 地址 → 域（订阅表单「为这个域建组」提示的判定源）。
+    /// http(s) 才有域；ssh / 裸路径 → None（不猜）。
+    #[test]
+    fn 域只认_http_s_带端口() {
+        assert_eq!(
+            host_of_url("https://github.com/acme/genui.git"),
+            Some("github.com".into())
+        );
+        assert_eq!(
+            host_of_url("http://git.acme.local:8080/scm/x.git"),
+            Some("git.acme.local:8080".into())
+        );
+        assert_eq!(host_of_url("git@host:owner/repo"), None);
+        assert_eq!(host_of_url("owner/repo"), None);
+        assert_eq!(host_of_url(""), None);
     }
 }
