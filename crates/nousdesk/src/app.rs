@@ -343,6 +343,10 @@ pub struct Desktop {
     /// 输入区悬停提示两位：鼠标在不在输入区上 / 提示字在不在场（淡出那 250ms 里也得在场）。
     composer_hover: bool,
     composer_hint: bool,
+    /// 长粘贴选择条（Desk#63 · demo 08-B）：一次只一条，随发送 / 换会话 / 取消清掉。
+    paste: Option<crate::attachments::Bar>,
+    /// 输入框上一次看到的**字数**：`on_paste` 没拦到时（异步剪贴板兜底）靠它算增量。
+    paste_len: usize,
     /// 本机「最近打开过哪几条」：只喂排序，见 `recent.rs` 的模块注释。
     recent: Recent,
     /// 键盘是否停在会话列表上（↑↓ 换会话、↵ 回输入框、Esc 回搜索框）。
@@ -644,6 +648,9 @@ impl Desktop {
                         // `/` 面板的高亮/收起也跟着重置（只认输入框当前内容这一份真相）。
                         InputEvent::Change => {
                             this.slash.reset();
+                            // Desk#63：长粘贴的兜底。正常走 `on_paste` 拦下来；这里只盯
+                            // “一次多出一大截”（异步剪贴板 / 别的路径），不让大粘贴漏网。
+                            this.note_pasted_growth(cx);
                             cx.notify();
                         }
                         InputEvent::PressEnter { shift, .. } => {
@@ -1277,6 +1284,8 @@ impl Desktop {
             bars: [scrollbar::BarState::default(); Bar::COUNT],
             composer_hover: false,
             composer_hint: false,
+            paste: None,
+            paste_len: 0,
             search,
             recent: Recent::load(),
             list_keys: false,
@@ -1993,6 +2002,8 @@ impl Desktop {
         self.entries.clear();
         self.entries_error = None;
         self.turn_error = None;
+        // 长粘贴那条问的是「刚贴进来的这段字」，跟会话走不到一起去。
+        self.paste = None;
         // 换会话 = 上一轮的重试就此作废（退避中的任务自己退场，不往新会话写红条）。
         self.retry.idle();
         self.entries_loading = true;
@@ -2214,6 +2225,139 @@ impl Desktop {
             empty_note.map(str::to_string),
             on_pick,
         ))
+    }
+
+    // ── 长粘贴（Desk#63 · demo 08-B「粘贴前询问」） ──────────────
+
+    /// 剪贴板里有什么、这次粘贴走哪条路（挂在 `Textarea::on_paste` 上）。
+    ///
+    /// 返回 `true` = **吃掉这次粘贴**（库不插任何字）。只有「文本 + 超阈值」才吃：
+    /// 短文本与图片 / 文件一律放行 —— 不静默吞掉用户的粘贴。
+    /// 判定本身在 `attachments::intake`（纯函数，单测钉住）。
+    fn on_paste(&mut self, item: &gpui::ClipboardItem, cx: &mut Context<Self>) -> bool {
+        match crate::attachments::intake(item.text().as_deref()) {
+            crate::attachments::Intake::Insert => false,
+            crate::attachments::Intake::NotText => {
+                // 图片 / 文件：库有它自己的默认行为（插图片 / 路径），这里只补一句话。
+                log::info!("粘贴的不是文本（图片 / 文件）：保持库的默认行为");
+                self.paste = Some(crate::attachments::Bar::Note(
+                    "剪贴板里不是文本（图片 / 文件）：暂时只支持文本转附件".into(),
+                ));
+                cx.notify();
+                false
+            }
+            crate::attachments::Intake::Ask(ask) => {
+                log::info!(
+                    "粘贴了 {} 字（约 {} tokens，估算）：先问一句（整段入消息 / 转附件 / 取消）",
+                    ask.chars,
+                    ask.tokens
+                );
+                self.paste = Some(crate::attachments::Bar::Ask(ask));
+                cx.notify();
+                true
+            }
+        }
+    }
+
+    /// 选了一条路（`attachments::Choice`）。三支出口，一支也不假装成功。
+    fn paste_choice(
+        &mut self,
+        choice: crate::attachments::Choice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::attachments::{Bar, Choice, Cost};
+        match (self.paste.take(), choice) {
+            (Some(Bar::Ask(ask)), Choice::Full) => {
+                let joined = self.paste_into_input(&ask.text, window, cx);
+                log::info!(
+                    "大粘贴：整段入消息（{} 字，约 {} tokens）",
+                    ask.chars,
+                    ask.tokens
+                );
+                // 代价提示不阻塞：发送键照旧能按，只是这一轮多贵写在明面上。
+                self.paste = Some(Bar::Cost(Cost::for_text(&joined)));
+            }
+            (Some(Bar::Ask(ask)), Choice::Attach) => {
+                // TODO(kernel)：内核还没有 `POST /v1/resources` —— `wire.md`、
+                // `client.rs` 的 `CLIENT_PATHS`、`dead_paths.rs` 三处都没有这条路径。
+                // 按钮平时是灰的（`capability::attachments_enabled` 缺省 false）；
+                // 能走到这一支只意味着引擎已经声明了 `resources.upload`、客户端还没接上。
+                // 那就老实说，并把文本还给输入框（不许吞掉用户的粘贴内容）。
+                log::warn!("引擎声明了附件接口，但客户端还没接上：缺 POST /v1/resources");
+                self.paste_into_input(&ask.text, window, cx);
+                self.paste = Some(Bar::Note(
+                    "引擎已声明附件接口，客户端还没接上（缺 POST /v1/resources，TODO(kernel)）"
+                        .into(),
+                ));
+            }
+            (Some(Bar::Ask(ask)), Choice::Cancel) => {
+                // 用户明确说不要了：这是唯一允许粘进来的字消失的出口。
+                log::info!("大粘贴取消（{} 字没进输入框）", ask.chars);
+            }
+            // `Cost` / `Note` 上的「收起 / 关闭」：只是把这一行撤掉。
+            (Some(Bar::Cost(_)) | Some(Bar::Note(_)), _) => {}
+            // 条已经没了（双击、或键盘与点击撞在一起）：什么都不做。
+            (None, _) => {}
+        }
+        cx.notify();
+    }
+
+    /// 把暂存的大粘贴落进输入框，返回落完之后的全文。
+    ///
+    /// **不清空已有内容**：吃掉这次粘贴的副作用不该顺带抹掉用户已经打的字。
+    /// `on_paste` 那一层拿不到光标位置（`ClipboardItem` 里没有），所以贴在末尾 ——
+    /// 这条限制写在 `验证.md` 的人工验收里。
+    fn paste_into_input(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let current = self.input.read(cx).value().to_string();
+        let joined = if current.trim().is_empty() {
+            text.to_string()
+        } else {
+            format!("{}\n{}", current.trim_end(), text)
+        };
+        self.input
+            .update(cx, |input, cx| input.set_value(&joined, window, cx));
+        self.paste_len = joined.chars().count();
+        joined
+    }
+
+    /// `on_paste` 没拦到的长粘贴：`InputEvent::Change` 的字数兜底。
+    ///
+    /// Wayland 上同步读剪贴板一般给 `Some`（走 `on_paste`）；万一走的是库的异步兜底，
+    /// 那次粘贴**不经过** `on_paste` —— 这里按「一次多出一大截」补同一行代价提示。
+    /// 不撤销、不改写已经打出来的字，只是把这一轮多贵说在明面上。
+    fn note_pasted_growth(&mut self, cx: &mut Context<Self>) {
+        // 热路径：每敲一个字都走这里，所以读 Rope 的**字符数**（不物化字符串，
+        // `value()` 是每次调用重新拷一份）。
+        let chars = self.input.read(cx).text().len_chars();
+        let grew = chars.saturating_sub(self.paste_len);
+        self.paste_len = chars;
+        if grew < crate::attachments::ASK_THRESHOLD_CHARS || self.paste.is_some() {
+            return;
+        }
+        let value = self.input.read(cx).value().to_string();
+        log::info!("输入框一次多了 {grew} 字（on_paste 没拦到）：补一行代价提示");
+        self.paste = Some(crate::attachments::Bar::Cost(
+            crate::attachments::Cost::for_text(&value),
+        ));
+    }
+
+    /// 输入区上方那条选择条。纯展示：状态在 `self.paste`，判定在
+    /// `attachments.rs`（阈值 / 文案 / 哪颗能按）与 `capability.rs`（能不能转附件）。
+    fn paste_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let bar = self.paste.as_ref()?;
+        let reason = self.attach_disabled_reason();
+        let on_choice: crate::attachments::OnChoice = std::rc::Rc::new(
+            cx.listener(|this, choice: &crate::attachments::Choice, window, cx| {
+                this.paste_choice(*choice, window, cx)
+            }),
+        );
+        Some(crate::attachments::bar(bar, reason, on_choice))
     }
 
     // ── 输入区左下角那颗 DNA：这条对话的设置 ───────────────────────
@@ -2614,6 +2758,9 @@ impl Desktop {
                 self.input.update(cx, |input, cx| {
                     input.set_value("", window, cx);
                 });
+                // 发出去 = 这一轮的大粘贴已经处理完了，选择条 / 代价行一并撤掉。
+                self.paste = None;
+                self.paste_len = 0;
                 // 自己先当听众：先在本地插一条用户气泡，再开流。**只有新发才插**。
                 self.entries.push(nous_engine::types::Entry {
                     id: serde_json::Value::Null,
@@ -4594,6 +4741,17 @@ impl Desktop {
                 cx.listener(|this, _: &ClickEvent, _window, cx| this.stop_generation(cx)),
                 self.slash_panel(cx),
                 self.cfg_first_tool(cx),
+                crate::composer::Paste {
+                    bar: self.paste_bar(cx),
+                    on_paste: {
+                        let me = cx.entity();
+                        std::rc::Rc::new(
+                            move |item: &gpui::ClipboardItem, _window: &mut Window, cx: &mut App| {
+                                me.update(cx, |this, cx| this.on_paste(item, cx))
+                            },
+                        )
+                    },
+                },
             ))
             // 「这个会话带什么」那张弹层：跟盘面同一个 `board_sheet`，只是目标不同。
             .children(self.board_sheet(&m, cx))

@@ -9,6 +9,7 @@ mod app;
 mod archive_confirm;
 mod archive_menu;
 mod archive_page;
+mod attachments;
 mod board;
 mod board_art;
 mod capability;

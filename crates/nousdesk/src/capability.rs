@@ -486,6 +486,11 @@ impl crate::app::Desktop {
             .is_some_and(|c| contract_mismatch(c, CLIENT_CONTRACT))
     }
 
+    /// 「转附件」按不动时的人话（Desk#63）。能按 → `None`。
+    pub(crate) fn attach_disabled_reason(&self) -> Option<String> {
+        attachments_disabled_reason(self.caps.as_ref())
+    }
+
     /// 引擎自报的合同主版本（横幅上要显示的那个数）。没连上 → `None`。
     pub(crate) fn engine_contract(&self) -> Option<u32> {
         self.caps.as_ref().map(|c| c.contract)
@@ -510,6 +515,29 @@ pub fn dead_path_disabled_reason(caps: Option<&Capabilities>, path: &str) -> Opt
 /// 本客户端认的合同主版本。**只有这一处**：横幅上的「客户端 contract N」也从这里取，
 /// 别在 UI 里再写一个 1 —— 涨版本时改一处，另一处忘改就是自欺的横幅。
 pub const CLIENT_CONTRACT: u32 = 1;
+
+/// 客户端与引擎的主版本不匹配时出横幅，不做降级猜测。/// 「转附件」这一条门的**唯一判定**（Desk#63 · demo 08-B）：引擎在
+/// `/v1/capabilities` 里声明 `resources.upload = true` 才算开（读法在
+/// `nous_engine::Capabilities::resources_upload`）。缺省 `false`。
+///
+/// **内核今天还没有 `POST /v1/resources`**（`wire.md` / `CLIENT_PATHS` /
+/// `dead_paths.rs` 里都没有），所以现在恒为「不可用」：选择条上那颗按钮灰着、
+/// 理由一行可见 —— 不许假成功，也不许静默把粘贴内容丢掉。
+///
+/// 输入是 `Option`：没连上引擎（`caps` 还没拉回来）也是「不可用」，
+/// 和 `Desktop::disabled_reason` 同一个语义。
+pub fn attachments_enabled(caps: Option<&Capabilities>) -> bool {
+    caps.is_some_and(|c| c.resources_upload())
+}
+
+/// 「转附件」按不动时那一行人话。能用 → `None`（跟 `disabled_reason` 一样，
+/// UI 只消费这一句，不许自己再拼理由）。
+pub fn attachments_disabled_reason(caps: Option<&Capabilities>) -> Option<String> {
+    if attachments_enabled(caps) {
+        return None;
+    }
+    Some("转附件：引擎还没有附件接口（缺 POST /v1/resources）".to_string())
+}
 
 /// 客户端与引擎的主版本不匹配时出横幅，不做降级猜测。
 pub fn contract_mismatch(caps: &Capabilities, client_major: u32) -> bool {
@@ -1430,5 +1458,37 @@ mod tests {
         for (method, path) in PATHS {
             assert!(feature_for_path(method, path).is_some(), "{method} {path} 没映射");
         }
+    }
+
+    /// Desk#63 / 08-B：「转附件」的门只有一条判定。
+    ///
+    /// 内核**今天还没落** `POST /v1/resources`，也就不声明它 —— 所以缺省（包括
+    /// 「还没拿到 capabilities」）必须是「按不动 + 一行理由」，不能亮着等 404。
+    /// 声明了 `resources.upload = true` 才反过来。
+    #[test]
+    fn attachments_gate_is_closed_until_the_engine_declares_upload() {
+        // 没连上引擎：不可用，理由给得出。
+        assert!(!attachments_enabled(None));
+        assert_eq!(
+            attachments_disabled_reason(None).as_deref(),
+            Some("转附件：引擎还没有附件接口（缺 POST /v1/resources）")
+        );
+
+        // 连上了、但没声明（= 今天所有引擎）：仍然不可用。
+        let plain = caps();
+        assert!(!attachments_enabled(Some(&plain)));
+        assert!(attachments_disabled_reason(Some(&plain)).is_some());
+
+        // 引擎真声明了才开，且开了就不给理由。
+        let declared: Capabilities = serde_json::from_value(serde_json::json!({
+            "contract": 1,
+            "server": { "name": "nous", "version": "9.9.9" },
+            "modules": [],
+            "runtime": { "provider": { "configured": true } },
+            "resources": { "upload": true }
+        }))
+        .unwrap();
+        assert!(attachments_enabled(Some(&declared)));
+        assert_eq!(attachments_disabled_reason(Some(&declared)), None);
     }
 }
