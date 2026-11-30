@@ -414,6 +414,11 @@ impl Desktop {
         cx.notify();
     }
 
+    /// 只为验界面（`NOUS_DESKTOP_OPEN=triggers-history`）：把详情层拉起来。
+    pub(crate) fn select_trigger_for_verify(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.select_trigger(name, cx);
+    }
+
     fn select_trigger(&mut self, name: &str, cx: &mut Context<Self>) {
         log::info!("触发器：选中 {name}");
         // 换了触发器：上一条的历史表不许挂在新触发器下面（`History::reset` 在回滚飞着时

@@ -440,6 +440,9 @@ pub struct Desktop {
     /// 启动时（`NOUS_DESKTOP_OPEN=newcat` / `=newcat2`）把「新建类别」两步弹层直接拉起来：
     /// 1 / 2 是要停在哪一步，0 = 不拉。只为验界面（headless 点不动鼠标）。
     pub(crate) auto_newcat: u8,
+    /// 启动时（`NOUS_DESKTOP_OPEN=triggers-history`）等清单回来就打开第一条的详情，
+    /// 只为把「发布历史」那一节截图对照 demo（Desk#37）。只为验界面，不是功能。
+    pub(crate) auto_trigger_detail: bool,
     /// Template 页：正在跑的生命周期动作（归档 / 还原 / 彻底删）的一句话。
     ///
     /// 引擎那边要 commit + push，实测**几分钟**量级；这期间列表上必须常驻一行
@@ -1199,6 +1202,7 @@ impl Desktop {
                 "newcat2" => 2,
                 _ => 0,
             },
+            auto_trigger_detail: open_at_start == "triggers-history",
             settings_tab: if open_at_start == "plugins" {
                 crate::settings::SettingsTab::About
             } else {
@@ -1275,7 +1279,7 @@ impl Desktop {
             // `=templates` 直接落在 Template 页：验右键菜单 / 生命周期时省一次点击。
             tab: if matches!(open_at_start.as_str(), "templates" | "newcat" | "newcat2") {
                 Tab::Templates
-            } else if open_at_start == "triggers" {
+            } else if matches!(open_at_start.as_str(), "triggers" | "triggers-history") {
                 Tab::Triggers
             } else if open_at_start == "data" {
                 Tab::Data
@@ -5784,6 +5788,17 @@ impl Render for Desktop {
                 s.p.code_bg, s.p.line, s.p.text, s.p.text_2, s.p.panel,
                 s.type_scale, s.dark,
             );
+        }
+
+        // `NOUS_DESKTOP_OPEN=triggers-history`：清单一到就打开第一条的详情，
+        // 把「发布历史」那一节画出来（只为验界面，Desk#37）。
+        if self.auto_trigger_detail
+            && self.triggers.layer == crate::triggers::Layer::Main
+            && let Some(first) = self.triggers.data.as_ref().and_then(|d| d.triggers.first())
+        {
+            let name = first.name.clone();
+            self.auto_trigger_detail = false;
+            self.select_trigger_for_verify(&name, cx);
         }
 
         // `NOUS_DESKTOP_OPEN=newcat`：数据一到就把两步弹层拉起来（只为验界面）。
