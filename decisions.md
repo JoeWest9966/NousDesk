@@ -2425,3 +2425,20 @@ HEAD —— demo 里那几行是从源码树抄的，不是 `/v1/*` 回包，贴
 - **`drafts.json` / `outbox.json` 是单文件而不是目录**（Desk#59 / #60）：一次 `save` 就是一次
   原子写，不扫目录、不会「写一半崩了留下半个文件」；上限（条数 / 字节 / 会话数）在内存里裁完再写。
   反悔点：真出现「多实例同时写」的诉求，先按 `NOUS_INSTANCE` 分文件，别急着改成目录。
+
+## 2026-12-05 · 写端点的幂等锚一律发驼峰 `requestId`（协议的形状，不是 Rust 的习惯）（Desk#61）
+
+**决定**：客户端所有写端点的幂等锚字段，JSON 里一律是 **`requestId`**（camelCase），Rust 侧字段名
+仍然叫 `request_id`，靠 `#[serde(rename = "requestId")]` 显式转 —— 不用 `rename_all` 包整个 body
+（body 里 `content` 这类单词不受影响，但显式 rename 更难被后人「顺手改回 snake」）。
+
+**为什么**：引擎的写端点全是 `#[serde(rename_all = "camelCase")]` 且**没有 alias**，serde 默认忽略
+未知字段 —— 发成 `request_id` 不会报错，只会让 `requestId` 恒为 `None`，幂等分支整段不进：
+「同一个锚重放不落第二条」静默失效，客户端日志还一切正常（`坑.md` 2026-12-04）。这类错误没有
+任何失败信号，只能靠判据钉：`crates/nous-engine/tests/send.rs` 断言请求体里是 `requestId`。
+
+**范围**：`send_message`（Desk#61）、置顶（`pins.rs` 早就是对的）、元素/模板/预设一族写端点。
+新增写端点时照这条写，别照「Rust 侧字段名」写。
+
+**反悔点**：内核哪天给字段加 `alias = "request_id"`，也不许客户端改回 snake —— 别名是给存量兼容的，
+不是给新调用用的。
