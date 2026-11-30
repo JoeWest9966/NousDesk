@@ -66,6 +66,8 @@ mod resource_write;
 mod resources;
 mod retry;
 #[cfg(test)]
+mod resources_probe_tests;
+#[cfg(test)]
 mod resources_tests;
 mod search;
 mod session_nav;

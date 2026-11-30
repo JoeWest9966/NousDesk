@@ -15,9 +15,9 @@ use crate::elements::{
 };
 use crate::types::{
     Updates, ArchiveGens, CategoriesResult, ComboChanged, Combos, ConfigPatch, CreateSession, CreatedSession, Device,
-    DefaultSet, Dirs, Entries, ExtCategories, Extensions, Forked, Machines, Models, ModelRef,
+    DefaultSet, Dirs, Entries, ExtCategories, ExtRefs, Extensions, Forked, Machines, Models, ModelRef,
     ModuleEnabled, NewPreset, PluginReadme, PresetFile, PresetValidation, Presets, Prompts, ReadReceipt, Renamed, ReorderedPreset,
-    RepoArchive, RepoVariants,
+    ProbeOut, RepoArchive, RepoVariants,
     SessionConfig, Sessions, Skills, Submission, Triggers, Unread,
 };
 use crate::resource::{RepoPending, RepoStatus};
@@ -272,6 +272,17 @@ impl EngineClient {
         self.json(resp).await
     }
 
+    /// `GET /v1/extensions/refs?name=<name>`：谁在引用这个扩展（Desk#42）。
+    ///
+    /// 404（没装 / 已归档 / 老引擎没有这条端点）由调用方让整段消失 ——
+    /// 不折叠成空列表，也不画红：空列表是说「没人用」，404 是说「不知道」。
+    pub async fn refs(&self, name: &str) -> Result<ExtRefs, EngineError> {
+        let mut url = self.url("v1/extensions/refs")?;
+        url.query_pairs_mut().append_pair("name", name);
+        let resp = self.http.get(url).send().await?;
+        self.json(resp).await
+    }
+
     // ── 元素库（组 / 包，一份 JSON 一个元素） ─────────────────────────────
 
     /// `GET /v1/elements`：两段全量 + 引用解析 + 私库状态。
@@ -427,6 +438,21 @@ impl EngineClient {
         let resp = self
             .http
             .post(self.url("v1/extensions/duplicate")?)
+            .json(&body)
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
+    /// 跑一次只读扩展探针（`POST /v1/extensions/probe`，Desk#43）。
+    ///
+    /// 引擎一次回话给全五步，`detail` / 非 2xx 的 `error` 都原文带出来 ——
+    /// 客户端不装进度帧、不改写错误文案。
+    pub async fn probe(&self, name: &str) -> Result<ProbeOut, EngineError> {
+        let body = serde_json::json!({ "name": name });
+        let resp = self
+            .http
+            .post(self.url("v1/extensions/probe")?)
             .json(&body)
             .send()
             .await?;
@@ -1474,6 +1500,7 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("PUT", "v1/extensions/file"),
     ("POST", "v1/extensions/publish"),
     ("GET", "v1/extensions"),
+    ("GET", "v1/extensions/refs"),
     ("GET", "v1/elements"),
     ("GET", "v1/elements/{kind}"),
     ("GET", "v1/elements/{kind}/{id}"),
@@ -1487,6 +1514,7 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("GET", "v1/extensions/trash"),
     ("POST", "v1/extensions/trash/purge"),
     ("POST", "v1/extensions/reload"),
+    ("POST", "v1/extensions/probe"),
     ("POST", "v1/extensions/duplicate"),
     ("POST", "v1/extensions/category"),
     ("GET", "v1/repos/extend/variants"),

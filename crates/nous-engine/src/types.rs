@@ -915,6 +915,32 @@ pub struct ExtItem {
     /// 装载 / 运行失败时引擎的原话（老 JS 清单会写“需按 nous-ext-sdk 重写”）。
     #[serde(default)]
     pub error: Option<String>,
+    /// `GET /v1/extensions` 给的「盘上 vs 已发布」差异数（0 / 缺失 = 没有草稿）。
+    /// Nous#112 起随列表同一次响应带回来，**不做第二个 GET**。
+    #[serde(default)]
+    pub draft: Option<u32>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `GET /v1/extensions/refs?name=<name>`：一条引用（Desk#42）。
+///
+/// `kind` 只有 `trigger` / `session` 两档，但保持 `String`：老引擎多给一档时
+/// UI 按未知档降级成普通行，不该让整个详情解析失败。未知字段原样透传。
+#[derive(Debug, Clone, Deserialize)]
+pub struct ExtRef {
+    pub kind: String,
+    pub name: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ExtRefs {
+    #[serde(default)]
+    pub refs: Vec<ExtRef>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
@@ -962,6 +988,35 @@ pub struct TrashItem {
     pub has_manifest: bool,
     #[serde(default)]
     pub dir: Option<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// 探针五步的封闭取值（`manifest` → `spawn` → `handshake` → `invoke` → `teardown`）。
+/// 客户端只按引擎给的顺序画，不自己算「进行到第几步」。
+pub const PROBE_STEPS: &[&str] = &["manifest", "spawn", "handshake", "invoke", "teardown"];
+
+/// 一次探针中的一步。`detail` 是给人看的原文（失败时就是错误原话），不美化。
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProbeStep {
+    pub step: String,
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `POST /v1/extensions/probe` 的一次回话。失败即停，后面的步骤不出现。
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProbeOut {
+    #[serde(default)]
+    pub steps: Vec<ProbeStep>,
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default, rename = "elapsedMs")]
+    pub elapsed_ms: u64,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }

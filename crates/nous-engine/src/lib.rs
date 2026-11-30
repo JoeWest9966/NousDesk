@@ -69,6 +69,7 @@ pub use elements::{
     Element, ElementFile, ElementKind, ElementList, ElementPush, ElementReceipt, ElementRepo,
     ElementResolved, Elements,
 };
+pub use types::{ProbeOut, ProbeStep, PROBE_STEPS};
 pub use pins::{PinClient, PinError, pin_paths};
 pub use resource::{
     ellipsis_middle, is_repo_level_file, pending_unit_count, NewExtension, NewPrompt, NewSkill, Repo,
