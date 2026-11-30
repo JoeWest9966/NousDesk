@@ -2779,7 +2779,9 @@ fn render_ext_probe_card(
         .text_size(t().fs(12.))
         .text_color(rgb(text_color()))
         .child("探针（ext-probe，只读 · 不进会话记录）");
-    if can_run {
+    // 灰掉 = 不挂点击：理由只从 capability.rs 取，按钮这时根本不画。
+    let gate_reason = desk.endpoint_disabled_reason("POST", "/v1/extensions/probe");
+    if can_run && gate_reason.is_none() {
         let label = if state.name.as_deref() == Some(name) {
             "重跑"
         } else {
@@ -2804,7 +2806,7 @@ fn render_ext_probe_card(
                     this.resource_ext_probe(window, cx);
                 })),
         );
-    } else if let Some(reason) = desk.endpoint_disabled_reason("POST", "/v1/extensions/probe") {
+    } else if let Some(reason) = gate_reason {
         head = head.child(
             div()
                 .ml(t().d(8.))
