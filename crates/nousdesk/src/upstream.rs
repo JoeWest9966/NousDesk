@@ -2733,6 +2733,8 @@ pub(crate) enum TailVer {
 
 /// 概览行 → 左列行尾 `v2.3.0 ↑1`。`None` = 没有版本字段（行尾照旧显示那套旧文案）。
 /// 无 tag 仓 = 灰「无tag」；`tag_orphan` = 黄（门面失效了得让人看见，`↯`）。
+/// 未钉 tag（cur=null 但镜像有 HEAD）且上游有 latest → 灰显示那个 tag（Current 档），
+/// 别把「没钉」误报成「上游没有 tag」。
 pub(crate) fn row_tail_version(row: &UpstreamStatus) -> Option<(String, TailVer)> {
     if row.tag_orphan {
         return row.cur.clone().map(|cur| (format!("{cur} ↯"), TailVer::Behind));
@@ -2746,7 +2748,12 @@ pub(crate) fn row_tail_version(row: &UpstreamStatus) -> Option<(String, TailVer)
             },
             if row.behind > 0 { TailVer::Behind } else { TailVer::Current },
         )),
-        (None, Some(_)) => Some((String::from("无tag"), TailVer::NoTag)),
+        // 未钉 tag：镜像有 HEAD（cur_sha）但门面还没钉。上游有 latest 就灰显示它，
+        // 别误导成「无tag」；latest 也空才是真·无 tag 仓。
+        (None, Some(_)) => match &row.latest {
+            Some(l) => Some((l.clone(), TailVer::Current)),
+            None => Some((String::from("无tag"), TailVer::NoTag)),
+        },
         (None, None) => None,
     }
 }
@@ -4729,6 +4736,9 @@ fn govern_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                 .collect()
         })
         .unwrap_or_default();
+    // #34 缺口补：治理页也挂同一颗版本胶囊 —— 订阅了源但还没导入任何技能时，
+    // 用户只看得到这一屏，版本入口（选择器弹层）就在「变更」标题旁。没选中源不画。
+    let capsule = desk.upstream.row().and_then(capsule_copy);
     let mut changes = div()
         .w(t().d(420.))
         .flex_none()
@@ -4746,7 +4756,14 @@ fn govern_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                 .gap(t().d(8.))
                 .px(t().d(12.))
                 .pt(t().d(10.))
-                .child(div().text_size(t().fs(12.)).child("变更"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t().d(6.))
+                        .child(div().text_size(t().fs(12.)).child("变更"))
+                        .children(capsule.map(|cap| version_capsule_btn(cap, cx))),
+                )
                 .child(
                     div()
                         .text_size(t().fs(11.))
@@ -7508,6 +7525,12 @@ mod tests {
         assert_eq!(
             row_tail_version(&vrow("m", None, Some("4c1de20"), None, 0)),
             Some(("无tag".into(), TailVer::NoTag))
+        );
+        // 未钉 tag：cur=null、cur_sha=镜像 HEAD，但上游有 latest —— 灰显示那个 tag，
+        // 不是「无tag」（真机实测 mattpocock/skills：cur=null / cur_sha=HEAD / latest=v1.3.2）。
+        assert_eq!(
+            row_tail_version(&vrow("m", None, Some("4c1de20"), Some("v1.3.2"), 0)),
+            Some(("v1.3.2".into(), TailVer::Current))
         );
         // tag_orphan：黄（门面失效了得让人看见）。
         let mut orphan = vrow("m", Some("v2.3.0"), Some("7f3a1c2"), None, 0);
