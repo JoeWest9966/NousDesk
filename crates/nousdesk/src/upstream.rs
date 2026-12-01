@@ -4258,7 +4258,20 @@ fn browse_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         .border_color(rgb(t().p.line))
         .bg(rgb(t().p.panel))
         .child(head)
-        .child(div().flex().flex_col().flex_1().children(rows));
+        // #76：候选清单必须能收缩 + 裁剪 + 滚动。原来只有光杆 `flex_1()`，行一多就按内容
+        // 高度顶出父容器，最后一行压在底部脚注上（`docs/shots/upstream-real0-bottom-overlap.png`）。
+        // `min_h(0)` 让它在 flex 里真的能缩，`overflow_y_scroll` 负责裁剪与滚动，
+        // 稳定 id 保证切源 / 刷新后滚动位置不回跳（同 `up-preview-scroll` / `up-gov-scroll`）。
+        .child(
+            div()
+                .id(ElementId::Name("up-browse-scroll".into()))
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(t().d(0.))
+                .overflow_y_scroll()
+                .children(rows),
+        );
 
     div()
         .flex()
@@ -4624,7 +4637,18 @@ fn pick_body(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                         .child(format!("已选 {picked}")),
                 ),
         )
-        .child(div().flex().flex_col().flex_1().children(rows));
+        // #76：同 `browse_body` —— 挑选页也是同一个口子，一起收掉（`min_h(0)` + 裁剪 + 滚动
+        // + 稳定 id），不然批量挑选时行一多也会压住脚注。
+        .child(
+            div()
+                .id(ElementId::Name("up-pick-scroll".into()))
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(t().d(0.))
+                .overflow_y_scroll()
+                .children(rows),
+        );
 
     let mut detail = div()
         .flex_1()
