@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Desk#73 评审 · D3 用户气泡里的 resource 卡片 + D6 上传态</title>
+<style>
+  /* 色值 / 字号 / 圆角逐字抄自 theme.rs 的 Palette::DEFAULT 与 attachments.rs：
+     accent #07c160 / accent_soft #e8f7ee / accent_fg #0a7a3f / text #1a1a1a /
+     text_2 #333 / muted #999 / line #e6e6e6 / bubble_me #dff7e8（微信自己那条绿）。 */
+  :root{
+    --panel:#fff; --chat-bg:#ededed; --text:#1a1a1a; --text2:#333; --muted:#999;
+    --line:#e6e6e6; --hover:#f2f2f2; --bubble-me:#dff7e8;
+    --accent:#07c160; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f; --accent-tint:#07c16022;
+    --danger:#d32f2f; --danger-soft:#fff1f0; --danger-fg:#c0392b;
+    --shadow:0 12px 30px rgba(0,0,0,.10);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:var(--chat-bg); color:var(--text);
+    font:13px/1.45 Inter,"Inter",-apple-system,"Segoe UI",Roboto,"Noto Sans CJK SC","PingFang SC",sans-serif;
+    -webkit-font-smoothing:antialiased; font-variant-numeric:tabular-nums}
+  .top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+    padding:10px 18px;background:var(--panel);border-bottom:1px solid var(--line)}
+  .top h1{font-size:13.5px;font-weight:650;margin:0}
+  .top .hint{color:var(--muted);font-size:11.5px;flex:1;min-width:240px}
+  .seg{display:flex;border:1px solid var(--line);border-radius:7px;overflow:hidden}
+  .seg button{border:0;background:transparent;color:var(--text2);font:inherit;font-size:12px;
+    padding:5px 11px;cursor:pointer}
+  .seg button+button{border-left:1px solid var(--line)}
+  .seg button.on{background:var(--accent);color:#fff}
+  .stage{display:flex;justify-content:center;gap:26px;flex-wrap:wrap;padding:24px 16px 40px}
+  .win{width:960px;max-width:96vw;background:var(--chat-bg);border:1px solid var(--line);
+    border-radius:10px;box-shadow:var(--shadow);padding:16px}
+  .caption{font-size:11.5px;color:var(--muted);margin:0 0 10px}
+  .caption b{color:var(--text2);font-weight:600}
+  .chat{min-height:230px;border-radius:8px;background:#f7f7f7;border:1px solid var(--line);
+    padding:14px;display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+  .row{display:flex;justify-content:flex-end;width:100%}
+  .bubble{max-width:520px;background:var(--bubble-me);border-radius:8px;
+    padding:9px 12px;font-size:12.5px;color:var(--text2)}
+  .plain{white-space:pre-line}
+
+  /* ── D3-A：气泡内联 chip（推荐） ─────────────────────────────── */
+  .chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;margin-top:6px;
+    border-radius:5px;border:1px solid var(--accent-tint);background:var(--accent-soft);
+    padding:3px 7px;color:var(--accent-fg);font-size:11.5px}
+  .chip svg{flex:none;width:12px;height:12px}
+  .chip .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px}
+  .chip .id{color:var(--muted);font-size:11px}
+  /* D4：卡片上的体积 / mime 来自 GET /v1/resources/:id */
+  .chip .meta{color:var(--muted);font-size:11px}
+
+  /* ── D3-B：气泡下方独立小卡 ───────────────────────────────────── */
+  .card{display:flex;align-items:center;gap:8px;max-width:520px;margin-top:6px;
+    border-radius:7px;border:1px solid var(--line);background:var(--panel);
+    padding:7px 10px;color:var(--text2);font-size:12px}
+  .card svg{flex:none;width:14px;height:14px;color:var(--accent-fg)}
+  .card .txt{flex:1;min-width:0;display:flex;flex-direction:column}
+  .card .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .card .meta{font-size:11px;color:var(--muted)}
+
+  /* ── D6：上传态 == 落地（两档阶段 + 脉动方块 + 取消） ─────────── */
+  .composer{margin-top:12px;background:var(--panel);border:1px solid var(--line);border-radius:8px;
+    padding:10px 12px 12px}
+  .input{min-height:56px;color:var(--muted);font-size:12.5px;line-height:1.6}
+  .bar{display:flex;align-items:center;gap:8px;width:100%;border-radius:6px;
+    border:1px solid var(--accent-tint);background:var(--accent-soft);padding:7px 10px}
+  .pulse{flex:none;width:7px;height:7px;border-radius:3.5px;background:var(--accent);
+    animation:pulse 900ms ease-in-out infinite alternate}
+  @keyframes pulse{from{opacity:.35}to{opacity:1}}
+  .head{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+    font-size:12.5px;color:var(--accent-fg)}
+  .btn{flex:none;height:22px;padding:0 10px;border-radius:4px;border:1px solid var(--line);
+    background:var(--panel);color:var(--text2);font-size:11.5px;cursor:pointer}
+  .note{margin-top:6px;font-size:11px;color:var(--muted)}
+  .inline-svg{display:none}
+</style>
+</head>
+<body>
+<svg class="inline-svg" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="ic-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          stroke-linecap="round" stroke-linejoin="round">
+    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+    <path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/>
+  </symbol>
+</svg>
+<div class="top">
+  <h1>Desk#73 评审 · D3 附件卡片 + D6 上传态</h1>
+  <span class="hint">同一屏两件事：① 气泡里的 resource 卡片两套并排（A 推荐）；② 上传态按落地重画 ——「落地=这一版（upload_bar）」，没有进度线、没有扫光。</span>
+  <div class="seg" id="seg">
+    <button class="on" data-v="a">D3-A 内联 chip（推荐）</button>
+    <button data-v="b">D3-B 下方小卡</button>
+  </div>
+</div>
+
+<div class="stage">
+  <section class="win" data-v="a">
+    <p class="caption"><b>A · 内联 chip。</b>引用本来就是正文末尾的一行，卡片贴在文字下方、同一个气泡里 —— 不新增消息类型，内核不认附件。6,214 B / text/plain 来自 <code>GET /v1/resources/:id</code>。</p>
+    <div class="chat">
+      <div class="row"><div class="bubble plain">帮我看这份日志
+resource #r-12 deploy.log</div></div>
+      <div class="row"><div class="bubble">看完了：前 3 行是启动信息，后面有一段超时。
+        <div class="chip">
+          <svg><use href="#ic-file"/></svg>
+          <span class="nm">deploy.log</span>
+          <span class="meta">6,214 B · text/plain</span>
+          <span class="id">#r-12</span>
+        </div>
+      </div></div>
+      <div class="row"><div class="bubble plain">原文在正文里，卡片只由渲染层认出来；删掉这行正文，卡片就不见了</div></div>
+    </div>
+    <div class="composer">
+      <div class="bar">
+        <span class="pulse"></span>
+        <span class="head">⏳ 正在上传附件… 6,214 字 / 18,642 字节</span>
+        <button class="btn">取消上传</button>
+      </div>
+      <div class="note">落地=这一版（upload_bar）：两档阶段「正在整理 / 正在上传」+ 脉动方块 + 取消。原文上传期间仍能编辑，回包追加、不覆盖。</div>
+      <div class="input">上传中的输入框（用户可以继续打字）…</div>
+    </div>
+  </section>
+
+  <section class="win" data-v="b" style="display:none">
+    <p class="caption"><b>B · 气泡下方独立小卡。</b>消息文字和小卡分开两块，元数据更完整，但一个气泡里两种容器 —— 多一层视觉，窄气泡里会挤。</p>
+    <div class="chat">
+      <div class="row"><div class="bubble plain">帮我看这份日志
+resource #r-12 deploy.log</div></div>
+      <div class="row" style="flex-direction:column;align-items:flex-end;max-width:520px">
+        <div class="bubble">看完了：前 3 行是启动信息，后面有一段超时。</div>
+        <div class="card">
+          <svg><use href="#ic-file"/></svg>
+          <span class="txt"><span class="nm">deploy.log</span><span class="meta">resource #r-12 · 6,214 B · text/plain</span></span>
+        </div>
+      </div>
+    </div>
+    <div class="composer">
+      <div class="bar">
+        <span class="pulse"></span>
+        <span class="head">⏳ 正在整理附件… 6,214 字 / 18,642 字节</span>
+        <button class="btn">取消上传</button>
+      </div>
+      <div class="note">落地=这一版（upload_bar）：与 A 同一条上传态，只有卡片形态不同。</div>
+      <div class="input">上传中的输入框（用户可以继续打字）…</div>
+    </div>
+  </section>
+</div>
+
+<script>
+  function show(v){
+    for (const el of document.querySelectorAll('.win')) el.style.display = el.dataset.v === v ? '' : 'none';
+    for (const b of document.querySelectorAll('#seg button')) b.classList.toggle('on', b.dataset.v === v);
+  }
+  document.querySelectorAll('#seg button').forEach(b => b.onclick = () => show(b.dataset.v));
+</script>
+</body>
+</html>

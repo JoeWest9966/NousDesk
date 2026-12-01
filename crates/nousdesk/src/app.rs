@@ -461,9 +461,17 @@ pub struct Desktop {
     /// 输入区悬停提示两位：鼠标在不在输入区上 / 提示字在不在场（淡出那 250ms 里也得在场）。
     composer_hover: bool,
     composer_hint: bool,
-    /// 长粘贴选择条（Desk#63 · demo 08-B）：**按会话暂存**，切走不丢、换回来还在；
-    /// 只有「整段入消息 / 转附件 / 取消 / 发送出去」才真的清掉（评审 2026-12-05 P0-1）。
+    /// 长粘贴选择条（Desk#63 · demo 08-B / Desk#73）：**按会话暂存**，切走不丢、换回来还在；
+    /// 只有「整段入消息 / 转附件成功 / 取消 / 发送出去」才真的清掉（评审 2026-12-05 P0-1）。
     paste: crate::attachments::Stash,
+    /// Desk#73：此刻在飞的那一次上传（状态机纯逻辑在 `attachments::Upload`）。
+    /// `None` = 没在传。取消 / 切会话都会涨代号，迟到回包对不上就丢掉。
+    paste_upload: Option<crate::attachments::Upload>,
+    /// D3/D4：气泡卡片用的附件元数据，按 id 缓存。`GET /v1/resources/:id`
+    /// 是这条数据的唯一来源；拉不到就不画 bytes/mime（正文引用仍照常渲染）。
+    resource_meta: std::collections::HashMap<String, serde_json::Value>,
+    /// 上传代号：每次起新的一趟 +1，取消也 +1（单调用来隔开迟到的回包）。
+    paste_upload_gen: u64,
     /// 输入框上一次看到的**字数**：`on_paste` 没拦到时（异步剪贴板兜底）靠它算增量。
     paste_len: usize,
     /// 本机「最近打开过哪几条」：只喂排序，见 `recent.rs` 的模块注释。
@@ -487,6 +495,9 @@ pub struct Desktop {
     /// 切会话后要填回输入框的那段草稿。`set_value` 要 `&mut Window`，而切会话那条路
     /// （`select_session_inner`）拿不到 —— 所以在这里停一帧，`render` 开头搭上。
     draft_fill: Option<String>,
+    /// 这一帧 `draft_fill` 装的是**新内容**（Desk#73 上传成功 / 失败回填），填完要记草稿；
+    /// 切会话恢复旧草稿时是 `false`（那段本来就在盘上，别再存一份快照）。
+    draft_fill_is_new: bool,
     /// 输入区上方那块「草稿历史」浮层面板开着没有。
     drafts_open: bool,
     /// 键盘是否停在会话列表上（↑↓ 换会话、↵ 回输入框、Esc 回搜索框）。
@@ -1575,6 +1586,9 @@ impl Desktop {
             composer_hover: false,
             composer_hint: false,
             paste: crate::attachments::Stash::default(),
+            paste_upload: None,
+            paste_upload_gen: 0,
+            resource_meta: std::collections::HashMap::new(),
             paste_len: 0,
             search,
             recent: Recent::load(),
@@ -1586,6 +1600,7 @@ impl Desktop {
             draft_flushed_at: std::cell::Cell::new(None),
             draft_timer: false,
             draft_fill: None,
+            draft_fill_is_new: false,
             drafts_open: false,
             list_keys: false,
             list_index: std::cell::RefCell::new(ListIndex::default()),
@@ -2314,6 +2329,15 @@ impl Desktop {
         if self.selected == Some(id) && !force {
             return;
         }
+        // D2（评审）：切会话先作废在飞的上传。只涨代号、拿走 `Upload`；原文由紧随其后
+        // 的 `paste.switch(id)` 按现有语义收进旧会话名下（切回来还在，不静默丢）。
+        // 迟到的回包对不上代号，就不会写进新会话的输入框。
+        if self.selected != Some(id) {
+            crate::attachments::invalidate_upload_on_switch(
+                &mut self.paste_upload,
+                &mut self.paste_upload_gen,
+            );
+        }
         // 02-C：先把旧会话的文本存回**旧会话**，再把新会话的草稿排到下一帧填进输入框。
         // 必须放在 `self.selected = Some(id)` 之前 —— `draft_for` 跟的是「这段字属于谁」。
         self.draft_switch(id, cx);
@@ -2371,6 +2395,9 @@ impl Desktop {
                     Some(Ok(entries)) => {
                         // 引擎给的新的在前，聊天区要旧的在上。
                         this.entries = entries.items.into_iter().rev().collect();
+                        // D4：气泡卡片的 bytes/mime 真相在 `GET /v1/resources/:id`。
+                        // entries 到手后再按正文里的引用补元数据（缓存命中不重复拉）。
+                        this.load_resource_refs(cx);
                         // 目录默认高亮最新一轮：主视图停在底部，别从第一条亮起。
                         let groups = this.nav_groups();
                         this.nav.current = groups
@@ -2618,6 +2645,11 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         use crate::attachments::{Bar, Choice, Cost};
+        // Desk#73：上传中那颗「取消上传」走这一支 —— 不吞文本，原文还回输入框。
+        if choice == Choice::Cancel && self.paste_upload.is_some() {
+            self.cancel_paste_upload(window, cx);
+            return;
+        }
         match (self.paste.take(), choice) {
             (Some(Bar::Ask(ask)), Choice::Full) => {
                 let joined = self.paste_into_input(&ask.text, window, cx);
@@ -2633,28 +2665,231 @@ impl Desktop {
                 self.paste_put(Bar::Cost(Cost::for_text(&joined)));
             }
             (Some(Bar::Ask(ask)), Choice::Attach) => {
-                // TODO(kernel)：内核还没有 `POST /v1/resources` —— `wire.md`、
-                // `client.rs` 的 `CLIENT_PATHS`、`dead_paths.rs` 三处都没有这条路径。
-                // 按钮平时是灰的（`capability::attachments_enabled` 缺省 false）；
-                // 能走到这一支只意味着引擎已经声明了 `resources.upload`、客户端还没接上。
-                // 那就老实说，并把文本还给输入框（不许吞掉用户的粘贴内容）。
-                log::warn!("引擎声明了附件接口，但客户端还没接上：缺 POST /v1/resources");
-                self.paste_into_input(&ask.text, window, cx);
-                self.draft_on_change(cx);
-                self.paste_put(Bar::Note(
-                    "引擎已声明附件接口，客户端还没接上（缺 POST /v1/resources，TODO(kernel)）"
-                        .into(),
-                ));
+                self.start_paste_upload(ask, window, cx);
             }
             (Some(Bar::Ask(ask)), Choice::Cancel) => {
                 // 用户明确说不要了：这是唯一允许粘进来的字消失的出口。
                 log::info!("大粘贴取消（{} 字没进输入框）", ask.chars);
             }
             // `Cost` / `Note` 上的「收起 / 关闭」：只是把这一行撤掉。
-            (Some(Bar::Cost(_)) | Some(Bar::Note(_)), _) => {}
+            // `Upload` 的取消在上面专门处理；其它 choice 不该落到这一支。
+            (Some(Bar::Cost(_)) | Some(Bar::Note(_)) | Some(Bar::Error(_)), _) => {}
             // 条已经没了（双击、或键盘与点击撞在一起）：什么都不做。
-            (None, _) => {}
+            (Some(Bar::Upload(_)), _) | (None, _) => {}
         }
+        cx.notify();
+    }
+
+    /// Desk#73：起一趟真上传。原文扣在 `paste_upload` 状态机里（不进输入框），
+    /// 选择条原地换成进度行 + 取消（demo attach-73 方案 A）。
+    /// 请求体准备与 HTTP 全在 tokio 上（`handle.spawn`），UI 线程只做两次 `cx.notify()`。
+    fn start_paste_upload(
+        &mut self,
+        ask: crate::attachments::Ask,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(engine) = self.engine.clone() else {
+            // 没连上引擎：能力门本该是灰的；真走到了也老实还回文本，不吞。
+            self.paste_into_input(&ask.text, window, cx);
+            self.draft_on_change(cx);
+            self.paste_put(crate::attachments::Bar::Error(
+                "转附件失败：还没连上引擎，原文已放回输入框".into(),
+            ));
+            return;
+        };
+        let Some(handle) = crate::TOKIO.get().cloned() else {
+            self.paste_into_input(&ask.text, window, cx);
+            self.draft_on_change(cx);
+            self.paste_put(crate::attachments::Bar::Error(
+                "转附件失败：后台任务没就绪，原文已放回输入框".into(),
+            ));
+            return;
+        };
+
+        self.paste_upload_gen = self.paste_upload_gen.wrapping_add(1);
+        let gen_id = self.paste_upload_gen;
+        let name = format!("pasted-{}.txt", chrono::Utc::now().timestamp_millis());
+        let up = crate::attachments::Upload::begin(ask, name.clone(), gen_id);
+        log::info!("转附件：起上传 {name}（{} 字 / {} 字节，gen_id={gen_id}）", up.chars, up.bytes);
+        self.paste_put(crate::attachments::Bar::Upload(up.clone()));
+        self.paste_upload = Some(up.clone());
+
+        // D5：不在 UI 线程拷大块字节。move 进 tokio 任务再 `into_bytes()`；
+        // UI 这边只搬走 `Upload` 的所有权（一次指针级 move，不做内存复制）。
+        cx.spawn(async move |this, cx| {
+            // 发之前先把阶段推到 Sending；只对得上代号的那趟生效（取消就作废）。
+            let _ = this.update(cx, |this, cx| {
+                if let Some(u) = this.paste_upload.as_mut() {
+                    u.sending(gen_id);
+                }
+                if this.paste.current().is_some_and(|b| matches!(b, crate::attachments::Bar::Upload(_))) {
+                    cx.notify();
+                }
+            });
+            let upload_engine = engine.clone();
+            let sent = handle
+                .spawn(async move {
+                    // 只有这里（tokio worker）才把原文转成裸字节。
+                    let bytes = up.text.into_bytes();
+                    upload_engine.resource_upload(&name, &bytes).await
+                })
+                .await;
+            let _ = this.update(cx, move |this, cx| {
+                // `set_value` 要 `&mut Window`，回包这一帧拿不到 —— 统一停一帧走
+                // `draft_fill`（与切会话填草稿同一条通道），不新开输入通道。
+                match sent {
+                    Ok(Ok(reply)) => {
+                        // D2：切会话 / 取消之后场上没这趟上传：迟到回包整个丢掉。
+                        if !this
+                            .paste_upload
+                            .as_ref()
+                            .is_some_and(|u| u.is_current(gen_id))
+                        {
+                            log::info!("转附件回包迟到（gen_id={gen_id}）：忽略");
+                            return;
+                        }
+                        // D1：回包这一刻输入框里的字（上传期间新打的）要先读出来。
+                        let current = this.input.read(cx).value().to_string();
+                        // D4：201 回包是强类型 `ResourceRef`（没有 mime），先缓存它已有的
+                        // bytes/name；mime 一律走 `GET /v1/resources/:id` 补齐。
+                        let mut meta_json = serde_json::json!({
+                            "id": reply.id,
+                            "name": reply.name,
+                            "bytes": reply.bytes,
+                            "sha256": reply.sha256,
+                            "createdAt": reply.created_at,
+                        });
+                        if let serde_json::Value::Object(map) = &mut meta_json {
+                            for (k, v) in reply.extra {
+                                map.insert(k, v);
+                            }
+                        }
+                        let meta_id = reply.id.clone();
+                        let meta_engine = engine.clone();
+                        let text = if let Some(up) = this.paste_upload.take() {
+                            match up.finish(gen_id, &reply.id, &current) {
+                                crate::attachments::UploadOutcome::Succeeded { text, reference } => {
+                                    log::info!("转附件成功：{reference}");
+                                    this.paste_upload_gen = this.paste_upload_gen.wrapping_add(1);
+                                    this.paste.clear();
+                                    this.paste_put(crate::attachments::Bar::Note(format!(
+                                        "已转附件：{reference}（原文仍留在输入框）"
+                                    )));
+                                    this.resource_meta.insert(meta_id.clone(), meta_json);
+                                    let meta_handle = handle.clone();
+                                    let meta_id_for_task = meta_id.clone();
+                                    cx.spawn(async move |this, cx| {
+                                        let got = meta_handle
+                                            .spawn(async move {
+                                                meta_engine
+                                                    .resource_meta(&meta_id_for_task)
+                                                    .await
+                                            })
+                                            .await;
+                                        if let Ok(Ok(value)) = got {
+                                            let _ = this.update(cx, |this, cx| {
+                                                this.resource_meta.insert(meta_id.clone(), value);
+                                                cx.notify();
+                                            });
+                                        }
+                                    })
+                                    .detach();
+                                    Some(text)
+                                }
+                                other => {
+                                    // Stale（用户已取消）：迟到回包什么都不做。
+                                    if let crate::attachments::UploadOutcome::Reverted { text } = other {
+                                        Some(text)
+                                    } else {
+                                        None
+                                    }
+                                }
+                            }
+                        } else { None };
+                        if let Some(text) = text { this.draft_fill = Some(text); this.draft_fill_is_new = true; }
+                    }
+                    Ok(Err(e)) => {
+                        let msg = crate::app::error_notice(&e);
+                        log::warn!("转附件失败（gen_id={gen_id}）：{msg}");
+                        if this.paste_upload.as_ref().is_some_and(|u| u.is_current(gen_id))
+                            && let Some(up) = this.paste_upload.take()
+                            && let crate::attachments::UploadOutcome::Reverted { text } = up.failed(gen_id)
+                        {
+                            this.draft_fill = Some(text); this.draft_fill_is_new = true;
+                            this.paste_upload_gen = this.paste_upload_gen.wrapping_add(1);
+                            this.paste_put(crate::attachments::Bar::Error(format!(
+                                "转附件失败：{msg}（原文已放回输入框）"
+                            )));
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("转附件任务挂了：{e}");
+                        if this.paste_upload.as_ref().is_some_and(|u| u.is_current(gen_id))
+                            && let Some(up) = this.paste_upload.take()
+                            && let crate::attachments::UploadOutcome::Reverted { text } = up.failed(gen_id)
+                        {
+                            this.draft_fill = Some(text); this.draft_fill_is_new = true;
+                            this.paste_upload_gen = this.paste_upload_gen.wrapping_add(1);
+                            this.paste_put(crate::attachments::Bar::Error(format!(
+                                "转附件失败：上传任务挂了：{e}（原文已放回输入框）"
+                            )));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// D4：给当前会话正文里的 `resource #<id>` 补元数据（气泡卡片显示 bytes/mime）。
+    /// 纯后台只读：缓存里有就跳过，没拿到的逐个 GET，失败不打扰人（卡片退回只显示名字）。
+    fn load_resource_refs(&mut self, cx: &mut Context<Self>) {
+        let (Some(engine), Some(handle)) = (self.engine.clone(), crate::TOKIO.get().cloned()) else {
+            return;
+        };
+        let ids: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|e| e.kind == "pi.user")
+            .filter_map(|e| e.text.as_deref())
+            .flat_map(|text| crate::attachments::split_references(text).1)
+            .map(|r| r.id)
+            .filter(|id| !self.resource_meta.contains_key(id))
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            for id in ids {
+                let got = handle
+                    .spawn({
+                        let engine = engine.clone();
+                        let id = id.clone();
+                        async move { engine.resource_meta(&id).await }
+                    })
+                    .await;
+                if let Ok(Ok(value)) = got {
+                    let _ = this.update(cx, |this, cx| {
+                        this.resource_meta.insert(id.clone(), value);
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// 取消上传：涨代号让迟到回包作废，原文还回输入框，不画红字（用户主动选的）。
+    fn cancel_paste_upload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(up) = self.paste_upload.take() else { return };
+        self.paste_upload_gen = self.paste_upload_gen.wrapping_add(1);
+        let gen_id = up.generation;
+        log::info!("转附件取消（gen_id={gen_id}）：原文放回输入框");
+        self.paste_into_input(&up.text, window, cx);
+        self.draft_on_change(cx);
+        self.paste.clear();
         cx.notify();
     }
 
@@ -6999,22 +7234,30 @@ impl Desktop {
     fn bubble(&self, e: &Entry, cx: &mut Context<Self>) -> AnyElement {
         let text = e.text.clone().unwrap_or_default();
         match e.kind.as_str() {
-            "pi.user" => div()
-                .flex()
-                .justify_end()
-                .px(t().d(12.))
-                .py(t().d(4.))
-                .child(
-                    div()
-                        .max_w(t().d(480.))
-                        .min_w(t().d(0.))
-                        .px(t().d(12.))
-                        .py(t().d(8.))
-                        .rounded(t().r(6.))
-                        .bg(rgb(t().p.bubble_me))
-                        .child(selectable(&format!("u-{}", e.id), &text, t().p.text)),
-                )
-                .into_any_element(),
+            "pi.user" => {
+                // D3：引用仍是正文，卡片是渲染层认出来的（内核不认附件类型）。
+                let (body, refs) = crate::attachments::split_references(&text);
+                div()
+                    .flex()
+                    .justify_end()
+                    .px(t().d(12.))
+                    .py(t().d(4.))
+                    .child(
+                        div()
+                            .max_w(t().d(480.))
+                            .min_w(t().d(0.))
+                            .px(t().d(12.))
+                            .py(t().d(8.))
+                            .rounded(t().r(6.))
+                            .bg(rgb(t().p.bubble_me))
+                            .child(selectable(&format!("u-{}", e.id), &body, t().p.text))
+                            .children(refs.iter().map(|r| {
+                                let meta = self.resource_meta.get(&r.id);
+                                resource_card_element(&r.id, &r.name, meta)
+                            })),
+                    )
+                    .into_any_element()
+            }
             "pi.assistant" => div()
                 .flex()
                 .justify_start()
@@ -7041,6 +7284,75 @@ impl Desktop {
                 .into_any_element(),
         }
     }
+}
+
+/// 用户气泡里 `resource #r-12 deploy.log` 那一行认出来的附件卡片（D3，方案 A 内联 chip）。
+///
+/// 消息格式仍是**普通正文** —— 内核不认附件类型；这里只把正文里严格形状的一行
+/// 渲染成卡片。`meta` 可选：有就显示 `GET /v1/resources/:id` 的 bytes / mime（D4），
+/// 没拉到就退回正文引用里的原名 + id，不假装知道体积。
+fn resource_card_element(
+    id: &str,
+    name: &str,
+    meta: Option<&serde_json::Value>,
+) -> AnyElement {
+    let bytes = meta
+        .and_then(|m| m.get("bytes").and_then(serde_json::Value::as_u64))
+        .map(|n| format!("{} B", crate::attachments::thousand(n as usize)));
+    let mime = meta
+        .and_then(|m| m.get("mime").and_then(serde_json::Value::as_str))
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let detail = match (bytes, mime) {
+        (Some(b), Some(m)) => format!("{b} · {m}"),
+        (Some(b), None) => b,
+        (None, Some(m)) => m,
+        (None, None) => String::new(),
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(t().d(6.))
+        .w_full()
+        .mt(t().d(6.))
+        .px(t().d(7.))
+        .py(t().d(3.))
+        .rounded(t().r(5.))
+        .border(t().d(1.))
+        .border_color(rgba(t().p.accent_tint))
+        .bg(rgb(t().p.accent_soft))
+        .child(
+            Icon::new(IconName::FileText)
+                .with_size(Size::Size(t().d(12.)))
+                .text_color(rgb(t().p.accent_fg)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(t().d(0.))
+                .overflow_hidden()
+                .text_ellipsis()
+                .text_size(t().fs(11.5))
+                .text_color(rgb(t().p.accent_fg))
+                .child(name.to_string()),
+        )
+        .children(
+            (!detail.is_empty()).then(|| {
+                div()
+                    .flex_none()
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(t().p.muted))
+                    .child(detail)
+            }),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(t().fs(11.))
+                .text_color(rgb(t().p.muted))
+                .child(format!("#{id}")),
+        )
+        .into_any_element()
 }
 
 /// 比较两次未读表：有几个会话是**新**多出未读的。
@@ -7444,6 +7756,11 @@ impl Render for Desktop {
                 .update(cx, |input, cx| input.set_value(text, window, cx));
             // 填回来的这段也算「已经在那儿的字」：长粘贴的增量兜底从这一行之后重新算。
             self.sync_paste_baseline(cx);
+            // Desk#73：上传回包带回来的是**新内容**，02-C 那条「代码改输入框不发 Change」
+            // 的坑在这里同样成立 —— 主动记一次草稿，别让这段只活到下一次敲键。
+            if std::mem::take(&mut self.draft_fill_is_new) {
+                self.draft_on_change(cx);
+            }
         }
         // 窗口几何（大小 / 位置 / 最大化）变了就记一笔，见 `window_state.rs`。
         // 放 render 开头是因为这是唯一每帧都能拿到 `&Window` 的地方。
