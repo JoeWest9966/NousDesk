@@ -329,6 +329,88 @@ async fn updates_checks(client: &EngineClient) {
     }
 }
 
+/// Desk#77 判据 1：config 面板勾技能走的是**相对改法**，回包是**生效值**。
+///
+/// 引擎（`pi-durable::configure_session`）只认 `{add:[],remove:[]}` 对象；发数组会被
+/// `filter(is_object)` **静默跳过** —— 回包原样、界面弹回，就是「点了没用」。
+/// 这条判据对着**真引擎**验，比断言请求体形状更硬：发 add 看见它出现，发 remove 看见它消失。
+async fn config_skills_checks(client: &EngineClient) {
+    // 一条干净的会话（不挂任何技能），别让别的判据建的那条干扰结论。
+    let made = client
+        .create(&CreateSession {
+            name: Some("desk-probe-skills".into()),
+            model: Some(serde_json::json!({ "provider": "faux", "modelId": "echo" })),
+            template: Some(None),
+            ..Default::default()
+        })
+        .await
+        .expect("建会话可读");
+    let id = made.id;
+
+    let add = nous_engine::types::RelativeChange {
+        add: vec!["probe-skill-one".into()],
+        remove: Vec::new(),
+    };
+    let after_add = client
+        .config(
+            id,
+            &nous_engine::types::ConfigPatch {
+                skills: Some(add),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("config 可写");
+    assert_line(
+        after_add.skills.iter().any(|s| s == "probe-skill-one"),
+        "config.skills.add",
+        format!("回包生效值 = {:?}", after_add.skills),
+    );
+
+    let remove = nous_engine::types::RelativeChange {
+        add: Vec::new(),
+        remove: vec!["probe-skill-one".into()],
+    };
+    let after_remove = client
+        .config(
+            id,
+            &nous_engine::types::ConfigPatch {
+                skills: Some(remove),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("config 可写");
+    assert_line(
+        !after_remove.skills.iter().any(|s| s == "probe-skill-one"),
+        "config.skills.remove",
+        format!("回包生效值 = {:?}", after_remove.skills),
+    );
+}
+
+/// Desk#77 判据 3：目录页的读面真的通，且**能逐层进**。
+///
+/// 灰账把 `GET v1/fs/dirs` 记成「等机器凭证」的时候，整个目录页被一个假理由禁用。
+/// 这条判据钉住「起点可读 + 起点底下第一层可读」，与 UI 的进入动作同一个调用序列。
+async fn fs_dirs_checks(client: &EngineClient) {
+    let top = client.dirs(None, None).await.expect("fs/dirs 起点可读");
+    assert_line(
+        !top.dirs.is_empty(),
+        "fs_dirs.start",
+        format!("path={:?} 子目录 {} 个", top.path, top.dirs.len()),
+    );
+    let first = top.dirs[0].path.clone();
+    let inside = client
+        .dirs(Some(&first), None)
+        .await
+        .expect("fs/dirs 进入第一层可读");
+    assert_line(
+        inside.path.as_deref() == Some(first.as_str()),
+        "fs_dirs.enter",
+        format!("进入 {first} → path={:?}", inside.path),
+    );
+}
+
 fn usage() -> ! {
     eprintln!("用法: desk_probe <host> <token> [--negative] [--elements <私库根>] [--docs]");
     std::process::exit(2);
@@ -1132,6 +1214,10 @@ async fn main() {
             "SKIP elements.* | 没给 --elements <私库根>：删除判据要读盘，跳过（不算通过）"
         ),
     }
+
+    // ── Desk#77：config 面板的两条对表 ─────────────────────────────
+    fs_dirs_checks(&good).await;
+    config_skills_checks(&good).await;
 
     println!("DONE");
 }

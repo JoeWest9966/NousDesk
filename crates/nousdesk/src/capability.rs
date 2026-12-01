@@ -1295,7 +1295,7 @@ mod tests {
                 { "name": "archive", "enabled": false,
                   "reason": { "code": "not_implemented", "message": "archive 模块尚未落地" } },
                 { "name": "sessions", "enabled": false,
-                  "reason": { "code": "frozen", "message": "会话写已冻结" } },
+                  "reason": { "code": "frozen", "message": "会话写通道已关闭" } },
                 { "name": "device", "enabled": false,
                   "reason": { "code": "needs_credentials", "message": "先配机器凭证" } },
             ],
@@ -1304,10 +1304,8 @@ mod tests {
         for (path, msg) in [
             ("v1/archive", "archive 模块尚未落地"),
             ("v1/archive/{id}/restore", "archive 模块尚未落地"),
-            ("v1/sessions/{id}/archive", "会话写已冻结"),
-            ("v1/sessions/{id}/purge", "会话写已冻结"),
-            ("v1/sessions/{id}/config", "会话写已冻结"),
-            ("v1/fs/dirs", "先配机器凭证"),
+            ("v1/sessions/{id}/archive", "会话写通道已关闭"),
+            ("v1/sessions/{id}/purge", "会话写通道已关闭"),
         ] {
             let shown = dead_path_disabled_reason(Some(&c), path)
                 .unwrap_or_else(|| panic!("{path} 没有灰理由"));

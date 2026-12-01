@@ -223,6 +223,13 @@ if ! grep -qE '^ASSERT OK module_updates\.(old-engine-404|reachable)' "$WORK/pos
   echo "FAIL: 版本对照没验到（module_updates.old-engine-404 / module_updates.reachable）"; exit 1
 fi
 
+# Desk#77：config 面板的两条对表 —— 灰账曾把 fs/dirs 与 sessions/config 记成假理由。
+# 少一条就是「面板点了没用 / 目录页打不开」那类静默回归又能滑过去。
+for assert_name in fs_dirs.start fs_dirs.enter config.skills.add config.skills.remove; do
+  grep -q "^ASSERT OK $assert_name" "$WORK/positive.log" \
+    || { echo "FAIL: config 面板对表少了一条断言：$assert_name"; exit 1; }
+done
+
 # 负向哨兵：错 token 必须 401，且会话 / entries 条数不变。
 # 若这里居然全绿，说明 401 闸门失效 —— 把 sentinel 反过来验一次：
 # 探针自己会把「没被挡住」报 FAIL，脚本跟着红。

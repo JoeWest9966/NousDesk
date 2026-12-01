@@ -986,11 +986,12 @@ impl EngineClient {
         self.json(resp).await
     }
 
-    /// 改**这条会话**的配置。`skills` 传的是完整目标数组（服务端自己算相对改法：
-    /// 读当前 extension 名牌 → remove 旧的 / add 新的），不要在本地模拟增减。
+    /// 改**这条会话**的配置。`skills` / `extensions` 传的是**相对改法**
+    /// （`{add:[], remove:[]}` 对象）——**相对改法是调用方的活，引擎只做合并**：
+    /// 引擎只把 `add` / `remove` 各自并进当前集合，不读当前值来反推差集。
+    /// 发完整数组会被引擎当非对象静默跳过（回包原样、界面弹回，`#77`）。
     ///
-    /// 回包是生效值，调用方拿它覆盖本地会话的 `skills`，别自己乐观地假定写成功了。
-    /// 改这条会话的配置。回的是**生效值**，不是请求值 —— 调用方要拿它覆盖本地，
+    /// 回包是**生效值**，不是请求值 —— 调用方要拿它覆盖本地会话的 `skills`，
     /// 而不是自己把改的值写上去（换了模型，服务端会把档位按新模型重夹）。
     pub async fn config(&self, id: i64, patch: &ConfigPatch) -> Result<SessionConfig, EngineError> {
         let resp = self

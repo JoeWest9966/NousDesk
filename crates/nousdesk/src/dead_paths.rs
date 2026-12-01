@@ -54,9 +54,12 @@ impl DeadPath {
 /// 死路径族（与 `/var/tmp/audit/D-desk.md` §2.5 逐条对齐；条目随引擎落活而减少）。
 ///
 /// `等票` / `灰` / `删` 的交叉口径按票面：presets 等 `Desk#11`、combos 等 `#61`、
-/// archive 与 sessions/{config,archive,purge} 灰、fs/dirs 灰（Nous#68）、
-/// 三仓的文件面已随 Nous 0.1.8 落活（移进 `ENGINE_ROUTES`）、触发器工程面随 Nous#95 落活、
+/// archive 与 sessions/{archive,purge} 灰、三仓的文件面已随 Nous 0.1.8 落活
+/// （移进 `ENGINE_ROUTES`）、触发器工程面随 Nous#95 落活、
 /// 只有旧拓扑 `/{op}` 与 `旧面板 REST 路径` 是删。能力型端点一律不删。
+///
+/// `#77`：`sessions/{config}`（配置写）与 `fs/dirs`（目录读）端点早已落活，
+/// 从灰账移除并移回 `ENGINE_ROUTES`。
 pub const DEAD_PATHS: &[DeadPath] = &[
     // presets 旧 18 条（含 `{op}` / `categories` 泛化）已随 Desk#11 从客户端消失。
     // 台账对应条目整块删除 —— 不改成第四种状态（brief / AGENTS.md）。
@@ -77,14 +80,12 @@ pub const DEAD_PATHS: &[DeadPath] = &[
     // archive 2 —— 灰（Nous#67 落真后翻活）
     DeadPath::gray("GET", "v1/archive"),
     DeadPath::gray("POST", "v1/archive/{id}/restore"),
-    // sessions/{archive,config,purge} 3 —— 灰（等 Nous#64 / #67）
+    // sessions/{archive,purge} 2 —— 灰（等 Nous#64 / #67）
     DeadPath::gray("POST", "v1/sessions/{id}/archive"),
-    DeadPath::gray("POST", "v1/sessions/{id}/config"),
     DeadPath::gray("POST", "v1/sessions/{id}/purge"),
-    // fs/dirs 1 —— 灰（Nous#68）
-    DeadPath::gray("GET", "v1/fs/dirs"),
-    // 「转附件」（Desk#73）已随 Nous#123 落活：三条移进 `ENGINE_ROUTES`，
-    // 客户端这半也接上（`CLIENT_ATTACHMENTS_READY = true`）。灰账整块删除。
+    // 「转附件」Desk#73 已随 Nous#123 落活（三条移进 `ENGINE_ROUTES`，客户端这半也接上）；
+    // `GET v1/fs/dirs` 也已在 #77 从灰账移进 `ENGINE_ROUTES`（Nous#68 时期的老账）。
+    // 两条都不留。
     // presets 的 `{op}`（archive/restore/purge）与 `categories` 同属上面 18 条
     // 等票族；这里按模板去重，不重复计数。
     // 旧面板 REST 路径 5 —— 删（旧面板客户端整文件删）
@@ -129,7 +130,11 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("POST", "v1/sessions/{id}/fork"),
     ("POST", "v1/sessions/{id}/rename"),
     ("POST", "v1/sessions/{id}/pin"),
+    // #77：配置写 `POST /v1/sessions/:id/config` 早已落活，从死路径账本移回活路由表。
+    ("POST", "v1/sessions/{id}/config"),
     ("GET", "v1/device"),
+    // #77：目录页读面 `GET /v1/fs/dirs` 早已落活（Nous#68 的老账误记灰），从死路径账本移回活路由表。
+    ("GET", "v1/fs/dirs"),
     ("GET", "v1/selection"),
     ("POST", "v1/selection"),
     ("GET", "v1/skills"),
@@ -314,14 +319,14 @@ mod tests {
             .filter(|e| e.disposition == Disposition::Gray)
             .map(|e| e.path)
             .collect();
-        assert_eq!(gray.len(), 6, "Desk#73 把 `v1/resources` 从灰账移到活路由");
-        // 映射表覆盖剩下 6 条（fs/dirs 走 device，其余 archive / sessions）。
-        // 转附件不再走灰账：它的门是 `capability::attachments_enabled` 的两半门。
+        assert_eq!(gray.len(), 4, "archive 2 + sessions/{{archive,purge}} 2");
+        // 映射表覆盖这 4 条。转附件（Desk#73）与 fs/dirs / sessions/config（#77）
+        // 都已落活，从灰账移走，不再列。
         for path in gray {
             assert!(
                 matches!(path, "v1/archive" | "v1/archive/{id}/restore"
                     | "v1/sessions/{id}/archive" | "v1/sessions/{id}/purge"
-                    | "v1/sessions/{id}/config" | "v1/fs/dirs"),
+                    ),
                 "{path} 没有灰理由通道"
             );
         }
@@ -654,8 +659,9 @@ mod tests {
     fn catalog_covers_every_dead_path_family() {
         assert_eq!(
             DEAD_PATHS.len(),
-            16,
-            "原 17 条减去 Desk#73 落活的转附件 1 条（移进 ENGINE_ROUTES）"
+            14,
+            "17 条减 Desk#73 落活的转附件 1 条、减 #77 抽走的 fs/dirs 与 sessions/config 两条\
+             （都早已落活）；更早还减过触发器工程面 11 条（Nous#95，移进 ENGINE_ROUTES）"
         );
         // 转附件（Desk#73）已落活：`POST /v1/resources` 与 `GET /v1/resources/:id`
         // 在 `ENGINE_ROUTES` 与夹具里都不许再挂灰账。
@@ -666,8 +672,8 @@ mod tests {
         );
         assert_eq!(
             DEAD_PATHS.iter().filter(|e| e.disposition == Disposition::Gray).count(),
-            6,
-            "archive 2 + sessions 3 + fs/dirs 1；转附件 Desk#73 已落活"
+            4,
+            "archive 2 + sessions/{{archive,purge}} 2"
         );
         assert_eq!(
             DEAD_PATHS.iter().filter(|e| e.disposition == Disposition::Removed).count(),

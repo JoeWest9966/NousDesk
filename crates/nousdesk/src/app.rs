@@ -2508,14 +2508,28 @@ impl Desktop {
 
     /// 当前会话挂着哪些技能。**以 `sessions` 为准**（3 秒轮询会把它刷成引擎的真相），
     /// 不自己另存一份 —— 那会跟真相分叉。
+    ///
+    /// `#77`：算相对改法的基准都走这里（`slash` 面板与 `board` 的 config 推送共用一处），
+    /// 别让「选中会话」与「新建面板 target」两套取法各自演化。
     fn session_skill_names(&self) -> Vec<String> {
         self.selected
-            .and_then(|id| self.sessions.iter().find(|s| s.id == id))
+            .map(|id| self.skills_of(id))
+            .unwrap_or_default()
+    }
+
+    /// 某条会话当前挂着的技能（`#77`：算差集的唯一基准）。
+    ///
+    /// 面板走 [`Self::session_skill_names`]（选中会话），新建盘面走 `newchat.target` ——
+    /// 两条入口都得从这里取，别各写一份 `sessions.iter().find(...)`。
+    pub(crate) fn skills_of(&self, id: i64) -> Vec<String> {
+        self.sessions
+            .iter()
+            .find(|s| s.id == id)
             .map(|s| s.skills.clone())
             .unwrap_or_default()
     }
 
-    /// 点一项 / ↵：算出目标数组 → POST /config → 拿回生效值覆盖本地。
+    /// 点一项 / ↵：算出**相对改法**（`{add,remove}` 差集）→ POST /config → 拿回生效值覆盖本地。
     ///
     /// **不做乐观更新**：会话配置是真相，写失败就还是原样，别让界面先骗人。
     fn apply_skill(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -2529,18 +2543,18 @@ impl Desktop {
         let Some(engine) = self.engine.clone() else {
             return;
         };
-        let wanted = crate::slash::toggle(&self.session_skill_names(), &skill.name);
+        let change = crate::slash::toggle_change(&self.session_skill_names(), &skill.name);
         self.slash.busy = true;
         self.slash.error = None;
         cx.notify();
-        log::info!("技能配置：会话 {id} → {wanted:?}");
+        log::info!("技能配置：会话 {id} → add={:?} remove={:?}", change.add, change.remove);
 
         cx.spawn_in(window, async move |this, cx| {
             let Some(h) = crate::TOKIO.get().cloned() else {
                 return;
             };
             let patch = nous_engine::types::ConfigPatch {
-                skills: Some(wanted),
+                skills: Some(change),
                 ..Default::default()
             };
             let got = h
@@ -3059,11 +3073,6 @@ impl Desktop {
 
     /// 进某个目录。`None` = 从这条会话的 cwd 起。
     fn cfg_enter_dir(&mut self, path: Option<String>, cx: &mut Context<Self>) {
-        if let Some(reason) = self.dead_path_disabled_reason("v1/fs/dirs") {
-            self.cfg.error = Some(reason);
-            cx.notify();
-            return;
-        }
         let Some(engine) = self.engine.clone() else {
             return;
         };
@@ -3092,11 +3101,6 @@ impl Desktop {
     /// 不能自己把改的值写上去：换模型时服务端会把档位按新模型重夹一次，
     /// 那个结果只有回包里有。
     fn cfg_apply(&mut self, patch: ConfigPatch, cx: &mut Context<Self>) {
-        if let Some(reason) = self.dead_path_disabled_reason("v1/sessions/{id}/config") {
-            self.cfg.error = Some(reason);
-            cx.notify();
-            return;
-        }
         let Some(id) = self.selected else {
             return;
         };
@@ -3238,12 +3242,12 @@ impl Desktop {
                 );
             })),
             skill: Rc::new(cx.listener(|this, name: &String, _w, cx| {
-                // 内核对技能是**相对改法**（只增删差集），所以这里传完整目标数组就行，
-                // 不用自己算增删 —— 跟 `/` 面板走的是同一条路。
-                let wanted = crate::slash::toggle(&this.session_skill_names(), name);
+                // 内核对技能是**相对改法**（只增删差集）—— 这里算出相对改法发出去，
+                // 别发完整数组（会被引擎静默跳过，界面弹回，#77）。
+                let change = crate::slash::toggle_change(&this.session_skill_names(), name);
                 this.cfg_apply(
                     ConfigPatch {
-                        skills: Some(wanted),
+                        skills: Some(change),
                         ..Default::default()
                     },
                     cx,
