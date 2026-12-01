@@ -840,7 +840,6 @@ impl UpstreamClient {
         self.json(resp).await
     }
 
-    /// `GET …/upstream/states`：**一次问完所有导入过的技能**。
     /// Desk#75 → 内核#125：`GET …/upstream/diff?name=&from=&to=` —— 两个版本之间的
     /// 文件级增删改 + 行数。**纯只读、不出网**（只读 `data/upstream/<name>/` 那份镜像）。
     /// `to` 缺省 = 镜像当前 HEAD（引擎自己解，客户端不补这个键）。
@@ -865,7 +864,8 @@ impl UpstreamClient {
         self.json_plain(resp).await
     }
 
-    /// 列表行的 chip 读它 —— 一条一条打 `files` 的话，39 条技能就是 39 个请求。
+    /// `GET …/upstream/states`：**一次问完所有导入过的技能**。列表行的 chip 读它 ——
+    /// 一条一条打 `files` 的话，39 条技能就是 39 个请求。
     pub async fn states(&self) -> Result<States, UpstreamError> {
         let resp = self.http.get(self.url(STATES_PATH)?).send().await?;
         self.json(resp).await

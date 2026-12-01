@@ -442,6 +442,9 @@ pub(crate) enum DiffState {
     Ready(Box<nous_engine::upstream::DiffReport>),
     /// 版本差异算不出来（老引擎 404 / ref 解析不出 400 / 网络）：一行小字。
     Failed(String),
+    /// 还没钉过一版（没有旧锚），**没有可比的基准** —— 这是正常态，不是错误：
+    /// 中性色一行小字，不染红、不写「算不出来」。
+    NoBase,
 }
 
 /// 摘要行要画什么（纯文案模型 —— 渲染层不再自己算数字 / 拼话）。
@@ -453,6 +456,8 @@ pub(crate) enum DiffLine {
     Numbers { added: u64, deleted: u64, files: usize },
     /// `版本差异算不出来：<引擎回的 error>`。
     Failed(String),
+    /// `还没有可比的基准版本`（还没钉过一版）：中性文案，跟真失败分开。
+    NoBase,
 }
 
 impl DiffLine {
@@ -464,10 +469,11 @@ impl DiffLine {
                 format!("+{added} −{deleted} · {files} 个文件")
             }
             DiffLine::Failed(msg) => format!("版本差异算不出来：{msg}"),
+            DiffLine::NoBase => String::from("还没有可比的基准版本"),
         }
     }
 
-    /// 只有失败那行按错误色画；数字 / 加载中是 muted。
+    /// 只有失败那行按错误色画；数字 / 加载中 / 无基准都是 muted。
     pub(crate) fn is_error(&self) -> bool {
         matches!(self, DiffLine::Failed(_))
     }
@@ -483,6 +489,7 @@ pub(crate) fn diff_line(state: &DiffState) -> DiffLine {
             files: report.summary.files,
         },
         DiffState::Failed(msg) => DiffLine::Failed(msg.clone()),
+        DiffState::NoBase => DiffLine::NoBase,
     }
 }
 
@@ -583,6 +590,12 @@ pub(crate) fn switch_go_enabled(confirm: &SwitchConfirm) -> bool {
 pub(crate) fn switch_pin_failed(confirm: &mut SwitchConfirm, err: String) {
     confirm.busy = false;
     confirm.err = Some(err);
+}
+
+/// diff 请求腿刚起步就断连（`up_client()` 拿不到）：把摘要落成一行失败行，
+/// **不是空 return 把摘要永久停在骨架**。抽成函数是为了能脱离 `Desktop` 单测。
+pub(crate) fn switch_diff_unavailable(confirm: &mut SwitchConfirm) {
+    confirm.diff = DiffState::Failed(String::from("未连接引擎"));
 }
 
 /// #34：切版本确认层。**不可逆动作多走一步** —— 写影响不写「确定吗」。
@@ -1278,11 +1291,11 @@ impl Desktop {
             busy: false,
             err: None,
             bad_tags: None,
-            // 没有旧锚（还没钉过一版）就没有可比的基准：一行小字说明，照旧能切。
+            // 没有旧锚（还没钉过一版）就没有可比的基准：中性一行小字，照旧能切。
             diff: if diff_from.is_some() {
                 DiffState::Loading
             } else {
-                DiffState::Failed(String::from("还没钉过一版，没有可比的基准"))
+                DiffState::NoBase
             },
             diff_open: false,
         });
@@ -1302,7 +1315,14 @@ impl Desktop {
         to: String,
         cx: &mut Context<Self>,
     ) {
-        let Some(client) = self.up_client() else { return };
+        let Some(client) = self.up_client() else {
+            // 断连时不能干 return 把摘要永远停在骨架：落成失败行，照旧能切。
+            if let Some(confirm) = self.upstream.switch_confirm.as_mut() {
+                switch_diff_unavailable(confirm);
+            }
+            cx.notify();
+            return;
+        };
         cx.spawn(async move |this, cx| {
             let Some(handle) = crate::TOKIO.get().cloned() else { return };
             let res = {
@@ -5428,8 +5448,8 @@ fn snapshot_row() -> Div {
 
 /// #34 切版本确认层：**不可逆动作多走一步** —— 写影响不写「确定吗」。
 /// 影响三条（都是本地推导的实话）：已导入不动 / 本地改过只标不覆盖 / 锚从旧换新。
-/// diff 摘要没做 —— 引擎没有「两个 tag 之间 diff」的端点，做不了真的就不做假的
-/// （decisions.md #34）。
+/// 顶部还有一行真 diff 摘要（Desk#75：数字照内核 `/upstream/diff` 回包）：「看完整 diff」
+/// 展开文件清单（层内限高可滚）；diff 失败退化成一行小字、不挡切版本；超 500 条底部一行。
 fn switch_confirm_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     let Some(confirm) = desk.upstream.switch_confirm.as_ref() else {
         return div().into_any_element();
@@ -5580,7 +5600,7 @@ fn switch_confirm_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyEleme
                                 diff: if diff_from.is_some() {
                                     DiffState::Loading
                                 } else {
-                                    DiffState::Failed(String::from("还没钉过一版，没有可比的基准"))
+                                    DiffState::NoBase
                                 },
                                 diff_open: confirm.diff_open,
                             });
@@ -5679,7 +5699,7 @@ fn diff_summary_row(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                     .child(format!("· {files} 个文件")),
             ),
         // 一行小字：**只换掉摘要**，不挡「切过去」。颜色由 `is_error()` 定（见函数开头）。
-        DiffLine::Failed(_) => row.child(line.text()),
+        DiffLine::Failed(_) | DiffLine::NoBase => row.child(line.text()),
     };
     if diff_toggle_visible(confirm) {
         let open = confirm.diff_open;
@@ -8242,8 +8262,8 @@ mod credential_tests {
 mod diff_tests {
     use super::{
         diff_footer, diff_line, diff_list_max_h, diff_row, diff_toggle_visible, switch_dialog_est_h,
-        switch_go_enabled, switch_pin_failed, DiffLine, DiffMark, DiffState, SwitchConfirm,
-        DIFF_LIST_MAX_H, DIFF_ROW_H, SWITCH_CHROME_H, SWITCH_DIALOG_VIEWPORT_FRAC,
+        switch_diff_unavailable, switch_go_enabled, switch_pin_failed, DiffLine, DiffMark, DiffState,
+        SwitchConfirm, DIFF_LIST_MAX_H, DIFF_ROW_H, SWITCH_CHROME_H, SWITCH_DIALOG_VIEWPORT_FRAC,
     };
     use nous_engine::upstream::{DiffFile, DiffReport, DiffSummary};
 
@@ -8319,6 +8339,33 @@ mod diff_tests {
         assert!(!diff_toggle_visible(&confirm), "数字还没来，先不给展开按钮");
     }
 
+    /// 无旧锚（还没钉过一版）是**正常态**，不是错误：中性文案、不染红、不写「算不出来」，
+    /// 「切过去」照旧可点、「看完整 diff」不给（没清单可展）。
+    #[test]
+    fn 无基准是中性态_不是错误() {
+        let line = diff_line(&DiffState::NoBase);
+        assert_eq!(line, DiffLine::NoBase);
+        assert_eq!(line.text(), "还没有可比的基准版本");
+        assert!(!line.is_error(), "无基准是正常态，不能按 danger 染红");
+        let confirm = confirm_with(DiffState::NoBase);
+        assert!(switch_go_enabled(&confirm), "没基准也不挡切版本");
+        assert!(!diff_toggle_visible(&confirm), "没清单就别给展开按钮");
+    }
+
+    /// 断连时 diff 请求腿起步就落成失败行（不是空 return 把摘要永久停在骨架）：
+    /// 文案是「版本差异算不出来：未连接引擎」，按错误色画，但**不挡「切过去」**。
+    #[test]
+    fn 断连时_diff_落成失败行_不停在骨架() {
+        let mut confirm = confirm_with(DiffState::Loading);
+        switch_diff_unavailable(&mut confirm);
+        let line = diff_line(&confirm.diff);
+        assert_eq!(line, DiffLine::Failed("未连接引擎".into()));
+        assert_eq!(line.text(), "版本差异算不出来：未连接引擎");
+        assert!(line.is_error());
+        assert!(switch_go_enabled(&confirm), "diff 断连不挡切版本");
+        assert!(!diff_toggle_visible(&confirm));
+    }
+
     /// 判据 2 的文案半边：三个数字都**照回包**，客户端不自己加和
     ///（summary.files 是总数，`files` 可能被截断成 500 条 —— 别拿 len() 当总数）。
     #[test]
@@ -8380,6 +8427,12 @@ mod diff_tests {
 
     /// 判据 4：清单限高 + 整层上限（同 #38 口径）。26 个改动文件展开后整层仍然
     /// 不超出窗口（清单内部滚），而少数几行时清单按内容长、不占满。
+    ///
+    /// **注意这是循环论证**：`switch_dialog_est_h` / `diff_list_max_h` 和生产渲染用的是
+    /// 同一批常量（`SWITCH_CHROME_H` / `DIFF_LIST_MAX_H` / `DIFF_ROW_H`），这里断言的只是
+    /// 「这套算式自洽、常量没被改出矛盾」，**证明不了真实渲染高度**（GPUI 实际布局由内容
+    /// 撑开，估算值只是限高策略的输入）。真实「26 行不超窗」靠判据 5 的 Wayland 真桌面
+    /// 肉眼截图，票面留给用户。不要把这几个断言当成渲染高度的证据。
     #[test]
     fn 二十六行展开整层不超窗口_清单内部滚动() {
         for vh in [640f32, 800., 1080.] {

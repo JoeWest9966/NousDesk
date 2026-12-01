@@ -96,8 +96,9 @@ h1{font-size:17px;font-weight:600;letter-spacing:.2px}
   <!-- ① 加载中 -->
   <div class="card">
     <div class="cap"><div class="n">① 加载中<span>loading</span></div>
-      <div class="why">摘要行先占住那一行的高度（骨架，不写「加载中…」），
-        进来数字时这一行不跳 —— 否则下面的三条影响会往下抽一下。
+      <div class="why">摘要行先占住那一行的高度：一行「正在比对…」文案 + 一条静态骨架
+        （跟 Rust `DiffLine::Loading` 一致，不是只有骨架），进来数字时这一行不跳 ——
+        否则下面的三条影响会往下抽一下。
         「看完整 diff」在拿到清单前不出现（别给人点了没反应的按钮）。</div></div>
     <div class="stage">
       <div class="behind"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
@@ -105,7 +106,7 @@ h1{font-size:17px;font-weight:600;letter-spacing:.2px}
         <div class="t">切到 v2.4.0</div>
         <div class="b">镜像 checkout 过去 —— 本地对话马上用这版。看清楚动了什么再切：</div>
         <div class="kv"><div>门面 v2.3.0 → v2.4.0</div><div>锚   7f3a1c2 → 2d8cafe</div></div>
-        <div class="sumline"><div class="sk"></div><div class="grow"></div></div>
+        <div class="sumline"><span>正在比对…</span><div class="sk"></div><div class="grow"></div></div>
         <div class="imp">
           <div class="r"><i>·</i><span>已导入的技能不动（adopt 出来的已经是你的）</span></div>
           <div class="r"><i>·</i><span>本地改过的技能只标「上游已变」，不自动覆盖</span></div>
