@@ -1213,6 +1213,11 @@ impl Prompt {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionConfig {
+    /// 会话 id。**引擎现在不回这个字段**（`ConfigResult` 里有 `id`，但
+    /// `nous-sessions` 的 handler 只序列化 `value`）—— 所以这里必须 `default`，
+    /// 否则整份回包解析失败、面板报「JSON 不像话」。Desk 侧没有任何地方消费它。
+    /// 契约缺口归 Nous 侧（已开票）；引擎补上之后这里仍然成立。
+    #[serde(default)]
     pub id: i64,
     #[serde(default)]
     pub skills: Vec<String>,
