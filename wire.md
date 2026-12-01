@@ -437,6 +437,7 @@ GET  /upstream                     每源带 cur / cur_sha / latest / latest_sha
 GET  …/upstream/:id/tags           { mirror, mirror_head, tags: [{ t, sha, date }] }  只读镜像、不联网
 GET  …/upstream/:id/check          { latest, latest_sha, behind, checked_at, unreachable? }  只查不拉
 POST …/upstream/pin                { name, pin?|commit?, tag?, requestId? }
+GET  …/upstream/diff?name=&from=&to=  两个版本之间的文件级增删改（只读镜像、不出网）
 ```
 
 - `cur` 是钉的 tag（无 → `null`），`cur_sha` 是钉的 commit；`latest` / `latest_sha`
@@ -454,6 +455,28 @@ POST …/upstream/pin                { name, pin?|commit?, tag?, requestId? }
 - 切版本会把镜像 **checkout 到目标 commit**，回包后重读 `GET /upstream` 刷新该行的
   `cur / cur_sha / behind`；**已导入技能不重拉**（它们没动）。
 - 「跳过此版」是 Desk 本地状态（`~/.config/nousdesk/upstream-skip.json`），不进内核。
+
+### 版本之间的 diff（内核 #125，Desk#75）
+
+切版本确认层的摘要与「看完整 diff」只吃这一条。`from` / `to` 都是**镜像里真实存在的 ref**
+（tag / 短 sha / 完整 sha / 分支名），`to` 缺省 = 镜像当前 HEAD。**纯只读、不出网**。
+
+```
+{ name, from: {ref, sha}, to: {ref, sha},
+  summary: { files, added, deleted },
+  files: [{ path, state, added?, deleted?, binary?, from_path? }],
+  truncated: false }
+```
+
+- `state ∈ added|deleted|modified|renamed`；`renamed` 带 `from_path`。
+- 二进制文件 `binary: true` 且**没有** `added` / `deleted`（`git --numstat` 的 `-`）——
+  客户端把缺键显示成「二进制」，**不编成 0**。
+- 文件条目 > 500 时内核截到 500 并 `truncated: true`；`summary.files` 仍是总数 ——
+  摘要用总数、清单只用前 500，两个数不许互相替代。
+- 镜像不存在 → **404**（先 refresh）；`from` / `to` 解析不出来 → **400 + 原因**；`from == to`
+  → 空数组 + 全 0，**200 不是错误**。
+- 老引擎没有这条端点（404）：确认层摘要退化成一行小字（`版本差异算不出来：…`），
+  **不挡「切过去」** —— 切版本本身不需要 diff 成功。
 
 ### 死链（内核 #102，Desk#31）
 

@@ -345,6 +345,73 @@ pub struct Compared {
     pub extra: HashMap<String, serde_json::Value>,
 }
 
+/// Desk#75 → 内核#125：`GET …/upstream/diff` 里 ref 的解析结果（`{"ref":…,"sha":…}`）。
+/// 内核的键叫 `ref`（Rust 关键字），字段名 `reference` + `rename` —— 不改线上的键。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DiffRef {
+    #[serde(default, rename = "ref")]
+    pub reference: String,
+    #[serde(default)]
+    pub sha: String,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// diff 的总数：`{files, added, deleted}`。**客户端不自己加和** —— 内核给什么用什么，
+/// 截断（`truncated`）时 `files` 仍是总数（列出来的才是前 500 条）。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DiffSummary {
+    #[serde(default)]
+    pub files: usize,
+    #[serde(default)]
+    pub added: u64,
+    #[serde(default)]
+    pub deleted: u64,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// diff 的一行：`state ∈ added|deleted|modified|renamed`（renamed 带 `from_path`）。
+/// 二进制行 `binary:true` 且**不带行数** —— 所以 `added/deleted` 是 `Option`：
+/// `None` 是「内核没给（二进制）」，不是页面上要写成 0 的 0。
+#[derive(Debug, Clone, Deserialize)]
+pub struct DiffFile {
+    pub path: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub added: Option<u64>,
+    #[serde(default)]
+    pub deleted: Option<u64>,
+    #[serde(default)]
+    pub binary: bool,
+    /// 只有 `state:"renamed"` 才有。
+    #[serde(default)]
+    pub from_path: Option<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `GET …/upstream/diff?name=&from=&to=` 的整份回包（内核只读镜像、不出网）。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DiffReport {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub from: DiffRef,
+    #[serde(default)]
+    pub to: DiffRef,
+    #[serde(default)]
+    pub summary: DiffSummary,
+    #[serde(default)]
+    pub files: Vec<DiffFile>,
+    /// 内核截到 500 条时置 true；确认层据此在清单底部加一行「只列了前 500 个改动文件」。
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
 /// `POST …/upstream/{refresh,pin,sync}` 的回包都是 `{head}`（pin 还回 `commit`）。
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct HeadReceipt {
@@ -511,6 +578,7 @@ const CHECK_PATH: &str = "v1/repos/skills/upstream/check";
 const TREE_PATH: &str = "v1/repos/skills/upstream/tree";
 const FILE_PATH: &str = "v1/repos/skills/upstream/file";
 const FILES_PATH: &str = "v1/repos/skills/upstream/files";
+const DIFF_PATH: &str = "v1/repos/skills/upstream/diff";
 const PREVIEW_PATH: &str = "v1/repos/skills/upstream/preview";
 const PURGE_PATH: &str = "v1/repos/skills/upstream/purge";
 const STATES_PATH: &str = "v1/repos/skills/upstream/states";
@@ -581,6 +649,31 @@ impl UpstreamClient {
                     });
                 }
             }
+            let message = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
+                .unwrap_or_else(|| text.chars().take(200).collect());
+            return Err(UpstreamError::Engine {
+                status: status.as_u16(),
+                message,
+            });
+        }
+        serde_json::from_str(&text).map_err(|e| UpstreamError::Engine {
+            status: status.as_u16(),
+            message: format!("JSON 不像话：{e}"),
+        })
+    }
+
+    /// 和 [`Self::json`] 一样，但**不做** pin 的 `BadTag` 挑拣：非 2xx 一律
+    /// [`UpstreamError::Engine`]（body 里的 `error` 当人话）。
+    /// 用于 `diff` —— 那条腿不就地重选 tag，400 的 tag 清单对确认层没用。
+    async fn json_plain<T: serde::de::DeserializeOwned>(
+        &self,
+        resp: reqwest::Response,
+    ) -> Result<T, UpstreamError> {
+        let status = resp.status();
+        let text = resp.text().await?;
+        if !status.is_success() {
             let message = serde_json::from_str::<serde_json::Value>(&text)
                 .ok()
                 .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
@@ -748,6 +841,30 @@ impl UpstreamClient {
     }
 
     /// `GET …/upstream/states`：**一次问完所有导入过的技能**。
+    /// Desk#75 → 内核#125：`GET …/upstream/diff?name=&from=&to=` —— 两个版本之间的
+    /// 文件级增删改 + 行数。**纯只读、不出网**（只读 `data/upstream/<name>/` 那份镜像）。
+    /// `to` 缺省 = 镜像当前 HEAD（引擎自己解，客户端不补这个键）。
+    ///
+    /// 400（ref 解析不出来）/ 404（镜像不在）都走普通 [`UpstreamError::Engine`]
+    /// —— 即便 body 里带 tag 清单也不挑成 `BadTag`：那是 pin 的语义，diff 不做就地重选。
+    pub async fn diff(
+        &self,
+        name: &str,
+        from: &str,
+        to: Option<&str>,
+    ) -> Result<DiffReport, UpstreamError> {
+        let mut url = self.url(DIFF_PATH)?;
+        {
+            let mut q = url.query_pairs_mut();
+            q.append_pair("name", name).append_pair("from", from);
+            if let Some(to) = to.filter(|t| !t.trim().is_empty()) {
+                q.append_pair("to", to);
+            }
+        }
+        let resp = self.http.get(url).send().await?;
+        self.json_plain(resp).await
+    }
+
     /// 列表行的 chip 读它 —— 一条一条打 `files` 的话，39 条技能就是 39 个请求。
     pub async fn states(&self) -> Result<States, UpstreamError> {
         let resp = self.http.get(self.url(STATES_PATH)?).send().await?;
@@ -893,6 +1010,8 @@ pub const UPSTREAM_PATHS: &[(&str, &str)] = &[
     // #104 → Desk#34：tags 现查 / 轻量 check（只查不拉）。Desk 只消费不新开。
     ("GET", "v1/repos/skills/upstream/{id}/tags"),
     ("GET", "v1/repos/skills/upstream/{id}/check"),
+    // Desk#75 → 内核#125：版本之间的 diff（只读镜像）。Desk 只消费不新开。
+    ("GET", "v1/repos/skills/upstream/diff"),
 ];
 
 pub fn upstream_paths() -> &'static [(&'static str, &'static str)] {
@@ -988,9 +1107,35 @@ mod tests {
         assert_eq!(old.avatar, None);
     }
 
+    /// Desk#75：diff 回包的缺键兜底 —— 半份 payload（老内核 / 早期实现）不能整份失败；
+    /// `renamed` 的 `from_path` 原样到；二进制行没有 `added/deleted` 就是 `None`。
     #[test]
-    fn 上游的路径表是_18_条且只挂_skills() {
-        assert_eq!(UPSTREAM_PATHS.len(), 18);
+    fn diff_回包缺字段也不整份失败() {
+        let full: DiffReport = serde_json::from_str(
+            r#"{"name":"m","from":{"ref":"v2.3.0","sha":"a1"},
+                "to":{"ref":"v2.4.0","sha":"d4"},
+                "summary":{"files":1,"added":3,"deleted":1},
+                "files":[{"path":"now.md","state":"renamed","from_path":"old.md",
+                          "added":3,"deleted":1}],
+                "truncated":false}"#,
+        )
+        .unwrap();
+        assert_eq!(full.from.reference, "v2.3.0");
+        assert_eq!(full.files[0].from_path.as_deref(), Some("old.md"));
+
+        let half: DiffReport =
+            serde_json::from_str(r#"{"name":"m","files":[{"path":"x.png","binary":true}]}"#)
+                .unwrap();
+        assert_eq!(half.summary.files, 0, "缺 summary 当全 0，不让整层打不开");
+        assert!(half.from.reference.is_empty() && half.to.sha.is_empty());
+        assert!(half.files[0].binary);
+        assert_eq!(half.files[0].added, None);
+        assert!(!half.truncated);
+    }
+
+    #[test]
+    fn 上游的路径表是_19_条且只挂_skills() {
+        assert_eq!(UPSTREAM_PATHS.len(), 19);
         for (_, path) in UPSTREAM_PATHS {
             assert!(path.starts_with("v1/repos/skills/"), "上游只挂 skills：{path}");
         }
