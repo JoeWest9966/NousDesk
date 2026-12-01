@@ -8443,7 +8443,7 @@ impl Desktop {
     ///
     /// 空闲 / 降级（老内核）时不挂任何东西 —— 编辑器零变化才是降级该有的样子。
     fn code_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use crate::trigger_validate::{Chip, Phase, Tone};
+        use crate::trigger_validate::{Chip, Tone};
         let check = &self.triggers.code.check;
         let chip: Chip = check.chip(std::time::Instant::now())?;
         let (fg, bg) = match chip.tone {

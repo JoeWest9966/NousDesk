@@ -111,10 +111,6 @@ impl Validate {
         self.phase
     }
 
-    pub(crate) fn issues(&self) -> &[TriggerIssue] {
-        &self.issues
-    }
-
     /// 头部 chip 上那个数字：**逐条问题**计数（不是去重后的行数）。
     pub(crate) fn count(&self) -> usize {
         self.issues.len()
@@ -289,7 +285,11 @@ impl Validate {
         self.issues.iter().find(|i| i.line == line)
     }
 
-    /// 要标红的行号（1 起、去重、升序）—— 编辑态 gutter 红点用它。
+    /// 要标红的行号（1 起、去重、升序）。
+    ///
+    /// 编辑态 gutter 红点走的是 `issue_at(n)`（逐行问），视图不需要整份行号表；
+    /// 这里是判据侧的形状（`vec![2, 9]` 好读），所以只在测试里存在。
+    #[cfg(test)]
     pub(crate) fn bad_lines(&self) -> Vec<usize> {
         let mut lines: Vec<usize> = self.issues.iter().map(|i| i.line).filter(|l| *l > 0).collect();
         lines.sort_unstable();
