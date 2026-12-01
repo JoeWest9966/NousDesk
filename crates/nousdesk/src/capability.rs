@@ -1301,7 +1301,7 @@ mod tests {
                 { "name": "archive", "enabled": false,
                   "reason": { "code": "not_implemented", "message": "archive 模块尚未落地" } },
                 { "name": "sessions", "enabled": false,
-                  "reason": { "code": "frozen", "message": "会话写已冻结" } },
+                  "reason": { "code": "frozen", "message": "会话写通道已关闭" } },
                 { "name": "device", "enabled": false,
                   "reason": { "code": "needs_credentials", "message": "先配机器凭证" } },
             ],
@@ -1310,9 +1310,11 @@ mod tests {
         for (path, msg) in [
             ("v1/archive", "archive 模块尚未落地"),
             ("v1/archive/{id}/restore", "archive 模块尚未落地"),
-            ("v1/sessions/{id}/archive", "会话写已冻结"),
-            ("v1/sessions/{id}/purge", "会话写已冻结"),
-            ("v1/sessions/{id}/config", "会话写已冻结"),
+            ("v1/sessions/{id}/archive", "会话写通道已关闭"),
+            ("v1/sessions/{id}/purge", "会话写通道已关闭"),
+            // `#77`：`v1/fs/dirs` 已落活（进 `ENGINE_ROUTES`），不再是灰账；
+            // 但 `dead_path_disabled_reason` 仍走 `feature_for_path` → `Feature::Device`
+            // 的模块门 —— 这里验证 Device disabled 时仍给出服务端原文（模块门是真门，不是假账）。
             ("v1/fs/dirs", "先配机器凭证"),
         ] {
             let shown = dead_path_disabled_reason(Some(&c), path)

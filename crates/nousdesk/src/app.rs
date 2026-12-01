@@ -2502,18 +2502,18 @@ impl Desktop {
         let Some(engine) = self.engine.clone() else {
             return;
         };
-        let wanted = crate::slash::toggle(&self.session_skill_names(), &skill.name);
+        let change = crate::slash::toggle_change(&self.session_skill_names(), &skill.name);
         self.slash.busy = true;
         self.slash.error = None;
         cx.notify();
-        log::info!("技能配置：会话 {id} → {wanted:?}");
+        log::info!("技能配置：会话 {id} → add={:?} remove={:?}", change.add, change.remove);
 
         cx.spawn_in(window, async move |this, cx| {
             let Some(h) = crate::TOKIO.get().cloned() else {
                 return;
             };
             let patch = nous_engine::types::ConfigPatch {
-                skills: Some(wanted),
+                skills: Some(change),
                 ..Default::default()
             };
             let got = h
@@ -2857,11 +2857,6 @@ impl Desktop {
     /// 不能自己把改的值写上去：换模型时服务端会把档位按新模型重夹一次，
     /// 那个结果只有回包里有。
     fn cfg_apply(&mut self, patch: ConfigPatch, cx: &mut Context<Self>) {
-        if let Some(reason) = self.dead_path_disabled_reason("v1/sessions/{id}/config") {
-            self.cfg.error = Some(reason);
-            cx.notify();
-            return;
-        }
         let Some(id) = self.selected else {
             return;
         };
@@ -3003,12 +2998,12 @@ impl Desktop {
                 );
             })),
             skill: Rc::new(cx.listener(|this, name: &String, _w, cx| {
-                // 内核对技能是**相对改法**（只增删差集），所以这里传完整目标数组就行，
-                // 不用自己算增删 —— 跟 `/` 面板走的是同一条路。
-                let wanted = crate::slash::toggle(&this.session_skill_names(), name);
+                // 内核对技能是**相对改法**（只增删差集）—— 这里算出相对改法发出去，
+                // 别发完整数组（会被引擎静默跳过，界面弹回，#77）。
+                let change = crate::slash::toggle_change(&this.session_skill_names(), name);
                 this.cfg_apply(
                     ConfigPatch {
-                        skills: Some(wanted),
+                        skills: Some(change),
                         ..Default::default()
                     },
                     cx,

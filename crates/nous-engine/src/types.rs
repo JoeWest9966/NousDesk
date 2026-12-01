@@ -1229,10 +1229,35 @@ pub struct SessionConfig {
     pub extensions: Vec<String>,
 }
 
+/// `skills` / `extensions` 的**相对改法**：只增删差集，不是把完整数组写回去。
+///
+/// 引擎（`pi-durable` 的 `configure_session`）只认 `{add:[], remove:[]}` 对象；
+/// 数组会被 `filter(is_object)` 静默跳过，回包原样，界面弹回（`#77`）。
+/// **相对改法是调用方的活**，引擎只做合并 —— 它不读当前值来反推差集。
+/// 两个都空时整个字段省略，别发 `{add:[], remove:[]}` 空对象。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct RelativeChange {
+    pub add: Vec<String>,
+    pub remove: Vec<String>,
+}
+
+impl RelativeChange {
+    /// 增删都空 = 没有变化，`ConfigPatch` 会把整个 `skills` 字段省掉。
+    pub fn is_empty(&self) -> bool {
+        self.add.is_empty() && self.remove.is_empty()
+    }
+}
+
+/// `ConfigPatch.skills` 的 `skip_serializing_if`：`None` 或「增删都空」都省略，
+/// 别发 `{add:[], remove:[]}` 空对象。
+fn relative_change_is_empty(v: &Option<RelativeChange>) -> bool {
+    v.as_ref().map_or(true, RelativeChange::is_empty)
+}
+
 /// `POST /v1/sessions/:id/config` 的**请求**体。
 ///
 /// 每个字段都是 `Option`，但这里有两层不同的「不传」：
-/// - `Option<String>` / `Option<Vec<_>>` / `Option<bool>`：`None` = 这次不动它。
+/// - `Option<String>` / `Option<bool>`：`None` = 这次不动它。
 /// - `Option<Option<String>>`：内核里 `null` 是**一个有效选择**（模板：明确不要；
 ///   机器：回本机；目录：清回缺省）。所以外层 `None` = 不动，`Some(None)` = 传 `null`，
 ///   `Some(Some(v))` = 换成 `v`。塌成一层就会把「不要」和「没说」混成一件事 ——
@@ -1246,9 +1271,10 @@ pub struct ConfigPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<String>,
     /// **相对改法**：内核只增删差集，不是把完整数组写回去 ——
-    /// 写完整数组会把这条会话的扩展选择冻住，宿主以后往默认选择里加东西就再也进不来了。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub skills: Option<Vec<String>>,
+    /// 写完整数组会被引擎 `filter(is_object)` 静默跳过（回包原样、界面弹回）。
+    /// 相对改法是**调用方的活**，引擎只做合并（`#77`）。
+    #[serde(skip_serializing_if = "relative_change_is_empty")]
+    pub skills: Option<RelativeChange>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub template: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
