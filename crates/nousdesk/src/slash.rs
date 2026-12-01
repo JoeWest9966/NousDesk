@@ -7,8 +7,10 @@
 //! 塞进这一条 user message，发完就完，不改任何状态 —— 只对下一条消息生效。
 //!
 //! Nous 不是这套。Nous 内核里 skill 是名牌 `skill:<名>`，也就是一个 extension；
-//! `POST /v1/sessions/:id/config {skills:[...]}` 走 `conversation.configure({extensions})`
-//! 把选择**持久写进会话的 AgentState**，从这一轮起往后每轮都带，直到再改。
+//! `POST /v1/sessions/:id/config {skills:{add:[],remove:[]}}` 走
+//! `conversation.configure({extensions})` 把选择**持久写进会话的 AgentState**，
+//! 从这一轮起往后每轮都带，直到再改。（`skills` 是**相对改法**，不是完整数组 —— 见
+//! [`relative_change`]；发数组会被引擎静默跳过，#77。）
 //! 所以这里的 `/` 照搬的只是**交互**（打 `/` 弹面板、过滤、↑↓、↵ 选中），
 //! 落地语义是「给这个会话挂上 / 卸下一个技能」。
 //!
@@ -27,7 +29,7 @@ fn t() -> crate::theme::Skin { crate::theme::cur() }
 
 use std::rc::Rc;
 
-use nous_engine::types::Skill;
+use nous_engine::types::{RelativeChange, Skill};
 
 /// 命令态的判断，和 query 的切法。
 ///
@@ -76,8 +78,8 @@ pub fn matches(skills: &[Skill], query: &str) -> Vec<Skill> {
     out
 }
 
-/// 点一项 = 挂上 / 卸下。返回**完整目标数组**（`/config` 要的就是完整数组，
-/// 服务端自己算 remove/add 的相对改法）。
+/// 点一项 = 挂上 / 卸下。返回**完整目标数组**（只给面板画勾、算目标态用；
+/// 发给引擎的是 [`toggle_change`] 的相对改法，不是这个数组）。
 ///
 /// 为什么是切换而不是「只留这一个」：会话的 `skills` 本来就是集合，新建会话那个
 /// 盘面也是多选。要只留一个，先点掉别的就行。
@@ -94,6 +96,30 @@ pub fn toggle(current: &[String], name: &str) -> Vec<String> {
     out.sort();
     out.dedup();
     out
+}
+
+/// 把 `next` 相对 `current` 的差集算成引擎要的**相对改法**。
+///
+/// `add` = `next` 有、`current` 没有；`remove` = `current` 有、`next` 没有。
+/// 引擎只认 `{add:[], remove:[]}` 对象 —— 发完整数组会被 `filter(is_object)` 静默跳过
+/// （回包原样、界面弹回，`#77`）。相对改法是**调用方的活**。
+pub fn relative_change(current: &[String], next: &[String]) -> RelativeChange {
+    let add = next
+        .iter()
+        .filter(|s| !current.contains(s))
+        .cloned()
+        .collect();
+    let remove = current
+        .iter()
+        .filter(|s| !next.contains(s))
+        .cloned()
+        .collect();
+    RelativeChange { add, remove }
+}
+
+/// 点一项 = 挂上 / 卸下，返回可直接发出去的**相对改法**。
+pub fn toggle_change(current: &[String], name: &str) -> RelativeChange {
+    relative_change(current, &toggle(current, name))
 }
 
 /// 面板的几位纯 UI 状态。
@@ -297,7 +323,7 @@ mod tests {
     // 精确导入，不用 `use super::*`：父模块顶上那句 `use gpui_kit::*` 会把
     // GPUI 的同名 `#[test]` 属性宏带进来，遮蔽 Rust 内置的 `#[test]` ——
     // 症状是「recursion limit reached while expanding #[test]」。
-    use super::{Slash, command, matches, toggle};
+    use super::{Slash, command, matches, relative_change, toggle, toggle_change};
     use nous_engine::types::Skill;
     use serde_json::json;
 
@@ -370,6 +396,22 @@ mod tests {
         assert_eq!(toggle(&cur, "a"), vec!["b"]);
         assert_eq!(toggle(&[], "z"), vec!["z"]);
         assert_eq!(toggle(&["z".into()], "z"), Vec::<String>::new());
+    }
+
+    /// `#77`：发给引擎的是相对改法（`{add, remove}` 差集），不是完整数组。
+    #[test]
+    fn 切换算出相对改法() {
+        let cur = vec!["a".to_string(), "b".to_string()];
+        // 挂上一个新的 → 只 add 它。
+        let up = toggle_change(&cur, "c");
+        assert_eq!(up.add, vec!["c"]);
+        assert!(up.remove.is_empty());
+        // 卸下一个已有的 → 只 remove 它。
+        let down = toggle_change(&cur, "a");
+        assert!(down.add.is_empty());
+        assert_eq!(down.remove, vec!["a"]);
+        // 没变化 → 空（ConfigPatch 会把整个字段省掉）。
+        assert!(relative_change(&cur, &cur).is_empty());
     }
 
     #[test]

@@ -568,7 +568,8 @@ impl Desktop {
     /// 会话页改的是**已经存在的会话**：改一处推一处，别攒到关弹层 ——
     /// 攒着的话「改完直接按 Esc」就丢一次，而用户看不出来。
     ///
-    /// 推的是全量（模型 / 档位 / 技能 / 模板 / 只读），服务端自己算差集。
+    /// 推的是模型 / 档位 / 模板 / 只读的全量 + 技能的**相对改法**；服务端算回包生效值。
+    /// 技能必须发相对改法（`{add, remove}` 差集）—— 发完整数组会被引擎静默跳过（#77）。
     /// 回包是**生效值**（换模型会重夹档位），拿它覆盖本地，别乐观假定写成功了。
     fn cfg_push(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.newchat.target else { return };
@@ -576,10 +577,21 @@ impl Desktop {
         let Some((provider, model_id)) = self.newchat.picked.clone() else {
             return;
         };
+        // 技能发给引擎的是**相对改法**（只增删差集），不是完整目标数组 ——
+        // 完整数组会被引擎 `filter(is_object)` 静默跳过（回包原样、界面弹回，#77）。
+        // 用这条会话当前的 skills 作基准算差集。
+        let current: Vec<String> = self
+            .sessions
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.skills.clone())
+            .unwrap_or_default();
+        let picked: Vec<String> = self.newchat.picked_skills.iter().cloned().collect();
+        let skills = crate::slash::relative_change(&current, &picked);
         let patch = ConfigPatch {
             model: Some(format!("{provider}/{model_id}")),
             thinking_level: Some(self.newchat.level.clone()),
-            skills: Some(self.newchat.picked_skills.iter().cloned().collect()),
+            skills: Some(skills),
             template: Some(self.newchat.template.clone()),
             read_only: Some(self.newchat.read_only),
             machine: None,
