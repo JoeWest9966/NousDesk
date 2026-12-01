@@ -525,9 +525,10 @@ mod tests {
         //             183 ∪ 179 → 184；与 `Cargo.lock` 之外唯一真相 routes.json 的 `route_count` 一致。
         // 2026-12-08：并入 Nous#123 / Desk#73 附件三条，184 → 187；
         // 2026-12-09 D4（评审）：`/content` 无调用点从夹具移除，187 → 186，手加待真产物复核。
+        // 2026-12-01：并入 `GET /v1/repos/:repo/upstream/diff`（Desk#75 + 内核 Nous#125，186 → 187），手加。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            186,
+            187,
             "0.1.21 真路由器整份重抓 167 条；\
              2026-12-02 并入 Nous#95 的 POST /v1/modules/{{name}}/enabled（Desk#25，手加，合并部署后复核，168）；\
              main 并入 skills/prompts 的 duplicate 2 条（169/170）；\
@@ -537,7 +538,8 @@ mod tests {
              2026-12-05 再并入 extensions/refs 与 extensions/probe（→ 180），手加；\
              2026-12-06/07 并入 upstream/avatar（→ 181）与 upstream/{{id}}/tags、{{id}}/check（→ 183），手加；\
              2026-12-05 main 侧并入 extend/rollback（→ 184 的并集里那条），手加；\
-             2026-12-08 并入附件三条（→ 187），2026-12-09 移除无调用点的 /content（→ 186），手加"
+             2026-12-08 并入附件三条（→ 187），2026-12-09 移除无调用点的 /content（→ 186），手加；\
+             2026-12-01 并入 upstream/diff（→ 187），手加，等 Nous#125 真产物复核"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }

@@ -428,6 +428,176 @@ pub(crate) struct VersionPicker {
     pub(crate) query: Entity<InputState>,
 }
 
+/// Desk#75：确认层「真 diff」那一块的状态。
+///
+/// **开确认层就发请求**（`upstream_pick_version`），pin 不等它 —— 两条腿各跑各的。
+/// 端点 400 / 404 / 网络失败都只影响**摘要那一行**，不影响「切过去」。
+#[derive(Debug, Clone, Default)]
+pub(crate) enum DiffState {
+    /// 还没回来（刚发请求 / 重试中）。渲染成一行占位骨架，不跳高度。
+    #[default]
+    Loading,
+    /// 拿到了内核回包（`from/to/summary/files/truncated` 原样透传）。
+    /// `Box` 是为了不把整个枚举撑到 368 字节（`Loading` / `Failed` 也被拖胖）。
+    Ready(Box<nous_engine::upstream::DiffReport>),
+    /// 版本差异算不出来（老引擎 404 / ref 解析不出 400 / 网络）：一行小字。
+    Failed(String),
+    /// 还没钉过一版（没有旧锚），**没有可比的基准** —— 这是正常态，不是错误：
+    /// 中性色一行小字，不染红、不写「算不出来」。
+    NoBase,
+}
+
+/// 摘要行要画什么（纯文案模型 —— 渲染层不再自己算数字 / 拼话）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DiffLine {
+    /// `正在比对…`（一行骨架，占住那一行的高）。
+    Loading,
+    /// `+340 −88 · 12 个文件`：三个数字全照回包，**不自己加和**。
+    Numbers { added: u64, deleted: u64, files: usize },
+    /// `版本差异算不出来：<引擎回的 error>`。
+    Failed(String),
+    /// `还没有可比的基准版本`（还没钉过一版）：中性文案，跟真失败分开。
+    NoBase,
+}
+
+impl DiffLine {
+    pub(crate) fn text(&self) -> String {
+        match self {
+            // 一行、不带进度条：骨架本身说明「在等」，这句话是给人的兜底。
+            DiffLine::Loading => String::from("正在比对…"),
+            DiffLine::Numbers { added, deleted, files } => {
+                format!("+{added} −{deleted} · {files} 个文件")
+            }
+            DiffLine::Failed(msg) => format!("版本差异算不出来：{msg}"),
+            DiffLine::NoBase => String::from("还没有可比的基准版本"),
+        }
+    }
+
+    /// 只有失败那行按错误色画；数字 / 加载中 / 无基准都是 muted。
+    pub(crate) fn is_error(&self) -> bool {
+        matches!(self, DiffLine::Failed(_))
+    }
+}
+
+pub(crate) fn diff_line(state: &DiffState) -> DiffLine {
+    match state {
+        DiffState::Loading => DiffLine::Loading,
+        DiffState::Ready(report) => DiffLine::Numbers {
+            added: report.summary.added,
+            deleted: report.summary.deleted,
+            // 总数取 `summary.files`：`files` 被截到 500 条时它不是总数。
+            files: report.summary.files,
+        },
+        DiffState::Failed(msg) => DiffLine::Failed(msg.clone()),
+        DiffState::NoBase => DiffLine::NoBase,
+    }
+}
+
+/// 清单一行的标记（点色只看 `state`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DiffMark {
+    Added,
+    Deleted,
+    Modified,
+}
+
+/// 清单一行要画什么（点 / 路径 / 两个行数 / 二进制标签）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DiffRow {
+    pub(crate) mark: DiffMark,
+    /// `renamed` 时是 `旧 → 新`，其余就是 `path`。
+    pub(crate) path: String,
+    pub(crate) added: Option<String>,
+    pub(crate) deleted: Option<String>,
+    /// `binary:true` 时是 `二进制`（**不带行数** —— 内核没给，不编成 0）。
+    pub(crate) binary_label: Option<&'static str>,
+}
+
+pub(crate) fn diff_row(file: &nous_engine::upstream::DiffFile) -> DiffRow {
+    let mark = match file.state.as_str() {
+        "added" => DiffMark::Added,
+        "deleted" => DiffMark::Deleted,
+        // `renamed` 与其它未知值都按「改过」画：点色是提示，不该因为一个新 state 就消失。
+        _ => DiffMark::Modified,
+    };
+    let path = match (file.state.as_str(), file.from_path.as_deref()) {
+        ("renamed", Some(from)) => format!("{from} → {}", file.path),
+        _ => file.path.clone(),
+    };
+    // 二进制没有行数：`None` 就是没有，不补 0。
+    let (added, deleted) = if file.binary {
+        (None, None)
+    } else {
+        (
+            file.added.map(|n| format!("+{n}")),
+            file.deleted.map(|n| format!("−{n}")),
+        )
+    };
+    DiffRow {
+        mark,
+        path,
+        added,
+        deleted,
+        binary_label: file.binary.then_some("二进制"),
+    }
+}
+
+/// 内核截到 500 条时清单底部的那一行（票面原文）。
+pub(crate) const DIFF_TRUNCATED_NOTE: &str = "只列了前 500 个改动文件";
+
+pub(crate) fn diff_footer(report: &nous_engine::upstream::DiffReport) -> Option<&'static str> {
+    report.truncated.then_some(DIFF_TRUNCATED_NOTE)
+}
+
+/// 确认层整层不超过视口的这个比例（同 `#38` 的 `adopt_overlay` 口径）。
+pub(crate) const SWITCH_DIALOG_VIEWPORT_FRAC: f32 = 0.86;
+/// 除文件清单外的固定部分（标题 / 说明 / 门面锚两行 / 摘要行 / 三条影响 / 按钮）
+/// 的估算高（逻辑像素）。**只用于限高策略**，不是布局常量 —— 渲染仍然由内容撑开。
+pub(crate) const SWITCH_CHROME_H: f32 = 320.;
+/// 一行文件清单的估算高（`py` + 11px 行）。只给限高策略的单测用。
+#[cfg(test)]
+pub(crate) const DIFF_ROW_H: f32 = 24.;
+/// 文件清单可见高度上限（内部滚动；同 `#38` 邻居段的量级）。
+pub(crate) const DIFF_LIST_MAX_H: f32 = 240.;
+
+/// 文件清单的 `max_h`：整层预算（视口 86%）减掉固定部分，再压到上限。
+/// 行数不参与 —— 500 条和 26 条占一样高，多的滚。
+pub(crate) fn diff_list_max_h(viewport_h: f32) -> f32 {
+    let budget = viewport_h * SWITCH_DIALOG_VIEWPORT_FRAC - SWITCH_CHROME_H;
+    budget.clamp(0., DIFF_LIST_MAX_H)
+}
+
+/// 展开后估算的整层高（固定部分 + 清单：清单最多吃到 `diff_list_max_h`）。
+/// 判据 4 用它断言「26 个文件展开后整层不超出窗口」。只给单测用。
+#[cfg(test)]
+pub(crate) fn switch_dialog_est_h(rows: usize, viewport_h: f32) -> f32 {
+    let list = (rows as f32 * DIFF_ROW_H).min(diff_list_max_h(viewport_h));
+    SWITCH_CHROME_H + list
+}
+
+/// 「看完整 diff」按钮：拿到了非空清单才给 —— 点了没反应比不画更差。
+pub(crate) fn diff_toggle_visible(confirm: &SwitchConfirm) -> bool {
+    matches!(&confirm.diff, DiffState::Ready(report) if !report.files.is_empty())
+}
+
+/// 「切过去」能不能点：**只看 pin 在不在路上**，diff 失败不挡（切版本不需要它）。
+pub(crate) fn switch_go_enabled(confirm: &SwitchConfirm) -> bool {
+    !confirm.busy
+}
+
+/// pin 失败：只落 `err`、松 `busy`；**展开态与清单原样留着**
+/// （同一 `requestId` 重试只重发 pin，不重新算 diff —— 否则重试一次就闪一次骨架）。
+pub(crate) fn switch_pin_failed(confirm: &mut SwitchConfirm, err: String) {
+    confirm.busy = false;
+    confirm.err = Some(err);
+}
+
+/// diff 请求腿刚起步就断连（`up_client()` 拿不到）：把摘要落成一行失败行，
+/// **不是空 return 把摘要永久停在骨架**。抽成函数是为了能脱离 `Desktop` 单测。
+pub(crate) fn switch_diff_unavailable(confirm: &mut SwitchConfirm) {
+    confirm.diff = DiffState::Failed(String::from("未连接引擎"));
+}
+
 /// #34：切版本确认层。**不可逆动作多走一步** —— 写影响不写「确定吗」。
 /// 影响三条都是本地推导：已导入不动 / 本地改过只标不覆盖 / 锚从旧换新。
 /// 400 BadTag 时 `bad_tags` 携带引擎回的现有清单，就地展示。
@@ -445,6 +615,10 @@ pub(crate) struct SwitchConfirm {
     pub(crate) err: Option<String>,
     /// 400 BadTag 的现有 tag 清单（就地展示，让人重选）。
     pub(crate) bad_tags: Option<Vec<PickerRow>>,
+    /// Desk#75：两个版本之间的真 diff（开确认层就发，pin 不等它）。
+    pub(crate) diff: DiffState,
+    /// Desk#75：「看完整 diff」是否展开。失败（pin 400 / diff 失败）都不清它。
+    pub(crate) diff_open: bool,
 }
 
 pub(crate) struct UpstreamState {
@@ -1107,17 +1281,70 @@ impl Desktop {
             return;
         }
         self.upstream.picker = None;
+        let diff_from = row.cur_sha.clone();
         self.upstream.switch_confirm = Some(SwitchConfirm {
             source: row.name.clone(),
-            tag: t,
-            pin: sha,
+            tag: t.clone(),
+            pin: sha.clone(),
             cur_tag: row.cur.clone(),
             cur_sha: row.cur_sha.clone(),
             busy: false,
             err: None,
             bad_tags: None,
+            // 没有旧锚（还没钉过一版）就没有可比的基准：中性一行小字，照旧能切。
+            diff: if diff_from.is_some() {
+                DiffState::Loading
+            } else {
+                DiffState::NoBase
+            },
+            diff_open: false,
         });
+        // #75：diff 与 pin **并行** —— 开确认层就发，pin 只在点「切过去」时发，两条腿互不 await。
+        if let Some(from) = diff_from {
+            self.upstream_start_diff(row.name.clone(), from, sha, cx);
+        }
         cx.notify();
+    }
+
+    /// #75：`GET …/upstream/diff` 的请求腿。失败只换摘要那一行，不碰 pin / 不关确认层。
+    /// 回包落地前核对「还是同一个目标」：确认层被关掉 / 目标被换成别的 tag 就丢弃这一次。
+    pub(crate) fn upstream_start_diff(
+        &mut self,
+        source: String,
+        from: String,
+        to: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.up_client() else {
+            // 断连时不能干 return 把摘要永远停在骨架：落成失败行，照旧能切。
+            if let Some(confirm) = self.upstream.switch_confirm.as_mut() {
+                switch_diff_unavailable(confirm);
+            }
+            cx.notify();
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let res = {
+                let c = client.clone();
+                let (s, f, t) = (source.clone(), from.clone(), to.clone());
+                handle.spawn(async move { c.diff(&s, &f, Some(&t)).await }).await
+            };
+            let _ = this.update(cx, |this, cx| {
+                let Some(confirm) = this.upstream.switch_confirm.as_mut() else { return };
+                // 同一个确认层 → 同一个目标才对得上（bad_tags 就地重选会换 pin）。
+                if confirm.source != source || confirm.pin != to {
+                    return;
+                }
+                match res {
+                    Ok(Ok(report)) => confirm.diff = DiffState::Ready(Box::new(report)),
+                    Ok(Err(e)) => confirm.diff = DiffState::Failed(format!("{e}")),
+                    Err(e) => confirm.diff = DiffState::Failed(format!("任务挂了：{e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn upstream_cancel_switch(&mut self, cx: &mut Context<Self>) {
@@ -1176,8 +1403,8 @@ impl Desktop {
                     }
                     Ok(Err(UpstreamError::BadTag { message, tags })) => {
                         if let Some(confirm) = this.upstream.switch_confirm.as_mut() {
-                            confirm.busy = false;
-                            confirm.err = Some(format!("{message}（引擎回了现有清单）"));
+                            // #75：失败只落 err，展开态与清单原样留着（重试不重算 diff）。
+                            switch_pin_failed(confirm, format!("{message}（引擎回了现有清单）"));
                             confirm.bad_tags = Some(
                                 tags.iter()
                                     .map(|t| PickerRow {
@@ -1193,14 +1420,12 @@ impl Desktop {
                     }
                     Ok(Err(e)) => {
                         if let Some(confirm) = this.upstream.switch_confirm.as_mut() {
-                            confirm.busy = false;
-                            confirm.err = Some(format!("{e}"));
+                            switch_pin_failed(confirm, format!("{e}"));
                         }
                     }
                     Err(e) => {
                         if let Some(confirm) = this.upstream.switch_confirm.as_mut() {
-                            confirm.busy = false;
-                            confirm.err = Some(format!("任务挂了：{e}"));
+                            switch_pin_failed(confirm, format!("任务挂了：{e}"));
                         }
                     }
                 }
@@ -5223,8 +5448,8 @@ fn snapshot_row() -> Div {
 
 /// #34 切版本确认层：**不可逆动作多走一步** —— 写影响不写「确定吗」。
 /// 影响三条（都是本地推导的实话）：已导入不动 / 本地改过只标不覆盖 / 锚从旧换新。
-/// diff 摘要没做 —— 引擎没有「两个 tag 之间 diff」的端点，做不了真的就不做假的
-/// （decisions.md #34）。
+/// 顶部还有一行真 diff 摘要（Desk#75：数字照内核 `/upstream/diff` 回包）：「看完整 diff」
+/// 展开文件清单（层内限高可滚）；diff 失败退化成一行小字、不挡切版本；超 500 条底部一行。
 fn switch_confirm_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     let Some(confirm) = desk.upstream.switch_confirm.as_ref() else {
         return div().into_any_element();
@@ -5237,11 +5462,19 @@ fn switch_confirm_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyEleme
     let new_anchor: String = confirm.pin.chars().take(7).collect();
     let face = confirm.cur_tag.clone().unwrap_or_else(|| "（无门面）".into());
 
+    // #75：整层限高（同 #38 的 `adopt_overlay`：视口 86%）—— 展开清单也长不出窗口。
+    // 拿不到窗口尺寸（单测 / headless）时按 800px 窗兑底，仍然有约束。
+    let viewport_h = cx
+        .with_window(cx.entity_id(), |window, _| window.viewport_size().height.as_f32())
+        .unwrap_or(800.);
+    let max_dialog_h = viewport_h * SWITCH_DIALOG_VIEWPORT_FRAC;
+
     let mut dialog = div()
         .flex()
         .flex_col()
         .gap(t().d(9.))
         .w(t().d(460.))
+        .max_h(px(max_dialog_h))
         .p(t().d(20.))
         .rounded(t().r(12.))
         .bg(rgb(t().p.overlay))
@@ -5277,23 +5510,52 @@ fn switch_confirm_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyEleme
                         .text_color(rgb(t().p.faint))
                         .child(format!("锚   {old_anchor} → {new_anchor}")),
                 ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(t().d(5.))
-                .text_size(t().fs(11.5))
-                .child(div().flex().gap(t().d(7.)).child("·").child(
-                    "已导入的技能不动（adopt 出来的已经是你的）",
-                ))
-                .child(div().flex().gap(t().d(7.)).child("·").child(
-                    "本地改过的技能只标「上游已变」，不自动覆盖",
-                ))
-                .child(div().flex().gap(t().d(7.)).child("·").child(format!(
-                    "钉的锚从 {old_anchor} 换 {new_anchor}（tag 还是门面）",
-                ))),
         );
+
+    // #75：摘要一行 + 「看完整 diff」展开区。加载中 / 端点失败都只占这一行，
+    // 不挡「切过去」（切版本本身不需要 diff 成功）。
+    dialog = dialog.child(diff_summary_row(desk, cx));
+    if confirm.diff_open
+        && let DiffState::Ready(report) = &confirm.diff
+    {
+        let list_h = diff_list_max_h(viewport_h);
+        let mut list = div()
+            .id(ElementId::Name("up-switch-diff".into()))
+            .flex()
+            .flex_col()
+            .min_h(t().d(0.))
+            .max_h(t().d(list_h))
+            .overflow_y_scroll()
+            .rounded(t().r(6.))
+            .border(t().d(1.))
+            .border_color(rgb(t().p.line_soft));
+        list = list.children(report.files.iter().map(|f| diff_file_row(&diff_row(f))));
+        dialog = dialog.child(list);
+        if let Some(note) = diff_footer(report) {
+            dialog = dialog.child(
+                div()
+                    .text_size(t().fs(10.5))
+                    .text_color(rgb(muted()))
+                    .child(note),
+            );
+        }
+    }
+    dialog = dialog.child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(t().d(5.))
+            .text_size(t().fs(11.5))
+            .child(div().flex().gap(t().d(7.)).child("·").child(
+                "已导入的技能不动（adopt 出来的已经是你的）",
+            ))
+            .child(div().flex().gap(t().d(7.)).child("·").child(
+                "本地改过的技能只标「上游已变」，不自动覆盖",
+            ))
+            .child(div().flex().gap(t().d(7.)).child("·").child(format!(
+                "钉的锚从 {old_anchor} 换 {new_anchor}（tag 还是门面）",
+            ))),
+    );
 
     // 400 BadTag：引擎回的现有 tag 清单就地展示，让人重选。
     if let Some(bad) = confirm.bad_tags.as_ref() {
@@ -5323,6 +5585,8 @@ fn switch_confirm_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyEleme
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         // 就地换目标：拿清单里那行重进确认层。
                         if let Some(confirm) = this.upstream.switch_confirm.take() {
+                            let diff_from = confirm.cur_sha.clone();
+                            let source = confirm.source.clone();
                             this.upstream.switch_confirm = Some(SwitchConfirm {
                                 source: confirm.source,
                                 tag: tag.clone(),
@@ -5332,7 +5596,17 @@ fn switch_confirm_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyEleme
                                 busy: false,
                                 err: None,
                                 bad_tags: None,
+                                // 目标换了就得重算 diff；展开态保留（人在看清单）。
+                                diff: if diff_from.is_some() {
+                                    DiffState::Loading
+                                } else {
+                                    DiffState::NoBase
+                                },
+                                diff_open: confirm.diff_open,
                             });
+                            if let Some(from) = diff_from {
+                                this.upstream_start_diff(source, from, sha.clone(), cx);
+                            }
                         }
                         cx.notify();
                     })),
@@ -5367,15 +5641,136 @@ fn switch_confirm_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyEleme
             .child(ghost("up-switch-cancel", "取消", cx, |this, cx| {
                 this.upstream_cancel_switch(cx)
             }))
-            .child(if confirm.busy {
-                pri_off("up-switch-go", "切换中…")
-            } else {
+            .child(if switch_go_enabled(confirm) {
                 pri("up-switch-go", "切过去", cx, |this, cx| {
                     this.upstream_do_switch(cx)
                 })
+            } else {
+                pri_off("up-switch-go", "切换中…")
             }),
     );
     scrim(dialog)
+}
+
+/// #75：确认层的摘要行（demo `preview7` 的 sw 屏那块 diff 摘要的位置）。
+///
+/// 一行、定高 18 —— 加载中 / 数字 / 失败三种状态占用同一行高，不跳。
+/// 拿到非空清单才在右侧长出「看完整 diff」（次级按钮，和摘要同一行）。
+fn diff_summary_row(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let Some(confirm) = desk.upstream.switch_confirm.as_ref() else {
+        return div().into_any_element();
+    };
+    let line = diff_line(&confirm.diff);
+    let mut row = div()
+        .flex()
+        .items_center()
+        .gap(t().d(8.))
+        .h(t().d(18.))
+        .text_size(t().fs(11.5))
+        // 失败那行按错误色画；加载 / 数字是 muted。
+        .text_color(rgb(if line.is_error() { t().p.danger_fg } else { muted() }));
+    row = match &line {
+        DiffLine::Loading => row
+            .text_color(rgb(muted()))
+            .child(line.text())
+            // 一行骨架：静止的短条，占位而不刷屏（GPUI 里不为一行动画起帧）。
+            .child(
+                div()
+                    .w(t().d(96.))
+                    .h(t().d(7.))
+                    .rounded(t().r(3.5))
+                    .bg(rgb(t().p.hover)),
+            ),
+        DiffLine::Numbers { added, deleted, files } => row
+            .font_family("JetBrainsMono")
+            .child(
+                div()
+                    .text_color(rgb(t().p.ok))
+                    .child(format!("+{added}")),
+            )
+            .child(
+                div()
+                    .text_color(rgb(t().p.danger_fg))
+                    .child(format!("−{deleted}")),
+            )
+            .child(
+                div()
+                    .text_color(rgb(muted()))
+                    .child(format!("· {files} 个文件")),
+            ),
+        // 一行小字：**只换掉摘要**，不挡「切过去」。颜色由 `is_error()` 定（见函数开头）。
+        DiffLine::Failed(_) | DiffLine::NoBase => row.child(line.text()),
+    };
+    if diff_toggle_visible(confirm) {
+        let open = confirm.diff_open;
+        row = row.child(div().flex_1()).child(
+            Button::new("up-diff-toggle")
+                .ghost()
+                .small()
+                .compact()
+                .label(if open { "收起 diff" } else { "看完整 diff" })
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if let Some(confirm) = this.upstream.switch_confirm.as_mut() {
+                        confirm.diff_open = !confirm.diff_open;
+                    }
+                    cx.notify();
+                })),
+        );
+    }
+    row.into_any_element()
+}
+
+/// #75：清单一行 —— `state 标记 + path + +N −N`。
+/// added 绿点 / deleted 红点 / modified 灰点；二进制行写「二进制」、不带行数。
+fn diff_file_row(row: &DiffRow) -> AnyElement {
+    let dot = match row.mark {
+        DiffMark::Added => t().p.ok,
+        DiffMark::Deleted => t().p.danger,
+        DiffMark::Modified => t().p.faint,
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(t().d(8.))
+        .px(t().d(8.))
+        .py(t().d(3.))
+        .font_family("JetBrainsMono")
+        .text_size(t().fs(10.5))
+        .child(
+            div()
+                .w(t().d(6.))
+                .h(t().d(6.))
+                .flex_none()
+                .rounded(t().r(3.))
+                .bg(rgb(dot)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(t().d(0.))
+                .overflow_hidden()
+                .text_color(rgb(text_color()))
+                .child(row.path.clone()),
+        )
+        .children(row.added.clone().map(|n| {
+            div()
+                .flex_none()
+                .text_color(rgb(t().p.ok))
+                .child(n)
+        }))
+        .children(row.deleted.clone().map(|n| {
+            div()
+                .flex_none()
+                .text_color(rgb(t().p.danger_fg))
+                .child(n)
+        }))
+        .children(row.binary_label.map(|label| {
+            div()
+                .flex_none()
+                .text_color(rgb(muted()))
+                .child(label)
+        }))
+        .into_any_element()
 }
 
 /// #34 新版本横幅（demo notify 屏）：`<源> 有新版本 <tag> · 落后 N` + 三出口。
@@ -7855,5 +8250,226 @@ mod credential_tests {
         assert_eq!(host_of_url("git@host:owner/repo"), None);
         assert_eq!(host_of_url("owner/repo"), None);
         assert_eq!(host_of_url(""), None);
+    }
+}
+
+/// Desk#75：确认层「真 diff」那一块 —— 摘要行 / 文件清单 / truncated 的纯逻辑。
+///
+/// 只测不碰 GPUI 的部分：文案、点色、限高策略、失败后状态保留。渲染层
+/// （`switch_confirm_overlay`）只消费这里的返回值，所以判据 1/3/4 能自动验。
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod diff_tests {
+    use super::{
+        diff_footer, diff_line, diff_list_max_h, diff_row, diff_toggle_visible, switch_dialog_est_h,
+        switch_diff_unavailable, switch_go_enabled, switch_pin_failed, DiffLine, DiffMark, DiffState,
+        SwitchConfirm, DIFF_LIST_MAX_H, DIFF_ROW_H, SWITCH_CHROME_H, SWITCH_DIALOG_VIEWPORT_FRAC,
+    };
+    use nous_engine::upstream::{DiffFile, DiffReport, DiffSummary};
+
+    fn file(path: &str, state: &str, added: Option<u64>, deleted: Option<u64>) -> DiffFile {
+        DiffFile {
+            path: path.into(),
+            state: state.into(),
+            added,
+            deleted,
+            binary: false,
+            from_path: None,
+            extra: Default::default(),
+        }
+    }
+
+    fn report(files: Vec<DiffFile>, totals: (usize, u64, u64), truncated: bool) -> DiffReport {
+        DiffReport {
+            name: "mattpocock".into(),
+            from: Default::default(),
+            to: Default::default(),
+            summary: DiffSummary {
+                files: totals.0,
+                added: totals.1,
+                deleted: totals.2,
+                extra: Default::default(),
+            },
+            files,
+            truncated,
+            extra: Default::default(),
+        }
+    }
+
+    fn confirm_with(diff: DiffState) -> SwitchConfirm {
+        SwitchConfirm {
+            source: "mattpocock".into(),
+            tag: "v2.4.0".into(),
+            pin: "2d8cafe".into(),
+            cur_tag: Some("v2.3.0".into()),
+            cur_sha: Some("7f3a1c2".into()),
+            busy: false,
+            err: None,
+            bad_tags: None,
+            diff,
+            diff_open: false,
+        }
+    }
+
+    /// 判据 1：老引擎没有 `diff` 端点（404）→ 摘要那块**只退化成一行小字**，
+    /// 不铺开、不挡「切过去」；没有清单就不给「看完整 diff」按钮（点了没反应最差）。
+    #[test]
+    fn 老引擎_404_摘要退化成一行小字_其余照常能切() {
+        let state = DiffState::Failed("内核回 404：没有这条端点".into());
+        let line = diff_line(&state);
+        let text = line.text();
+        assert_eq!(text, "版本差异算不出来：内核回 404：没有这条端点");
+        assert_eq!(text.lines().count(), 1, "一行小字，不铺开成整块");
+        assert!(line.is_error(), "这行要按错误色画");
+
+        let confirm = confirm_with(state);
+        assert!(switch_go_enabled(&confirm), "切版本本身不需要 diff 成功");
+        assert!(!diff_toggle_visible(&confirm), "算不出来就别给「看完整 diff」");
+        assert!(!confirm.diff_open);
+    }
+
+    /// 判据 1 的另一半：加载中也是一行（占住同一行高），「切过去」照样可点。
+    #[test]
+    fn 比对中是一行且不挡切过去() {
+        let line = diff_line(&DiffState::Loading);
+        assert_eq!(line, DiffLine::Loading);
+        assert!(!line.is_error());
+        let confirm = confirm_with(DiffState::Loading);
+        assert!(switch_go_enabled(&confirm));
+        assert!(!diff_toggle_visible(&confirm), "数字还没来，先不给展开按钮");
+    }
+
+    /// 无旧锚（还没钉过一版）是**正常态**，不是错误：中性文案、不染红、不写「算不出来」，
+    /// 「切过去」照旧可点、「看完整 diff」不给（没清单可展）。
+    #[test]
+    fn 无基准是中性态_不是错误() {
+        let line = diff_line(&DiffState::NoBase);
+        assert_eq!(line, DiffLine::NoBase);
+        assert_eq!(line.text(), "还没有可比的基准版本");
+        assert!(!line.is_error(), "无基准是正常态，不能按 danger 染红");
+        let confirm = confirm_with(DiffState::NoBase);
+        assert!(switch_go_enabled(&confirm), "没基准也不挡切版本");
+        assert!(!diff_toggle_visible(&confirm), "没清单就别给展开按钮");
+    }
+
+    /// 断连时 diff 请求腿起步就落成失败行（不是空 return 把摘要永久停在骨架）：
+    /// 文案是「版本差异算不出来：未连接引擎」，按错误色画，但**不挡「切过去」**。
+    #[test]
+    fn 断连时_diff_落成失败行_不停在骨架() {
+        let mut confirm = confirm_with(DiffState::Loading);
+        switch_diff_unavailable(&mut confirm);
+        let line = diff_line(&confirm.diff);
+        assert_eq!(line, DiffLine::Failed("未连接引擎".into()));
+        assert_eq!(line.text(), "版本差异算不出来：未连接引擎");
+        assert!(line.is_error());
+        assert!(switch_go_enabled(&confirm), "diff 断连不挡切版本");
+        assert!(!diff_toggle_visible(&confirm));
+    }
+
+    /// 判据 2 的文案半边：三个数字都**照回包**，客户端不自己加和
+    ///（summary.files 是总数，`files` 可能被截断成 500 条 —— 别拿 len() 当总数）。
+    #[test]
+    fn 摘要数字来自回包_不自己加和() {
+        let r = report(
+            vec![file("a.md", "added", Some(40), Some(0)), file("b.md", "modified", Some(1), Some(2))],
+            (12, 340, 88),
+            false,
+        );
+        assert_eq!(diff_line(&DiffState::Ready(Box::new(r))).text(), "+340 −88 · 12 个文件");
+    }
+
+    /// 判据 2 的清单半边：added 绿点 / deleted 红点 / modified 灰点；
+    /// 二进制行写「二进制」且**不带行数**（`None` 不是 0）；renamed 带 `from_path`。
+    #[test]
+    fn 文件行_三种标记与二进制_renamed() {
+        let added = diff_row(&file("new/SKILL.md", "added", Some(40), Some(0)));
+        assert_eq!(added.mark, DiffMark::Added);
+        assert_eq!(added.path, "new/SKILL.md");
+        assert_eq!(added.added.as_deref(), Some("+40"));
+        assert_eq!(added.deleted.as_deref(), Some("−0"));
+        assert_eq!(added.binary_label, None);
+
+        let deleted = diff_row(&file("old/SKILL.md", "deleted", Some(0), Some(88)));
+        assert_eq!(deleted.mark, DiffMark::Deleted);
+
+        let modified = diff_row(&file("research/SKILL.md", "modified", Some(12), Some(3)));
+        assert_eq!(modified.mark, DiffMark::Modified);
+        assert_eq!(modified.added.as_deref(), Some("+12"));
+
+        let bin = diff_row(&file("img/x.png", "modified", None, None));
+        assert_eq!(bin.mark, DiffMark::Modified, "二进制行也是 modified 的灰点");
+        assert_eq!(bin.added, None, "二进制不编成 +0");
+        assert_eq!(bin.binary_label, None, "binary 判的是回包的 binary 键，不是行数缺没缺");
+
+        let mut bin_file = file("img/x.png", "modified", None, None);
+        bin_file.binary = true;
+        let bin_row = diff_row(&bin_file);
+        assert_eq!(bin_row.binary_label, Some("二进制"));
+        assert_eq!(bin_row.added, None);
+    }
+
+    #[test]
+    fn renamed_把_from_path_画成箭头() {
+        let mut f = file("docs/now.md", "renamed", Some(3), Some(1));
+        f.from_path = Some("docs/old.md".into());
+        assert_eq!(diff_row(&f).path, "docs/old.md → docs/now.md");
+    }
+
+    /// 判据 3：内核 `truncated:true` → 清单底部**一行**「只列了前 500 个改动文件」；
+    /// 没截断就一行都不画（不写「共 N 个」那种废话）。
+    #[test]
+    fn truncated_底部一行() {
+        let many = report(vec![file("f.md", "modified", Some(1), Some(0))], (537, 10, 2), true);
+        assert_eq!(diff_footer(&many), Some("只列了前 500 个改动文件"));
+        let few = report(vec![file("f.md", "modified", Some(1), Some(0))], (1, 1, 0), false);
+        assert_eq!(diff_footer(&few), None);
+    }
+
+    /// 判据 4：清单限高 + 整层上限（同 #38 口径）。26 个改动文件展开后整层仍然
+    /// 不超出窗口（清单内部滚），而少数几行时清单按内容长、不占满。
+    ///
+    /// **注意这是循环论证**：`switch_dialog_est_h` / `diff_list_max_h` 和生产渲染用的是
+    /// 同一批常量（`SWITCH_CHROME_H` / `DIFF_LIST_MAX_H` / `DIFF_ROW_H`），这里断言的只是
+    /// 「这套算式自洽、常量没被改出矛盾」，**证明不了真实渲染高度**（GPUI 实际布局由内容
+    /// 撑开，估算值只是限高策略的输入）。真实「26 行不超窗」靠判据 5 的 Wayland 真桌面
+    /// 肉眼截图，票面留给用户。不要把这几个断言当成渲染高度的证据。
+    #[test]
+    fn 二十六行展开整层不超窗口_清单内部滚动() {
+        for vh in [640f32, 800., 1080.] {
+            let total = switch_dialog_est_h(26, vh);
+            assert!(
+                total <= vh * SWITCH_DIALOG_VIEWPORT_FRAC + 0.01,
+                "{vh}px 窗里整层 {total} 超了 {}",
+                vh * SWITCH_DIALOG_VIEWPORT_FRAC
+            );
+            let list = diff_list_max_h(vh);
+            assert!(list > 0. && list <= DIFF_LIST_MAX_H, "{vh}px 窗清单高 {list} 越界");
+        }
+        // 常见窗高（800+）下吃到上限；矮窗（640）只能给剩下的预算 —— 下降而不是撑破。
+        assert_eq!(diff_list_max_h(800.), DIFF_LIST_MAX_H);
+        assert_eq!(diff_list_max_h(1080.), DIFF_LIST_MAX_H);
+        assert!(diff_list_max_h(640.) < DIFF_LIST_MAX_H, "矮窗要缩，不能照 240 画");
+        // 3 行时不撑满：清单高度跟着内容走（上限只是上限）。
+        assert_eq!(switch_dialog_est_h(3, 800.), SWITCH_CHROME_H + 3. * DIFF_ROW_H);
+        // 上限本身得是正数、且小于整层预算，否则「内部滚动」根本用不上。
+        assert!((200.0..=260.0).contains(&DIFF_LIST_MAX_H));
+    }
+
+    /// 票面第 3 条改动：pin 失败后展开/收起与清单**都留着** —— 同一 requestId 重试
+    /// 只重发 pin，不重新算 diff（否则重试一次就闪一次骨架）。
+    #[test]
+    fn 切失败后展开态与清单都留着() {
+        let r = report(vec![file("a.md", "modified", Some(1), Some(0))], (1, 1, 0), false);
+        let mut confirm = confirm_with(DiffState::Ready(Box::new(r)));
+        confirm.diff_open = true;
+        confirm.busy = true;
+        switch_pin_failed(&mut confirm, "tag「v9.9.9」不在或不对".into());
+        assert!(!confirm.busy, "失败后按钮要能再点");
+        assert_eq!(confirm.err.as_deref(), Some("tag「v9.9.9」不在或不对"));
+        assert!(confirm.diff_open, "展开态不许被失败清掉");
+        match &confirm.diff {
+            DiffState::Ready(r) => assert_eq!(r.summary.files, 1),
+            other => panic!("清单不许被失败清掉/重算：{other:?}"),
+        }
     }
 }
