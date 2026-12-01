@@ -22,18 +22,17 @@ pub struct Capabilities {
 impl Capabilities {
     /// 附件上传（Desk#63 / demo 08-B 的「转附件」）开没开。
     ///
-    /// **内核还没有 `POST /v1/resources`**（`wire.md` 的「合同外调用」里也没有这条），
-    /// 所以这里读的是内核将来会在 `/v1/capabilities` 顶层声明的那一位：
+    /// 内核 Nous#123 已在 `/v1/capabilities` 顶层声明：
     ///
     /// ```json
     /// { "resources": { "upload": true } }
     /// ```
     ///
-    /// 缺省 `false` —— 老引擎、以及还没落地这条端点的内核，一律按「没有」处理。
-    /// 客户端不许把「没声明」猜成「大概能用」：那会让按钮亮着、点下去 404（Desk#17 的老毛病）。
+    /// 缺省 `false` —— 老引擎一律按「没有」处理。客户端不许把「没声明」猜成「大概能用」：
+    /// 那会让按钮亮着、点下去 404（Desk#17 的老毛病）。只有真装配了存储的内核才回 `true`。
     ///
-    /// 只读 `extra`，不在这里新加强类型字段：形状定死之前加 `struct` 等于替内核决定
-    /// 回包（AGENTS「未知字段用 `serde_json::Value` 收着原样透传」）。
+    /// 只读 `extra`，不在这里新加强类型字段（AGENTS「未知字段用 `serde_json::Value`
+    /// 收着原样透传」）：内核以后给 `resources` 加字段不用改这边。
     pub fn resources_upload(&self) -> bool {
         self.extra
             .get("resources")
@@ -282,9 +281,9 @@ mod tests {
         assert_eq!(caps.runtime.provider.kind, "real");
     }
 
-    /// Desk#63 / 08-B：附件上传的门只认引擎声明的 `resources.upload`。
+    /// Desk#63 / 08-B / #73：附件上传的引擎半边只认 `resources.upload`。
     ///
-    /// 今天的内核没有 `POST /v1/resources`（也就不声明它）—— 所以缺省必须是 `false`：
+    /// 老内核没有 `POST /v1/resources`（也就不声明它）—— 所以缺省必须是 `false`：
     /// 判成 `true` 就是“按钮亮着、点下去 404”。等内核落地后，这一条测试反过来钉住的
     /// 就是“声明了才开”。
     #[test]
