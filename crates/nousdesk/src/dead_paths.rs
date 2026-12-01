@@ -482,11 +482,11 @@ mod tests {
         // 2026-12-04：并入 POST …/upstream/purge（Nous#100，172 → 173，Desk#31 换地址 / #29 删订阅）。
         // 2026-12-05：并入 Desk#42 的 GET /v1/extensions/refs（173 → 174，手加）。
         // 2026-12-05：并入 Desk#43 / Nous#111 的 POST /v1/extensions/probe（174 → 175，手加）。
+        // 2026-12-05：并入 Desk#67 / Nous#116 的 POST /v1/repos/extend/rollback（178 → 179，手加，
+        //             等 Nous#116 真产物复核）；GET /v1/repos/extend/history 走既有 `{repo}` 模板不另加行。
         // 2026-12-06：并入 GET …/upstream/avatar（订阅源头像代理，Desk#30，175 → 176）。
         // 2026-12-07：并入 GET …/upstream/{id}/tags 与 {id}/check（内核 #104 版本管理，Desk#34，176 → 178）。
         // 2026-12-08：main 合入 integration/desk-30-39 —— 两侧手加端点取并集（175 ∪ 176 → 178）。
-        // 2026-12-05：并入 Desk#67 / Nous#116 的 POST /v1/repos/extend/rollback（178 → 179，手加，
-        //             等 Nous#116 真产物复核）；GET /v1/repos/extend/history 走既有 `{repo}` 模板不另加行。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
             179,
