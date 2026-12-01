@@ -50,8 +50,8 @@ impl Feature {
             Self::Stats => ("GET", "v1/stats/usage"),
             Self::Ext => ("GET", "v1/extensions"),
             Self::Elements => ("GET", "v1/elements"),
-            // 内核还没有这条端点（`TODO(kernel)`）：probe 一定 `Unknown`，与
-            // `attachments_enabled()` 的结论一致（今天恒不可用）。
+            // Desk#73 已落活：这条探针进 `ENGINE_ROUTES`，真正的功能门仍是
+            // `attachments_enabled()` 的两半（引擎声明 ∧ 客户端已接）。
             Self::Attachments => ("POST", "v1/resources"),
         }
     }
@@ -121,9 +121,10 @@ impl Feature {
             // 同一个插件家族里 `Models`（`crates/Element/Models`，`/v1/models/elements`）
             // 不是这一页 —— 它是编目，不是元素库本体。
             Self::Elements => "Element_Core",
-            // 内核今天没有 `resources` 模块；名字先登记成它将来该叫的那个，
-            // 反正 `module_feature()` 只扫 `Feature::ALL`，这个变体不在里面。
-            Self::Attachments => "resources",
+            // 附件没有独立模块：内核 #123 把端点注册在 `Sessions` 行。
+            // 这里写宿主模块名，只为注释/诊断对齐清单；`module_feature()` 只扫
+            // `Feature::ALL`（附件不在里面），所以不会把 `Sessions` 抢掉。
+            Self::Attachments => "Sessions",
         }
     }
 
@@ -393,8 +394,7 @@ pub fn feature_for_path(method: &str, path: &str) -> Option<Feature> {
     if path.starts_with("v1/triggers") || path.starts_with("v1/trigger-projects") {
         return Some(Feature::Triggers);
     }
-    // 内核还没有 `POST /v1/resources`（`TODO(kernel)`）：这条映射先立在这儿，
-    // 免得将来往 `ENGINE_ROUTES` 里一加，路径掉进下面那句「其余归会话面」。
+    // Desk#73：这条映射随 `ENGINE_ROUTES` 一起落活，优先于下面那句「其余归会话面」。
     if path == "v1/resources" || path.starts_with("v1/resources/") {
         return Some(Feature::Attachments);
     }
@@ -564,10 +564,8 @@ pub const CLIENT_CONTRACT: u32 = 1;
 /// 只判第 1 条的后果是：引擎一声明，按钮就亮成「转附件（推荐）」，点下去却只把字
 /// 还回输入框 —— 标签许诺上传、行为不上传（评审 2026-12-05 P0-4）。
 ///
-/// **内核今天还没有 `POST /v1/resources`**（`wire.md` / `CLIENT_PATHS` 里都没有，
-/// `dead_paths.rs` 里是「灰」那一行账：入口在、不写调用），客户端也没接，所以今天
-/// **恒为 `false`**：选择条上那颗按钮灰着、理由一行可见 —— 不许假成功，也不许静默
-/// 把粘贴内容丢掉。
+/// Desk#73 起客户端这半已接、内核也已声明 `resources.upload` —— 引擎一声明就亮，
+/// 按下去走真上传。引擎没声明（老内核）或还没连上仍然是「按不动 + 一行理由」。
 ///
 /// 输入是 `Option`：没连上引擎（`caps` 还没拉回来）也是「不可用」，
 /// 和 `Desktop::disabled_reason` 同一个语义。
@@ -575,15 +573,12 @@ pub fn attachments_enabled(caps: Option<&Capabilities>) -> bool {
     CLIENT_ATTACHMENTS_READY && caps.is_some_and(|c| c.resources_upload())
 }
 
-/// 客户端这一半接上了没有。**今天恒 `false`**：`POST /v1/resources` 不在
-/// `client.rs` / `CLIENT_PATHS` / `wire.md` 任何一处（`dead_paths.rs` 里那条是
-/// 「灰」账：入口灰着、客户端不写调用）。
-///
-/// TODO(kernel)：内核落地 `POST /v1/resources` 那天按 `decisions.md`
-/// （2026-12-04「长粘贴」那条的反悔点）四步走完，把这里翻成 `true`，同时把
-/// `Desktop::paste_choice` 的 `Choice::Attach` 分支换成真上传 —— 只翻这个常量
-/// 不接上传，就会回到「标签许诺上传、行为不上传」。
-pub const CLIENT_ATTACHMENTS_READY: bool = false;
+/// 客户端这一半接上了没有（Desk#73）：`POST /v1/resources` 已在
+/// `client.rs` / `CLIENT_PATHS` / `wire.md` / `dead_paths.rs` 落活，
+/// `Desktop::paste_choice` 的 `Choice::Attach` 分支已换成真上传。
+/// 这个常量是「两半门」的客户端半边：翻它之前必须先接上传（见 `decisions.md`
+/// 2026-12-04 的反悔点），否则按钮许诺上传、行为却是还回文本。
+pub const CLIENT_ATTACHMENTS_READY: bool = true;
 
 /// 「转附件」按不动时那一行人话。能用 → `None`（跟 `disabled_reason` 一样，
 /// UI 只消费这一句，不许自己再拼理由）。
@@ -594,9 +589,8 @@ pub const CLIENT_ATTACHMENTS_READY: bool = false;
 /// | --- | --- |
 /// | `caps` 还没拉回来 | 「还没连上引擎」—— 不替引擎回答「有没有」 |
 /// | 引擎没声明 `/v1/resources` | 「引擎没有 POST /v1/resources」，走 [`disabled_text`] 的同一套通道 |
-/// | 引擎声明了、客户端还没接 | 「内核端点已声明，客户端还没接上」+ `TODO(kernel)` |
 ///
-/// 后两档的区别就是「该等内核」还是「该等客户端」，混成一句会让人修错地方。
+/// 引擎声明了就可用（客户端这半 Desk#73 已接），不给理由。混成一句会让人修错地方。
 pub fn attachments_disabled_reason(caps: Option<&Capabilities>) -> Option<String> {
     // 两半都成立 → 能按，不给理由（`attachments_enabled` 是它唯一的判据）。
     if attachments_enabled(caps) {
@@ -612,9 +606,9 @@ pub fn attachments_disabled_reason(caps: Option<&Capabilities>) -> Option<String
             "转附件：引擎没有 POST /v1/resources",
         ));
     }
-    // 客户端自己这一半没做完：不是服务端的话，所以不走 `disabled_text` 的
-    // `code` 前缀（那几档说的是「服务端为什么没给」）。
-    Some("转附件：内核端点已声明，客户端还没接上（TODO(kernel)）".to_string())
+    // 引擎声明了 + 客户端已接：可用，`attachments_enabled` 上面已经返回 None。
+    // 到这里只剩「引擎没声明」和「没连上」两档，都由上面的分支覆盖。
+    None
 }
 
 /// 客户端与引擎的主版本不匹配时出横幅，不做降级猜测。
@@ -1485,9 +1479,21 @@ mod tests {
         assert_eq!(got, want, "presets 路径表漂移：多一条少一条都算红");
     }
 
-    /// 判据 5：41 条调用路径一条都不许漏。这里列的是 client.rs 实际打出的路径模板。
     /// Desk#14：运行时 `_routes` 对齐是纯集合比较；探针失败（空回包）不算漂移。
     #[test]
+    fn route_drift_reports_missing_and_extra() {
+        let client = ["GET /v1/sessions", "POST /v1/sessions/:id/pin"];
+        let engine = [("GET", "/v1/sessions"), ("GET", "/v1/origins")];
+        let (count, drift) = route_drift(&client, &engine);
+        assert_eq!(count, 2);
+        assert_eq!(drift.len(), 1, "客户端两条，引擎缺一条：{drift:?}");
+        assert!(drift[0].contains("/v1/sessions/:id/pin"));
+
+        let (count, drift) = route_drift(&["GET /v1/sessions"], &[]);
+        assert_eq!(count, 0);
+        assert!(drift.is_empty(), "探针失败 = 没抓到，不当成「引擎零路由」");
+    }
+
     /// 引擎的路径参数模板要能匹配客户端的具体地址，否则每次连上都报一串假漂移。
     #[test]
     fn route_drift_understands_path_parameters() {
@@ -1506,19 +1512,6 @@ mod tests {
             &[("POST", "/v1/repos/:repo/archive")],
         );
         assert_eq!(drift.len(), 1, "真没有的端点还得报");
-    }
-
-    fn route_drift_reports_missing_and_extra() {
-        let client = ["GET /v1/sessions", "POST /v1/sessions/:id/pin"];
-        let engine = [("GET", "/v1/sessions"), ("GET", "/v1/origins")];
-        let (count, drift) = route_drift(&client, &engine);
-        assert_eq!(count, 2);
-        assert_eq!(drift.len(), 1, "客户端两条，引擎缺一条：{drift:?}");
-        assert!(drift[0].contains("/v1/sessions/:id/pin"));
-
-        let (count, drift) = route_drift(&["GET /v1/sessions"], &[]);
-        assert_eq!(count, 0);
-        assert!(drift.is_empty(), "探针失败 = 没抓到，不当成「引擎零路由」");
     }
 
     /// Desk#37：发布历史 / 回滚这两条新路径归 `Feature::Triggers`。
@@ -1595,6 +1588,7 @@ mod tests {
         );
     }
 
+    /// 判据 5：41 条调用路径一条都不许漏。这里列的是 client.rs 实际打出的路径模板。
     #[test]
     fn all_41_client_paths_are_mapped_to_a_feature() {
         const PATHS: &[(&str, &str)] = &[
@@ -1637,9 +1631,8 @@ mod tests {
 
     /// Desk#63 / 08-B：「转附件」的门要两半 —— 引擎声明 + 客户端已接。
     ///
-    /// 内核**今天还没落** `POST /v1/resources`，客户端也没接 —— 所以缺省（包括
-    /// 「还没拿到 capabilities」）必须是「按不动 + 一行理由」，不能亮着等 404；
-    /// 引擎单独声明也不许亮（评审 2026-12-05 P0-4：标签许诺上传、行为不上传）。
+    /// Desk#73 起客户端这半已接（`CLIENT_ATTACHMENTS_READY = true`）：没连上 / 引擎没声明
+    /// 仍然按不动、一行理由；引擎一声明就亮，背后是真上传。
     #[test]
     fn attachments_gate_needs_both_the_engine_and_the_client() {
         let declared: Capabilities = serde_json::from_value(serde_json::json!({
@@ -1658,7 +1651,7 @@ mod tests {
             Some("转附件：还没连上引擎（能力表还没拉回来）")
         );
 
-        // ② 连上了、引擎没声明（= 今天所有引擎）：走 `disabled_text` 的同一套通道。
+        // ② 连上了、引擎没声明（老引擎）：走 `disabled_text` 的同一套通道。
         let plain = caps();
         assert!(!attachments_enabled(Some(&plain)));
         assert_eq!(
@@ -1666,20 +1659,9 @@ mod tests {
             Some("转附件：引擎没有 POST /v1/resources（服务端未提供）")
         );
 
-        // ③ 引擎声明了、客户端还没接（`CLIENT_ATTACHMENTS_READY` 今天恒 false）：
-        // 仍然不可用，但话换一句（该等客户端了）。翻了常量这条会先红 —— 那时
-        // 必须先接上传，否则就是「标签许诺上传、行为不上传」。
-        assert!(!attachments_enabled(Some(&declared)));
-        assert_eq!(
-            attachments_disabled_reason(Some(&declared)).as_deref(),
-            Some("转附件：内核端点已声明，客户端还没接上（TODO(kernel)）")
-        );
-
-        // 两半都成立才开，且开了就不给理由。（今天走不到：客户端那半是常量 false。）
-        if CLIENT_ATTACHMENTS_READY {
-            assert!(attachments_enabled(Some(&declared)));
-            assert_eq!(attachments_disabled_reason(Some(&declared)), None);
-        }
+        // ③ 引擎声明了 + 客户端已接（Desk#73）：两半都成立才开，且开了不给理由。
+        assert!(attachments_enabled(Some(&declared)));
+        assert_eq!(attachments_disabled_reason(Some(&declared)), None);
     }
 
     /// 附件这一条**没有引擎模块**，所以不许混进 `Feature::ALL`（插件页按它判
@@ -1692,7 +1674,13 @@ mod tests {
         );
         assert_eq!(module_feature("resources"), None, "内核没有 resources 模块");
         assert_eq!(Feature::Attachments.label(), "附件");
-        assert_eq!(Feature::Attachments.module_name(), "resources");
+        assert_eq!(Feature::Attachments.module_name(), "Sessions");
+        assert_eq!(
+            module_feature("Sessions"),
+            Some(Feature::Sessions),
+            "D7：附件跟 Sessions 后不许把 Sessions 抢走"
+        );
+        assert_eq!(module_feature("resources"), None);
         assert_eq!(
             Feature::Attachments.probe_path(),
             ("POST", "v1/resources"),

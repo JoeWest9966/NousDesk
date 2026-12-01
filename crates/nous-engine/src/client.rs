@@ -841,6 +841,41 @@ impl EngineClient {
         self.json(resp).await
     }
 
+    /// `POST /v1/resources?name=<原文件名>`：裸字节上传（Nous#123 / Desk#73）。
+    ///
+    /// 名字走 **query**（不做 multipart），用 `append_pair` 做 URL-encode —— 中文、
+    /// 空格、`+` / `&` / `#` 都要能原样到引擎。正文一个字节不改，Content-Type 记成
+    /// `application/octet-stream`（内核把它存成附件的 mime）。413 / 400 / 503 的
+    /// `{error}` 由 [`Self::json`] 原样带出来，不在客户端重试、不静默改名。
+    pub async fn resource_upload(
+        &self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<crate::resource::ResourceRef, EngineError> {
+        let mut url = self.url(RESOURCES)?;
+        url.query_pairs_mut().append_pair("name", name);
+        let resp = self
+            .http
+            .post(url)
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .body(bytes.to_vec())
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
+    /// `GET /v1/resources/{id}`：附件元数据（回包里 `bytes` / `mime` / `name` 等）。
+    /// D4（评审）：这条不再是没有调用点的死代码 —— 用户气泡里的 resource 卡片
+    /// 显示原名 / 体积 / mime 就从这里取（失败则退回正文引用里的原名）。
+    pub async fn resource_meta(&self, id: &str) -> Result<serde_json::Value, EngineError> {
+        let resp = self
+            .http
+            .get(self.url(&format!("{RESOURCES}/{}", urlencoding(id)))?)
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
     /// 发一条。`request_id` 是幂等锚，桌面端**必须传**（重发不会答两遍）。
     pub async fn send_message(
         &self,
@@ -1727,6 +1762,9 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("POST", "v1/sessions"),
     ("GET", "v1/sessions/:id/entries"),
     ("GET", "v1/unread"),
+    // Nous#123 / Desk#73：附件（裸字节上传 + 元数据读）。
+    ("POST", "v1/resources"),
+    ("GET", "v1/resources/:id"),
     ("POST", "v1/read/:id"),
     ("POST", "v1/sessions/:id/fork"),
     ("POST", "v1/sessions/:id/messages"),
@@ -1815,6 +1853,10 @@ pub fn validation_from(v: &serde_json::Value) -> PresetValidation {
 /// 会把源码里的 `v1/...` 与引擎夹具比对，拼在 `format!` 里的半截路径它看不见，
 /// 那正是我们要的 —— 模板的真相在 `CLIENT_PATHS` 里，一条不少。
 const ELEMENTS: &str = "v1/elements";
+
+/// 附件端点前缀。只在这里写字面量：`dead_paths` 的源码扫描器按前缀认账，
+/// 拼在 `format!` 里的半截路径（`v1/resources/{id}`）会被误读成 `v1/resources/{op}`。
+const RESOURCES: &str = "v1/resources";
 
 /// 元素库的单条路径。`id` 就是文件名，但仍编码：不对未来形状设限，也防 `/` 穿越。
 fn element_url(kind: ElementKind, id: &str) -> String {
