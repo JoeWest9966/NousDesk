@@ -57,6 +57,14 @@ impl Kind {
         }
     }
 
+    /// 三段的槽位（搜索框 / 类别筛选 / 正文索引共用）。
+    ///
+    /// 下标只在 `resources::Section::slot` 里排一次：这里经 `repo()` →
+    /// `Section::slot_of` 转一手，不自己写第二张 `Skill → 0` 的对照表（评审 E）。
+    pub(crate) fn slot(self) -> usize {
+        crate::resources::Section::slot_of(self.repo())
+    }
+
     /// 编辑器打开的第一个文件：正文优先，不是先看清单。
     fn primary_file(self) -> &'static str {
         match self {
@@ -194,12 +202,10 @@ pub(crate) struct PublishState {
 }
 
 impl PublishState {
+    /// 仓 → 槽位。同 `Kind::slot` / `ResourceState::slot`：**下标只在
+    /// `resources::Section::slot` 里排一次**，这里转一手（评审 E）。
     pub(crate) fn idx(repo: Repo) -> usize {
-        match repo {
-            Repo::Skills => 0,
-            Repo::Prompts => 1,
-            Repo::Extensions => 2,
-        }
+        crate::resources::Section::slot_of(repo)
     }
 }
 
@@ -219,6 +225,18 @@ pub(crate) enum ConfirmAct {
     CategoryRemove,
     /// 彻底删垃圾站里的一份（按条目，不按名字）。
     TrashPurge,
+    /// 把扩展目录 checkout 回某一版（Desk#67）。**停在盘上**，不 commit、不 push。
+    ///
+    /// 这一条不走 `resource_confirm_yes` 那条通用链：回滚要带 `hash`、要看
+    /// `repo_pending` 点名的草稿路径，确认层的形状也是 460 宽 + 红框（见
+    /// `ext_history::render_roll_confirm`）。这里只借 `Confirm` 那层壳做闸门 / busy / 错误原文。
+    Rollback,
+    /// Desk#68 批量三条：勾选多条后一次性归档 / 换类别 / 从垃圾站恢复。
+    /// 它们共用这个确认层（形状一样），但**执行**是 `ext_batch` 那边的并发逐条 ——
+    /// 这里只负责问一句、把结果交回去。
+    BatchArchive,
+    BatchCategory,
+    BatchRestore,
 }
 
 pub(crate) struct Confirm {
@@ -230,6 +248,8 @@ pub(crate) struct Confirm {
     pub(crate) act: ConfirmAct,
     pub(crate) busy: bool,
     pub(crate) err: Option<String>,
+    /// 批量三条的「N 项」：单条动作一直是 0，批量时是选择集的大小。
+    pub(crate) batch_count: usize,
 }
 
 impl Confirm {
@@ -244,6 +264,17 @@ impl Confirm {
             ConfirmAct::Prune => format!("清理变体 {}？", self.name),
             ConfirmAct::CategoryRemove => format!("删掉类别 {}？", self.name),
             ConfirmAct::TrashPurge => format!("彻底删除 {} 的这份副本？", self.name),
+            // 回滚的标题带版本号，那份内容在 `ext_history::RollPlan` 里 —— 这里只兜一句，
+            // 真渲染走 `render_roll_confirm`（460 宽 + 红框，与这里的三行版不同）。
+            ConfirmAct::Rollback => format!("回到 {} 的某一版？", self.name),
+            // 批量三条的文案要「N 项」——`name` 装的是类别（换类别那条），条数从选择集来。
+            ConfirmAct::BatchArchive
+            | ConfirmAct::BatchCategory
+            | ConfirmAct::BatchRestore => crate::ext_batch::confirm_title(
+                self.act,
+                self.batch_count,
+                &self.name,
+            ),
         }
     }
 
@@ -270,6 +301,14 @@ impl Confirm {
             ConfirmAct::TrashPurge => {
                 "只删垃圾站里的这一份，源码根和删除名单都不动。不可逆 —— 删完只能从 HEAD 装回。".into()
             }
+            ConfirmAct::Rollback => {
+                "盘上这个目录被覆盖成那一版的快照，不 commit、不 push —— 停在工作区等你点发布。".into()
+            }
+            ConfirmAct::BatchArchive
+            | ConfirmAct::BatchCategory
+            | ConfirmAct::BatchRestore => {
+                crate::ext_batch::confirm_body(self.act, self.batch_count, &self.name)
+            }
         }
     }
 
@@ -284,9 +323,27 @@ impl Confirm {
             ConfirmAct::Prune => "清理",
             ConfirmAct::CategoryRemove => "删类别",
             ConfirmAct::TrashPurge => "彻底删除",
+            ConfirmAct::Rollback => "回到这版",
+            // 批量三条的按钮文案带条数（「归档 N 项」），所以不从这里出 —— 见 `yes_label()`。
+            ConfirmAct::BatchArchive
+            | ConfirmAct::BatchCategory
+            | ConfirmAct::BatchRestore => "确定",
         }
     }
 
+    /// 按钮文案。批量要拼条数（`&'static str` 装不下），其余照旧用 `yes()`。
+    pub(crate) fn yes_label(&self) -> String {
+        if self.is_batch() {
+            return crate::ext_batch::confirm_yes(self.act, self.batch_count);
+        }
+        self.yes().to_string()
+    }
+
+    /// 通用确认层要不要画成危险色。
+    ///
+    /// **回滚不在这一份名单里**：它的红取决于盘上有没有草稿（`ext_history::roll_is_danger`），
+    /// 而草稿要现查 `repo_pending`。回滚的确认层也不走这条渲染（460 宽 + 红框，见
+    /// `ext_history::render_roll_confirm`），所以这里给它非危险色只是兜底。
     pub(crate) fn danger(&self) -> bool {
         matches!(
             self.act,
@@ -295,6 +352,14 @@ impl Confirm {
                 | ConfirmAct::Prune
                 | ConfirmAct::CategoryRemove
                 | ConfirmAct::TrashPurge
+        )
+    }
+
+    /// 批量三条共用一层确认：标题里那句「N 项」从这里来（`name` 只装类别）。
+    pub(crate) fn is_batch(&self) -> bool {
+        matches!(
+            self.act,
+            ConfirmAct::BatchArchive | ConfirmAct::BatchCategory | ConfirmAct::BatchRestore
         )
     }
 }
@@ -450,7 +515,7 @@ pub(crate) fn missing_field(kind: Kind, name: &str, text: &str) -> Option<&'stat
 impl Desktop {
     /// `Desk#13` 返工：等票的能力型端点在引擎声明前保持灰。
     /// 判定与理由只走 `capability.rs`；这里只负责「不发请求 + 把理由给人看」。
-    fn resource_write_gate(&self, method: &'static str, path: &str) -> Option<String> {
+    pub(crate) fn resource_write_gate(&self, method: &'static str, path: &str) -> Option<String> {
         self.endpoint_disabled_reason(method, path)
     }
 
@@ -826,6 +891,7 @@ impl Desktop {
             act: ConfirmAct::CategoryRemove,
             busy: false,
             err: None,
+            batch_count: 0,
         });
         cx.notify();
     }
@@ -835,6 +901,9 @@ impl Desktop {
     pub(crate) fn resource_open_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // 打开就重拉：这一页的价值全在「刚卸载的那份在不在」，拿旧缓存等于骗人。
         self.resources.view = View::Trash;
+        // 换页先退出批量选择：留着上一次勾的那些，下一页底部条会写着「3 项已选」而
+        // 那三行根本不在这页上（2026-12-05 定：退出不动数据，只清选择）。
+        self.resources.batch.exit();
         self.load_resources(true, cx);
         let _ = window;
         cx.notify();
@@ -842,6 +911,7 @@ impl Desktop {
 
     pub(crate) fn resource_close_trash(&mut self, cx: &mut Context<Self>) {
         self.resources.view = View::Browse;
+        self.resources.batch.exit();
         // 回来时重拉一次：垃圾站里装回来的那条要出现在清单上、卸载掉的要从清单上消失。
         // 不拉就是两张图：左边写着「启用中」，右边引擎里其实是「本机没装」。
         self.load_resources(true, cx);
@@ -865,6 +935,7 @@ impl Desktop {
             act: ConfirmAct::TrashPurge,
             busy: false,
             err: None,
+            batch_count: 0,
         });
         cx.notify();
     }
@@ -1256,6 +1327,8 @@ impl Desktop {
             let repo = kind.repo().key();
             let (n, p, base) = (name.clone(), path.clone(), etag.clone());
             let (txt, txt2) = (text.clone(), text.clone());
+            let (cache_name, cache_path, cache_text) =
+                (name.clone(), path.clone(), text.clone());
             let res = handle
                 .spawn(async move {
                     engine
@@ -1268,21 +1341,35 @@ impl Desktop {
                 .await;
 
             let _ = this.update(cx, |this, cx| {
-                let Some(e) = this.resources.edit.as_mut() else { return };
-                e.busy = false;
-                match res {
-                    Ok(Ok(v)) => {
-                        e.saved = txt2;
-                        // 引擎回 `{etag}` 就换上；没回就留着旧的（下次写会 409，比静默覆盖好）。
-                        if let Some(new_etag) = v.get("etag").and_then(|x| x.as_str()) {
-                            e.etag = new_etag.to_string();
+                // Desk#70：正文索引跟着换 —— 写端点回的新 etag 顺手当缓存锚，
+                // 不主动重校验（写的人就是本页）。拿不到新 etag 就整条失效，下次搜再拉。
+                let mut cache_etag: Option<String> = None;
+                if let Some(e) = this.resources.edit.as_mut() {
+                    e.busy = false;
+                    match res {
+                        Ok(Ok(v)) => {
+                            e.saved = txt2.clone();
+                            // 引擎回 `{etag}` 就换上；没回就留着旧的（下次写会 409，比静默覆盖好）。
+                            if let Some(new_etag) = v.get("etag").and_then(|x| x.as_str()) {
+                                e.etag = new_etag.to_string();
+                                cache_etag = Some(new_etag.to_string());
+                            }
+                            e.err = None;
+                            this.notify("存好了（只写盘，还没提交）", NoticeKind::Info, cx);
                         }
-                        e.err = None;
-                        this.notify("存好了（只写盘，还没提交）", NoticeKind::Info, cx);
+                        Ok(Err(err)) => e.err = Some(format!("{err}")),
+                        Err(err) => e.err = Some(format!("任务挂了：{err}")),
                     }
-                    Ok(Err(err)) => e.err = Some(format!("{err}")),
-                    Err(err) => e.err = Some(format!("任务挂了：{err}")),
                 }
+                // 槽位按**编辑的这一条**算（不是按当前段）：缓存是按段存的，
+                // 拿错段写进去等于给别人的索引塞一份不属于它的正文。
+                let slot = kind.slot();
+                this.resources.bodies[slot].after_write(
+                    &cache_name,
+                    &cache_path,
+                    &cache_text,
+                    cache_etag.as_deref(),
+                );
                 cx.notify();
             });
         })
@@ -1309,6 +1396,7 @@ impl Desktop {
                 act: ConfirmAct::DiscardEdit,
                 busy: false,
                 err: None,
+                batch_count: 0,
             });
         } else {
             self.resources.edit = None;
@@ -1349,6 +1437,13 @@ impl Desktop {
                 match res {
                     Ok(Ok(v)) => {
                         this.resources.publish.done[i] = true;
+                        // Desk#67 评审 C3：**发布成功之后**才收蓝色回滚横幅。
+                        // 点「发布这次回滚 ›」就清是错的：一进发布面板横幅与「撤销」都没了，
+                        // 发布失败 / 取消之后也回不来。只在成功这条分支清，而且只清扩展仓
+                        // （技能 / 提示词的发布与回滚无关）。
+                        if repo == Repo::Extensions {
+                            this.resources.hist.after_publish(repo, true);
+                        }
                         // 引擎回的 warnings（比如「未发布的那几条没跟着这次提交走」）原样带上。
                         let warn = v
                             .get("warnings")
@@ -1550,16 +1645,43 @@ impl Desktop {
             act,
             busy: false,
             err: None,
+            batch_count: 0,
         });
         cx.notify();
     }
 
+    /// 确认层的唯一出口（取消 / Esc / 出错后关掉都走这里）。
+    ///
+    /// 回滚的 plan 也在这一层收：确认层不在时 `plan` 留着就是一颗没人清的雷
+    /// （下次打开确认层会拿到上一次那份）。这一处管，Esc 与「取消」不用各记一次。
     pub(crate) fn resource_confirm_no(&mut self, cx: &mut Context<Self>) {
         self.resources.confirm = None;
+        self.resources.hist.plan = None;
         cx.notify();
     }
 
     pub(crate) fn resource_confirm_yes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Desk#68：批量三条走 `ext_batch` 的并发逐条（零新端点）。它们的闸门 / 结果面板
+        // 都在那边，这里只做分派 —— 别把两套执行路径长在同一个函数里。
+        if let Some(act) = self.resources.confirm.as_ref().map(|c| c.act)
+            && self
+                .resources
+                .confirm
+                .as_ref()
+                .is_some_and(|c| c.is_batch())
+        {
+            self.ext_batch_run(act, window, cx);
+            return;
+        }
+        // 回滚有自己那条路（带 hash + 草稿点名 + 460 宽确认层），**在闸门之前**就分派走：
+        // 它要问的是 `/v1/repos/extend/rollback`，而下面那张 `gate_path` 是按
+        // 「归档 / 变体 / 词表 / 垃圾站」排的。让它落进 `_ =>` 兜底就等于拿
+        // `…/extend/archive` 的能力去判一条回滚 —— 同一扇门判两次、理由还会分叉（评审 E）。
+        // 闸门只剩一处：`ext_history_rollback` 自己问 rollback 那条。
+        if self.resources.confirm.as_ref().map(|c| c.act) == Some(ConfirmAct::Rollback) {
+            self.ext_history_rollback(window, cx);
+            return;
+        }
         let kind = self.resources.confirm.as_ref().map(|c| c.kind);
         // 归档 / 恢复 / 真删是**仓级**动作（`/v1/repos/{repo}/{op}`），不是文件面的
         // `/v1/{kind}/{op}` —— 后者在引擎里根本不存在，以前点「归档」会静默 404。
@@ -1586,6 +1708,9 @@ impl Desktop {
         let Some(engine) = self.engine.clone() else { return };
         let Some(c) = self.resources.confirm.as_mut() else { return };
         let (kind, name, act, entry) = (c.kind, c.name.clone(), c.act, c.entry.clone());
+        // 回滚在上面已经分派走了，到不了这里（`ConfirmAct::Rollback` 的闸门只在
+        // `ext_history_rollback` 里问一次）。
+        debug_assert!(act != ConfirmAct::Rollback);
         if act == ConfirmAct::DiscardEdit {
             self.resources.confirm = None;
             self.resources.edit = None;
@@ -1603,7 +1728,7 @@ impl Desktop {
                 ConfirmAct::Archive => "archive",
                 ConfirmAct::Restore => "restore",
                 ConfirmAct::Purge => "purge",
-                ConfirmAct::DiscardEdit => unreachable!(),
+                ConfirmAct::DiscardEdit | ConfirmAct::Rollback => unreachable!(),
                 ConfirmAct::PublishVariant => "publish",
                 ConfirmAct::Unbind => "unbind",
                 ConfirmAct::Prune => "prune",
@@ -1611,6 +1736,10 @@ impl Desktop {
                 // 这里给的只是给日志 / 闸门用的占位动词。
                 ConfirmAct::CategoryRemove => "remove-category",
                 ConfirmAct::TrashPurge => "purge-trash",
+                // 批量三条在函数开头就分派走了，到不了这里。
+                ConfirmAct::BatchArchive
+                | ConfirmAct::BatchCategory
+                | ConfirmAct::BatchRestore => unreachable!("批量走 ext_batch"),
             };
             // 变体只在扩展私库上（`extend`）；它的 body 用 `id`，仓级归档用 `name`。
             let variant_act = matches!(
@@ -1671,7 +1800,10 @@ impl Desktop {
                             ConfirmAct::Prune => "清理了（工作树与分支都删了）",
                             ConfirmAct::CategoryRemove => "类别删了（挂着它的扩展清成未分类）",
                             ConfirmAct::TrashPurge => "垃圾站那份真删了",
-                            ConfirmAct::DiscardEdit => unreachable!(),
+                            ConfirmAct::DiscardEdit | ConfirmAct::Rollback => unreachable!(),
+                            ConfirmAct::BatchArchive
+                            | ConfirmAct::BatchCategory
+                            | ConfirmAct::BatchRestore => unreachable!("批量走 ext_batch"),
                         };
                         this.resources.confirm = None;
                         // 词表 / 垃圾站不是「选中某条扩展」的动作，别把选中清掉 ——
@@ -2177,6 +2309,9 @@ pub(crate) fn render_trash(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElem
                 .child("垃圾站是空的。卸载过的扩展会先落到这里，装回来最快就是从这儿拿。"),
         );
     }
+    // Desk#68：垃圾站也有选择模式（「从垃圾站恢复」）。选择态的行是另一套 ——
+    // 点一下只勾选，不给「装回来 / 彻底删除」那两颗按钮（批量条只管恢复）。
+    let batch_mode = desk.resources.batch.mode;
     for item in items {
         let name = item.name.clone();
         let entry = item.entry.clone();
@@ -2185,6 +2320,11 @@ pub(crate) fn render_trash(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElem
         // 一行一个 id：卸载过两份同名扩展时，两颗「装回来」不能共用一个 ElementId。
         let id_install = format!("res-trash-install-{entry}");
         let id_purge = format!("res-trash-purge-{entry}");
+        if batch_mode {
+            let stamp = stamp_label(item.trashed_at);
+            body = body.child(crate::ext_batch::trash_row(&name, &entry, &stamp, desk, cx));
+            continue;
+        }
         body = body.child(
             div()
                 .flex()
@@ -2260,10 +2400,21 @@ pub(crate) fn render_trash(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElem
         .h_full()
         .min_w(t().d(0.))
         .bg(rgb(t().p.panel))
-        .child(page_head(
-            "垃圾站",
-            "卸载只是把源码目录搬进 data/extend-trash/ —— 这里是那些目录，装回来最快，彻底删除不可逆。",
-        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(page_head(
+                    "垃圾站",
+                    "卸载只是把源码目录搬进 data/extend-trash/ —— 这里是那些目录，装回来最快，彻底删除不可逆。",
+                ))
+                .child(
+                    div()
+                        .pr(t().d(22.))
+                        .child(crate::ext_batch::select_button(desk, cx)),
+                ),
+        )
         .child(
             div()
                 .id("res-trash-body")
@@ -2276,6 +2427,9 @@ pub(crate) fn render_trash(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElem
                 .py(t().d(18.))
                 .child(body),
         )
+        .when(batch_mode, |el| {
+            el.child(crate::ext_batch::bottom_bar(desk, true, cx))
+        })
         .child(foot)
         .into_any_element()
 }
@@ -2935,9 +3089,17 @@ pub(crate) fn render_confirm(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyEl
     let Some(c) = desk.resources.confirm.as_ref() else {
         return div().into_any_element();
     };
+    // 回滚的确认层是 460 宽 + 红框点名草稿（demo 定稿），跟这一层通用形状不同 ——
+    // 分派到 `ext_history`，别在这里再长一个 if 分支的三种变体。
+    if c.act == ConfirmAct::Rollback {
+        return crate::ext_history::render_roll_confirm(desk, cx);
+    }
     let busy = c.busy;
     let err = c.err.clone();
     let danger = c.danger();
+    // 批量三条要列全部所选 + 引用警告，420 装不下 —— 宽到 480（Desk#68 票面）。
+    let batch = c.is_batch();
+    let width = if batch { 480. } else { 420. };
 
     div()
         .absolute()
@@ -2951,7 +3113,7 @@ pub(crate) fn render_confirm(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyEl
                 .flex()
                 .flex_col()
                 .gap(t().d(10.))
-                .w(t().d(420.))
+                .w(t().d(width))
                 .p(t().d(20.))
                 .rounded(t().r(12.))
                 .bg(rgb(t().p.overlay))
@@ -2969,6 +3131,10 @@ pub(crate) fn render_confirm(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyEl
                         .text_color(rgb(t().p.text_2))
                         .child(c.body()),
                 )
+                .when(batch, |el| {
+                    let act = desk.resources.confirm.as_ref().map(|c| c.act);
+                    el.when_some(act, |el, act| el.child(crate::ext_batch::confirm_extra(desk, act)))
+                })
                 .when_some(err, |el, e| {
                     el.child(
                         div()
@@ -3002,7 +3168,11 @@ pub(crate) fn render_confirm(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyEl
                                 .bg(rgb(if danger { t().p.danger } else { t().p.accent }))
                                 .text_color(rgb(t().p.on_accent))
                                 .hover(|el| el.opacity(0.9))
-                                .child(if busy { "处理中…" } else { c.yes() })
+                                .child(if busy {
+                                    "处理中…".to_string()
+                                } else {
+                                    c.yes_label()
+                                })
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                     this.resource_confirm_yes(window, cx);
                                 })),

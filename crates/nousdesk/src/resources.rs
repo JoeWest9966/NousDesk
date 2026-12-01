@@ -42,6 +42,7 @@ use nous_engine::{ellipsis_middle, pending_unit_count, Repo, RepoPending, RepoSt
 
 use crate::app::Desktop;
 use crate::category::{CatNode, build_tree, is_under};
+use crate::ext_search::{self, BodyIndex, RowHit, UnitHits};
 
 fn t() -> crate::theme::Skin {
     crate::theme::cur()
@@ -131,6 +132,22 @@ impl Section {
         }
     }
 
+    /// 反过来：仓 → 段。`Kind` / `ResourceState` / `PublishState` 的槽位都从这里转，
+    /// 不再各自写一张「Skill → 0、Prompt → 1、Ext → 2」的转发表（评审 E：
+    /// 三份同形转发，加一段时三处都要改，改漏一处就错位）。
+    pub(crate) fn from_repo(repo: Repo) -> Self {
+        match repo {
+            Repo::Skills => Self::Skills,
+            Repo::Prompts => Self::Prompts,
+            Repo::Extensions => Self::Extensions,
+        }
+    }
+
+    /// 仓的槽位。**下标的唯一真相是 [`Section::slot`]**，这里只是转一手。
+    pub(crate) fn slot_of(repo: Repo) -> usize {
+        Self::from_repo(repo).slot()
+    }
+
     /// 这一段对应的私库（`/v1/repos/{repo}/*` 用的仓名）。
     pub(crate) fn repo(self) -> Repo {
         match self {
@@ -147,6 +164,15 @@ pub(crate) enum Selected {
     Skill(String),
     Prompt(String),
     Ext(String),
+}
+
+/// Desk#70：从命中预览点进详情时要看的那个位置。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HitFocus {
+    /// 哪个条目（换选中就失效）。
+    pub(crate) name: String,
+    pub(crate) path: String,
+    pub(crate) line: u32,
 }
 
 /// 扩展列表里的一行。五种来源都归一成一行，但 `kind` 只用来画 chip ——
@@ -410,13 +436,22 @@ pub(crate) struct ResourceState {
     pub(crate) probe: [RepoProbe; 3],
     /// 详情里的只读探针卡：结果按扩展名留着，切走再切回不重跑。
     pub(crate) ext_probe: ExtProbeState,
+    /// Desk#67 发布历史 + 一键回滚：历史 / 整页 / 回滚后态都在这里。
+    /// 渲染与动作在 `ext_history.rs` —— 这一页只留字段与三处接线。
+    pub(crate) hist: crate::ext_history::ExtHistoryState,
     /// 三个 tab 各自的类别筛选，切来切去能回到原来那一行。
     cat: [Option<String>; 3],
+    /// Desk#70：三段的正文索引（客户端拉的全文，按 etag 缓存）。
+    /// 每段一份 —— 切段不重拉另一段，也不拿另一段的缓存凑数。
+    pub(crate) bodies: [BodyIndex; 3],
     /// 三段各自的搜索框。**各存一份**，切段时词还在（跟 `cat` 同款语义）。
     /// 用 `InputState`（不是裸 String）才有中文输入法 / 剪贴板 / 一键清空 —— 这些是
     /// 第一屏体验，跟左栏会话搜索同一套组件。
     search: [Entity<InputState>; 3],
     pub(crate) selected: Option<Selected>,
+    /// Desk#70：进详情代码页要看哪个文件 / 高亮哪一行（`None` = 没从命中行走进来）。
+    /// 点列表行下的命中预览时记下来，详情里照着画代码页。
+    pub(crate) focus_hit: Option<HitFocus>,
     /// 窄窗下中间列自己在哪一层（照模板页 `NarrowCol` 那套）：条目列表 ↔ 类别树。
     /// 980 宽装不下三栏，左树整块不画 —— 不往下钻的话「内容 / 扩展」段切换、
     /// 类别、垃圾站三个入口就全没了。
@@ -439,6 +474,10 @@ pub(crate) struct ResourceState {
     pub(crate) publish: crate::resource_write::PublishState,
     /// 归档 / 真删 / 丢掉改动 的确认层。不可逆的动作必须先过这一步。
     pub(crate) confirm: Option<crate::resource_write::Confirm>,
+    /// Desk#68 批量操作（选择模式 / 勾选集 / 结果面板 / 换类别弹层）。
+    /// 状态与渲染都在 `ext_batch.rs`，这里只留一个字段当接线口 —— #67 / #70 也在改
+    /// 这个文件，能少长一行就少一行冲突。
+    pub(crate) batch: crate::ext_batch::BatchState,
     /// 表单 / 编辑 / 发布这三个视图自己的输入订阅，跟着资源页一起活。
     pub(crate) write_subs: Vec<Subscription>,
 }
@@ -466,13 +505,16 @@ impl ResourceState {
             ext_refs: ExtRefState::default(),
             probe: Default::default(),
             ext_probe: Default::default(),
+            hist: Default::default(),
             cat: [None, None, None],
+            bodies: Default::default(),
             search: [
-                box_for("搜技能：名字 / 描述"),
-                box_for("搜提示词：名字 / 摘要"),
-                box_for("搜扩展：名字 / 摘要"),
+                box_for("搜技能：名字 / 描述 / 正文（空格 = 都要有）"),
+                box_for("搜提示词：名字 / 摘要 / 正文"),
+                box_for("搜扩展：名字 / 摘要 / 正文"),
             ],
             selected: None,
+            focus_hit: None,
             narrow_col: ResCol::Items,
             loading: false,
             error: None,
@@ -484,11 +526,13 @@ impl ResourceState {
             edit: None,
             publish: Default::default(),
             confirm: None,
+            batch: Default::default(),
             write_subs: Vec::new(),
         }
     }
 
 
+    /// 当前段的槽位。转给 [`Section::slot`] —— 下标只在那里排一次。
     fn slot(&self) -> usize {
         self.section.slot()
     }
@@ -516,6 +560,37 @@ impl ResourceState {
 }
 
 // ── 行的数据（纯函数，好单测）─────────────────────────────────────────
+
+/// Desk#70 搜索态：词表 + 这一段正文缓存。**只读**——判定全在 `ext_search`，
+/// 这里只把「这一行的名字命中吗 / 正文命中在哪」翻译给渲染层。
+struct SearchView<'a> {
+    toks: Vec<String>,
+    index: &'a BodyIndex,
+}
+
+impl SearchView<'_> {
+    /// 词非空才算在搜 —— 空格不算（那是「没输入」）。
+    fn active(&self) -> bool {
+        !self.toks.is_empty()
+    }
+
+    /// 名字 / 摘要命中吗？不在搜时**恒为真**（浏览态不筛）。
+    fn probe(&self, parts: &[&str]) -> (bool, Option<UnitHits>) {
+        if !self.active() {
+            return (true, None);
+        }
+        let name_ok = ext_search::name_hit(parts, &self.toks);
+        (name_ok, self.body(parts[0]))
+    }
+
+    /// 正文命中（没缓存 = `None`：不知道，不等于「没命中」）。
+    fn body(&self, name: &str) -> Option<UnitHits> {
+        if !self.active() {
+            return None;
+        }
+        self.index.hits(name, &self.toks).filter(|h| !h.is_empty())
+    }
+}
 
 /// 可加载的技能：隐藏的（`disable-model-invocation`）不进主列表，但树里有「隐藏」这一档能看。
 pub(crate) fn visible_skills<'a>(skills: &'a Skills, cat: Option<&str>, q: &str) -> Vec<&'a Skill> {
@@ -885,7 +960,12 @@ impl Desktop {
                 if !errs.is_empty() {
                     this.resources.error = Some(errs.join(" · "));
                 }
-                cx.notify();
+                // Desk#70：清单重拉 = 盘上可能变了，正文索引整段失效（下次输入重拉）。
+                for idx in this.resources.bodies.iter_mut() {
+                    idx.clear();
+                }
+                // 清单到之前就打过字的话，这一刻才有「可见条目」可拉 —— 接上，别等下一次按键。
+                this.resource_search_typed(cx);
             });
         })
         .detach();
@@ -897,9 +977,180 @@ impl Desktop {
         }
         self.resources.section = section;
         self.resources.selected = None;
+        self.resources.focus_hit = None;
         self.load_resources(false, cx);
         // 列表清单可能已经 hydrated（load_resources 提前返回），但仓片还得拉新的那一段。
         self.ensure_repo_probe(false, cx);
+        // 词是**按段各存一份**的：切回来时词还在，正文也该接着拉（不重拉拉过的）。
+        self.resource_search_typed(cx);
+        cx.notify();
+    }
+
+    /// Desk#70：当前段**可见条目**的名字（正文只对这些拉 / 只对这些搜）。
+    ///
+    /// 跟列表同一个 `visible_*` 口径：类别筛选、隐藏档、垃圾站都不搜 ——
+    /// 搜出「列表里根本看不见的那一条」是最难解释的一类结果。
+    /// 已归档的那一档（`.archive/` 里）名字照旧进清单：它拉正文会 404，
+    /// `BodyIndex::mark_failed` 记一笔就不再问，名字 / 摘要命中不受影响。
+    pub(crate) fn visible_names(&self) -> Vec<String> {
+        let slot = self.resources.slot();
+        let cat = self.resources.cat[slot].as_deref();
+        match self.resources.section {
+            Section::Skills => self
+                .resources
+                .skills
+                .as_ref()
+                .map(|s| {
+                    visible_skills(s, cat, "")
+                        .into_iter()
+                        .map(|x| x.name.clone())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            Section::Prompts => self
+                .resources
+                .prompts
+                .as_ref()
+                .map(|p| {
+                    visible_prompts(p, cat, "")
+                        .into_iter()
+                        .map(|x| x.name.clone())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            Section::Extensions => self
+                .resources
+                .ext_view()
+                .map(|v| ext_rows(v, cat, "").into_iter().map(|x| x.name).collect())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Desk#70：搜索框里敲了一个字。空词 = 纯本地（重画列表就够）；非空且这一段
+    /// 正文没拉齐 → 开始拉（只拉缺的那几条）。
+    ///
+    /// 词从**搜索框自己**读（`InputState` 是唯一真相，跟列表渲染同一条路）——
+    /// 别在订阅回调里再传一份 `String`，那样两处会不同步。
+    pub(crate) fn resource_search_typed(&mut self, cx: &mut Context<Self>) {
+        let slot = self.resources.section.slot();
+        let q = self.resources.search[slot].read(cx).value().trim().to_string();
+        cx.notify();
+        if q.is_empty() {
+            return;
+        }
+        let visible = self.visible_names();
+        self.resource_search(visible, cx);
+    }
+
+    /// Desk#70：搜索框变了。词非空且这一段正文没拉齐 → 开始拉（只拉缺的那几条）。
+    ///
+    /// 拉齐之后纯本地：这个函数一行网络都不发（缓存命中就返回）。
+    /// 取消中的一趟还在飞时也不再开新的一趟（否则「取消」等于没按）。
+    pub(crate) fn resource_search(&mut self, visible: Vec<String>, cx: &mut Context<Self>) {
+        let slot = self.resources.slot();
+        let missing = self.resources.bodies[slot].missing(&visible);
+        if missing.is_empty() {
+            return;
+        }
+        if self.resources.bodies[slot].progress_text().is_some() {
+            return;
+        }
+        let Some(engine) = self.engine.clone() else { return };
+        let Some(handle) = crate::TOKIO.get().cloned() else { return };
+        let kind = self.resources.section.repo().key();
+        let total = missing.len();
+        let generation = self.resources.bodies[slot].begin_pull(total);
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            // 拉取在 tokio 里跑，进度用 `Arc<Mutex<usize>>` 往回递 —— 每读一条就 `update`
+            // 一次 UI 是这一层最容易犯的错（同 SSE 合帧那条规矩）。
+            let done = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+            let done2 = done.clone();
+            let task = handle.spawn(async move {
+                let mut out: Vec<(String, Option<ext_search::UnitBody>)> = Vec::new();
+                ext_search::pull_bodies(&engine, kind, &missing, |name, body| {
+                    if let Ok(mut d) = done2.lock() {
+                        *d += 1;
+                    }
+                    out.push((name.to_string(), body));
+                })
+                .await;
+                out
+            });
+            // 进度：100ms 看一眼，**变了才 `cx.notify()`**（同 SSE 合帧那条规矩：
+            // 每读一条就重画一次会把列表打成幻灯片）。这一趟结束 / 取消就退出。
+            let mut last = usize::MAX;
+            let got = loop {
+                if task.is_finished() {
+                    break task.await;
+                }
+                let now = done.lock().map(|d| *d).unwrap_or(0);
+                let alive = this
+                    .update(cx, |this, cx| {
+                        // 槽位**是这一趟出发时的**（`slot` 在闭包外捕获）：拉的过程中
+                        // 用户可能切了段，按当前段写会把正文塞进别人的缓存。
+                        let alive = this.resources.bodies[slot].is_current(generation);
+                        if alive && now != last {
+                            this.resources.bodies[slot].progress(generation, now);
+                            cx.notify();
+                        }
+                        alive
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    // 取消了：等任务自己跑完再走（不 abort —— 已经拉到的几条留着不白花），
+                    // 结果下面按 `is_current` 丢掉。
+                    break task.await;
+                }
+                last = now;
+                smol::Timer::after(std::time::Duration::from_millis(100)).await;
+            };
+            let _ = this.update(cx, |this, cx| {
+                // 取消了 / 又开了一趟：这一趟的结果作废（不写缓存、不改进度）。
+                // 切段不算取消：那一趟拉的还是**原来那段**的正文，落回原槽位。
+                if !this.resources.bodies[slot].is_current(generation) {
+                    return;
+                }
+                match got {
+                    Ok(rows) => {
+                        for (name, body) in rows {
+                            match body {
+                                Some(b) => this.resources.bodies[slot].put(name, b),
+                                // 拉不到不写成「没有正文」（那会让空态撒谎），只记一笔不再问。
+                                None => this.resources.bodies[slot].mark_failed(&name),
+                            }
+                        }
+                    }
+                    Err(e) => log::warn!("读正文任务挂了：{e}"),
+                }
+                this.resources.bodies[slot].end_pull();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Desk#70：「取消」按钮 —— **真的回浏览态**，不弹错。
+    ///
+    /// 以前只 `cancel_pull()`：进度条没了，但搜索词和半套结果还挂在列表上 ——
+    /// 用户按了「取消」却还在看一次搜到一半的结果（评审 D2）。现在两样一起清：
+    ///
+    /// 1. **词**：`InputState` 是唯一真相，清掉它列表那条 `visible_*` 过滤链就回到浏览态
+    ///    （词空 = 不筛），行下的命中预览也跟着消失；
+    /// 2. **进度**：`cancel_pull()` 涨代号，还在飞的那一趟回来对不上，不写缓存也不改进度。
+    ///
+    /// 已经拉到的几条正文**留着**：那是缓存不是结果，下次输入还能省一趟 HTTP
+    /// （decisions 2026-12-05「取消不 abort 任务」）。
+    pub(crate) fn resource_search_cancel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let slot = self.resources.slot();
+        self.resources.bodies[slot].cancel_pull();
+        self.resources.search[slot]
+            .update(cx, |state, cx| state.set_value("", window, cx));
         cx.notify();
     }
 
@@ -985,20 +1236,46 @@ impl Desktop {
         }
         self.resources.cat[slot] = cat;
         self.resources.selected = None;
+        // 只搜可见条目：换了类别，可见集合就变了，缺的那几条接着拉。
+        self.resource_search_typed(cx);
         cx.notify();
     }
 
     pub(crate) fn resource_select(&mut self, sel: Selected, cx: &mut Context<Self>) {
         let name = sel.name_of().to_string();
         let is_ext = matches!(sel, Selected::Ext(_));
+        // 换一条就丢掉上一份命中定位 —— 否则详情会照着别人的行号画高亮。
+        if self.resources.focus_hit.as_ref().is_some_and(|f| f.name != name) {
+            self.resources.focus_hit = None;
+        }
         self.resources.selected = Some(sel);
         // 探针结果按名字存在 `ext_probe` 里，切走再切回照旧显示 —— 不在这里清、也不重跑。
         // Desk#42：进详情拉一次引用段。先清掉旧回包（404 / 未拉 = 整段不画），
         // 回包按 for_name 对照，切走时旧请求后到也不会盖掉新的一条。
         if is_ext {
             self.resources.ext_refs = ExtRefState { for_name: name.clone(), refs: None };
-            self.refresh_ext_refs(name, cx);
+            self.refresh_ext_refs(name.clone(), cx);
+            // Desk#67：进详情拉一次发布历史。详情段只要最近 3 行，所以按 `DETAIL_LIMIT`
+            // 拉；点「全部 N 版 ›」进整页时**另按 `PAGE_LIMIT` 重拉一次** —— 复用这一趟
+            // 就是「说了全部，实际只给了 50 条」（评审 C1）。
+            // 拉不到 = 段里一句话，不画空表、也不猜「没发布过」。
+            self.load_ext_history(name, crate::ext_history::DETAIL_LIMIT, cx);
         }
+        cx.notify();
+    }
+
+    /// Desk#70：点列表行下的命中预览 —— 选中这一条，并记下「哪个文件第几行」，
+    /// 详情就画代码页 + 高亮那一行（票面「点行进详情代码页并高亮命中行」）。
+    pub(crate) fn resource_open_hit(
+        &mut self,
+        sel: Selected,
+        path: String,
+        line: u32,
+        cx: &mut Context<Self>,
+    ) {
+        let name = sel.name_of().to_string();
+        self.resource_select(sel, cx);
+        self.resources.focus_hit = Some(HitFocus { name, path, line });
         cx.notify();
     }
 
@@ -1132,6 +1409,15 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) ->
         View::Categories => crate::resource_write::render_categories(desk, cx),
         View::Trash => crate::resource_write::render_trash(desk, cx),
         View::Upstream => crate::upstream::render(desk, cx),
+        // Desk#67：发布历史整页 —— 列表 + 详情那一块整块让位（左树留着，
+        // 不然「我在哪个段」会丢）。Esc / 「← 回详情」返回。
+        View::Browse if desk.resources.hist.page => {
+            let mut root = div().flex().flex_row().flex_1().h_full().min_w(t().d(0.));
+            if !narrow {
+                root = root.child(render_tree(desk, cx, false));
+            }
+            root.child(crate::ext_history::render_page(desk, cx)).into_any_element()
+        }
         View::Browse => {
             let mut root = div().flex().flex_row().flex_1().h_full().min_w(t().d(0.));
             if !narrow {
@@ -1148,22 +1434,48 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) ->
         }
     };
 
-    // 确认层压在整页上面（归档 / 恢复 / 真删 / 丢掉改动）。
-    // 它要盖住整块内容，所以只在有确认时套一层壳 —— 平时不多一层 flex，少一个
-    // 「空的 flex_1 抢宽度」的机会（坑.md 64/94）。
-    if desk.resources.confirm.is_some() {
-        return div()
-            .relative()
-            .flex()
-            .flex_row()
-            .flex_1()
-            .h_full()
-            .min_w(t().d(0.))
-            .child(body)
-            .child(crate::resource_write::render_confirm(desk, cx))
-            .into_any_element();
+    // 浮层压在整页上面，从下往上：换类别弹层 → 确认层 → 结果面板。
+    // 只在真有浮层时套一层壳 —— 平时不多一层 flex，少一个「空的 flex_1 抢宽度」
+    // 的机会（坑.md 64/94）。批量那两块（Desk#68）与确认层同一套摆法。
+    let mut overlays: Vec<AnyElement> = Vec::new();
+    if desk.resources.batch.picker.is_some() {
+        overlays.push(scrim(crate::ext_batch::render_category_picker(desk, cx)));
     }
-    body
+    if desk.resources.confirm.is_some() {
+        overlays.push(crate::resource_write::render_confirm(desk, cx));
+    }
+    if desk.resources.batch.result.is_some() {
+        overlays.push(scrim(crate::ext_batch::render_result(desk, cx)));
+    }
+    if overlays.is_empty() {
+        return body;
+    }
+    let mut root = div()
+        .relative()
+        .flex()
+        .flex_row()
+        .flex_1()
+        .h_full()
+        .min_w(t().d(0.))
+        .child(body);
+    for layer in overlays {
+        root = root.child(layer);
+    }
+    root.into_any_element()
+}
+
+/// 浮层壳：整块盖住 + 居中 + 一层暗底。确认层自己带这层壳（`render_confirm`），
+/// 批量那两块共用这一份，别各写一遍 `absolute inset_0`。
+fn scrim(inner: AnyElement) -> AnyElement {
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgba(t().p.scrim))
+        .child(inner)
+        .into_any_element()
 }
 
 fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyElement {
@@ -1863,6 +2175,9 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                     .items_center()
                     .gap(t().d(4.))
                     .child(new_btn(cx))
+                    .when(r.section == Section::Extensions, |el| {
+                        el.child(crate::ext_batch::select_button(desk, cx))
+                    })
                     .child(div().flex_1())
                     .child(tools(cx)),
             )
@@ -1886,6 +2201,9 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                     .flex()
                     .items_center()
                     .gap(t().d(6.))
+                    .when(r.section == Section::Extensions, |el| {
+                        el.child(crate::ext_batch::select_button(desk, cx))
+                    })
                     .child(tools(cx))
                     .child(new_btn(cx)),
             )
@@ -1904,6 +2222,10 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
             None => 0,
         },
     };
+    // Desk#70：词非空且这一段正文没拉齐 → 「读正文… N/M」+ 细进度条 + 取消。
+    // 拉齐之后这一块整块不出现（进度条常驻等于让用户以为一直在读）。
+    let progress = if q.is_empty() { None } else { r.bodies[slot].progress_text() };
+    let ratio = r.bodies[slot].progress_ratio();
     list = list.child(
         div()
             .px(t().d(10.))
@@ -1921,7 +2243,50 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                             .text_color(rgb(muted()))
                             .child(format!("{total}")),
                     ),
-            ),
+            )
+            .when_some(progress, |el, line| {
+                el.child(
+                    div()
+                        .mt(t().d(5.))
+                        .flex()
+                        .items_center()
+                        .gap(t().d(6.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(t().fs(11.))
+                                .text_color(rgb(muted()))
+                                .child(line),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .h(t().d(3.))
+                                .rounded(t().r(2.))
+                                .overflow_hidden()
+                                .bg(rgb(t().p.hover))
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(ratio.max(0.02)))
+                                        .bg(rgb(t().p.accent)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("res-search-cancel")
+                                .flex_none()
+                                .cursor_pointer()
+                                .text_size(t().fs(11.))
+                                .text_color(rgb(muted()))
+                                .hover(|el| el.underline())
+                                .child("取消")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.resource_search_cancel(window, cx);
+                                })),
+                        ),
+                )
+            }),
     );
 
     // 上游有变更时的那条带子：**只在有变更时出现**。它不是唯一入口（详情 kv 那行常驻、
@@ -1950,23 +2315,49 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
 
     let mut body = div().flex().flex_col().flex_1();
 
+    // Desk#70：搜索态。词来自上面那个 `InputState`（唯一真相），正文命中来自这一段的缓存。
+    let sv = SearchView { toks: ext_search::tokens(&q), index: &r.bodies[slot] };
+    let searching = sv.active();
+    // 这一列画了几行 —— 空态只在**一行都没画**时出（否则是「有条目还喊空」）。
+    let mut painted = 0usize;
+    // 这一趟已经算出来的**可见条目名**（原顺序）。空态与批量候选集都复用它 ——
+    // 以前空态每帧再调一次 `desk.visible_names()`（整列重算 + 一次 `Vec<String>` 克隆），
+    // 正是「慢得莫名其妙」那一类（评审 B6）。
+    let mut visible: Vec<String> = Vec::new();
+
     match r.section {
         Section::Skills => {
             if let Some(skills) = r.skills.as_ref() {
                 if cat == Some("@hidden") {
+                    // 隐藏档不搜（那一档本来就只列隐藏的），画了几行就记几行 ——
+                    // 否则搜着词切到这一档会冒出「名字、摘要、正文里都没有」。
+                    painted = hidden_skills(skills).len();
+                    visible.extend(hidden_skills(skills).iter().map(|s| s.name.clone()));
                     for s in hidden_skills(skills) {
                         body = body.child(row_btn(
-                            &s.name,
-                            s.description.as_deref().unwrap_or(""),
-                            RowTail::plain("隐藏", t().p.muted),
-                            false,
-                            Selected::Skill(s.name.clone()),
+                            RowArgs {
+                                name: s.name.clone(),
+                                summary: s.description.clone().unwrap_or_default(),
+                                tail: RowTail::plain("隐藏", t().p.muted),
+                                sel: Selected::Skill(s.name.clone()),
+                                hit: None,
+                            },
                             &r.selected,
                             cx,
                         ));
                     }
                 } else {
-                    for s in visible_skills(skills, cat, &q) {
+                    // 名字 / 摘要那层照旧（浏览态不受影响），正文命中在它上面**只加预览**：
+                    // `merge_rows` 保持原 name 顺序（票面 A 方案），不重排。
+                    // 这一趟算出来的**原顺序**也留着：空态那句「扫过 N 条」要用同一份
+                    // 可见集合，别在下面再调一次 `visible_names()` 把整列重算一遍（评审 B6）。
+                    let base = visible_skills(skills, cat, if searching { "" } else { &q });
+                    visible.extend(base.iter().map(|s| s.name.clone()));
+                    let rows = ext_search::merge_rows(base, |s| {
+                        sv.probe(&[&s.name, s.description.as_deref().unwrap_or("")])
+                    });
+                    painted = rows.len();
+                    for (s, hit) in rows {
                         let bad = !s.loadable();
                         // 一颗 chip，优先级高的赢：加载失败 > 未提交 > 上游有新版 > 本地改过。
                         // 「导入的还没提交」时先说「未提交」—— 先解决「只在这台机器上」，
@@ -1998,11 +2389,13 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                             muted()
                         };
                         body = body.child(row_btn(
-                            &s.name,
-                            s.description.as_deref().unwrap_or(""),
-                            RowTail::plain(chip, chip_color),
-                            bad,
-                            Selected::Skill(s.name.clone()),
+                            RowArgs {
+                                name: s.name.clone(),
+                                summary: s.description.clone().unwrap_or_default(),
+                                tail: RowTail::plain(chip, chip_color),
+                                sel: Selected::Skill(s.name.clone()),
+                                hit: hit_row(&hit, &sv, &Selected::Skill(s.name.clone()), cx),
+                            },
                             &r.selected,
                             cx,
                         ));
@@ -2016,15 +2409,33 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
         }
         Section::Prompts => {
             if let Some(prompts) = r.prompts.as_ref() {
-                for p in visible_prompts(prompts, cat, &q) {
+                let base = visible_prompts(prompts, cat, if searching { "" } else { &q });
+                visible.extend(base.iter().map(|p| p.name.clone()));
+                let rows = ext_search::merge_rows(base, |p| {
+                    sv.probe(&[
+                        &p.name,
+                        p.summary.as_deref().or(p.description.as_deref()).unwrap_or(""),
+                    ])
+                });
+                painted = rows.len();
+                for (p, hit) in rows {
                     let is_default = prompts.default.as_deref() == Some(p.name.as_str());
                     let chip = if is_default { "默认" } else if p.loadable() { "" } else { "加载失败" };
                     body = body.child(row_btn(
-                        &p.name,
-                        p.summary.as_deref().or(p.description.as_deref()).unwrap_or(""),
-                        RowTail::plain(chip, if is_default { t().p.accent } else { muted() }),
-                        is_default,
-                        Selected::Prompt(p.name.clone()),
+                        RowArgs {
+                            name: p.name.clone(),
+                            summary: p
+                                .summary
+                                .clone()
+                                .or_else(|| p.description.clone())
+                                .unwrap_or_default(),
+                            tail: RowTail::plain(
+                                chip,
+                                if is_default { t().p.accent } else { muted() },
+                            ),
+                            sel: Selected::Prompt(p.name.clone()),
+                            hit: hit_row(&hit, &sv, &Selected::Prompt(p.name.clone()), cx),
+                        },
                         &r.selected,
                         cx,
                     ));
@@ -2035,19 +2446,44 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
         }
         Section::Extensions => {
             if let Some(view) = r.ext_view() {
-                for row in ext_rows(view, cat, &q) {
+                let base = ext_rows(view, cat, if searching { "" } else { &q });
+                visible.extend(base.iter().map(|row| row.name.clone()));
+                let rows = ext_search::merge_rows(base, |row| {
+                    sv.probe(&[&row.name, row.summary.as_deref().unwrap_or("")])
+                });
+                painted = rows.len();
+                // Desk#68：选择模式与浏览态是**两套行**。浏览态那套（`row_btn`）点一下进详情；
+                // 选择态点一下只勾选 —— 一个元素两种语义最容易误选。
+                // 搜索（Desk#70）只管「哪些行留下」，两套行都照它过滤：选择态里也搜得到，
+                // 只是勾选框那套行不挂命中预览（勾选是批量动作，预览会挤掉引用数那行）。
+                let batch = r.batch.mode;
+                for (row, hit) in rows {
                     let (chip, chip_color, chip_danger) = row.chip();
+                    if batch {
+                        body = body.child(crate::ext_batch::row(
+                            &row.name,
+                            row.summary.as_deref().unwrap_or(""),
+                            (chip, chip_color, chip_danger),
+                            &row.category.join(" · "),
+                            row.kind,
+                            desk,
+                            cx,
+                        ));
+                        continue;
+                    }
                     // 9-C：草稿比档位更要紧 —— 同一右对齐槽位二选一，不画两个。
                     let tail = match pending_link_style(row.draft) {
                         Some((label, color)) => RowTail::pending(label, color),
                         None => RowTail::plain(chip, chip_color),
                     };
                     body = body.child(row_btn(
-                        &row.name,
-                        row.summary.as_deref().unwrap_or(""),
-                        tail,
-                        chip_danger,
-                        Selected::Ext(row.name.clone()),
+                        RowArgs {
+                            name: row.name.clone(),
+                            summary: row.summary.clone().unwrap_or_default(),
+                            tail,
+                            sel: Selected::Ext(row.name.clone()),
+                            hit: hit_row(&hit, &sv, &Selected::Ext(row.name.clone()), cx),
+                        },
                         &r.selected,
                         cx,
                     ));
@@ -2057,7 +2493,163 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
             }
         }
     }
+
+    // Desk#70 镜头 6：第一次输入、正文还在路上 —— 这一列先给一句「在读什么」，
+    // 不让列表空着让人以为「搜不到」。进度条本身在搜索框下面。
+    if searching && painted == 0 && let Some(line) = r.bodies[slot].progress_text() {
+        body = body.child(crate::states::inline(crate::states::Phase::loading(format!(
+            "{line} —— 首屏只等这一趟，之后都从缓存搜"
+        ))));
+    }
+
+    // Desk#70 空态：扫完了、一条都没命中 —— 必须说清「不是没搜」。
+    // 还在读正文时这里不画空态（上面已经有进度条了，两句话一起出等于自相矛盾）。
+    // 「不是没搜」这句话只有在**真扫过**时才成立：缓存没拉齐（还在飞 / 引擎没连上 /
+    // 清单都还没到）就只画进度那一句，不许把「还没读」说成「读过了没有」。
+    if searching
+        && painted == 0
+        && r.bodies[slot].progress_text().is_none()
+        && r.bodies[slot].scanned_all(&visible)
+        && !r.loading
+        && r.error.is_none()
+        && cat != Some("@hidden")
+    {
+        let (head, why) = ext_search::empty_text(
+            &q,
+            r.bodies[slot].scanned(),
+            r.bodies[slot].files_scanned(),
+        );
+        body = body.child(crate::states::inline(crate::states::Phase::empty(head, Some(why))));
+    }
+
+    // 选择模式的这三块**只在选择模式里出现**：浏览态零污染（票面钉的）。
+    if r.section == Section::Extensions {
+        // 能勾的那批**要带档位**（`row_selectable` 按 `ExtKind` 判），所以这里仍走
+        // `ext_selectable` —— 上面那份 `visible` 只有名字，拿它过滤会把「内置 / 变体
+        // 不可勾」判错。空态与批量候选集复用 `visible` 已经省掉了那一份克隆。
+        let selectable = ext_selectable(r, cat, &q);
+        if r.batch.mode {
+            list = list.child(crate::ext_batch::select_bar(desk, selectable, cx));
+        }
+        // 底部条压在**最底下**（demo 里它盖在仓片上面）：先仓片、后条，顺序反了条就悬在半空。
+        return list
+            .child(body)
+            .child(repo_plaque(r, cx))
+            .when(r.batch.mode, |el| el.child(crate::ext_batch::bottom_bar(desk, false, cx)))
+            .into_any_element();
+    }
     list.child(body).child(repo_plaque(r, cx)).into_any_element()
+}
+
+/// 当前筛选下**能勾**的那些名字（全选三态与「全选」按钮共用这一份）。
+///
+/// 口径跟列表完全一致：先按同一套 `ext_rows` 摊平，再按 `row_selectable` 过滤 ——
+/// 另算一遍就会出现「全选勾上的比看得见的多一条」。
+pub(crate) fn ext_selectable(r: &ResourceState, cat: Option<&str>, q: &str) -> std::collections::BTreeSet<String> {
+    let Some(view) = r.ext_view() else {
+        return Default::default();
+    };
+    ext_rows(view, cat, q)
+        .into_iter()
+        .filter(|row| crate::ext_batch::row_selectable(&row.name, row.kind))
+        .map(|row| row.name)
+        .collect()
+}
+
+/// 行下那一条预览（A 混排）。`RowHit::NameOnly` 走「名字命中」，`Body` 走预览行。
+fn hit_row(
+    hit: &RowHit,
+    sv: &SearchView<'_>,
+    sel: &Selected,
+    cx: &mut Context<Desktop>,
+) -> Option<AnyElement> {
+    // 没在搜就什么都不挂 —— 浏览态的行跟加搜索之前**一字不差**（否则每一行都顶着
+    // 一句「名字命中」，那是把「在搜」当成常态）。
+    if !sv.active() {
+        return None;
+    }
+    match hit {
+        RowHit::NameOnly => Some(
+            div()
+                .pt(t().d(2.))
+                .text_size(t().fs(10.5))
+                .text_color(rgb(t().p.faint))
+                .child("名字命中")
+                .into_any_element(),
+        ),
+        RowHit::Body(hits) => {
+            let (path, line) = hits.first()?;
+            // 点预览行 = 进详情代码页并定位到这一行（票面「点行进详情代码页并高亮命中行」）。
+            // 行本身已经能点进详情，但预览行是**具体的那个位置** —— 点它该落在那一行上。
+            let (sel, path_s, line_n) = (sel.clone(), path.to_string(), line.line);
+            let mut row = div()
+                .id(ElementId::Name(
+                    format!("res-hit-{}", sel.name_of()).into(),
+                ))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.resource_open_hit(sel.clone(), path_s.clone(), line_n, cx);
+                }))
+                .mt(t().d(3.))
+                .flex()
+                .items_center()
+                .gap(t().d(6.))
+                .min_w(t().d(0.))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(crate::board_art::mono())
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(t().p.accent_fg))
+                        .child(format!("{path}:{}", line.line)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .min_w(t().d(0.))
+                        .overflow_hidden()
+                        .font_family(crate::board_art::mono())
+                        .text_size(t().fs(10.5))
+                        .child(hl_segments(&line.text, sv)),
+                );
+            // 票面：「其余文件名以『还有 K 个文件命中：…』附在行下」。只报个数不算
+            // 交代 —— 用户要知道**是哪几个**才决定要不要点进去（评审 D1）。
+            // 最多点 3 个名字，多的用 `…` 收尾（一行放不下就不硬塞）。
+            let more = hits.more_files();
+            if !more.is_empty() {
+                row = row.child(
+                    div()
+                        .flex_none()
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(t().p.faint))
+                        .child(ext_search::more_files_text(&more)),
+                );
+            }
+            // 「N 处命中」：这一条总共命中几行（多文件时跟上面那句一起说明「只看了第一条」）。
+            row = row.child(
+                div()
+                    .flex_none()
+                    .ml_auto()
+                    .text_size(t().fs(10.5))
+                    .text_color(rgb(t().p.faint))
+                    .child(format!("{} 处命中", hits.total())),
+            );
+            Some(row.into_any_element())
+        }
+    }
+}
+
+/// 命中行原文，命中词垫底色（`<em>`）。
+fn hl_segments(text: &str, sv: &SearchView<'_>) -> AnyElement {
+    let mut row = div().flex().min_w(t().d(0.)).overflow_hidden().whitespace_nowrap();
+    for (part, hot) in ext_search::highlight(text.trim(), &sv.toks) {
+        let mut seg = div().flex_none().whitespace_nowrap();
+        if hot {
+            seg = seg.bg(rgb(t().p.accent_soft)).text_color(rgb(t().p.accent_fg));
+        }
+        row = row.child(seg.child(part));
+    }
+    row.into_any_element()
 }
 
 /// 哪一段在画占位（决定「在等什么」那句话）。
@@ -2138,15 +2730,19 @@ impl RowTail {
     }
 }
 
-fn row_btn(
-    name: &str,
-    summary: &str,
+/// 一行。搜索时行下多一条 `hit` 预览（Desk#70）；浏览态传 `None`，画出来跟加搜索之前一样。
+struct RowArgs {
+    name: String,
+    summary: String,
     tail: RowTail,
-    _hot: bool,
     sel: Selected,
-    current: &Option<Selected>,
-    cx: &mut Context<Desktop>,
-) -> AnyElement {
+    /// Desk#70：行下那条命中预览（`None` = 没在搜 / 这一行没有预览可画）。
+    hit: Option<AnyElement>,
+}
+
+fn row_btn(a: RowArgs, current: &Option<Selected>, cx: &mut Context<Desktop>) -> AnyElement {
+    let RowArgs { name, summary, tail, sel, hit } = a;
+    let (name, summary) = (name.as_str(), summary.as_str());
     let on = current.as_ref() == Some(&sel);
     // 点行尾「N 处待发布 ›」：先选中这一行，再进该条的发布视图（复用既有选中流，
     // 不顺着一整列同名 id 打开一个不属于任何条目的 Publish 页）。
@@ -2207,6 +2803,7 @@ fn row_btn(
                 .line_height(t().d(16.))
                 .child(summary.to_string()),
         )
+        .when_some(hit, |el, hit| el.child(hit))
         .into_any_element()
 }
 
@@ -2576,10 +3173,28 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     head = head.child(acts);
     body = body.child(head);
 
+    // Desk#70：从命中行点进来的，详情正文最上面先给代码页（行号 + 命中行高亮）。
+    // 只有这一条的缓存里有那个文件才画 —— 没拉过就不假装「文件是空的」。
+    if let Some(focus) = r.focus_hit.as_ref().filter(|f| f.name == name)
+        && let Some(block) = hit_code_page(desk, &name, focus, cx)
+    {
+        body = body.child(block);
+    }
+
     // 9-C：草稿横幅在头部按钮行**下方**、详情正文上方；点「去发布」复用既有入口。
     // ext_row 由同一份 ext_rows() 归一得来，跟行尾链接的 N 永远是同一个数。
+    // Desk#67：回滚后的蓝横幅压在 amber 那条之前 —— 刚做过回滚这件事比
+    // 「有改动没发布」更该先说，两条同时挂着时蓝色在上（两种颜色，两件事）。
+    // 只在扩展段画：`rolled` 是扩展的回滚后态，别把蓝横幅挂到技能 / 提示词的详情上。
+    let roll_banner = if desk.resources.section == Section::Extensions {
+        crate::ext_history::render_roll_banner(desk, cx)
+    } else {
+        None
+    };
     let banner_draft = ext_row.as_ref().and_then(|row| row.draft);
-    if let Some(text) = pending_banner(banner_draft) {
+    if let Some(banner) = roll_banner {
+        body = body.child(banner);
+    } else if let Some(text) = pending_banner(banner_draft) {
         body = body.child(
             div()
                 .mt(t().d(2.))
@@ -2698,6 +3313,15 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                 let legacy = e.legacy;
                 let can_run = e.kind == ExtKind::On;
 
+                // Desk#67：发布历史段（demo 的入口 A：常驻最近 3 版 + 「全部 N 版 ›」）。
+                // 段序照 demo：历史段在引用段之前（demo 镜头 1 的 `d-body`：摘要 → 历史 → 引用）。
+                // 只对 `kind == on` 画历史行；其余三档段里一句话说明（见 `render_section`）。
+                body = body.child(crate::ext_history::render_section(
+                    desk,
+                    crate::ext_history::kind_has_history(e.kind),
+                    cx,
+                ));
+
                 // Desk#42：常驻引用段 —— 404 / 未拉到时 r.ext_refs.for_selection 为 None，
                 // 整段不出现（不画红）；空数组是明确没人用，画一句话；有引用就逐行 chip + 名字 + detail。
                 if let Some(block) = render_ext_refs(r, name, cx) {
@@ -2718,6 +3342,122 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         }
     }
     body.into_any_element()
+}
+
+/// Desk#70：详情里的代码页（从命中预览点进来时）。行号 + 命中行垫底 + `<em>` 高亮。
+///
+/// 内容来自**已经拉好的正文缓存**（`BodyIndex`）—— 不为看一眼再打一趟 `file`。
+/// 缓存里没有这个文件（还没拉齐 / 拉失败）就整块不画，别画一个空代码页冒充「文件是空的」。
+fn hit_code_page(
+    desk: &Desktop,
+    name: &str,
+    focus: &HitFocus,
+    cx: &mut Context<Desktop>,
+) -> Option<AnyElement> {
+    let r = &desk.resources;
+    let slot = r.section.slot();
+    let body = r.bodies[slot].cached(name)?;
+    let file = body.files.get(&focus.path)?;
+    let toks = ext_search::tokens(r.search[slot].read(cx).value().trim());
+    // 高亮跟着**当前搜索词**走：改了词但定位还停在旧行时，只那一行垫底、不再加词底。
+    let line_hits: std::collections::HashSet<u32> =
+        ext_search::file_hits(&file.text, &toks).into_iter().map(|h| h.line).collect();
+
+    let mut code = div()
+        .flex()
+        .flex_col()
+        .gap(t().d(1.))
+        .py(t().d(4.))
+        .rounded(t().r(8.))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line_soft))
+        .font_family(crate::board_art::mono())
+        .text_size(t().fs(11.5));
+    // 上限 400 行：代码页是「看一眼命中上下文」，不是编辑器；几十 MB 的文件在这里
+    // 铺开会把首帧拖死（`files` 端点已经跳过 >512KB，但 400 行是渲染侧自己的闸）。
+    const MAX_LINES: usize = 400;
+    let lines: Vec<&str> = file.text.lines().collect();
+    let focus_at = focus.line as usize;
+    // 命中行在很后面时从它前面几行开始画，别让用户自己滚 300 行找。
+    let start = focus_at.saturating_sub(6).min(lines.len());
+    let end = (start + MAX_LINES).min(lines.len());
+    for (i, text) in lines.iter().enumerate().skip(start).take(end - start) {
+        let n = (i + 1) as u32;
+        let hot_line = line_hits.contains(&n);
+        let at_focus = n == focus.line;
+        let mut row = div()
+            .flex()
+            .gap(t().d(12.))
+            .px(t().d(10.))
+            .when(hot_line || at_focus, |el| el.bg(rgb(t().p.warn_soft)))
+            .child(
+                div()
+                    .flex_none()
+                    .w(t().d(28.))
+                    .text_color(rgb(if at_focus { t().p.accent_fg } else { t().p.faint }))
+                    .child(format!("{n}")),
+            );
+        let mut tx = div().flex().min_w(t().d(0.)).overflow_hidden().whitespace_nowrap();
+        for (part, hot) in ext_search::highlight(text, &toks) {
+            let mut seg = div().flex_none().whitespace_nowrap();
+            if hot {
+                seg = seg.bg(rgb(t().p.accent_soft)).text_color(rgb(t().p.accent_fg));
+            }
+            tx = tx.child(seg.child(part));
+        }
+        row = row.child(tx);
+        code = code.child(row);
+    }
+    if end < lines.len() {
+        code = code.child(
+            div()
+                .px(t().d(10.))
+                .text_size(t().fs(10.5))
+                .text_color(rgb(t().p.faint))
+                .child(format!("… 还有 {} 行（这里只画 {MAX_LINES} 行）", lines.len() - end)),
+        );
+    }
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(t().d(4.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t().d(8.))
+                    .child(
+                        div()
+                            .font_family(crate::board_art::mono())
+                            .text_size(t().fs(11.))
+                            .text_color(rgb(t().p.accent_fg))
+                            .child(format!("{}:{}", focus.path, focus.line)),
+                    )
+                    .child(
+                        div()
+                            .text_size(t().fs(10.5))
+                            .text_color(rgb(t().p.faint))
+                            .child("命中行"),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("res-hit-clear")
+                            .cursor_pointer()
+                            .text_size(t().fs(10.5))
+                            .text_color(rgb(t().p.muted))
+                            .hover(|el| el.underline())
+                            .child("收起")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.resources.focus_hit = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(code)
+            .into_any_element(),
+    )
 }
 
 /// Desk#43：详情末尾那张只读探针卡（照 `demo/ext-health/preview.html` 的 2-A）。

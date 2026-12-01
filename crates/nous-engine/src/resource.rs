@@ -73,6 +73,77 @@ pub struct RepoPending {
     pub extra: HashMap<String, serde_json::Value>,
 }
 
+/// `GET /v1/repos/{repo}/history` 回包里 `items[]` 的一条：一次动过这个目录的提交。
+///
+/// `version` / `summary` 是内核 #116 才有的（从该提交里的 `<name>/nous.json` 读），
+/// 老引擎的 `history` 只有前四个字段 —— 两个都缺省成 `None`，**不许解析失败**：
+/// 少两个可选字段不该让整条历史消失。
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryItem {
+    /// 完整 sha。回滚按它定位（不是短 sha，也不是版本号）。
+    #[serde(default)]
+    pub hash: String,
+    /// ISO 时间戳（`2026-12-04T14:32:11+08:00`）。
+    #[serde(default)]
+    pub at: Option<String>,
+    /// 提交人。
+    #[serde(default)]
+    pub actor: Option<String>,
+    /// 提交文案原文，客户端不改写、不截断（截断是渲染层的事）。
+    #[serde(default)]
+    pub message: String,
+    /// 那一版清单里的 `version`（发布时打的 tag）；老提交没有 → `None`，列表回落短 sha。
+    #[serde(default)]
+    pub version: Option<String>,
+    /// 那一版清单里的 `summary`。没有就不是「空摘要」，是「这一版没写」。
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+impl HistoryItem {
+    /// 列表上显示的版本号：有 tag 用它，没有就回落**短 sha**（7 位）。
+    /// 不造「v?」，也不把短 sha 拼成假版本号 —— 那一格写的是什么就是什么。
+    pub fn label(&self) -> String {
+        match self.version.as_deref().filter(|v| !v.trim().is_empty()) {
+            Some(v) => v.to_string(),
+            None => self.hash.chars().take(7).collect(),
+        }
+    }
+}
+
+/// `GET /v1/repos/{repo}/history?name=&limit=` 的回包。
+///
+/// 引擎已按从新到旧排好，客户端**不许**再排一次（置顶那套的教训）。
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct RepoHistory {
+    #[serde(default)]
+    pub items: Vec<HistoryItem>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `POST /v1/repos/{repo}/rollback` 的回包：checkout 完停在**工作区**，不 commit、不 push。
+///
+/// `head` 是回滚后仓的 HEAD 短 sha；`filesChanged` 是相对仓根的路径
+/// （`<ext>/index.js`），原样画进确认层之后的红框 / 横幅，不改写。
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RollbackResult {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub hash: String,
+    #[serde(default)]
+    pub head: Option<String>,
+    #[serde(default)]
+    pub files_changed: Vec<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
 /// 私库根下这些**顶层名**是仓级簿记文件，不是一条可发布的内容单元 ——
 /// 算「N 处待发布」时排除掉，否则扩展仓永远多算两三处。名单只在这里写一次。
 pub const REPO_LEVEL_NAMES: &[&str] = &[
@@ -412,6 +483,66 @@ mod tests {
         {"name":"skills","state":"tracked","aheadCommits":0,"paths":["skills/nous.json"]},
         {"name":"test","state":"tracked","aheadCommits":0,"paths":["test/index.js"]}
     ]}"#;
+
+    /// 活样本：`GET /v1/repos/extend/history?name=tool-journal&limit=3`（内核 #116 的形状；
+    /// 后半条是**老引擎**的回包 —— 没有 `version` / `summary`）。
+    const EXT_HISTORY: &str = r#"{"items":[
+        {"hash":"a91f3c2d4e5f60718293a4b5c6d7e8f901234567","at":"2026-12-04T14:32:11+08:00",
+         "actor":"JoeWest","message":"tool-journal: 追加模式写日志","version":"v1.2.0",
+         "summary":"把每次工具调用写进会话日志（追加模式）"},
+        {"hash":"7bd0e41aaabbbcccdddeeefff000111222333444","at":"2026-11-28T21:40:02+08:00",
+         "actor":"JoeWest","message":"修：盘满时不再静默丢行"}
+    ]}"#;
+
+    #[test]
+    fn history_item_version_and_summary_are_optional() {
+        let h: RepoHistory = serde_json::from_str(EXT_HISTORY).unwrap();
+        assert_eq!(h.items.len(), 2);
+        assert_eq!(h.items[0].version.as_deref(), Some("v1.2.0"));
+        assert_eq!(h.items[0].label(), "v1.2.0");
+        assert_eq!(
+            h.items[0].summary.as_deref(),
+            Some("把每次工具调用写进会话日志（追加模式）")
+        );
+        // 老引擎：缺两个可选字段不是错误，列表回落短 sha（不造「v?」也不拼假版本号）。
+        assert_eq!(h.items[1].version, None);
+        assert_eq!(h.items[1].summary, None);
+        assert_eq!(h.items[1].label(), "7bd0e41");
+        // 空字符串的 version 等于没有（引擎写成 `"version":""` 时同样回落）。
+        let blank: RepoHistory = serde_json::from_str(
+            r#"{"items":[{"hash":"abc1234def","message":"m","version":""}]}"#,
+        )
+        .unwrap();
+        assert_eq!(blank.items[0].label(), "abc1234");
+    }
+
+    #[test]
+    fn history_item_keeps_unknown_fields() {
+        // 内核以后给 `files[]` / `draft` 之类：不因多一个字段整条解析失败，也不丢掉。
+        let h: RepoHistory = serde_json::from_str(
+            r#"{"items":[{"hash":"a","message":"m","files":["a/index.js"],"tag":"x"}],"repo":"extend"}"#,
+        )
+        .unwrap();
+        assert_eq!(h.items[0].extra["files"][0], "a/index.js");
+        assert!(h.extra.contains_key("repo"));
+    }
+
+    #[test]
+    fn rollback_result_parses_files_changed() {
+        let r: RollbackResult = serde_json::from_str(
+            r#"{"name":"tool-journal","hash":"7bd0e41aaab","head":"7bd0e41",
+                "filesChanged":["tool-journal/index.js","tool-journal/nous.json"]}"#,
+        )
+        .unwrap();
+        assert_eq!(r.name, "tool-journal");
+        assert_eq!(r.head.as_deref(), Some("7bd0e41"));
+        assert_eq!(r.files_changed.len(), 2);
+        assert_eq!(r.files_changed[1], "tool-journal/nous.json");
+        // 老内核不返回 filesChanged 时不许解析失败：空数组 = 「引擎没报」不是「没文件动」。
+        let bare: RollbackResult = serde_json::from_str(r#"{"name":"x","hash":"y"}"#).unwrap();
+        assert!(bare.files_changed.is_empty());
+        assert_eq!(bare.head, None);
+    }
 
     #[test]
     fn repo_pending_parses_units() {

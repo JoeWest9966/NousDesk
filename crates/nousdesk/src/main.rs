@@ -29,9 +29,19 @@ mod data_console_tests;
 mod draft_store;
 mod editor;
 mod editor_presets;
+// Desk#70 全文搜索：正文索引 / 词法 / 命中计算（UI 只做接线）。
+mod ext_search;
+#[cfg(test)]
+mod ext_search_tests;
 mod elements;
+mod ext_history;
+#[cfg(test)]
+mod ext_history_tests;
 #[cfg(test)]
 mod elements_tests;
+mod ext_batch;
+#[cfg(test)]
+mod ext_batch_tests;
 mod export;
 mod fonts;
 mod link_bar;

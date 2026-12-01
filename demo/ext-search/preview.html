@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>demo · 扩展全文搜索</title>
+<style>
+:root{
+  --panel:#fff; --line:#e6e6e6; --line-soft:#eee;
+  --text:#1a1a1a; --text2:#333; --muted:#999; --faint:#aaa;
+  --accent:#07c160; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
+  --amber:#d97a00; --amber-soft:#fdf3e3; --amber-fg:#a35d00;
+  --danger:#e64340; --danger-soft:#fdecec; --danger-fg:#b02a28;
+  --hover:#f2f2f2; --hl:#fff2a8;
+}
+*{box-sizing:border-box;}
+html,body{margin:0;padding:0;}
+body{background:#fbfbfa;color:var(--text);
+  font-family:"Noto Sans CJK SC","Source Han Sans SC","PingFang SC",system-ui,sans-serif;
+  font-size:14px;line-height:1.55;padding:36px 44px 90px;}
+header.page{max-width:1480px;margin:0 auto 26px;}
+header.page h1{font-size:22px;font-weight:600;letter-spacing:-.02em;margin:0 0 8px;}
+header.page .lede{font-size:13px;color:#555;max-width:100ch;margin:0;}
+
+.ctrls{max-width:1480px;margin:0 auto 18px;display:flex;gap:26px;flex-wrap:wrap;
+  background:#fff;border:1px solid #e8e8e6;border-radius:12px;padding:12px 16px;}
+.ctrl h3{margin:0 0 6px;font-size:11.5px;font-weight:600;color:#888;letter-spacing:.03em;}
+.ctrl .opts{display:flex;gap:5px;}
+.opt{height:26px;padding:0 10px;border:1px solid var(--line);border-radius:7px;
+  font-size:12px;color:var(--text2);background:#fff;cursor:pointer;white-space:nowrap;}
+.opt.on{background:#1a1a1a;color:#fff;border-color:#1a1a1a;}
+
+.win{max-width:1480px;margin:0 auto;display:flex;border:1px solid #dcdcda;
+  border-radius:10px;overflow:hidden;background:var(--panel);height:600px;position:relative;}
+.rail{width:60px;flex:none;background:#2e2e2e;display:flex;flex-direction:column;
+  align-items:center;padding:12px 0 10px;gap:19px;}
+.ri{width:18px;height:18px;border-radius:5px;background:#3f3f3f;}
+.ri.on{background:var(--accent);}
+.grow{flex:1;}
+
+.tree{width:226px;flex:none;border-right:1px solid var(--line);}
+.tree-hd{padding:12px 12px 8px;font-size:13px;}
+.segs{margin:0 10px 6px;display:flex;gap:3px;background:var(--hover);border-radius:7px;}
+.seg{flex:1;text-align:center;padding:7px 0;font-size:12px;color:var(--muted);background:var(--panel);}
+.seg.on{background:var(--accent-soft);color:var(--accent-fg);}
+.tree-body{padding:6px 8px;display:flex;flex-direction:column;gap:1px;}
+.staterow{display:flex;align-items:center;gap:6px;padding:5px 8px;font-size:12px;color:var(--text2);border-radius:5px;}
+.staterow .n{margin-left:auto;color:var(--muted);font-size:12px;}
+
+.list{width:360px;flex:none;border-right:1px solid var(--line);display:flex;flex-direction:column;}
+.list-hd{display:flex;align-items:center;gap:8px;padding:12px 12px 0;}
+.sect{font-size:13px;}
+.list-hd .n{margin-left:auto;font-size:11px;color:var(--faint);}
+
+.searchwrap{margin:9px 12px 8px;}
+.search{height:30px;border:1px solid var(--line);border-radius:7px;display:flex;align-items:center;gap:7px;padding:0 9px;background:#fff;}
+.search:focus-within{border-color:#9fd9b6;}
+.search .ic{font-size:12px;color:var(--faint);}
+.search input{flex:1;border:0;outline:0;font-size:12.5px;font-family:inherit;background:transparent;color:var(--text);min-width:0;}
+.search input::placeholder{color:var(--faint);}
+.search .kind{font-size:10.5px;color:var(--faint);white-space:nowrap;}
+.sync{margin-top:5px;font-size:11px;color:var(--muted);display:flex;align-items:center;gap:6px;}
+.bar{flex:1;height:3px;background:var(--hover);border-radius:2px;overflow:hidden;}
+.bar i{display:block;height:100%;background:var(--accent);width:0;transition:width .08s linear;}
+.scope{margin-top:5px;font-size:11px;color:var(--muted);}
+.scope b{color:var(--text2);font-weight:600;}
+
+.rows{flex:1;overflow:auto;}
+.row{padding:8px 12px;border-bottom:1px solid var(--line-soft);cursor:pointer;}
+.row:hover{background:#fafaf8;}
+.row.on{background:var(--accent-soft);}
+.rtop{display:flex;align-items:center;gap:8px;}
+.rname{font-size:12.5px;}
+.chip{margin-left:auto;font-size:10.5px;color:var(--muted);}
+.hitline{margin-top:3px;font-family:ui-monospace,"JetBrains Mono",monospace;font-size:11px;color:#555;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:#fbfbf8;border-left:2px solid #e4e4d8;padding:1px 6px;}
+.hitline .f{color:var(--accent-fg);}
+.hitline em{background:var(--hl);font-style:normal;color:#1a1a1a;border-radius:2px;}
+.sum{margin-top:2px;font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+
+/* B：专属结果区 */
+.res-hd{padding:8px 12px 4px;font-size:11.5px;color:var(--muted);}
+.res-hd b{color:var(--text2);}
+.grp{border-bottom:1px solid var(--line-soft);}
+.grp-hd{display:flex;align-items:center;gap:7px;padding:7px 12px 5px;font-size:12px;cursor:pointer;}
+.grp-hd:hover{background:#fafaf8;}
+.grp-hd .nm{font-weight:600;}
+.grp-hd .tot{margin-left:auto;font-size:10.5px;color:var(--faint);}
+.frow{display:flex;gap:8px;padding:4px 12px 5px 24px;font-size:11.5px;cursor:pointer;align-items:baseline;}
+.frow:hover{background:#fafaf8;}
+.frow.on{background:var(--accent-soft);}
+.frow .fp{font-family:ui-monospace,monospace;font-size:11px;color:var(--accent-fg);white-space:nowrap;}
+.frow .fc{font-size:10.5px;color:var(--faint);white-space:nowrap;}
+.frow .snip{font-family:ui-monospace,monospace;font-size:10.5px;color:#666;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+
+.empty{padding:26px 18px;text-align:center;color:var(--muted);font-size:12px;line-height:1.7;}
+.empty b{color:var(--text2);}
+.empty .q{font-family:ui-monospace,monospace;color:#555;background:#f5f5f2;border-radius:4px;padding:1px 5px;}
+
+.detail{flex:1;display:flex;flex-direction:column;overflow:auto;}
+.d-hd{padding:13px 18px 9px;border-bottom:1px solid var(--line-soft);display:flex;align-items:center;gap:9px;}
+.d-name{font-size:15px;font-weight:600;}
+.d-file{margin-left:auto;font-family:ui-monospace,monospace;font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:5px;padding:1px 7px;}
+.d-body{padding:10px 0;font-size:12.5px;color:var(--text2);}
+.code{font-family:ui-monospace,"JetBrains Mono",monospace;font-size:11.5px;line-height:1.65;}
+.cl{display:flex;gap:12px;padding:0 18px;}
+.cl .ln{color:#c4c4c4;min-width:28px;text-align:right;user-select:none;}
+.cl .tx{white-space:pre-wrap;}
+.cl.hit{background:#fffdf0;}
+.cl.hit .tx em{background:var(--hl);font-style:normal;border-radius:2px;}
+.hintbox{margin:14px 18px 0;border:1px dashed var(--line);border-radius:9px;padding:11px 13px;color:var(--muted);font-size:12px;}
+
+.lens{position:fixed;right:16px;top:16px;width:236px;background:#fff;border:1px solid #e0e0dc;border-radius:11px;padding:11px 13px;z-index:20;box-shadow:0 8px 26px rgba(0,0,0,.09);font-size:12px;}
+.lens h4{margin:0 0 7px;font-size:11.5px;color:#888;letter-spacing:.03em;}
+.lens .li{padding:4px 7px;border-radius:6px;color:var(--text2);cursor:pointer;}
+.lens .li:hover{background:var(--hover);}
+.lens .li b{color:var(--text);}
+.hint{max-width:1480px;margin:14px auto 0;font-size:12px;color:#888;}
+</style>
+</head>
+<body>
+<header class="page">
+  <h1>扩展 · 全文搜索（正文）</h1>
+  <p class="lede">搜索框从「名字 / 摘要」扩到「文件正文」，<b>零新端点</b>：客户端用已有的 <code>GET /v1/extensions/files</code> + <code>file</code> 把可见条目的正文并发拉一次、按 <code>etag</code> 缓存，之后纯本地搜（多词 AND、大小写不敏感）。N 还小（扩展 6 条），首次一趟秒级；等哪天几百条再换到引擎端 grep，搜索框形状不用动。</p>
+</header>
+
+<div class="ctrls">
+  <div class="ctrl">
+    <h3>命中怎么呈现</h3>
+    <div class="opts" id="c1">
+      <button class="opt on" data-v="a">A · 列表混排 + 行内命中行</button>
+      <button class="opt" data-v="b">B · 专属结果区（按文件分组）</button>
+    </div>
+  </div>
+  <div class="ctrl">
+    <h3>搜到之后</h3>
+    <div class="opts" id="c2">
+      <button class="opt on" data-v="a">A · 点行看代码页（命中行高亮）</button>
+      <button class="opt" data-v="b">B · 只给命中行，不跳代码</button>
+    </div>
+  </div>
+</div>
+
+<div class="win" id="win">
+  <div class="rail">
+    <div class="ri"></div><div class="ri"></div><div class="ri"></div>
+    <div class="ri on"></div><div class="ri"></div><div class="ri"></div>
+    <div class="grow"></div><div class="ri"></div>
+  </div>
+  <div class="tree">
+    <div class="tree-hd">资源</div>
+    <div class="segs">
+      <div class="seg">技能&nbsp;&nbsp;6</div>
+      <div class="seg">提示词&nbsp;&nbsp;7</div>
+      <div class="seg on">扩展&nbsp;&nbsp;7</div>
+    </div>
+    <div class="tree-body">
+      <div class="staterow">启用中<span class="n">6</span></div>
+      <div class="staterow">内置<span class="n">1</span></div>
+      <div class="staterow">加载失败<span class="n">1</span></div>
+      <div class="staterow" style="color:var(--muted)">本机没装<span class="n">0</span></div>
+      <div class="staterow" style="color:var(--muted)">垃圾站<span class="n">0</span></div>
+    </div>
+  </div>
+  <div class="list" id="list"></div>
+  <div class="detail" id="detail"></div>
+</div>
+<p class="hint">右上「镜头」按场景跳。默认 <b>A · 混排</b>：命中行直接挂在列表条目下（一行 `<code>index.js:12 · …上次写的正则…</code>`），不改变列表的节奏；<b>B</b> 把命中单独成区、按文件分组，密度高但多一层。</p>
+
+<div class="lens">
+  <h4>镜头</h4>
+  <div class="li" data-l="1"><b>现状对照</b>：只搜名字/摘要（清空搜索框）</div>
+  <div class="li" data-l="2"><b>全文命中 · A 混排</b>（q = <code>正则</code>）</div>
+  <div class="li" data-l="3"><b>全文命中 · B 专属区</b>（同一 q）</div>
+  <div class="li" data-l="4"><b>多词 AND</b>（q = <code>盘满 跳过</code>，只有一行同时含两词）</div>
+  <div class="li" data-l="5"><b>搜不到</b>：名字与正文都没有</div>
+  <div class="li" data-l="6"><b>首次拉正文</b>：进度与可取消</div>
+</div>
+
+<script>
+// ── 语料：模拟从 files + file 拉回来的正文 ──
+const UNITS = [
+  { name:"nous",         cat:"Core",         sum:"核心：agent 的自我介绍与工作目录",
+    files:{ "index.js":[
+      "// nous 核心扩展：自我介绍", "export const handles = ['identity'];",
+      "export function identity(env) { return { dir: env.cwd }; }"] } },
+  { name:"tool-journal", cat:"Basics · Logs", sum:"把每次工具调用写进会话日志（追加模式）",
+    files:{ "index.js":[
+      "// 上次写的正则：/^\\s*\"?(tool|call)/i",
+      "const RE = /^\\s*\"?(tool|call)/i;",
+      "export async function log(line, ws) {",
+      "  if (!RE.test(line)) return;   // 不是工具调用就跳过",
+      "  await ws.append(line + '\n');",
+      "}",
+      "// 盘满时记一条 warn，不静默丢行",
+      "export function warn(ws, err) { ws.warn('journal: 盘满，跳过 ' + err); }"],
+      "nous.json":['{ "name":"tool-journal", "version":"1.2.0", "category":"Basics · Logs" }'] } },
+  { name:"combo-panel",  cat:"Tools",        sum:"组合技能的面板：一次带三个技能",
+    files:{ "index.js":[
+      "// 三个技能并排显示，点一次带进会话",
+      "export function panel(skills) { return skills.slice(0, 3); }"] } },
+  { name:"nameplate",    cat:"Fun",          sum:"给会话挂名牌",
+    files:{ "index.js":[
+      "export function nameplate(session) {",
+      "  return session.meta.name || '未命名';",
+      "}"] } },
+  { name:"handle-demo",  cat:"Tools",        sum:"演示 handle 申请写权限的样例",
+    files:{ "index.js":[
+      "// handle 是一次性写权限，用完即弃",
+      "export async function write(ws, path, text) {",
+      "  const h = await ws.handle(path);   // 申请写",
+      "  await h.write(text);",
+      "}"] } },
+  { name:"evil",         cat:null,           sum:"沙盒逃逸探针（故意失败的样本）",
+    files:{ "index.js":[
+      "// 故意越界：试图读写沙盒外路径，加载时应失败",
+      "export function escape() { return '/etc/passwd'; }"] } },
+  { name:"section-demo", cat:"Tools",        sum:"演示 sections 分区的样例",
+    files:{ "index.js":[
+      "// 分区渲染：sections 里每个 tag 对应一段 UI",
+      "export const sections = [{ tag:'tools', title:'工具' }];",
+      "// 顺手也放了条正则，方便演示「同一词命中两条扩展」",
+      "const RE = /^ok$/i;"] } },
+];
+
+// ── 状态 ──
+let st = {
+  q:"",
+  opts:{ c1:"a", c2:"a" },
+  loaded:false,        // 正文已拉齐
+  pulling:false, prog:0,
+  sel:{ unit:null, file:null },
+};
+
+const $=id=>document.getElementById(id);
+const norm=s=>s.toLowerCase();
+
+// 该文件里所有命中行
+function hitsIn(unit, path, tokens){
+  const lines = unit.files[path] || [];
+  const out = [];
+  lines.forEach((text, i)=>{
+    const low = norm(text);
+    if (tokens.every(t=>low.includes(t))) out.push({ n:i+1, text });
+  });
+  return out;
+}
+function unitHits(unit, tokens){
+  const files = [];
+  Object.keys(unit.files).forEach(path=>{
+    const hits = hitsIn(unit, path, tokens);
+    if (hits.length) files.push({ path, hits });
+  });
+  return files;
+}
+function tokens(){
+  return st.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+}
+function searchResults(tokens){
+  return UNITS.map(u=>({ unit:u, files:unitHits(u, tokens) })).filter(r=>r.files.length);
+}
+// 名字/摘要命中（现状能力）
+function nameHits(unit, tks){
+  const hay = norm(unit.name + " " + unit.sum + " " + (unit.cat||""));
+  return tks.every(t=>hay.includes(t));
+}
+
+function highlight(text, tks){
+  let out = text.replace(/&/g,"&amp;").replace(/</g,"&lt;");
+  tks.forEach(t=>{
+    if(!t) return;
+    const re = new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"), "gi");
+    out = out.replace(re, m=>`\x01${m}\x02`);
+  });
+  return out.split("\x01").map((seg,i)=> i%2 ? `<em>${seg.split("\x02")[0]}</em>${seg.split("\x02")[1]||""}` : seg).join("");
+}
+
+document.querySelectorAll('.ctrl').forEach(c=>{
+  const id=c.querySelector('.opts').id;
+  c.querySelectorAll('.opt').forEach(b=>b.onclick=()=>{ st.opts[id]=b.dataset.v; render(); });
+});
+
+document.querySelectorAll('.lens .li').forEach(li=>li.onclick=()=>scene(+li.dataset.l));
+
+function scene(n){
+  st.opts={c1:"a",c2:"a"}; st.pulling=false; st.prog=0; st.sel={unit:null,file:null};
+  if(n===1){ st.q=""; st.loaded=true; }
+  if(n===2){ st.q="正则"; st.opts.c1="a"; st.loaded=true; }
+  if(n===3){ st.q="正则"; st.opts.c1="b"; st.loaded=true; }
+  if(n===4){ st.q="盘满 跳过"; st.opts.c1="a"; st.loaded=true; }
+  if(n===5){ st.q="kubernetes"; st.opts.c1="a"; st.loaded=true; }
+  if(n===6){ st.q="正则"; st.loaded=false; startPull(); }
+  render();
+}
+
+function startPull(){
+  if(st.pulling) return;
+  st.pulling=true; st.prog=0; render();
+  const tick=()=>{
+    if(!st.pulling) return;
+    st.prog++;
+    if(st.prog>=UNITS.length){ st.pulling=false; st.loaded=true; st.prog=UNITS.length; render(); return; }
+    render(); setTimeout(tick, 90);
+  };
+  setTimeout(tick, 90);
+}
+function cancelPull(){ st.pulling=false; st.prog=0; render(); }
+
+// ── 渲染 ──
+function render(){
+  document.querySelectorAll('.ctrl').forEach(c=>{
+    const id=c.querySelector('.opts').id;
+    c.querySelectorAll('.opt').forEach(b=>b.classList.toggle('on', b.dataset.v===st.opts[id]));
+  });
+  renderList(); renderDetail();
+}
+
+function renderList(){
+  const tks = tokens();
+  const q = st.q;
+  const head = `
+    <div class="list-hd"><div class="sect">扩展</div><div class="n">${UNITS.length} 条</div></div>
+    <div class="searchwrap">
+      <div class="search"><span class="ic">⌕</span>
+        <input id="q" value="${q.replace(/"/g,'&quot;')}" placeholder="搜名字 / 摘要 / 正文（空格 = 都要有）" />
+        <span class="kind">正文</span></div>
+      ${q && st.pulling ? `<div class="sync"><span>读正文… ${st.prog}/${UNITS.length}</span><div class="bar"><i style="width:${Math.round(st.prog/UNITS.length*100)}%"></i></div><span id="cancel" style="color:var(--muted);cursor:pointer">取消</span></div>` : ""}
+      ${q && st.loaded && !st.pulling ? `<div class="scope">扫了 <b>${UNITS.length}</b> 条的 <b>${UNITS.reduce((a,u)=>a+Object.keys(u.files).length,0)}</b> 个文件 · 缓存按 etag</div>` : ""}
+    </div>`;
+
+  let body = "";
+  if(!q.trim()){
+    body = UNITS.map(u=>`<div class="row ${st.sel.unit===u.name&&!st.sel.file?"on":""}" data-u="${u.name}">
+      <div class="rtop"><span class="rname">${u.name}</span>${u.cat?`<span class="chip">${u.cat}</span>`:""}</div>
+      <div class="sum">${u.sum}</div></div>`).join("");
+  } else if(st.pulling && !st.loaded){
+    body = `<div class="empty">正在把 ${st.prog}/${UNITS.length} 条的正文拉回来…<br>
+      <span style="font-size:11px">首屏只等这一趟；之后都从缓存搜。</span></div>`;
+  } else {
+    const res = searchResults(tks);
+    const nameOnly = UNITS.filter(u=>nameHits(u,tks) && !res.some(r=>r.unit.name===u.name));
+    if(!res.length && !nameOnly.length){
+      body = `<div class="empty">名字、摘要、正文里都没有 <span class="q">${esc(q.trim())}</span><br>
+        <b>不是没搜</b> —— 已经扫过 ${UNITS.length} 条的正文，就是不在这。</div>`;
+    } else if(st.opts.c1==="a"){
+      body = res.map(r=>{
+        const first = r.files[0];
+        const h = first.hits[0];
+        const all = r.files.reduce((a,f)=>a+f.hits.length,0);
+        return `<div class="row ${st.sel.unit===r.unit.name?"on":""}" data-u="${r.unit.name}" data-f="${first.path}">
+          <div class="rtop"><span class="rname">${r.unit.name}</span>
+            <span class="chip">${all} 处命中</span></div>
+          <div class="hitline"><span class="f">${first.path}:${h.n}</span> · ${highlight(h.text.trim(), tks)}</div>
+          ${r.files.length>1?`<div class="sum">还有 ${r.files.length-1} 个文件命中：${r.files.slice(1).map(f=>f.path).join("、")}</div>`:""}
+        </div>`;
+      }).join("")
+      + nameOnly.map(u=>`<div class="row" data-u="${u.name}">
+          <div class="rtop"><span class="rname">${u.name}</span><span class="chip">名字命中</span></div>
+          <div class="sum">${u.sum}</div></div>`).join("");
+    } else {
+      const total = res.reduce((a,r)=>a+r.files.reduce((b,f)=>b+f.hits.length,0),0);
+      body = `<div class="res-hd">正文命中 <b>${total}</b> 处 · <b>${res.length}</b> 条扩展</div>`
+        + res.map(r=>`<div class="grp">
+            <div class="grp-hd" data-u="${r.unit.name}"><span class="nm">${r.unit.name}</span>
+              <span class="tot">${r.files.reduce((a,f)=>a+f.hits.length,0)} 处</span></div>
+            ${r.files.map(f=>`<div class="frow ${st.sel.unit===r.unit.name&&st.sel.file===f.path?"on":""}"
+                 data-u="${r.unit.name}" data-f="${f.path}">
+              <span class="fp">${f.path}</span><span class="fc">${f.hits[0].n}</span>
+              <span class="snip">${highlight(f.hits[0].text.trim(), tks)}</span></div>`).join("")}
+          </div>`).join("")
+        + nameOnly.map(u=>`<div class="grp"><div class="grp-hd"><span class="nm">${u.name}</span>
+            <span class="tot">仅名字/摘要</span></div></div>`).join("");
+    }
+  }
+
+  $('list').innerHTML = head + `<div class="rows">${body}</div>`;
+
+  const inp=$('q');
+  inp.oninput=()=>{
+    st.q=inp.value;
+    if(st.q.trim() && !st.loaded && !st.pulling) startPull();
+    render();
+    const el=$('q'); if(el){ el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+  };
+  const c=$('cancel'); if(c) c.onclick=cancelPull;
+  document.querySelectorAll('#list [data-u]').forEach(el=>el.onclick=ev=>{
+    ev.stopPropagation();
+    st.sel={ unit:el.dataset.u, file:el.dataset.f || null };
+    render();
+  });
+}
+function esc(s){ return s.replace(/&/g,"&amp;").replace(/</g,"&lt;"); }
+
+function renderDetail(){
+  const d=$('detail');
+  const u = UNITS.find(x=>x.name===st.sel.unit);
+  if(!u){
+    d.innerHTML = `<div class="d-hd"><span class="d-name">扩展</span></div>
+      <div class="d-body"><div class="hintbox">
+        点搜索结果看命中上下文。<br>
+        <b>零新端点</b>：正文来自 <code>GET /v1/extensions/files</code> + <code>file</code>，
+        客户端缓存（etag = 内容 sha256，写回时本来就要用它防覆盖）。
+      </div></div>`;
+    return;
+  }
+  const path = st.sel.file || Object.keys(u.files)[0];
+  const lines = u.files[path];
+  const tks = tokens();
+  const hitN = new Set(hitsIn(u, path, tks).map(h=>h.n));
+  d.innerHTML = `
+    <div class="d-hd"><span class="d-name">${u.name}</span>
+      <span class="chip" style="font-size:10.5px;color:var(--muted)">${u.cat||"—"}</span>
+      <span class="d-file">${path}</span></div>
+    <div class="d-body"><div class="code">
+      ${lines.map((text,i)=>{
+        const n=i+1;
+        return `<div class="cl ${hitN.has(n)?"hit":""}"><span class="ln">${n}</span><span class="tx">${hitN.has(n)?highlight(text,tks):esc(text)}</span></div>`;
+      }).join("")}
+    </div></div>`;
+}
+
+render();
+</script>
+</body>
+</html>

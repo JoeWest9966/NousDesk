@@ -20,7 +20,7 @@ use crate::types::{
     ProbeOut, RepoArchive, RepoVariants,
     SessionConfig, Sessions, Skills, Submission, Triggers, Unread,
 };
-use crate::resource::{RepoPending, RepoStatus};
+use crate::resource::{RepoHistory, RepoPending, RepoStatus, RollbackResult};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -612,6 +612,88 @@ impl EngineClient {
         self.json(resp).await
     }
 
+    /// 批量版的 [`Self::repo_op`]：**一个名字一次单条请求**，并发打出去再收回。
+    ///
+    /// 引擎里没有批量端点（Desk#68 的票面也是这么定的）—— 所谓「批量」就是客户端
+    /// 并发 N 次既有端点。所以这里不拼新路径、不造事务：
+    ///
+    /// - 每条各自一个幂等锚（`<anchor>-<name>`），重放不会互相顶掉。**字段名是
+    ///   snake_case `request_id`** —— 内核 `/v1/repos/*` 的 `NameBody` 没有
+    ///   `rename_all`，发 `requestId` 会被 serde 静默忽略（锚白带，重放会真的重跑）；
+    /// - 成败**逐条**留在返回值里（顺序跟 `names` 一致），由 UI 逐行点名；
+    /// - 失败不回滚已成功的那些（单条端点自身幂等，重跑没变的那条即可）；
+    /// - 空名单一个请求都不打。
+    pub async fn repo_op_many(
+        &self,
+        repo: &str,
+        op: &str,
+        names: &[String],
+        anchor: &str,
+    ) -> Vec<(String, Result<serde_json::Value, EngineError>)> {
+        let names = names.to_vec();
+        run_many(&names, move |name| {
+            let body = serde_json::json!({
+                "name": name,
+                // snake_case：内核 `NameBody` 只认这个（见本函数注释）。
+                "request_id": format!("{anchor}-{name}"),
+            });
+            let repo = repo.to_string();
+            let op = op.to_string();
+            let engine = self.clone();
+            async move { engine.repo_op(&repo, &op, &body).await }
+        })
+        .await
+    }
+
+    /// 批量改类别（`POST /v1/extensions/category`，一条一次）。
+    ///
+    /// 与 [`Self::repo_op_many`] 同一套约定：逐条结果、失败不回滚。
+    /// **不带锚**：这个端点的 `CategoryBody` 只收 `{name, category}`，塞一个内核不认的
+    /// `request_id` 只是把「锚白带」伪装成「有锚」（Desk#68 评审 B3）。类别写入本身是
+    /// 幂等的（写同一个值 = 空提交），锚在这里没有要防的重放。
+    ///
+    /// 已经是目标类别的那几条**不该进 `names`** —— 跳过是调用方的事（省无谓 commit）。
+    pub async fn ext_category_many(
+        &self,
+        names: &[String],
+        category: Option<&str>,
+        _anchor: &str,
+    ) -> Vec<(String, Result<serde_json::Value, EngineError>)> {
+        let names = names.to_vec();
+        let category = category.map(str::to_string);
+        run_many(&names, move |name| {
+            let engine = self.clone();
+            let category = category.clone();
+            async move {
+                let body = serde_json::json!({ "name": name, "category": category });
+                engine
+                    .resource_call(reqwest::Method::POST, "extensions", "category", &[], Some(&body))
+                    .await
+            }
+        })
+        .await
+    }
+
+    /// 批量从垃圾站恢复（`POST /v1/extensions/install`，一条一次）。
+    ///
+    /// 跟 [`Self::repo_op_many`] 同一条路（[`run_many`]），锚口径也一致：
+    /// `<anchor>-<name>`、snake_case。**不走 `resource_op("extensions", "install")`
+    /// 自拼 body** —— 那条路会把锚丢掉，于是三条 restore 里只有两条带锚，
+    /// 而「批量」这个词就成了三种口径（Desk#68 评审 B2）。
+    pub async fn ext_install_many(
+        &self,
+        names: &[String],
+        anchor: &str,
+    ) -> Vec<(String, Result<serde_json::Value, EngineError>)> {
+        let names = names.to_vec();
+        run_many(&names, move |name| {
+            let engine = self.clone();
+            let rid = format!("{anchor}-{name}");
+            async move { engine.ext_install(&name, Some(&rid)).await }
+        })
+        .await
+    }
+
     /// `GET /v1/repos/{repo}/status`：这一段私库在本机的 git 状态（分支 / 脏 / 远端）。
     ///
     /// 仓名走 `repo_base`（`skills` / `prompts` / `extend`）。底部仓片用它画
@@ -627,6 +709,50 @@ impl EngineClient {
     pub async fn repo_pending(&self, repo: &str) -> Result<RepoPending, EngineError> {
         let base = repo_base(repo)?;
         let resp = self.http.get(self.url(&format!("{base}/pending"))?).send().await?;
+        self.json(resp).await
+    }
+
+    /// `GET /v1/repos/{repo}/history?name=&limit=`：动过这个目录的提交，新到旧（Desk#67）。
+    ///
+    /// 名字走 **query**（与 `pending` / `status` 同款拓扑，不做 `/:name/history` 路径段）。
+    /// `limit` 是「拉多少条」，不是分页：详情段只要 3 条、整页要全部。
+    /// 引擎已排好序，客户端不重排（置顶那套的教训）。
+    pub async fn repo_history(
+        &self,
+        repo: &str,
+        name: &str,
+        limit: usize,
+    ) -> Result<RepoHistory, EngineError> {
+        let base = repo_base(repo)?;
+        let mut url = self.url(&format!("{base}/history"))?;
+        url.query_pairs_mut()
+            .append_pair("name", name)
+            .append_pair("limit", &limit.to_string());
+        let resp = self.http.get(url).send().await?;
+        self.json(resp).await
+    }
+
+    /// `POST /v1/repos/{repo}/rollback` `{name, hash}`：把这个目录 checkout 回某一版（Desk#67）。
+    ///
+    /// **停在盘上**：不 commit、不 push、不动 HEAD —— 回滚完要人看一眼再点发布
+    /// （decisions 2026-12-05：「自动生效」恰恰是危险的那一半）。
+    /// 所以也**没有** `requestId`：checkout 同一版两次结果相同，天然幂等。
+    ///
+    /// hash 不存在 → 404；同名 unit 正在发布 → 409（Nous#109 的锁）；都不许当成功。
+    pub async fn rollback(
+        &self,
+        repo: &str,
+        name: &str,
+        hash: &str,
+    ) -> Result<RollbackResult, EngineError> {
+        let base = repo_base(repo)?;
+        let body = serde_json::json!({ "name": name, "hash": hash });
+        let resp = self
+            .http
+            .post(self.url(&format!("{base}/rollback"))?)
+            .json(&body)
+            .send()
+            .await?;
         self.json(resp).await
     }
 
@@ -1360,6 +1486,24 @@ impl EngineClient {
             .await
     }
 
+    /// `POST /v1/extensions/install`：从私库装回一份（垃圾站恢复走这条，Desk#68）。
+    ///
+    /// 与 `uninstall` 一样是「对某一条做点什么」，但**锚要能带**：批量恢复每条都要一个
+    /// 幂等锚（重放不互相顶掉）。内核的 `NameBody` 现在只认 `name`，多带的 `request_id`
+    /// 会被 serde 忽略 —— 形状先对上，内核哪天收锚客户端不用再发一版（同 `坑.md` 2026-12-05）。
+    pub async fn ext_install(
+        &self,
+        name: &str,
+        request_id: Option<&str>,
+    ) -> Result<serde_json::Value, EngineError> {
+        let body = match request_id.filter(|r| !r.trim().is_empty()) {
+            Some(rid) => serde_json::json!({ "name": name, "request_id": rid }),
+            None => serde_json::json!({ "name": name }),
+        };
+        self.resource_call(reqwest::Method::POST, "extensions", "install", &[], Some(&body))
+            .await
+    }
+
     /// 一次「对某一条做点什么」的写操作：`archive` / `restore` / `purge` /
     /// `install` / `uninstall` / `reload` / `sessions` 那些都是同形状
     /// （`POST /v1/{kind}/{op}`，body `{"name": …}`）。UI 层不用知道动词。
@@ -1458,6 +1602,31 @@ impl EngineClient {
     }
 }
 
+/// 批量写操作的**唯一**实现：一个名字一次单条请求，并发打出去再逐条收回。
+///
+/// Desk#68 的三条批量（归档 / 换类别 / 垃圾站恢复）都走这里 —— 以前三处各拼一遍
+/// 「并发 N 次 + join_all」，三份长得像、错起来只错一份（评审 B1）。
+///
+/// 约定（三条一致，不再各说各的）：
+/// - 顺序跟 `names` 一致（`join_all` 保序），UI 逐行点名时不用再对一次名字；
+/// - 成败逐条留在返回值里，失败不回滚已成功的那些（单条端点自身幂等）；
+/// - 空名单一个请求都不打（`join_all` 对空迭代器不产生任何 future）。
+pub(crate) async fn run_many<F, Fut>(
+    names: &[String],
+    call: F,
+) -> Vec<(String, Result<serde_json::Value, EngineError>)>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Result<serde_json::Value, EngineError>>,
+{
+    let jobs = names.iter().map(|name| {
+        let name = name.clone();
+        let fut = call(name.clone());
+        async move { (name, fut.await) }
+    });
+    futures_util::future::join_all(jobs).await
+}
+
 /// 私库仓名 → `/v1/repos/…` 的路径前缀。**只在这里写字面量**：
 /// 台账扫描器按前缀认账（`v1/repos/skills` 能匹配 `v1/repos/skills/status`）。
 fn repo_base(repo: &str) -> Result<&'static str, EngineError> {
@@ -1477,6 +1646,11 @@ fn repo_base(repo: &str) -> Result<&'static str, EngineError> {
 /// 引擎客户端会发的所有路径模板。只列路径字面量，不带 query / body。
 /// `Desk#13` 判据 1 的真相源：这里出现、却不在引擎路由也不在白名单的，
 /// 就是一条偷偷复活、必打 404 的死调用。
+///
+/// **只有这一张表。** 曾经为 Desk#67 另开过 `EXT_HISTORY_PATHS`（怕扫描器把表里的行
+/// 当成「源码里还有一处没进账的调用点」），结果两张表说同一件事：改一张漏一张，
+/// 而扫描器其实只按**前缀**认账（`v1/repos/extend` 能覆盖 `…/history` / `…/rollback`），
+/// 所以那两条本来就该在这里（Desk#67/#68/#70 评审 A）。
 pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("GET", "v1/device"),
     ("GET", "v1/capabilities"),
@@ -1530,6 +1704,8 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("GET", "v1/repos/skills/pending"),
     ("GET", "v1/repos/prompts/pending"),
     ("GET", "v1/repos/extend/pending"),
+    ("GET", "v1/repos/extend/history"),
+    ("POST", "v1/repos/extend/rollback"),
     ("POST", "v1/repos/skills/archive"),
     ("POST", "v1/repos/skills/restore"),
     ("POST", "v1/repos/skills/purge"),
@@ -1599,7 +1775,6 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("POST", "v1/selection"),
     ("GET", "v1/sessions/:id/events"),
 ];
-
 /// `EngineClient::client_paths_manifest` 的自由函数别名（静态清单用）。
 pub fn client_paths() -> &'static [(&'static str, &'static str)] {
     CLIENT_PATHS
@@ -1662,6 +1837,71 @@ fn element_body(
         body["requestId"] = serde_json::Value::String(rid.to_string());
     }
     body
+}
+
+#[cfg(test)]
+mod 批量与登记表 {
+    use super::*;
+
+    /// Desk#67/#68/#70 评审 A：**只有一张登记表**。曾经另开的 `EXT_HISTORY_PATHS`
+    /// 和 `CLIENT_PATHS` 说同一件事 —— 改一张漏一张，注释还写着「manifest 会露两张表」。
+    /// 这条哨兵钉死「不许再出现第二张表」：历史 / 回滚两条就在 `CLIENT_PATHS` 里，
+    /// 且各只出现一次（重复登记等于台账记两次）。
+    #[test]
+    fn 登记表只有一张且历史回滚各一条() {
+        for (method, path) in [
+            ("GET", "v1/repos/extend/history"),
+            ("POST", "v1/repos/extend/rollback"),
+        ] {
+            let hits = CLIENT_PATHS
+                .iter()
+                .filter(|(m, p)| *m == method && *p == path)
+                .count();
+            assert_eq!(hits, 1, "{method} {path} 在 CLIENT_PATHS 里该恰好一条，实际 {hits}");
+        }
+        // `client_paths_manifest()` 就是这张表本身（没有第二份要拼）。
+        assert_eq!(client_paths().len(), CLIENT_PATHS.len());
+    }
+
+    /// Desk#68 评审 B1/B2：三条批量走同一个 `run_many`，**每条都带锚**，
+    /// 且顺序跟名单一致（`join_all` 保序，UI 逐行点名不用再对名字）。
+    ///
+    /// 这里不碰网络：`run_many` 自己只做「并发 + 保序 + 逐条收结果」，
+    /// 请求面在 `crates/nousdesk/tests/ext_batch.rs`。
+    #[tokio::test]
+    async fn run_many_保序且逐条收结果() {
+        let names = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let out = run_many(&names, |name| async move {
+            if name == "b" {
+                Err(EngineError::Engine {
+                    status: 409,
+                    message: "正在发布".to_string(),
+                    body: None,
+                })
+            } else {
+                Ok(serde_json::json!({ "name": name }))
+            }
+        })
+        .await;
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].0, "a");
+        assert!(out[0].1.is_ok());
+        assert_eq!(out[1].0, "b", "失败的那条也在原位");
+        assert!(out[1].1.is_err());
+        assert_eq!(out[2].0, "c");
+        assert!(out[2].1.is_ok());
+    }
+
+    #[tokio::test]
+    async fn run_many_空名单零请求() {
+        let out = run_many(&[], |_| async move {
+            panic!("空名单不该发出任何一次调用");
+            #[allow(unreachable_code)]
+            Ok(serde_json::json!({}))
+        })
+        .await;
+        assert!(out.is_empty());
+    }
 }
 
 #[cfg(test)]
