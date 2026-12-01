@@ -828,6 +828,30 @@ MANIFEST」）：引擎 **0.1.42** 起 `capabilities.modules` 是 16 个，它�
 
 ## 合同外调用（客户端在用，本文件没写）
 
+### 附件（POST /v1/resources，Nous#123 / Desk#73）
+
+**依据面**：内核 `Nous#123` 的 `wire.md`「附件（#123：`/v1/resources*`）」一节 +
+`crates/Nous/Sessions/src/resources.rs` / `routes.rs`（真 router + 真盘的 5 条判据）。
+形状由内核定；客户端只转发，不改消息格式。
+
+| 方法 | 路径 | 请求体 / 回包 |
+|---|---|---|
+| `POST` | `/v1/resources?name=<原文件名>` | **裸字节**，`content-type: application/octet-stream`（内核把它当 mime 存）。`201` 回 `{ id, name, bytes, sha256, createdAt }`；未知字段透传（`ResourceRef.extra`）。 |
+| `GET` | `/v1/resources/{id}` | `200` 回 `{ id, name, bytes, sha256, mime, createdAt }`（客户端目前只用上传回包拼引用，这条留给下载 / mime）。 |
+| `GET` | `/v1/resources/{id}/content` | 正文原样，`content-type` 是存下来的 mime。客户端没接。 |
+
+- `name` 走 **query**（不做 multipart）：`EngineClient::resource_upload` 用
+  `Url::query_pairs_mut().append_pair` 编码 —— 中文空格 `+` `&` `#` 原样到内核。
+- 错误按 `{error}` 原文透传，客户端不重试、不静默改名：`413` 单文件 > 10MB / 盘上总量
+  > 512MB；`400` 名字含 `/` `\` `..` 控制字符或空；`503` 进程没装配附件存储。
+- 能力位：`GET /v1/capabilities` 的加法键 `{ "resources": { "upload": true } }`
+  （`Capabilities::resources_upload()` 缺省 `false`）。Desk 的门仍是两半：引擎声明 ∧
+  `CLIENT_ATTACHMENTS_READY`（Desk#73 起为 `true`）。
+- 引用怎么进消息：**内核不碰消息格式**。客户端把 `resource #<id> <原名>` 写进正文末尾
+  （`attachments::Upload::reference`），原文仍留在输入框。
+- 夹具：`/v1/resources` 三条手加进 `crates/nous-engine/tests/fixtures/routes.json`
+  （module `Sessions`、`:id` 形态，184 → 187），真产物 `/v1/_routes` 复核待办。
+
 **27 条 + 资源/触发器写回族**。来源是**真引擎的行为**，不是某份文档 —— 它们整包转发
 （`serde_json::Value` 进、`Value` 出），所以没进「我们依赖的字段」清单。**形状以
 `crates/nous-engine/src/types.rs` 为准**（那是客户端真实期望），要改这里先改那份类型；

@@ -83,12 +83,8 @@ pub const DEAD_PATHS: &[DeadPath] = &[
     DeadPath::gray("POST", "v1/sessions/{id}/purge"),
     // fs/dirs 1 —— 灰（Nous#68）
     DeadPath::gray("GET", "v1/fs/dirs"),
-    // 「转附件」（Desk#63）：**客户端一个调用都不写**（写了 `route_drift` 每次连上都喊
-    // 「客户端认得但引擎没有」），但入口在 UI 上（长粘贴选择条那颗按钮）、今天恒灰着，
-    // 理由走能力通道。所以它是「灰」：入口保留、按不动、理由来自 capabilities。
-    // 内核落地 `POST /v1/resources` 那天，这条移进 `ENGINE_ROUTES`、`attachments_enabled`
-    // 翻 `CLIENT_ATTACHMENTS_READY`（见 `decisions.md` 2026-12-05 的反悔点）。
-    DeadPath::gray("POST", "v1/resources"),
+    // 「转附件」（Desk#73）已随 Nous#123 落活：三条移进 `ENGINE_ROUTES`，
+    // 客户端这半也接上（`CLIENT_ATTACHMENTS_READY = true`）。灰账整块删除。
     // presets 的 `{op}`（archive/restore/purge）与 `categories` 同属上面 18 条
     // 等票族；这里按模板去重，不重复计数。
     // 旧面板 REST 路径 5 —— 删（旧面板客户端整文件删）
@@ -115,6 +111,11 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("POST", "v1/modules/{name}/enabled"),
     ("GET", "v1/sessions"),
     ("GET", "v1/unread"),
+    // Nous#123 / Desk#73：附件（裸字节上传 + 元数据 / 正文）。
+    // 后两条客户端此刻只用第一条的回包拼引用，但夹具里三条都在册，一起登记。
+    ("POST", "v1/resources"),
+    ("GET", "v1/resources/{id}"),
+    ("GET", "v1/resources/{id}/content"),
     ("POST", "v1/read/{id}"),
     ("GET", "v1/machines"),
     ("GET", "v1/models"),
@@ -314,14 +315,14 @@ mod tests {
             .filter(|e| e.disposition == Disposition::Gray)
             .map(|e| e.path)
             .collect();
-        assert_eq!(gray.len(), 7);
-        // 映射表覆盖全部 7 条（fs/dirs 走 device，其余 archive / sessions，
-        // `v1/resources` 走 `Feature::Attachments` 那条能力门）。
+        assert_eq!(gray.len(), 6, "Desk#73 把 `v1/resources` 从灰账移到活路由");
+        // 映射表覆盖剩下 6 条（fs/dirs 走 device，其余 archive / sessions）。
+        // 转附件不再走灰账：它的门是 `capability::attachments_enabled` 的两半门。
         for path in gray {
             assert!(
                 matches!(path, "v1/archive" | "v1/archive/{id}/restore"
                     | "v1/sessions/{id}/archive" | "v1/sessions/{id}/purge"
-                    | "v1/sessions/{id}/config" | "v1/fs/dirs" | "v1/resources"),
+                    | "v1/sessions/{id}/config" | "v1/fs/dirs"),
                 "{path} 没有灰理由通道"
             );
         }
@@ -523,9 +524,11 @@ mod tests {
         // 2026-12-08：main 合入 feat/trigger-history —— 两侧手加端点取并集（178 ∪ 180 → 183）。
         // 2026-12-08：origin/main 再并入 `POST /v1/repos/extend/rollback`（Desk#67 + 内核 Nous#116，手加），
         //             183 ∪ 179 → 184；与 `Cargo.lock` 之外唯一真相 routes.json 的 `route_count` 一致。
+        // 2026-12-08：并入 Nous#123 / Desk#73 附件三条（POST /v1/resources + GET :id + GET :id/content），
+        //             184 → 187，手加、真产物 `/v1/_routes` 复核待办。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            184,
+            187,
             "0.1.21 真路由器整份重抓 167 条；\
              2026-12-02 并入 Nous#95 的 POST /v1/modules/{{name}}/enabled（Desk#25，手加，合并部署后复核，168）；\
              main 并入 skills/prompts 的 duplicate 2 条（169/170）；\
@@ -534,7 +537,8 @@ mod tests {
              preflight（→ 178）；\
              2026-12-05 再并入 extensions/refs 与 extensions/probe（→ 180），手加；\
              2026-12-06/07 并入 upstream/avatar（→ 181）与 upstream/{{id}}/tags、{{id}}/check（→ 183），手加；\
-             2026-12-05 main 侧并入 extend/rollback（→ 184 的并集里那条），手加"
+             2026-12-05 main 侧并入 extend/rollback（→ 184 的并集里那条），手加；\
+             2026-12-08 并入附件三条（→ 187），手加"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }
@@ -649,11 +653,11 @@ mod tests {
     fn catalog_covers_every_dead_path_family() {
         assert_eq!(
             DEAD_PATHS.len(),
-            17,
-            "27 条减去触发器工程面 11 条（Nous#95 落活，移进 ENGINE_ROUTES）+ 转附件 1 条"
+            16,
+            "原 17 条减去 Desk#73 落活的转附件 1 条（移进 ENGINE_ROUTES）"
         );
-        // 「转附件」那条（Desk#63，`POST /v1/resources`）是**入口灰着、客户端没写调用**
-        // 的一行，见上面 `DeadPath::gray` 的注释。
+        // 转附件（Desk#73）已落活：`POST /v1/resources` 与 `GET /v1/resources/:id`
+        // 在 `ENGINE_ROUTES` 与夹具里都不许再挂灰账。
         assert_eq!(
             DEAD_PATHS.iter().filter(|e| e.disposition == Disposition::WaitTicket).count(),
             2,
@@ -661,8 +665,8 @@ mod tests {
         );
         assert_eq!(
             DEAD_PATHS.iter().filter(|e| e.disposition == Disposition::Gray).count(),
-            7,
-            "archive 2 + sessions 3 + fs/dirs 1 + 转附件 1"
+            6,
+            "archive 2 + sessions 3 + fs/dirs 1；转附件 Desk#73 已落活"
         );
         assert_eq!(
             DEAD_PATHS.iter().filter(|e| e.disposition == Disposition::Removed).count(),

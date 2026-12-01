@@ -13,22 +13,18 @@
 //!
 //! 三条硬边界：
 //!
-//! 1. **没有假成功。** 引擎今天没有 `POST /v1/resources`（`wire.md` / `CLIENT_PATHS` 里没有；
-//!    `dead_paths.rs` 里只有一行「灰」账），所以「转附件」**恒为灰** ——
-//!    `capability::attachments_enabled` 要求两半（引擎声明 + 客户端已接
-//!    `CLIENT_ATTACHMENTS_READY`），理由一行可见。不许假上传、不许静默吞掉粘贴内容。
-//! 2. **不许静默丢文本。** 走到「整段入消息」就原样落进输入框（不截断、不改写），
-//!    只补一行「⚠ 占约 M tokens/轮（估算）」；`on_paste` 没拦到（异步剪贴板）时靠
-//!    `InputEvent::Change` 的字数增量补同一条提示。
+//! 1. **没有假成功**（Desk#73）：「转附件」走真 `POST /v1/resources`（`EngineClient::resource_upload`，
+//!    在 tokio 上跑，不占 UI 线程）；能力门仍是两半（引擎声明 + 客户端已接
+//!    `CLIENT_ATTACHMENTS_READY`），理由一行可见。回包不到之前状态停在 [`Bar::Upload`]，
+//!    成功后才把 `resource #<id>` 写进正文 —— 不许假上传、不许静默吞掉粘贴内容。
+//! 2. **不许静默丢文本。** 走到「整段入消息 / 转附件」都原样落进输入框（不截断、不改写，
+//!    附件另在末尾加一行引用）；上传失败 / 取消也把原文还回；`on_paste` 没拦到（异步剪贴板）
+//!    时靠 `InputEvent::Change` 的字数增量补代价提示。
 //! 3. **图片 / 文件不吞。** 剪贴板里没有文本（`ClipboardItem::text() == None`）→
 //!    [`Intake::NotText`]，保持库的默认行为，另给一行「暂时只支持文本」。
 //!
-//! TODO(kernel)：`POST /v1/resources`。等内核落地后要做的是 —— 在 `client.rs` 加方法并在
-//! `CLIENT_PATHS` 登记、`dead_paths.rs` 把它从「灰」移进 `ENGINE_ROUTES`、`wire.md`
-//! 补一节、`capability::CLIENT_ATTACHMENTS_READY` 翻 `true`，然后把
-//! `Desktop::paste_choice` 的 `Choice::Attach` 分支换成真上传。
-//! 现在**一个调用都不要先写**（`route_drift` / `dead_paths` 的守卫测试会红）：
-//! 台账里那一行「灰」只说明「入口在、按不动」，不是「可以打了」。
+//! 上传的进度 / 取消状态机 [`Upload`] 在这一层、纯逻辑可单测；HTTP 与 `cx.spawn`
+//! 在 `app.rs::paste_choice`。取消用 `generation` 锚隔开迟到的回包。
 
 use std::rc::Rc;
 
@@ -162,8 +158,12 @@ pub enum Bar {
     Ask(Ask),
     /// 已经决定「整段入消息」（或 `on_paste` 没拦到的兜底）：留一行代价，不阻塞。
     Cost(Cost),
-    /// 一行提示（剪贴板里不是文本、以及「引擎声明了但客户端还没接上」这种实话）。
+    /// 一行提示（剪贴板里不是文本等）。
     Note(String),
+    /// Desk#73：上传失败的**红字**（原文已还回输入框，不假装成功）。
+    Error(String),
+    /// Desk#73：上传中。原地占着选择条的位置，显示阶段 + 取消。
+    Upload(Upload),
 }
 
 /// 选择条**按会话**暂存（Desk#63 评审 P0-1）。
@@ -252,13 +252,119 @@ impl Stash {
     }
 }
 
-/// 选择条上的三颗按钮。`Cancel` 在 [`Bar::Cost`] / [`Bar::Note`] 上就是「收起」。
+/// 上传中的那一步。引擎一次回话、拿不到字节级进度，所以不画假的百分比 ——
+/// 只有「正在整理 / 正在等引擎」两档真实阶段（demo attach-73 方案 A）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadPhase {
+    /// 本地把粘贴字节拷进请求体。
+    Preparing,
+    /// tokio 任务已发出 HTTP，等回包。
+    Sending,
+}
+
+impl UploadPhase {
+    /// 选择条上行里的那一句（不说百分比，不假装知道传了多少字节）。
+    pub fn line(self, chars: usize, bytes: usize) -> String {
+        let what = match self {
+            Self::Preparing => "正在整理附件",
+            Self::Sending => "正在上传附件",
+        };
+        format!("⏳ {what}… {} 字 / {} 字节", thousand(chars), thousand(bytes))
+    }
+}
+
+/// 一次上传的状态机。纯逻辑：不碰 GPUI、不碰 HTTP、不读时钟 —— 可单测。
+///
+/// 硬规矩（Desk#73）：
+/// - `generation` 是取消锚：取消就涨代号，仍在飞的回包对不上就丢掉；
+/// - 进度只有两档真实阶段，没有假百分比；
+/// - 原文在成功 / 取消 / 失败三条出口都要还回，不许吞掉粘贴内容。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upload {
+    pub text: String,
+    pub chars: usize,
+    pub bytes: usize,
+    pub name: String,
+    pub phase: UploadPhase,
+    pub generation: u64,
+}
+
+impl Upload {
+    /// 从一次 `Bar::Ask` 起一趟上传。
+    pub fn begin(ask: Ask, name: String, generation: u64) -> Self {
+        let bytes = ask.text.len();
+        Self {
+            text: ask.text,
+            chars: ask.chars,
+            bytes,
+            name,
+            phase: UploadPhase::Preparing,
+            generation,
+        }
+    }
+
+    /// 回包在途：切到 `Sending`。代号不对就忽略（已取消 / 已开新的一趟）。
+    pub fn sending(&mut self, generation: u64) {
+        if self.is_current(generation) {
+            self.phase = UploadPhase::Sending;
+        }
+    }
+
+    pub fn is_current(&self, generation: u64) -> bool {
+        self.generation == generation
+    }
+
+    /// 上传条上的那一行。
+    pub fn line(&self) -> String {
+        self.phase.line(self.chars, self.bytes)
+    }
+
+    /// 成功回包：把引用附在原文末尾，一并写回输入框（不许吞粘贴内容）。
+    /// 迟到（已取消 / 已开新的一趟）的一律 `Stale`。
+    pub fn finish(self, generation: u64, id: &str) -> UploadOutcome {
+        if !self.is_current(generation) {
+            return UploadOutcome::Stale;
+        }
+        let reference = Self::reference(id, &self.name);
+        let text = self.text;
+        UploadOutcome::Succeeded {
+            text: format!("{text}\n{reference}"),
+            reference,
+        }
+    }
+
+    /// 失败：原文还回。迟到（已取消 / 已开新的一趟）的一律 `Stale`。
+    pub fn failed(self, generation: u64) -> UploadOutcome {
+        if !self.is_current(generation) {
+            return UploadOutcome::Stale;
+        }
+        UploadOutcome::Reverted { text: self.text }
+    }
+
+    /// 上传成功后写进正文末尾的那一段引用。`id` 来自引擎回包，客户端不自己编号。
+    pub fn reference(id: &str, name: &str) -> String {
+        format!("resource #{id} {name}")
+    }
+}
+
+/// 一条纯逻辑的出口描述：调用方据此决定往输入框里写什么、画哪条提示。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UploadOutcome {
+    /// 成功：原文 + 引用（一起写回输入框），以及单独那句引用（画提示）。
+    Succeeded { text: String, reference: String },
+    /// 失败 / 取消：原文原位还回，红字由调用方写。
+    Reverted { text: String },
+    /// 这一趟已被取消（回包迟到）：什么都不做。
+    Stale,
+}
+
+/// 选择条上的三颗按钮。`Cancel` 在 [`Bar::Cost`] / [`Bar::Note`] / [`Bar::Upload`]
+/// 上就是「收起」（上传中则是「取消上传」）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
     /// 整段入消息：原样落进输入框，补一行代价提示。
     Full,
-    /// 转附件：**引擎今天没有这条接口**（且客户端也还没接），所以灰着。
-    /// 能不能按的唯一判定在 [`hot`]。
+    /// 转附件（Desk#73：真上传）。能不能按的唯一判定在 [`hot`]。
     Attach,
     Cancel,
 }
@@ -304,9 +410,13 @@ pub type OnChoice = Rc<dyn Fn(&Choice, &mut Window, &mut App) + 'static>;
 pub fn bar(state: &Bar, attach_reason: Option<String>, on_choice: OnChoice) -> AnyElement {
     match state {
         Bar::Ask(ask) => ask_bar(ask, attach_reason, &on_choice),
+        // 上传中：原地换进度行 + 取消（demo attach-73 方案 A），不是另一张浮层。
+        Bar::Upload(up) => upload_bar(up, &on_choice),
         // 代价提示是警告色：它说的是「这一轮会贵」，不是「出错了」。
         Bar::Cost(cost) => line_bar(cost.line(), Tone::Warn, "收起", &on_choice),
         Bar::Note(text) => line_bar(text.clone(), Tone::Info, "关闭", &on_choice),
+        // 失败红字：danger 底 + danger 字，不产生「看起来成功」的气泡。
+        Bar::Error(text) => line_bar(text.clone(), Tone::Danger, "关闭", &on_choice),
     }
 }
 
@@ -315,6 +425,7 @@ pub fn bar(state: &Bar, attach_reason: Option<String>, on_choice: OnChoice) -> A
 enum Tone {
     Info,
     Warn,
+    Danger,
 }
 
 impl Tone {
@@ -322,6 +433,7 @@ impl Tone {
         match self {
             Tone::Info => t().p.accent_soft,
             Tone::Warn => t().p.warn_soft,
+            Tone::Danger => t().p.danger_soft,
         }
     }
 
@@ -329,6 +441,7 @@ impl Tone {
         match self {
             Tone::Info => t().p.accent_fg,
             Tone::Warn => t().p.warn,
+            Tone::Danger => t().p.danger_fg,
         }
     }
 }
@@ -393,6 +506,55 @@ fn ask_bar(ask: &Ask, attach_reason: Option<String>, on_choice: &OnChoice) -> An
                     .child(reason)
             }),
         )
+        .into_any_element()
+}
+
+/// 上传中的那一行（demo attach-73 方案 A：选择条**原地**变，不另起一张卡）。
+///
+/// 进度只有两档真阶段，不画假的百分比；脉动小方块用 GPUI 的 `with_animation`
+/// 做（`repeat()` 900ms，明暗 0.35–1.0），跟 `triggers.rs` 的「在等」同一套。
+fn upload_bar(up: &Upload, on_choice: &OnChoice) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(t().d(8.))
+        .w_full()
+        .rounded(t().r(6.))
+        .border(t().d(1.))
+        .border_color(rgba(t().p.accent_tint))
+        .bg(rgb(Tone::Info.bg()))
+        .px(t().d(10.))
+        .py(t().d(7.))
+        .child(
+            div()
+                .flex_none()
+                .size(t().d(7.))
+                .rounded(t().r(3.5))
+                .bg(rgb(t().p.accent))
+                .with_animation(
+                    ElementId::Name("attach-upload-busy".into()),
+                    Animation::new(std::time::Duration::from_millis(900))
+                        .repeat()
+                        .with_easing(pulsating_between(0.35, 1.0)),
+                    |el, delta| el.opacity(delta),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(t().d(0.))
+                .overflow_hidden()
+                .text_ellipsis()
+                .text_size(t().fs(12.5))
+                .text_color(rgb(Tone::Info.fg()))
+                .child(up.line()),
+        )
+        .child(paste_button(
+            "paste-attach-cancel",
+            "取消上传",
+            BtnStyle::Ghost,
+            handler(on_choice, Choice::Cancel, true),
+        ))
         .into_any_element()
 }
 
@@ -497,8 +659,8 @@ mod tests {
     // 不 `use super::*`：gpui 的重导出宏在测试 mod 里再展开一层会撞递归上限
     // （`composer.rs` 的测试也是这么写的）。
     use super::{
-        ASK_THRESHOLD_CHARS, Ask, Bar, Choice, Cost, Intake, PARKED, Stash, est_tokens, hot, intake,
-        should_ask, thousand,
+        ASK_THRESHOLD_CHARS, Ask, Bar, Choice, Cost, Intake, PARKED, Stash, Upload, UploadOutcome,
+        UploadPhase, est_tokens, hot, intake, should_ask, thousand,
     };
 
     /// 阈值边界三档：1999 不问、2000 就问、2001 也问。
@@ -719,6 +881,40 @@ mod tests {
             Bar::Cost(Cost { chars: 1, tokens: 1 })
         );
         assert_eq!(Bar::Note("图片".into()).clone(), Bar::Note("图片".into()));
+    }
+
+    /// Desk#73：上传状态机的两档进度 + 三条出口。取消锚（`generation`）不许让
+    /// 迟到的回包写回输入框 —— 那会在用户已经取消之后又冒出一段引用。
+    #[test]
+    fn upload_progress_and_every_exit_keeps_the_pasted_text() {
+        let ask = Ask::new("汉".repeat(3000)).unwrap();
+        let text = ask.text.clone();
+        let mut up = Upload::begin(ask, "pasted.txt".into(), 7);
+        assert_eq!(up.phase, UploadPhase::Preparing);
+        assert!(up.line().contains("正在整理附件"));
+        up.sending(7);
+        assert_eq!(up.phase, UploadPhase::Sending);
+        assert!(up.line().contains("3,000 字 / 9,000 字节"));
+        // 代号不对的进度一律忽略。
+        up.sending(8);
+        assert_eq!(up.phase, UploadPhase::Sending); // 没退回 Preparing，也没别的副作用
+
+        // 成功：原文 + 引用都写回（不许吞粘贴内容），引用格式钉死。
+        match up.clone().finish(7, "r-12") {
+            UploadOutcome::Succeeded { text: out, reference } => {
+                assert_eq!(reference, "resource #r-12 pasted.txt");
+                assert_eq!(out, format!("{text}\nresource #r-12 pasted.txt"));
+            }
+            other => panic!("成功该带回引用：{other:?}"),
+        }
+        // 失败：原文还回，气泡里不许有引用。
+        match up.clone().failed(7) {
+            UploadOutcome::Reverted { text: out } => assert_eq!(out, text),
+            other => panic!("失败该还回原文：{other:?}"),
+        }
+        // 取消之后迟到的回包：Stale，什么都不做。
+        assert_eq!(up.clone().finish(8, "r-12"), UploadOutcome::Stale);
+        assert_eq!(up.failed(8), UploadOutcome::Stale);
     }
 
     /// 结构断言：`paste_button` 是**唯一**挂 `on_click` 的地方，且只在

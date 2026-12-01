@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Desk#73 · 转附件上传中 —— 选择条的进度 / 取消态</title>
+<style>
+  /* 色值 / 字号 / 圆角逐字抄自 theme.rs 的 Palette::DEFAULT 与 attachments.rs 的选择条：
+     底色 accent_soft #e8f7ee、边 accent_tint #07c16022、字 accent_fg #0a7a3f，
+     header 12.5px、按钮 11.5px、理由 11px、条高 22px、圆角 4/6px。
+     进度条本体照 resources.rs 既有那条（底 hover、填充 accent、3px 高）。 */
+  :root{
+    --panel:#fff; --chat-bg:#ededed; --text:#1a1a1a; --text2:#333; --muted:#999;
+    --line:#e6e6e6; --line-strong:#e2e2e2; --hover:#f2f2f2;
+    --accent:#07c160; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f; --accent-tint:#07c16022;
+    --danger:#d32f2f; --danger-soft:#fff1f0; --danger-fg:#c0392b;
+    --shadow:0 12px 30px rgba(0,0,0,.10);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:var(--chat-bg); color:var(--text);
+    font:13px/1.45 Inter,"Inter",-apple-system,"Segoe UI",Roboto,"Noto Sans CJK SC","PingFang SC",sans-serif;
+    -webkit-font-smoothing:antialiased; font-variant-numeric:tabular-nums}
+
+  .top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+    padding:10px 18px;background:var(--panel);border-bottom:1px solid var(--line)}
+  .top h1{font-size:13.5px;font-weight:650;margin:0}
+  .top .hint{color:var(--muted);font-size:11.5px;flex:1;min-width:240px}
+  .seg{display:flex;border:1px solid var(--line-strong);border-radius:7px;overflow:hidden}
+  .seg button{border:0;background:transparent;color:var(--text2);font:inherit;font-size:12px;
+    padding:5px 11px;cursor:pointer}
+  .seg button+button{border-left:1px solid var(--line-strong)}
+  .seg button.on{background:var(--accent);color:#fff}
+  .stage{display:flex;justify-content:center;gap:26px;flex-wrap:wrap;padding:26px 16px 40px}
+  .win{width:960px;max-width:96vw;background:var(--chat-bg);border:1px solid var(--line-strong);
+    border-radius:10px;box-shadow:var(--shadow);padding:16px}
+  .caption{font-size:11.5px;color:var(--muted);margin:0 0 10px}
+  .caption b{color:var(--text2);font-weight:600}
+  .chat{height:230px;border-radius:8px;background:#f7f7f7;border:1px solid var(--line);
+    padding:14px;display:flex;align-items:flex-start}
+  .bubble{max-width:520px;background:#fff;border:1px solid var(--line-soft);border-radius:8px;
+    padding:10px 12px;font-size:12.5px;color:var(--text2)}
+  .composer{margin-top:12px;background:var(--panel);border:1px solid var(--line-strong);border-radius:8px;
+    padding:10px 12px 12px}
+  .input{min-height:56px;color:var(--muted);font-size:12.5px;line-height:1.6}
+
+  /* ── A：选择条原地变上传态（推荐） ─────────────────────────── */
+  .bar{display:flex;flex-direction:column;gap:4px;width:100%;border-radius:6px;
+    border:1px solid var(--accent-tint);background:var(--accent-soft);padding:8px 10px}
+  .bar .row{display:flex;align-items:center;gap:8px;width:100%}
+  .bar .head{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+    font-size:12.5px;color:var(--accent-fg)}
+  .bar .sub{font-size:11px;color:var(--muted);white-space:nowrap}
+  .btn{flex:none;display:flex;align-items:center;justify-content:center;height:22px;padding:0 10px;
+    border-radius:4px;border:1px solid var(--line-strong);background:var(--panel);color:var(--text2);
+    font-size:11.5px;cursor:pointer}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  .btn.ghost{background:var(--accent-soft);border-color:var(--accent-soft);color:var(--accent-fg)}
+  .track{flex:none;width:96px;height:3px;border-radius:2px;background:var(--hover);overflow:hidden}
+  .fill{height:100%;width:38%;background:var(--accent);border-radius:2px;
+    animation:pulse 1.3s ease-in-out infinite}
+  @keyframes pulse{0%{transform:translateX(-100%)}100%{transform:translateX(260%)}}
+  .reason{font-size:11px;color:var(--muted)}
+
+  /* ── B：独立上传卡 ─────────────────────────────────────────── */
+  .card{display:flex;align-items:center;gap:10px;width:100%;border-radius:8px;
+    border:1px solid var(--line-strong);background:var(--panel);padding:9px 11px}
+  .spin{flex:none;width:15px;height:15px;border:2px solid var(--accent-soft);
+    border-top-color:var(--accent);border-radius:50%;animation:sp .8s linear infinite}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  .card .txt{flex:1;min-width:0}
+  .card .name{font-size:12.5px;color:var(--text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .card .meta{font-size:11px;color:var(--muted);margin-top:2px}
+  .card .track{width:150px}
+
+  /* 失败态：红字一行（两方案共用） */
+  .err{display:flex;align-items:center;gap:8px;width:100%;border-radius:6px;
+    border:1px solid var(--danger-soft);background:var(--danger-soft);padding:6px 10px;
+    font-size:12px;color:var(--danger-fg)}
+</style>
+</head>
+<body>
+<div class="top">
+  <h1>Desk#73 · 上传中 / 失败两态</h1>
+  <span class="hint">在已确认的 demo 08-B 选择条上做增量：这颗「转附件」真上传时，条怎么用。两套只差“原地变”还是“另起一张卡”。</span>
+  <div class="seg" id="seg">
+    <button class="on" data-v="a">A · 原地变（推荐）</button>
+    <button data-v="b">B · 独立上传卡</button>
+  </div>
+</div>
+
+<div class="stage">
+  <!-- A -->
+  <section class="win" data-v="a">
+    <p class="caption"><b>A · 选择条原地变上传态。</b>同一条、同一个位置，按完「转附件」就地换成进度 + 取消；没有第二块浮层跳出来。</p>
+    <div class="chat"><div class="bubble">（聊天区：原文还没进输入框，等上传结果）</div></div>
+    <div class="composer">
+      <div class="bar">
+        <div class="row">
+          <span class="head">⏳ 正在上传 pasted-1765100000000.txt（6,214 字节）</span>
+          <span class="track"><span class="fill"></span></span>
+          <button class="btn ghost" onclick="swap('a-fail')">取消上传</button>
+        </div>
+        <div class="reason">取消后原文会放回输入框 —— 不吞粘贴内容。</div>
+      </div>
+      <div class="input" id="a-input" style="display:none">deploy 日志第 1 行…（原文 6,214 字，已放回）</div>
+      <div class="err" id="a-fail" style="display:none">
+        <span style="flex:1">转附件失败：引擎 413：单文件超过 10MB</span>
+        <button class="btn ghost" onclick="swap('a')">关闭</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- B -->
+  <section class="win" data-v="b" style="display:none">
+    <p class="caption"><b>B · 独立上传卡。</b>选择条收起、另起一张白卡，带 spinner 和 150px 进度线；信息更全，但多一块视觉。</p>
+    <div class="chat"><div class="bubble">（聊天区：原文还没进输入框，等上传结果）</div></div>
+    <div class="composer">
+      <div class="card">
+        <span class="spin"></span>
+        <div class="txt">
+          <div class="name">pasted-1765100000000.txt</div>
+          <div class="meta">正在上传… 6,214 字节</div>
+        </div>
+        <span class="track"><span class="fill"></span></span>
+        <button class="btn" onclick="swap('b-fail')">取消</button>
+      </div>
+      <div class="err" id="b-fail" style="display:none">
+        <span style="flex:1">转附件失败：引擎 413：单文件超过 10MB</span>
+        <button class="btn ghost" onclick="swap('b')">关闭</button>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+  function show(v){
+    for (const el of document.querySelectorAll('.win')) el.style.display = el.dataset.v === v.replace('-fail','') ? '' : 'none';
+    for (const b of document.querySelectorAll('#seg button')) b.classList.toggle('on', b.dataset.v === v.replace('-fail',''));
+    for (const w of document.querySelectorAll('[id$="-fail"]')) w.style.display = w.id === v ? '' : 'none';
+    const inp = document.getElementById('a-input');
+    if (inp) inp.style.display = v === 'a-fail' ? '' : 'none';
+  }
+  function swap(v){ show(v); }
+  document.querySelectorAll('#seg button').forEach(b => b.onclick = () => show(b.dataset.v));
+  show('a');
+</script>
+</body>
+</html>

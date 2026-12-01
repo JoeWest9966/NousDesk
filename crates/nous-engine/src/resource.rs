@@ -208,6 +208,27 @@ pub struct ResourceFileEntry {
     pub extra: HashMap<String, serde_json::Value>,
 }
 
+/// `POST /v1/resources?name=<原名>` 的回包（Nous#123 / Desk#73）。
+///
+/// 附件是**被消息引用的一次性字节**：客户端只拿 `id` 拼 `resource #<id>` 写进正文，
+/// 引擎不改消息格式。未知字段一律透传（内核加字段不让它编译不过）。
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceRef {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub created_at: u64,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
 /// `GET /v1/{kind}/files` 的回包。
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct ResourceFiles {
