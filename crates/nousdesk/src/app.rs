@@ -974,20 +974,27 @@ impl Desktop {
                     }
                 }
             }),
-            // 资源页三段搜索框：纯本地过滤，敲一个字重排一次（不发请求）。
+            // 资源页三段搜索框：名字 / 摘要纯本地过滤，敲一个字重排一次；
+            // 正文（Desk#70）**只在词非空且这一段缓存没拉齐时**才发请求，拉齐后纯本地。
             cx.subscribe_in(&resources.search_boxes()[0], window, {
-                move |_, _, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::Change) { cx.notify(); }
+                move |this, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.resource_search_typed(cx);
+                    }
                 }
             }),
             cx.subscribe_in(&resources.search_boxes()[1], window, {
-                move |_, _, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::Change) { cx.notify(); }
+                move |this, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.resource_search_typed(cx);
+                    }
                 }
             }),
             cx.subscribe_in(&resources.search_boxes()[2], window, {
-                move |_, _, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::Change) { cx.notify(); }
+                move |this, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.resource_search_typed(cx);
+                    }
                 }
             }),
             cx.subscribe_in(&rename_input, window, {
@@ -1147,6 +1154,46 @@ impl Desktop {
                     }
                 }
                 if key == "escape" {
+                    // 资源页的 Esc 逐层退，一次只收一层：
+                    // 批量结果面板 → 换类别弹层 → 确认层（归档 / 真删 / 回滚 / 批量三条）
+                    // → 发布历史整页 → 选择模式。
+                    // 都不动数据（票面：Esc / 退出不动数据），也都不让 Esc 再落下去关
+                    // 设置页 / 抽屉。
+                    //
+                    // **这一层只决定「谁来处理」，不直接改别人的私有字段**：每一层
+                    // 都调那个模块自己的出口函数（评审 B5）。以前这里直接
+                    // `batch.result.take()` / `batch.picker.take()` / `hist.plan = None`，
+                    // 于是同一个出口长出两份实现，改一处忘一处。
+                    let closed = weak
+                        .update(app, |this, cx| {
+                            if this.tab == Tab::Resources {
+                                if this.resources.batch.result.is_some() {
+                                    this.ext_batch_ack(cx);
+                                    return true;
+                                }
+                                if this.ext_batch_close_picker(cx) {
+                                    return true;
+                                }
+                            }
+                            if this.resources.confirm.is_some() {
+                                // 回滚的确认层压在历史整页上面：一起收（plan 由历史模块自己清）。
+                                this.resource_confirm_no(cx);
+                                return true;
+                            }
+                            if this.ext_history_esc(cx) {
+                                return true;
+                            }
+                            if this.tab == Tab::Resources && this.resources.batch.mode {
+                                this.ext_batch_exit(cx);
+                                return true;
+                            }
+                            false
+                        })
+                        .unwrap_or(false);
+                    if closed {
+                        app.stop_propagation();
+                        return;
+                    }
                     // 插件复制浮层比文档阅读列更上面：Esc 先收它。
                     if weak
                         .update(app, |this, cx| {

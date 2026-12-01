@@ -199,6 +199,10 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("GET", "v1/repos/skills/pending"),
     ("GET", "v1/repos/prompts/pending"),
     ("GET", "v1/repos/extend/pending"),
+    // Desk#67 / 内核 Nous#116：扩展发布历史 + 一键回滚。
+    // `history` 内核本来就有（`{repo}` 模板）；`rollback` 是新的 —— 夹具手加、等真产物复核。
+    ("GET", "v1/repos/extend/history"),
+    ("POST", "v1/repos/extend/rollback"),
     // 仓级生命周期：三个内容仓共用一套路由，仓名写在路径里而不是 `{repo}` 模板 ——
     // 台账要的是「客户端真会打的这一条」。
     ("POST", "v1/repos/extend/archive"),
@@ -325,6 +329,30 @@ mod tests {
 
     /// Desk#42：引用扫描端点必须同时进活路由表、客户端清单与夹具，
     /// 且按 extensions 前缀归到 Ext —— 前缀已覆盖，不许另开映射分支。
+    /// Desk#67：发布历史 / 回滚两条必须在**同一张** `CLIENT_PATHS` 里（不另开小表 ——
+    /// 两张表说同一件事，迟早会有一张没人改），且按 `repos/extend/` 前缀归到 `Ext`。
+    #[test]
+    fn ext_history_routes_are_registered_and_mapped_to_ext() {
+        for (method, path) in [
+            ("GET", "v1/repos/extend/history"),
+            ("POST", "v1/repos/extend/rollback"),
+        ] {
+            assert!(
+                ENGINE_ROUTES.iter().any(|(m, p)| *m == method && *p == path),
+                "{method} {path} 没进活路由表"
+            );
+            assert!(
+                engine_call_paths().iter().any(|(m, p)| *m == method && *p == path),
+                "{method} {path} 没进 CLIENT_PATHS（只许这一张表）"
+            );
+            assert_eq!(
+                crate::capability::feature_for_path(method, &format!("/{path}")),
+                Some(crate::capability::Feature::Ext),
+                "{method} {path} 该归 Ext"
+            );
+        }
+    }
+
     #[test]
     fn ext_refs_route_is_registered_and_mapped_to_ext() {
         assert!(
@@ -492,11 +520,12 @@ mod tests {
         // 2026-12-05：并入 Desk#42 的 GET /v1/extensions/refs 与 Desk#43 / Nous#111 的 POST /v1/extensions/probe（手加）。
         // 2026-12-06：并入 GET …/upstream/avatar（订阅源头像代理，Desk#30）。
         // 2026-12-07：并入 GET …/upstream/{id}/tags 与 {id}/check（内核 #104 版本管理，Desk#34）。
-        // 2026-12-08：main 合入 feat/trigger-history —— 两侧手加端点取并集（178 ∪ 180 → 183），
-        //             与 `Cargo.lock` 之外唯一真相 routes.json 的 `route_count` 一致。
+        // 2026-12-08：main 合入 feat/trigger-history —— 两侧手加端点取并集（178 ∪ 180 → 183）。
+        // 2026-12-08：origin/main 再并入 `POST /v1/repos/extend/rollback`（Desk#67 + 内核 Nous#116，手加），
+        //             183 ∪ 179 → 184；与 `Cargo.lock` 之外唯一真相 routes.json 的 `route_count` 一致。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            183,
+            184,
             "0.1.21 真路由器整份重抓 167 条；\
              2026-12-02 并入 Nous#95 的 POST /v1/modules/{{name}}/enabled（Desk#25，手加，合并部署后复核，168）；\
              main 并入 skills/prompts 的 duplicate 2 条（169/170）；\
@@ -504,7 +533,8 @@ mod tests {
              2026-12-04 并入触发器历史 / 回滚 2 条（173 → 175），再并入 validate（→ 176）、test（→ 177）、\
              preflight（→ 178）；\
              2026-12-05 再并入 extensions/refs 与 extensions/probe（→ 180），手加；\
-             2026-12-06/07 并入 upstream/avatar（→ 181）与 upstream/{{id}}/tags、{{id}}/check（→ 183），手加"
+             2026-12-06/07 并入 upstream/avatar（→ 181）与 upstream/{{id}}/tags、{{id}}/check（→ 183），手加；\
+             2026-12-05 main 侧并入 extend/rollback（→ 184 的并集里那条），手加"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }

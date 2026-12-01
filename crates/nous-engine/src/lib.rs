@@ -72,9 +72,9 @@ pub use elements::{
 pub use types::{ProbeOut, ProbeStep, PROBE_STEPS};
 pub use pins::{PinClient, PinError, pin_paths};
 pub use resource::{
-    ellipsis_middle, is_repo_level_file, pending_unit_count, NewExtension, NewPrompt, NewSkill, Repo,
-    RepoPending, RepoPendingUnit, RepoStatus, ResourceFile, ResourceFileEntry, ResourceFiles, SaveFile,
-    REPO_LEVEL_NAMES,
+    ellipsis_middle, is_repo_level_file, pending_unit_count, HistoryItem, NewExtension, NewPrompt,
+    NewSkill, Repo, RepoHistory, RepoPending, RepoPendingUnit, RepoStatus, ResourceFile,
+    ResourceFileEntry, ResourceFiles, RollbackResult, SaveFile, REPO_LEVEL_NAMES,
 };
 pub use sse::{Change, SseError, SseEvent};
 pub use triggers::TriggerClient;
