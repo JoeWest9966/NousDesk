@@ -857,6 +857,44 @@ impl Desktop {
                     }
                 }
             }),
+            // 凭证包那四个字段（Nous#33）：同一副骨架 —— 表单改动只写进 draft 那一个键。
+            // `value` 也走 `on_scalar`：写入照收真值，引擎那侧打码（回包 *** 就是那格的回读）。
+            cx.subscribe_in(&elements_state.form_host, window, {
+                move |this, input, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let v = input.read(cx).value().to_string();
+                        crate::elements::on_scalar(this, "host", v);
+                        cx.notify();
+                    }
+                }
+            }),
+            cx.subscribe_in(&elements_state.form_ckind, window, {
+                move |this, input, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let v = input.read(cx).value().to_string();
+                        crate::elements::on_scalar(this, "ckind", v);
+                        cx.notify();
+                    }
+                }
+            }),
+            cx.subscribe_in(&elements_state.form_value, window, {
+                move |this, input, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let v = input.read(cx).value().to_string();
+                        crate::elements::on_scalar(this, "value", v);
+                        cx.notify();
+                    }
+                }
+            }),
+            cx.subscribe_in(&elements_state.form_scope, window, {
+                move |this, input, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let v = input.read(cx).value().to_string();
+                        crate::elements::on_scalar(this, "scope", v);
+                        cx.notify();
+                    }
+                }
+            }),
             cx.subscribe_in(&elements_state.json, window, {
                 move |this, input, event: &InputEvent, _, cx| {
                     if matches!(event, InputEvent::Change) {

@@ -486,3 +486,40 @@ fn parse_preset_validation_accepts_both_ok_and_valid() {
     let v: serde_json::Value = serde_json::from_str(bad).unwrap();
     assert!(nous_engine::client::validation_from(&v).resolved.is_none());
 }
+
+/// #105 → Desk#35：概览行（`GET …/upstream` 的 `sources[]`）的 `license` / `license_file`
+/// 按值透传。`null`（老数据没判过）和缺键（旧内核）都得是 `None` —— 客户端靠
+/// 「字段有没有」决定确认层显不显示这行，不猜。
+#[test]
+fn parse_upstream_status_license_fields() {
+    use nous_engine::UpstreamStatus;
+    let row: UpstreamStatus = serde_json::from_str(
+        r#"{
+          "name": "skills", "url": "https://github.com/x/skills",
+          "mirror": "ready", "newer": false, "drift": false,
+          "bytes": 12, "entries": 3, "dead": false,
+          "license": "MIT", "license_file": "LICENSE"
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(row.license.as_deref(), Some("MIT"));
+    assert_eq!(row.license_file.as_deref(), Some("LICENSE"));
+
+    // 判过没文件：`license:"none"`，`license_file` 无键。
+    let row: UpstreamStatus = serde_json::from_str(
+        r#"{ "name": "a", "url": "u", "license": "none" }"#,
+    )
+    .unwrap();
+    assert_eq!(row.license.as_deref(), Some("none"));
+    assert_eq!(row.license_file, None);
+
+    // 老数据没判过：显式 null。旧内核：整行没这个键。两种都是 None。
+    for json in [
+        r#"{ "name": "a", "url": "u", "license": null }"#,
+        r#"{ "name": "a", "url": "u" }"#,
+    ] {
+        let row: UpstreamStatus = serde_json::from_str(json).unwrap();
+        assert!(row.license.is_none());
+        assert!(row.license_file.is_none());
+    }
+}

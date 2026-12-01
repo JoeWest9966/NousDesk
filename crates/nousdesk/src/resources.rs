@@ -3239,7 +3239,7 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                     }));
                 // 第五行「上游」：和「描述 / 类别 / 状态 / 出处」同一列 ——
                 // 来源是这条技能自己的属性，不是列表头的工具。
-                body = body.child(crate::upstream::detail_row(skill, cx));
+                body = body.child(crate::upstream::detail_row(desk, skill, cx));
                 let hint = desk.upstream.detail_hint(&skill.name);
                 if !hint.is_empty() {
                     body = body.child(note_line(hint));

@@ -75,6 +75,10 @@ pub struct Element {
     pub detail: Option<String>,
     #[serde(default)]
     pub path: Option<String>,
+    /// Nous#103：凭证包回包多的那一块 `{state, ckind, host}`（引擎现算，不进 JSON）。
+    /// 老引擎 / 非 credential 包 = `None`。
+    #[serde(rename = "credential")]
+    pub cred: Option<CredentialStatus>,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
 }
@@ -132,6 +136,17 @@ impl Element {
             .filter(|s| !s.is_empty())
     }
 
+    /// 凭证包的 `ckind`（`token` / `ssh-key` / `userpass` / `api-key`，Nous#103）。
+    /// 非 credential 包 / 没写 → `None`。中文标签的映射在 Desk（`credential_kind_label`），
+    /// 这里只透传字面量。
+    pub fn ckind(&self) -> Option<&str> {
+        self.fields
+            .as_ref()
+            .and_then(|f| f.get("ckind"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    }
+
     pub fn tags(&self) -> Vec<&str> {
         self.fields
             .as_ref()
@@ -139,6 +154,28 @@ impl Element {
             .and_then(Value::as_array)
             .map(|a| a.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default()
+    }
+
+    /// 这一份是不是凭证包（`kind: "credential"`，Nous#103）。字段不齐时不猜：
+    /// 引擎没写 `kind` 就是普通包。
+    pub fn is_credential(&self) -> bool {
+        self.package_kind() == Some("credential")
+    }
+
+    /// 凭证包的值那格：**写入照收真值、回读永远打码**（`"***"`）。`None` = 没有
+    /// 这个键（没值可打时引擎不出这个键）—— 界面别拿它区分 ready/missing，那由
+    /// [`Element::credential`] 说。
+    pub fn credential_value(&self) -> Option<&str> {
+        self.fields
+            .as_ref()
+            .and_then(|f| f.get("value"))
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+    }
+
+    /// 引擎现算的凭证状态（回包多的一块，不进元素 JSON）。老引擎没这块 = `None`。
+    pub fn credential(&self) -> Option<&CredentialStatus> {
+        self.cred.as_ref()
     }
 
     /// 锁没锁（`locked: true`）。**判定只在引擎**（`/lock` 端点），这边只读 ——
@@ -149,6 +186,38 @@ impl Element {
             .and_then(|f| f.get("locked"))
             .and_then(Value::as_bool)
             .unwrap_or(false)
+    }
+}
+
+/// 包回包里那块**引擎现算**的凭证状态（Nous#103 → Desk#33）：
+/// `{ state: "ready"|"missing", ckind, host }`。
+///
+/// 只在 `kind:"credential"` 的包上出现，不进元素 JSON（盘上那份永远没有 `state` 键），
+/// 老引擎缺这块 = `None`，界面不画状态灯、也不猜（`ready`/`expired` 都是引擎的话）。
+#[derive(Debug, Clone, Default, serde::Deserialize, PartialEq)]
+pub struct CredentialStatus {
+    /// `ready`（值文件里有这一条）/ `missing`（包在、值不在）。
+    #[serde(default)]
+    pub state: String,
+    /// 与包 JSON 里的 `ckind` 同值（引擎顺手摊平，界面行尾标签不用再翻一遍 fields）。
+    #[serde(default)]
+    pub ckind: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+impl CredentialStatus {
+    /// 值文件里有这一条（引擎说 `ready`）。别的值（将来的 `expired` 之类）按非就绪画，
+    /// 不猜 —— 状态灯只认引擎给的字面量。
+    pub fn is_ready(&self) -> bool {
+        self.state == "ready"
+    }
+
+    /// 引擎给的就绪档位字面量（`ready` / `missing` / …）。
+    pub fn state(&self) -> &str {
+        &self.state
     }
 }
 
@@ -188,6 +257,9 @@ pub struct ElementResolved {
     pub groups: Value,
     #[serde(default)]
     pub missing: Vec<String>,
+    /// Nous#103：`["<组>/<包>", …]`，组名（=域）与凭证包 host 不一致的那些。
+    #[serde(default)]
+    pub mismatched: Vec<String>,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
 }
@@ -197,6 +269,16 @@ impl ElementResolved {
     pub fn missing_in(&self, group: &str) -> Vec<String> {
         let prefix = format!("{group}/");
         self.missing
+            .iter()
+            .filter_map(|m| m.strip_prefix(&prefix).map(str::to_string))
+            .collect()
+    }
+
+    /// 这个组里哪些凭证包被挂在了**组名 ≠ 包 host** 的组里（Nous#103 断链同款：
+    /// 引擎判定的 `mismatched`，客户端只消费不自己比对）。
+    pub fn mismatched_in(&self, group: &str) -> Vec<String> {
+        let prefix = format!("{group}/");
+        self.mismatched
             .iter()
             .filter_map(|m| m.strip_prefix(&prefix).map(str::to_string))
             .collect()
@@ -297,6 +379,15 @@ pub struct ElementReceipt {
     pub locked: Option<bool>,
     #[serde(default)]
     pub changed: Option<bool>,
+    /// Nous#103：删除一份 credential 包时值文件里那条有没有一起清掉。
+    /// 普通包 / 老引擎没有这个键 = `None`（不当成 false —— “没这回事”和“没删成”是两件事）。
+    #[serde(default, rename = "valueRemoved")]
+    pub value_removed: Option<bool>,
+    /// Nous#103：删除时引擎从技能私库 `sources.json` 数出的引用它的订阅源名。
+    /// `None` = 引擎没给（老引擎）；空表 = 确实没人引用。**客户端不自己数** ——
+    /// 两份真相一定分叉（`坑.md` 的老规矩）。
+    #[serde(default)]
+    pub references: Option<Vec<String>>,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
 }
@@ -341,4 +432,91 @@ pub struct ElementPush {
     pub repo: ElementRepo,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
+}
+
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod credential_tests {
+    use super::*;
+
+    /// Nous#103 → Desk#33：一条 credential 包的回包 —— `credential` 块在**顶层**（引擎现算，
+    /// 不进元素 JSON），值那格打成 `***`。这两件事都是引擎给的，客户端只透传。
+    #[test]
+    fn 凭证包的回包带状态块_值打码() {
+        let raw = r#"{
+            "kind":"packages","id":"gh-pat","etag":"e1","state":"ok",
+            "fields":{"id":"gh-pat","name":"只读 PAT","kind":"credential",
+                      "host":"github.com","ckind":"token","scope":"contents:read",
+                      "value":"***","tags":["team"]},
+            "credential":{"state":"ready","ckind":"token","host":"github.com"}
+        }"#;
+        let e: Element = serde_json::from_str(raw).unwrap();
+        assert!(e.is_credential());
+        assert_eq!(e.credential_value(), Some("***"), "回读永远是打码哨兵");
+        let cred = e.credential().expect("引擎现算的块要能收");
+        assert!(cred.is_ready());
+        assert_eq!(cred.state(), "ready");
+        assert_eq!(cred.ckind.as_deref(), Some("token"));
+        assert_eq!(cred.host.as_deref(), Some("github.com"));
+    }
+
+    /// 值打不出时引擎**不出 `value` 键**（wire.md）；`credential.state:"missing"` 说缺值。
+    /// 老引擎没有 `credential` 块 → `None`：客户端不画状态灯、不猜。
+    #[test]
+    fn 缺值与老引擎两种缺键都不炸() {
+        let missing = r#"{
+            "kind":"packages","id":"acme-ci","state":"ok",
+            "fields":{"id":"acme-ci","kind":"credential","host":"git.acme.local"},
+            "credential":{"state":"missing","ckind":null,"host":null}
+        }"#;
+        let e: Element = serde_json::from_str(missing).unwrap();
+        assert_eq!(e.credential_value(), None, "没值可打就不出这个键");
+        assert!(!e.credential().unwrap().is_ready());
+
+        let old = r#"{"kind":"packages","id":"p","state":"ok",
+            "fields":{"id":"p","kind":"prompt","body":"…"}}"#;
+        let e: Element = serde_json::from_str(old).unwrap();
+        assert!(!e.is_credential());
+        assert!(e.credential().is_none(), "老引擎没有那一块");
+    }
+
+    /// 普通包（`kind:"prompt"`）永远不该被当成凭证 —— 界面靠它分字段集。
+    #[test]
+    fn 普通包的ckind是空() {
+        let p = r#"{"kind":"packages","id":"react-rules","state":"ok",
+            "fields":{"id":"react-rules","kind":"prompt","ckind":"token"}}"#;
+        let e: Element = serde_json::from_str(p).unwrap();
+        assert!(!e.is_credential());
+        // ckind 只是透传：普通包写了也不拿它当凭证判定依据。
+        assert_eq!(e.ckind(), Some("token"));
+    }
+
+    /// 删除回执多出来的两格：`valueRemoved` / `references`（引擎从 sources.json 数）。
+    /// 老引擎没有这两个键 → `None` / `None`（客户端「不画」，不猜「没人用」）。
+    #[test]
+    fn 删除回执带值清理与引用清单() {
+        let raw = r#"{"kind":"packages","id":"gh-pat","commit":"c1","pushed":"ok",
+            "valueRemoved":true,"references":["genui","acme-skills"]}"#;
+        let r: ElementReceipt = serde_json::from_str(raw).unwrap();
+        assert_eq!(r.value_removed, Some(true));
+        assert_eq!(r.references.as_deref(), Some(&["genui".to_string(), "acme-skills".to_string()][..]));
+
+        let old: ElementReceipt =
+            serde_json::from_str(r#"{"kind":"packages","id":"gh-pat"}"#).unwrap();
+        assert_eq!(old.value_removed, None);
+        assert!(old.references.is_none(), "没有键 = 引擎没给，不是空表");
+    }
+
+    /// `resolved.mismatched`：凭证包挂在组名 ≠ host 的组里，引擎判的断链同款。
+    /// 客户端只消费（`mismatched_in`）—— 不自己比对组名和 host。
+    #[test]
+    fn 组名不等于host由引擎判_客户端只消费() {
+        let raw = r#"{"groups":{"frontend":{"gh-pat":{"state":"mismatch",
+                      "groupHost":"前端","packageHost":"github.com"}}},
+            "missing":["frontend/gone"],"mismatched":["frontend/gh-pat"]}"#;
+        let r: ElementResolved = serde_json::from_str(raw).unwrap();
+        assert_eq!(r.mismatched_in("frontend"), vec!["gh-pat".to_string()]);
+        assert_eq!(r.missing_in("frontend"), vec!["gone".to_string()]);
+        assert!(r.mismatched_in("other").is_empty());
+    }
 }
