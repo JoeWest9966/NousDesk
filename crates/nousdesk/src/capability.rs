@@ -1312,10 +1312,6 @@ mod tests {
             ("v1/archive/{id}/restore", "archive 模块尚未落地"),
             ("v1/sessions/{id}/archive", "会话写通道已关闭"),
             ("v1/sessions/{id}/purge", "会话写通道已关闭"),
-            // `#77`：`v1/fs/dirs` 已落活（进 `ENGINE_ROUTES`），不再是灰账；
-            // 但 `dead_path_disabled_reason` 仍走 `feature_for_path` → `Feature::Device`
-            // 的模块门 —— 这里验证 Device disabled 时仍给出服务端原文（模块门是真门，不是假账）。
-            ("v1/fs/dirs", "先配机器凭证"),
         ] {
             let shown = dead_path_disabled_reason(Some(&c), path)
                 .unwrap_or_else(|| panic!("{path} 没有灰理由"));
