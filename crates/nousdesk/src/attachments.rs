@@ -25,6 +25,10 @@
 //!
 //! 上传的进度 / 取消状态机 [`Upload`] 在这一层、纯逻辑可单测；HTTP 与 `cx.spawn`
 //! 在 `app.rs::paste_choice`。取消用 `generation` 锚隔开迟到的回包。
+//!
+//! D1（评审）：上传那一两秒里用户还能打字 —— 回包**不覆盖**输入框，而是按
+//! [`merge_upload_text`] 把原文 + 引用追加在当前内容后面（同一段贴两次不会重复）。
+//! D3（评审）：气泡里的附件卡片是**渲染层从普通正文认出来的**，见 [`split_references`]。
 
 use std::rc::Rc;
 
@@ -321,14 +325,14 @@ impl Upload {
 
     /// 成功回包：把引用附在原文末尾，一并写回输入框（不许吞粘贴内容）。
     /// 迟到（已取消 / 已开新的一趟）的一律 `Stale`。
-    pub fn finish(self, generation: u64, id: &str) -> UploadOutcome {
+    /// `current` 是**回包那一刻输入框里的字**：上传期间新打的字靠它保住。
+    pub fn finish(self, generation: u64, id: &str, current: &str) -> UploadOutcome {
         if !self.is_current(generation) {
             return UploadOutcome::Stale;
         }
         let reference = Self::reference(id, &self.name);
-        let text = self.text;
         UploadOutcome::Succeeded {
-            text: format!("{text}\n{reference}"),
+            text: merge_upload_text(current, &self.text, &reference),
             reference,
         }
     }
@@ -345,6 +349,83 @@ impl Upload {
     pub fn reference(id: &str, name: &str) -> String {
         format!("resource #{id} {name}")
     }
+}
+
+/// 切会话时作废在飞的上传（D2，纯逻辑供 `app.rs::select_session_inner` 调用）。
+/// 涨代号让迟到回包对不上，并把 `Upload` 从场上拿走 —— 原文由 `Stash` 按现有语义
+/// 收进旧会话名下，这里不碰它。返回 `true` = 刚才确实作废了一趟。
+pub fn invalidate_upload_on_switch(upload: &mut Option<Upload>, generation: &mut u64) -> bool {
+    if upload.take().is_some() {
+        *generation = generation.wrapping_add(1);
+        true
+    } else {
+        false
+    }
+}
+
+/// 上传回包写回输入框的**追加**语义（D1）。
+///
+/// - `current` 空 → 等于整段写入（原文 + 引用）；
+/// - `current` 有用户新打的字 → 原文接在后面，引用落**正文末尾**；
+/// - 原文已经在里面（同一段贴了两次 / 回包重放）→ 不重复贴原文，只保证末尾一条引用。
+///
+/// 这是纯字符串逻辑，不碰 GPUI / HTTP，三档都能单测。`draft_fill` 那条通道仍是整体替换，
+/// 这里做的是**填进去之前要填什么**，不碰切会话恢复草稿那条路。
+pub fn merge_upload_text(current: &str, pasted: &str, reference: &str) -> String {
+    let base = current.trim_end();
+    let mut out = if base.is_empty() {
+        pasted.to_string()
+    } else if pasted.is_empty() || base.contains(pasted) {
+        base.to_string()
+    } else {
+        format!("{base}\n{pasted}")
+    };
+    // 引用也去重：同一条贴两次不该在正文里出现两行一样的 `resource #…`。
+    if !out.contains(reference) {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(reference);
+    }
+    out
+}
+
+/// 正文里一条 `resource #<id> <原名>` 引用（D3）。
+///
+/// **只认这一种形状**：`id` 是 `r-` 开头 + 至少一位数字，`name` 是非空的一行文字。
+/// 消息格式仍是普通正文 —— 内核不认附件类型，卡片只是渲染层从正文里认出来的。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reference {
+    pub id: String,
+    pub name: String,
+}
+
+/// 把正文里形如 `resource #r-12 deploy.log` 的**整行**切出来。
+///
+/// 其它行（包括 `resource #12`、`resource #r-1`、`resource  #r-1 x` 这些差一点的形状）
+/// 原样留在正文，顺序不变。返回 `(剩余正文, 引用列表)`。
+pub fn split_references(text: &str) -> (String, Vec<Reference>) {
+    let mut body = Vec::new();
+    let mut refs = Vec::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("resource #")
+            && let Some((id, name)) = rest.split_once(' ')
+            && !id.is_empty()
+            && id.starts_with("r-")
+            && id[2..].bytes().all(|b| b.is_ascii_digit())
+            && !name.trim().is_empty()
+        {
+            refs.push(Reference { id: id.to_string(), name: name.trim().to_string() });
+        } else {
+            body.push(line);
+        }
+    }
+    // `lines()` 丢掉末行换行；原文没有结尾换行时不要凭空加一个。
+    let mut out = body.join("\n");
+    if text.ends_with('\n') && !out.is_empty() {
+        out.push('\n');
+    }
+    (out, refs)
 }
 
 /// 一条纯逻辑的出口描述：调用方据此决定往输入框里写什么、画哪条提示。
@@ -659,8 +740,9 @@ mod tests {
     // 不 `use super::*`：gpui 的重导出宏在测试 mod 里再展开一层会撞递归上限
     // （`composer.rs` 的测试也是这么写的）。
     use super::{
-        ASK_THRESHOLD_CHARS, Ask, Bar, Choice, Cost, Intake, PARKED, Stash, Upload, UploadOutcome,
-        UploadPhase, est_tokens, hot, intake, should_ask, thousand,
+        ASK_THRESHOLD_CHARS, Ask, Bar, Choice, Cost, Intake, PARKED, Reference, Stash, Upload,
+        UploadOutcome, UploadPhase, est_tokens, hot, intake, invalidate_upload_on_switch,
+        merge_upload_text, should_ask, split_references, thousand,
     };
 
     /// 阈值边界三档：1999 不问、2000 就问、2001 也问。
@@ -807,6 +889,56 @@ mod tests {
         assert!(stash.current().is_some(), "无主那条被收进会话 7 名下了");
     }
 
+    /// D2：切会话时把在飞的上传作废 —— 代号涨一格、场上 `Upload` 清掉，
+    /// 原文按现有 `Stash` 语义收进旧会话名下（切回来还在），绝不静默丢。
+    /// 迟到的回包（旧代号）必须是 `Stale`，不许写进新会话的输入框。
+    #[test]
+    fn switching_session_invalidates_a_live_upload_without_losing_its_text() {
+        let ask = Ask::new("汉".repeat(3000)).unwrap();
+        let text = ask.text.clone();
+        let mut live = Some(Upload::begin(ask, "pasted.txt".into(), 7));
+        let mut generation = 7;
+        let mut stash = Stash::default();
+        stash.put(Some(1), Bar::Upload(live.clone().unwrap()));
+
+        // 与 `select_session_inner` 同一顺序：先作废上传，再让 `Stash` 收进旧会话。
+        assert!(invalidate_upload_on_switch(&mut live, &mut generation));
+        stash.switch(2);
+        assert!(live.is_none(), "切会话必须作废在飞的上传");
+        assert_eq!(generation, 8, "代号涨一格，隔开迟到的回包");
+        assert!(
+            matches!(stash.parked(1), Some(Bar::Upload(_))),
+            "原文随 `Stash` 暂存到旧会话，不许静默丢"
+        );
+        let old = match stash.parked(1) {
+            Some(Bar::Upload(up)) => up.clone(),
+            other => panic!("旧会话名下该是上传条：{other:?}"),
+        };
+        // 真回包处理会先看场上那趟还在不在、代号对不对（`this.paste_upload` + gen），
+        // 这两条任一不过就是 Stale；这里把同一判定显式写出来钉住。
+        let late_is_stale = live.is_none() || !old.is_current(7) || generation != 7;
+        assert!(
+            late_is_stale,
+            "切会话后迟到回包必须判 Stale（场上没上传 / 代号已涨）"
+        );
+        // 切回旧会话：原文还在，重新按「转附件」起一趟（新代号）。
+        stash.switch(1);
+        assert!(matches!(stash.current(), Some(Bar::Upload(_))));
+        generation += 1;
+        live = Some(Upload::begin(
+            Ask::new(text).unwrap(),
+            "pasted.txt".into(),
+            generation,
+        ));
+        assert!(live.as_ref().unwrap().is_current(generation));
+
+        // 没在传的时候切会话：代号不动（别把锚白白涨掉）。
+        let after = generation;
+        live = None;
+        assert!(!invalidate_upload_on_switch(&mut live, &mut generation));
+        assert_eq!(generation, after);
+    }
+
     /// 暂存条数封顶：切过十几个会话之后最老的那条被挤掉，但场上那条永远在。
     #[test]
     fn parked_bars_are_capped() {
@@ -842,6 +974,76 @@ mod tests {
             "切会话不许把选择条清空（`paste = None`）：暂存的粘贴文本会静默消失"
         );
         assert!(inner.contains("self.paste.switch(id)"), "切会话该走按会话暂存");
+        assert!(
+            inner.contains("invalidate_upload_on_switch"),
+            "D2：切会话必须作废在飞的上传（否则回包写进新会话）"
+        );
+    }
+
+    /// D1：回包时输入框里新打的字必须保住；原文不能丢，引用在最后一行，
+    /// 同一段贴两次不会把原文（或同一条引用）写进去两遍。
+    /// 注意这条只测纯函数，不碰 `draft_fill` 那条「整体替换」的通道。
+    #[test]
+    fn upload_finish_appends_to_whatever_is_in_the_input_now() {
+        let pasted = "deploy 日志第 1 行";
+        let reference = "resource #r-1 deploy.log";
+        assert_eq!(
+            merge_upload_text("", pasted, reference),
+            format!("{pasted}\n{reference}"),
+            "输入框空 == 整段写入"
+        );
+        assert_eq!(
+            merge_upload_text("我新打的", pasted, reference),
+            format!("我新打的\n{pasted}\n{reference}"),
+            "D1：上传时新打的字不许被整体覆盖"
+        );
+        assert_eq!(
+            merge_upload_text(pasted, pasted, reference),
+            format!("{pasted}\n{reference}"),
+            "原文已经在里面就不要再贴一遍"
+        );
+        assert_eq!(
+            merge_upload_text(
+                &format!("我新打的\n{pasted}\n{reference}"),
+                pasted,
+                reference
+            ),
+            format!("我新打的\n{pasted}\n{reference}"),
+            "同一段贴两次：原文与引用都不重复"
+        );
+    }
+
+    /// D3：正文里的引用是普通正文，渲染层只认严格的一行形状。
+    #[test]
+    fn split_references_only_takes_exact_reference_lines() {
+        assert_eq!(split_references("只是普通正文"), ("只是普通正文".into(), vec![]));
+        let one = "先看日志\nresource #r-12 deploy.log\n谢谢";
+        assert_eq!(
+            split_references(one),
+            (
+                "先看日志\n谢谢".into(),
+                vec![Reference { id: "r-12".into(), name: "deploy.log".into() }]
+            )
+        );
+        let many = "resource #r-1 a.txt\n中间一行\nresource #r-22 中文 名字.txt";
+        assert_eq!(
+            split_references(many),
+            (
+                "中间一行".into(),
+                vec![
+                    Reference { id: "r-1".into(), name: "a.txt".into() },
+                    Reference { id: "r-22".into(), name: "中文 名字.txt".into() },
+                ]
+            )
+        );
+        // 差一点的形状全都不认，一行也不许从正文里消失。
+        let near = "resource #12 x\nresource #r-1\nresource  #r-1 x\nresource #r-x y\nresource #r-1 ";
+        assert_eq!(split_references(near), (near.to_string(), vec![]));
+        // 尾随换行按原样保留。
+        assert_eq!(
+            split_references("正文\nresource #r-3 a.txt\n"),
+            ("正文\n".into(), vec![Reference { id: "r-3".into(), name: "a.txt".into() }])
+        );
     }
 
     /// 灰掉的按钮真的按不动：`hot()` 是唯一判定，渲染从它派生。
@@ -900,7 +1102,7 @@ mod tests {
         assert_eq!(up.phase, UploadPhase::Sending); // 没退回 Preparing，也没别的副作用
 
         // 成功：原文 + 引用都写回（不许吞粘贴内容），引用格式钉死。
-        match up.clone().finish(7, "r-12") {
+        match up.clone().finish(7, "r-12", "") {
             UploadOutcome::Succeeded { text: out, reference } => {
                 assert_eq!(reference, "resource #r-12 pasted.txt");
                 assert_eq!(out, format!("{text}\nresource #r-12 pasted.txt"));
@@ -913,7 +1115,7 @@ mod tests {
             other => panic!("失败该还回原文：{other:?}"),
         }
         // 取消之后迟到的回包：Stale，什么都不做。
-        assert_eq!(up.clone().finish(8, "r-12"), UploadOutcome::Stale);
+        assert_eq!(up.clone().finish(8, "r-12", ""), UploadOutcome::Stale);
         assert_eq!(up.failed(8), UploadOutcome::Stale);
     }
 
@@ -947,3 +1149,4 @@ mod tests {
         assert!(body.contains("let enabled = pending.is_some()"));
     }
 }
+

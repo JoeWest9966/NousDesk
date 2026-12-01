@@ -121,10 +121,10 @@ impl Feature {
             // 同一个插件家族里 `Models`（`crates/Element/Models`，`/v1/models/elements`）
             // 不是这一页 —— 它是编目，不是元素库本体。
             Self::Elements => "Element_Core",
-            // 内核 #123 把附件端点注册在 `Sessions` 模块，没有独立的 `resources` 模块；
-            // 这个名字只给 `module_feature()` 扫（而附件不在 `Feature::ALL` 里），
-            // 所以不会凭空多一行插件。
-            Self::Attachments => "resources",
+            // 附件没有独立模块：内核 #123 把端点注册在 `Sessions` 行。
+            // 这里写宿主模块名，只为注释/诊断对齐清单；`module_feature()` 只扫
+            // `Feature::ALL`（附件不在里面），所以不会把 `Sessions` 抢掉。
+            Self::Attachments => "Sessions",
         }
     }
 
@@ -1676,7 +1676,13 @@ mod tests {
         );
         assert_eq!(module_feature("resources"), None, "内核没有 resources 模块");
         assert_eq!(Feature::Attachments.label(), "附件");
-        assert_eq!(Feature::Attachments.module_name(), "resources");
+        assert_eq!(Feature::Attachments.module_name(), "Sessions");
+        assert_eq!(
+            module_feature("Sessions"),
+            Some(Feature::Sessions),
+            "D7：附件跟 Sessions 后不许把 Sessions 抢走"
+        );
+        assert_eq!(module_feature("resources"), None);
         assert_eq!(
             Feature::Attachments.probe_path(),
             ("POST", "v1/resources"),

@@ -111,11 +111,10 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("POST", "v1/modules/{name}/enabled"),
     ("GET", "v1/sessions"),
     ("GET", "v1/unread"),
-    // Nous#123 / Desk#73：附件（裸字节上传 + 元数据 / 正文）。
-    // 后两条客户端此刻只用第一条的回包拼引用，但夹具里三条都在册，一起登记。
+    // Nous#123 / Desk#73：附件（裸字节上传 + 元数据）。D4（评审）：`resource_meta`
+    // 已经接上气泡卡片的 bytes/mime；`/content` 没有调用点，不登记。
     ("POST", "v1/resources"),
     ("GET", "v1/resources/{id}"),
-    ("GET", "v1/resources/{id}/content"),
     ("POST", "v1/read/{id}"),
     ("GET", "v1/machines"),
     ("GET", "v1/models"),
@@ -524,11 +523,11 @@ mod tests {
         // 2026-12-08：main 合入 feat/trigger-history —— 两侧手加端点取并集（178 ∪ 180 → 183）。
         // 2026-12-08：origin/main 再并入 `POST /v1/repos/extend/rollback`（Desk#67 + 内核 Nous#116，手加），
         //             183 ∪ 179 → 184；与 `Cargo.lock` 之外唯一真相 routes.json 的 `route_count` 一致。
-        // 2026-12-08：并入 Nous#123 / Desk#73 附件三条（POST /v1/resources + GET :id + GET :id/content），
-        //             184 → 187，手加、真产物 `/v1/_routes` 复核待办。
+        // 2026-12-08：并入 Nous#123 / Desk#73 附件三条，184 → 187；
+        // 2026-12-09 D4（评审）：`/content` 无调用点从夹具移除，187 → 186，手加待真产物复核。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            187,
+            186,
             "0.1.21 真路由器整份重抓 167 条；\
              2026-12-02 并入 Nous#95 的 POST /v1/modules/{{name}}/enabled（Desk#25，手加，合并部署后复核，168）；\
              main 并入 skills/prompts 的 duplicate 2 条（169/170）；\
@@ -538,7 +537,7 @@ mod tests {
              2026-12-05 再并入 extensions/refs 与 extensions/probe（→ 180），手加；\
              2026-12-06/07 并入 upstream/avatar（→ 181）与 upstream/{{id}}/tags、{{id}}/check（→ 183），手加；\
              2026-12-05 main 侧并入 extend/rollback（→ 184 的并集里那条），手加；\
-             2026-12-08 并入附件三条（→ 187），手加"
+             2026-12-08 并入附件三条（→ 187），2026-12-09 移除无调用点的 /content（→ 186），手加"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }

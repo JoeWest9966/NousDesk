@@ -467,6 +467,9 @@ pub struct Desktop {
     /// Desk#73：此刻在飞的那一次上传（状态机纯逻辑在 `attachments::Upload`）。
     /// `None` = 没在传。取消 / 切会话都会涨代号，迟到回包对不上就丢掉。
     paste_upload: Option<crate::attachments::Upload>,
+    /// D3/D4：气泡卡片用的附件元数据，按 id 缓存。`GET /v1/resources/:id`
+    /// 是这条数据的唯一来源；拉不到就不画 bytes/mime（正文引用仍照常渲染）。
+    resource_meta: std::collections::HashMap<String, serde_json::Value>,
     /// 上传代号：每次起新的一趟 +1，取消也 +1（单调用来隔开迟到的回包）。
     paste_upload_gen: u64,
     /// 输入框上一次看到的**字数**：`on_paste` 没拦到时（异步剪贴板兜底）靠它算增量。
@@ -1585,6 +1588,7 @@ impl Desktop {
             paste: crate::attachments::Stash::default(),
             paste_upload: None,
             paste_upload_gen: 0,
+            resource_meta: std::collections::HashMap::new(),
             paste_len: 0,
             search,
             recent: Recent::load(),
@@ -2325,6 +2329,15 @@ impl Desktop {
         if self.selected == Some(id) && !force {
             return;
         }
+        // D2（评审）：切会话先作废在飞的上传。只涨代号、拿走 `Upload`；原文由紧随其后
+        // 的 `paste.switch(id)` 按现有语义收进旧会话名下（切回来还在，不静默丢）。
+        // 迟到的回包对不上代号，就不会写进新会话的输入框。
+        if self.selected != Some(id) {
+            crate::attachments::invalidate_upload_on_switch(
+                &mut self.paste_upload,
+                &mut self.paste_upload_gen,
+            );
+        }
         // 02-C：先把旧会话的文本存回**旧会话**，再把新会话的草稿排到下一帧填进输入框。
         // 必须放在 `self.selected = Some(id)` 之前 —— `draft_for` 跟的是「这段字属于谁」。
         self.draft_switch(id, cx);
@@ -2382,6 +2395,9 @@ impl Desktop {
                     Some(Ok(entries)) => {
                         // 引擎给的新的在前，聊天区要旧的在上。
                         this.entries = entries.items.into_iter().rev().collect();
+                        // D4：气泡卡片的 bytes/mime 真相在 `GET /v1/resources/:id`。
+                        // entries 到手后再按正文里的引用补元数据（缓存命中不重复拉）。
+                        this.load_resource_refs(cx);
                         // 目录默认高亮最新一轮：主视图停在底部，别从第一条亮起。
                         let groups = this.nav_groups();
                         this.nav.current = groups
@@ -2699,8 +2715,8 @@ impl Desktop {
         self.paste_put(crate::attachments::Bar::Upload(up.clone()));
         self.paste_upload = Some(up.clone());
 
-        // 请求体字节（含 NUL / 非 UTF-8）在 UI 线程拷一次，之后整段在 tokio 上。
-        let bytes = up.text.clone().into_bytes();
+        // D5：不在 UI 线程拷大块字节。move 进 tokio 任务再 `into_bytes()`；
+        // UI 这边只搬走 `Upload` 的所有权（一次指针级 move，不做内存复制）。
         cx.spawn(async move |this, cx| {
             // 发之前先把阶段推到 Sending；只对得上代号的那趟生效（取消就作废）。
             let _ = this.update(cx, |this, cx| {
@@ -2711,16 +2727,48 @@ impl Desktop {
                     cx.notify();
                 }
             });
+            let upload_engine = engine.clone();
             let sent = handle
-                .spawn(async move { engine.resource_upload(&name, &bytes).await })
+                .spawn(async move {
+                    // 只有这里（tokio worker）才把原文转成裸字节。
+                    let bytes = up.text.into_bytes();
+                    upload_engine.resource_upload(&name, &bytes).await
+                })
                 .await;
             let _ = this.update(cx, move |this, cx| {
                 // `set_value` 要 `&mut Window`，回包这一帧拿不到 —— 统一停一帧走
                 // `draft_fill`（与切会话填草稿同一条通道），不新开输入通道。
                 match sent {
                     Ok(Ok(reply)) => {
+                        // D2：切会话 / 取消之后场上没这趟上传：迟到回包整个丢掉。
+                        if !this
+                            .paste_upload
+                            .as_ref()
+                            .is_some_and(|u| u.is_current(gen_id))
+                        {
+                            log::info!("转附件回包迟到（gen_id={gen_id}）：忽略");
+                            return;
+                        }
+                        // D1：回包这一刻输入框里的字（上传期间新打的）要先读出来。
+                        let current = this.input.read(cx).value().to_string();
+                        // D4：201 回包是强类型 `ResourceRef`（没有 mime），先缓存它已有的
+                        // bytes/name；mime 一律走 `GET /v1/resources/:id` 补齐。
+                        let mut meta_json = serde_json::json!({
+                            "id": reply.id,
+                            "name": reply.name,
+                            "bytes": reply.bytes,
+                            "sha256": reply.sha256,
+                            "createdAt": reply.created_at,
+                        });
+                        if let serde_json::Value::Object(map) = &mut meta_json {
+                            for (k, v) in reply.extra {
+                                map.insert(k, v);
+                            }
+                        }
+                        let meta_id = reply.id.clone();
+                        let meta_engine = engine.clone();
                         let text = if let Some(up) = this.paste_upload.take() {
-                            match up.finish(gen_id, &reply.id) {
+                            match up.finish(gen_id, &reply.id, &current) {
                                 crate::attachments::UploadOutcome::Succeeded { text, reference } => {
                                     log::info!("转附件成功：{reference}");
                                     this.paste_upload_gen = this.paste_upload_gen.wrapping_add(1);
@@ -2728,6 +2776,25 @@ impl Desktop {
                                     this.paste_put(crate::attachments::Bar::Note(format!(
                                         "已转附件：{reference}（原文仍留在输入框）"
                                     )));
+                                    this.resource_meta.insert(meta_id.clone(), meta_json);
+                                    let meta_handle = handle.clone();
+                                    let meta_id_for_task = meta_id.clone();
+                                    cx.spawn(async move |this, cx| {
+                                        let got = meta_handle
+                                            .spawn(async move {
+                                                meta_engine
+                                                    .resource_meta(&meta_id_for_task)
+                                                    .await
+                                            })
+                                            .await;
+                                        if let Ok(Ok(value)) = got {
+                                            let _ = this.update(cx, |this, cx| {
+                                                this.resource_meta.insert(meta_id.clone(), value);
+                                                cx.notify();
+                                            });
+                                        }
+                                    })
+                                    .detach();
                                     Some(text)
                                 }
                                 other => {
@@ -2772,6 +2839,44 @@ impl Desktop {
                 }
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    /// D4：给当前会话正文里的 `resource #<id>` 补元数据（气泡卡片显示 bytes/mime）。
+    /// 纯后台只读：缓存里有就跳过，没拿到的逐个 GET，失败不打扰人（卡片退回只显示名字）。
+    fn load_resource_refs(&mut self, cx: &mut Context<Self>) {
+        let (Some(engine), Some(handle)) = (self.engine.clone(), crate::TOKIO.get().cloned()) else {
+            return;
+        };
+        let ids: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|e| e.kind == "pi.user")
+            .filter_map(|e| e.text.as_deref())
+            .flat_map(|text| crate::attachments::split_references(text).1)
+            .map(|r| r.id)
+            .filter(|id| !self.resource_meta.contains_key(id))
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            for id in ids {
+                let got = handle
+                    .spawn({
+                        let engine = engine.clone();
+                        let id = id.clone();
+                        async move { engine.resource_meta(&id).await }
+                    })
+                    .await;
+                if let Ok(Ok(value)) = got {
+                    let _ = this.update(cx, |this, cx| {
+                        this.resource_meta.insert(id.clone(), value);
+                        cx.notify();
+                    });
+                }
+            }
         })
         .detach();
     }
@@ -7129,22 +7234,30 @@ impl Desktop {
     fn bubble(&self, e: &Entry, cx: &mut Context<Self>) -> AnyElement {
         let text = e.text.clone().unwrap_or_default();
         match e.kind.as_str() {
-            "pi.user" => div()
-                .flex()
-                .justify_end()
-                .px(t().d(12.))
-                .py(t().d(4.))
-                .child(
-                    div()
-                        .max_w(t().d(480.))
-                        .min_w(t().d(0.))
-                        .px(t().d(12.))
-                        .py(t().d(8.))
-                        .rounded(t().r(6.))
-                        .bg(rgb(t().p.bubble_me))
-                        .child(selectable(&format!("u-{}", e.id), &text, t().p.text)),
-                )
-                .into_any_element(),
+            "pi.user" => {
+                // D3：引用仍是正文，卡片是渲染层认出来的（内核不认附件类型）。
+                let (body, refs) = crate::attachments::split_references(&text);
+                div()
+                    .flex()
+                    .justify_end()
+                    .px(t().d(12.))
+                    .py(t().d(4.))
+                    .child(
+                        div()
+                            .max_w(t().d(480.))
+                            .min_w(t().d(0.))
+                            .px(t().d(12.))
+                            .py(t().d(8.))
+                            .rounded(t().r(6.))
+                            .bg(rgb(t().p.bubble_me))
+                            .child(selectable(&format!("u-{}", e.id), &body, t().p.text))
+                            .children(refs.iter().map(|r| {
+                                let meta = self.resource_meta.get(&r.id);
+                                resource_card_element(&r.id, &r.name, meta)
+                            })),
+                    )
+                    .into_any_element()
+            }
             "pi.assistant" => div()
                 .flex()
                 .justify_start()
@@ -7171,6 +7284,75 @@ impl Desktop {
                 .into_any_element(),
         }
     }
+}
+
+/// 用户气泡里 `resource #r-12 deploy.log` 那一行认出来的附件卡片（D3，方案 A 内联 chip）。
+///
+/// 消息格式仍是**普通正文** —— 内核不认附件类型；这里只把正文里严格形状的一行
+/// 渲染成卡片。`meta` 可选：有就显示 `GET /v1/resources/:id` 的 bytes / mime（D4），
+/// 没拉到就退回正文引用里的原名 + id，不假装知道体积。
+fn resource_card_element(
+    id: &str,
+    name: &str,
+    meta: Option<&serde_json::Value>,
+) -> AnyElement {
+    let bytes = meta
+        .and_then(|m| m.get("bytes").and_then(serde_json::Value::as_u64))
+        .map(|n| format!("{} B", crate::attachments::thousand(n as usize)));
+    let mime = meta
+        .and_then(|m| m.get("mime").and_then(serde_json::Value::as_str))
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let detail = match (bytes, mime) {
+        (Some(b), Some(m)) => format!("{b} · {m}"),
+        (Some(b), None) => b,
+        (None, Some(m)) => m,
+        (None, None) => String::new(),
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(t().d(6.))
+        .w_full()
+        .mt(t().d(6.))
+        .px(t().d(7.))
+        .py(t().d(3.))
+        .rounded(t().r(5.))
+        .border(t().d(1.))
+        .border_color(rgba(t().p.accent_tint))
+        .bg(rgb(t().p.accent_soft))
+        .child(
+            Icon::new(IconName::FileText)
+                .with_size(Size::Size(t().d(12.)))
+                .text_color(rgb(t().p.accent_fg)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(t().d(0.))
+                .overflow_hidden()
+                .text_ellipsis()
+                .text_size(t().fs(11.5))
+                .text_color(rgb(t().p.accent_fg))
+                .child(name.to_string()),
+        )
+        .children(
+            (!detail.is_empty()).then(|| {
+                div()
+                    .flex_none()
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(t().p.muted))
+                    .child(detail)
+            }),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(t().fs(11.))
+                .text_color(rgb(t().p.muted))
+                .child(format!("#{id}")),
+        )
+        .into_any_element()
 }
 
 /// 比较两次未读表：有几个会话是**新**多出未读的。

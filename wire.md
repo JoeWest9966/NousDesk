@@ -837,8 +837,8 @@ MANIFEST」）：引擎 **0.1.42** 起 `capabilities.modules` 是 16 个，它�
 | 方法 | 路径 | 请求体 / 回包 |
 |---|---|---|
 | `POST` | `/v1/resources?name=<原文件名>` | **裸字节**，`content-type: application/octet-stream`（内核把它当 mime 存）。`201` 回 `{ id, name, bytes, sha256, createdAt }`；未知字段透传（`ResourceRef.extra`）。 |
-| `GET` | `/v1/resources/{id}` | `200` 回 `{ id, name, bytes, sha256, mime, createdAt }`（客户端目前只用上传回包拼引用，这条留给下载 / mime）。 |
-| `GET` | `/v1/resources/{id}/content` | 正文原样，`content-type` 是存下来的 mime。客户端没接。 |
+| `GET` | `/v1/resources/{id}` | `200` 回 `{ id, name, bytes, sha256, mime, createdAt }`。**谁在用**：用户气泡里 resource 卡片的 `bytes` / `mime`（`app.rs::load_resource_refs` → `EngineClient::resource_meta`）；上传 201 回包先入缓存，缺字段 / 历史消息再 GET。 |
+| `GET` | `/v1/resources/{id}/content` | 正文原样，`content-type` 是存下来的 mime。客户端没有调用点，夹具 / `ENGINE_ROUTES` 不登记。 |
 
 - `name` 走 **query**（不做 multipart）：`EngineClient::resource_upload` 用
   `Url::query_pairs_mut().append_pair` 编码 —— 中文空格 `+` `&` `#` 原样到内核。
@@ -848,9 +848,11 @@ MANIFEST」）：引擎 **0.1.42** 起 `capabilities.modules` 是 16 个，它�
   （`Capabilities::resources_upload()` 缺省 `false`）。Desk 的门仍是两半：引擎声明 ∧
   `CLIENT_ATTACHMENTS_READY`（Desk#73 起为 `true`）。
 - 引用怎么进消息：**内核不碰消息格式**。客户端把 `resource #<id> <原名>` 写进正文末尾
-  （`attachments::Upload::reference`），原文仍留在输入框。
-- 夹具：`/v1/resources` 三条手加进 `crates/nous-engine/tests/fixtures/routes.json`
-  （module `Sessions`、`:id` 形态，184 → 187），真产物 `/v1/_routes` 复核待办。
+  （`attachments::Upload::reference`），原文仍留在输入框；气泡卡片由渲染层认这行正文，
+  `attachments::split_references` 只认严格形状，消息始终是普通正文。
+- 夹具：`POST /v1/resources` 与 `GET /v1/resources/:id` 手加进
+  `crates/nous-engine/tests/fixtures/routes.json`（module `Sessions`、`:id` 形态，184 → 186）；
+  `/content` 客户端没调用点，不登记。真产物 `/v1/_routes` 复核待办。
 
 **27 条 + 资源/触发器写回族**。来源是**真引擎的行为**，不是某份文档 —— 它们整包转发
 （`serde_json::Value` 进、`Value` 出），所以没进「我们依赖的字段」清单。**形状以

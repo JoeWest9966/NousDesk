@@ -864,8 +864,9 @@ impl EngineClient {
         self.json(resp).await
     }
 
-    /// `GET /v1/resources/{id}`：附件元数据（含 mime）。引用正文只需要上传回包里的 id，
-    /// 这一条留给下载 / 将来要看 mime 的调用点。
+    /// `GET /v1/resources/{id}`：附件元数据（回包里 `bytes` / `mime` / `name` 等）。
+    /// D4（评审）：这条不再是没有调用点的死代码 —— 用户气泡里的 resource 卡片
+    /// 显示原名 / 体积 / mime 就从这里取（失败则退回正文引用里的原名）。
     pub async fn resource_meta(&self, id: &str) -> Result<serde_json::Value, EngineError> {
         let resp = self
             .http
