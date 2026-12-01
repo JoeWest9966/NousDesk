@@ -43,6 +43,8 @@ mod nav_ui;
 #[cfg(test)]
 mod nav_toggle_tests;
 mod new_entry;
+// 发布结果桌面通知（Desk#71）。
+mod notifier;
 mod outbox;
 mod perf;
 mod plugin_chain;
@@ -78,7 +80,16 @@ mod states;
 mod sync_state;
 mod templates;
 mod templates_graph;
+mod text_clip;
 mod theme;
+mod trigger_history;
+// 触发器「流水」宽层（Desk#65）：纯逻辑那一半（游标 / 筛选 / 展开 / 空态）。
+mod trigger_fires;
+// 触发器「引用」宽层（Desk#69）：纯逻辑那一半（反向投影 / 概览 / 影响面三列）。
+mod trigger_refs;
+mod trigger_validate;
+// 触发器「试跑」宽层（Desk#40）：纯逻辑那一半（取值行 / 请求体 / 事件校验 / 显示行）。
+mod trigger_test;
 mod triggers;
 mod upstream;
 mod window_state;

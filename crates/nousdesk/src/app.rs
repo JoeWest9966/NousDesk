@@ -345,6 +345,71 @@ async fn wait_link(this: &gpui::WeakEntity<Desktop>, cx: &mut gpui::AsyncApp, id
     }
 }
 
+/// 启动时 `NOUS_DESKTOP_OPEN=triggers-*` 那个验界面钩子。
+///
+/// 五个值分别对应一件要截图对照 demo 的事：详情（Desk#37）、代码层编辑态（#66）、
+/// **流水宽层**（#65）、**试跑宽层**（#40）、**引用宽层**（#69）。只为验界面，不是功能。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum VerifyHook {
+    #[default]
+    None,
+    Detail,
+    Code,
+    Fires,
+    Test,
+    Refs,
+}
+
+impl VerifyHook {
+    /// 环境变量的值 → 钩子。不认识的值（包括不设）就是 `None`。
+    fn of_open(open_at_start: &str) -> Self {
+        match open_at_start {
+            "triggers-history" => Self::Detail,
+            "triggers-validate" => Self::Code,
+            "triggers-fires" => Self::Fires,
+            "triggers-test" => Self::Test,
+            "triggers-refs" => Self::Refs,
+            _ => Self::None,
+        }
+    }
+}
+
+impl Desktop {
+    /// 验界面钩子的**唯一**分发处（以前是五份逐字重复的 `if`）。
+    ///
+    /// 行为与以前逐个 `*_for_verify` 包装完全一致：详情 = 选中并进详情层；
+    /// 代码 = 再进编辑态；流水 / 试跑 / 引用 = 选中后开对应宽层。
+    fn run_verify_hook(
+        &mut self,
+        hook: VerifyHook,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match hook {
+            VerifyHook::None => {}
+            VerifyHook::Detail => self.select_trigger(name, cx),
+            VerifyHook::Code => {
+                self.open_code(name, window, cx);
+                self.triggers.code.editing = true;
+                cx.notify();
+            }
+            VerifyHook::Fires => {
+                self.select_trigger(name, cx);
+                self.open_fires(name, cx);
+            }
+            VerifyHook::Test => {
+                self.select_trigger(name, cx);
+                self.open_test(name, window, cx);
+            }
+            VerifyHook::Refs => {
+                self.select_trigger(name, cx);
+                self.open_refs(name, cx);
+            }
+        }
+    }
+}
+
 pub struct Desktop {
     pub(crate) engine: Option<Arc<EngineClient>>,
     /// 上游工作台的状态（订阅 / 概览 / 挑选篮 / 结果单）。**不存订阅真相** ——
@@ -536,6 +601,11 @@ pub struct Desktop {
     /// 启动时（`NOUS_DESKTOP_OPEN=newcat` / `=newcat2`）把「新建类别」两步弹层直接拉起来：
     /// 1 / 2 是要停在哪一步，0 = 不拉。只为验界面（headless 点不动鼠标）。
     pub(crate) auto_newcat: u8,
+    /// 启动时（`NOUS_DESKTOP_OPEN=triggers-*`）的验界面钩子。
+    ///
+    /// **一个枚举 + `render` 里一处 `match`**（以前是五个 `bool` + 五份逐字重复的 `if`，
+    /// 加一层就再抄一遍）。清单一到就执行一次（`std::mem::take`），只为验界面，不是功能。
+    pub(crate) verify_hook: VerifyHook,
     /// Template 页：正在跑的生命周期动作（归档 / 还原 / 彻底删）的一句话。
     ///
     /// 引擎那边要 commit + push，实测**几分钟**量级；这期间列表上必须常驻一行
@@ -1395,6 +1465,7 @@ impl Desktop {
                 "newcat2" => 2,
                 _ => 0,
             },
+            verify_hook: VerifyHook::of_open(&open_at_start),
             settings_tab: if open_at_start == "plugins" {
                 crate::settings::SettingsTab::About
             } else {
@@ -1484,7 +1555,15 @@ impl Desktop {
             // `=templates` 直接落在 Template 页：验右键菜单 / 生命周期时省一次点击。
             tab: if matches!(open_at_start.as_str(), "templates" | "newcat" | "newcat2") {
                 Tab::Templates
-            } else if open_at_start == "triggers" {
+            } else if matches!(
+                open_at_start.as_str(),
+                "triggers"
+                    | "triggers-history"
+                    | "triggers-validate"
+                    | "triggers-fires"
+                    | "triggers-test"
+                    | "triggers-refs"
+            ) {
                 Tab::Triggers
             } else if open_at_start == "data" {
                 Tab::Data
@@ -7333,6 +7412,18 @@ impl Render for Desktop {
             );
         }
 
+        // `NOUS_DESKTOP_OPEN=triggers-*`：清单一到就把对应那一层拉起来（只为验界面）。
+        // 五个钩子共用这一处：`VerifyHook` 的五个值各干一件事，细节在
+        // `run_verify_hook`；`take` 掉就只执行一次（之后每帧 render 不再碰它）。
+        if self.verify_hook != VerifyHook::None
+            && self.triggers.layer == crate::triggers::Layer::Main
+            && let Some(first) = self.triggers.data.as_ref().and_then(|d| d.triggers.first())
+        {
+            let name = first.name.clone();
+            let hook = std::mem::take(&mut self.verify_hook);
+            self.run_verify_hook(hook, &name, window, cx);
+        }
+
         // `NOUS_DESKTOP_OPEN=newcat`：数据一到就把两步弹层拉起来（只为验界面）。
         if self.auto_newcat > 0 && self.new_cat.input.is_none() {
             let ready = self.sections[self.section]
@@ -7683,14 +7774,28 @@ fn nav_child_index(
 #[allow(non_snake_case)]
 mod tests {
     use super::{
-        Bar, ListIndex, NoticeKind, NoticeState, Recent, apply_default_receipt, brief_of, bumped_sessions, error_notice,
-        nav_child_index, next_selection_after_archive, order_ids, short_cwd, short_model,
-        sort_sessions, when_text,
+        Bar, ListIndex, NoticeKind, NoticeState, Recent, VerifyHook, apply_default_receipt,
+        brief_of, bumped_sessions, error_notice, nav_child_index, next_selection_after_archive,
+        order_ids, short_cwd, short_model, sort_sessions, when_text,
     };
     use nous_engine::EngineError;
     use nous_engine::types::{Entry, Session, Unread, UnreadState};
     use serde_json::json;
     use std::collections::HashMap;
+
+    /// 五个 `NOUS_DESKTOP_OPEN=triggers-*` 值 → 五个钩子；别的值（含不设）→ `None`。
+    /// 收敛成枚举后这一处解析就是唯一的分发入口（以前是五个 `==` 各写一遍）。
+    #[test]
+    fn verify_hooks_parse_from_the_open_variable() {
+        assert_eq!(VerifyHook::of_open("triggers-history"), VerifyHook::Detail);
+        assert_eq!(VerifyHook::of_open("triggers-validate"), VerifyHook::Code);
+        assert_eq!(VerifyHook::of_open("triggers-fires"), VerifyHook::Fires);
+        assert_eq!(VerifyHook::of_open("triggers-test"), VerifyHook::Test);
+        assert_eq!(VerifyHook::of_open("triggers-refs"), VerifyHook::Refs);
+        assert_eq!(VerifyHook::of_open(""), VerifyHook::None);
+        assert_eq!(VerifyHook::of_open("triggers-"), VerifyHook::None);
+        assert_eq!(VerifyHook::of_open("menu"), VerifyHook::None);
+    }
 
     /// 负向哨兵：删掉 apply_default_receipt 里的赋值就红。
     #[test]

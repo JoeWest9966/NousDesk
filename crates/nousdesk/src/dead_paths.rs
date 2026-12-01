@@ -224,6 +224,9 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     // Desk#14：recovery 夹具里没有 GET /v1/extensions，已从活路由移入死路径账本。
     ("GET", "v1/triggers"),
     ("POST", "v1/triggers/{code}/fire"),
+    // Desk#65：流水账本。**老路径**（`GET /v1/triggers/{code}/fires` 从 #58 就在），
+    // Nous#114 只是在同一路径上扩了回包（firedBy / event / params + counts + since 游标）——
+    // 不新增路径，所以这条从死路径台账挪进活路由表（夹具里本来就有）。
     ("GET", "v1/triggers/{code}/fires"),
     // Nous#95：触发器工程面（n8qkkj 的宿主）13 条。与上面的定义面不是一层。
     ("GET", "v1/trigger-projects"),
@@ -241,6 +244,15 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("GET", "v1/trigger-projects/order"),
     ("PUT", "v1/trigger-projects/order"),
     ("POST", "v1/trigger-projects/sync"),
+    // Desk#36：发布历史 + 一键回滚（引擎半边 Nous#107，内核未并 main 时夹具是手加的）。
+    ("GET", "v1/trigger-projects/history"),
+    ("POST", "v1/trigger-projects/rollback"),
+    // Desk#66：清单校验（引擎半边 Nous#115）。与 publish 平级，不是 `/publish/validate`。
+    ("POST", "v1/trigger-projects/validate"),
+    // Desk#40：试跑（引擎半边 Nous#108）。跑工作区那一版；与 publish 平级。
+    ("POST", "v1/trigger-projects/test"),
+    // Desk#69：发布前的影响面（引擎半边 Nous#117）。名字是路径段 `{name}`，不是 query。
+    ("GET", "v1/trigger-projects/{name}/preflight"),
     ("GET", "v1/capabilities"),
     // stats（Nous#62）：recovery 分支真有这三条，客户端可以打，不进死路径白名单。
     ("GET", "v1/stats/usage"),
@@ -419,6 +431,15 @@ mod tests {
             ("GET", "v1/trigger-projects/order"),
             ("PUT", "v1/trigger-projects/order"),
             ("POST", "v1/trigger-projects/sync"),
+            // Desk#36：发布历史 + 一键回滚。
+            ("GET", "v1/trigger-projects/history"),
+            ("POST", "v1/trigger-projects/rollback"),
+            // Desk#66：清单校验（草稿进、问题出行号）。
+            ("POST", "v1/trigger-projects/validate"),
+            // Desk#40：试跑（工作区版、不落盘不提交）。
+            ("POST", "v1/trigger-projects/test"),
+            // Desk#69：发布前的影响面（名字走路径段，不是 query）。
+            ("GET", "v1/trigger-projects/{name}/preflight"),
         ];
         for (method, path) in triggers {
             assert!(
@@ -430,6 +451,18 @@ mod tests {
                 "{method} {path} 已落活，不许还挂在死路径台账里"
             );
         }
+        // Desk#65：流水账本走的是**定义面的老路径**（`/v1/triggers/{code}/fires`），
+        // 不是工程面。Nous#114 在同一路径上扩回包，所以它必须是「活」的 ——
+        // 还挂在死路径台账里，流水层就会被当成等票端点灰掉。
+        let (method, path) = ("GET", "v1/triggers/{code}/fires");
+        assert!(
+            ENGINE_ROUTES.iter().any(|(m, p)| *m == method && *p == path),
+            "{method} {path} 已落活却没进活路由表"
+        );
+        assert!(
+            !DEAD_PATHS.iter().any(|e| e.method == method && e.path == path),
+            "{method} {path} 已落活，不许还挂在死路径台账里"
+        );
         let removed: Vec<_> = DEAD_PATHS.iter().filter(|e| e.disposition == Disposition::Removed).collect();
         assert_eq!(removed.len(), 8, "删只允许 3 条旧拓扑化石 + 5 条旧面板");
         assert_eq!(removed.iter().filter(|e| e.path.ends_with("/{op}")).count(), 3, "三仓旧拓扑化石应在删里");
@@ -452,21 +485,26 @@ mod tests {
         // 2026-11-28：并入 /v1/{skills,prompts}/duplicate 2 条（内核 feat/skill-prompt-duplicate）。
         // 2026-12-03：并入 POST …/upstream/preview 与 GET …/upstream/states（170 → 172）。
         // 2026-12-04：并入 POST …/upstream/purge（Nous#100，172 → 173，Desk#31 换地址 / #29 删订阅）。
-        // 2026-12-05：并入 Desk#42 的 GET /v1/extensions/refs（173 → 174，手加）。
-        // 2026-12-05：并入 Desk#43 / Nous#111 的 POST /v1/extensions/probe（174 → 175，手加）。
-        // 2026-12-06：并入 GET …/upstream/avatar（订阅源头像代理，Desk#30，175 → 176）。
-        // 2026-12-07：并入 GET …/upstream/{id}/tags 与 {id}/check（内核 #104 版本管理，Desk#34，176 → 178）。
-        // 2026-12-08：main 合入 integration/desk-30-39 —— 两侧手加端点取并集（175 ∪ 176 → 178），
+        // 2026-12-04：并入触发器历史 / 回滚 2 条（Desk#36 + 内核 Nous#107，173 → 175），手加。
+        // 2026-12-04：并入清单校验 1 条（Desk#66 + 内核 Nous#115，175 → 176），手加。
+        // 2026-12-04：并入试跑 1 条（Desk#40 + 内核 Nous#108，176 → 177），手加。
+        // 2026-12-04：并入 GET …/trigger-projects/{{name}}/preflight（Desk#69 + 内核 Nous#117，177 → 178）。
+        // 2026-12-05：并入 Desk#42 的 GET /v1/extensions/refs 与 Desk#43 / Nous#111 的 POST /v1/extensions/probe（手加）。
+        // 2026-12-06：并入 GET …/upstream/avatar（订阅源头像代理，Desk#30）。
+        // 2026-12-07：并入 GET …/upstream/{id}/tags 与 {id}/check（内核 #104 版本管理，Desk#34）。
+        // 2026-12-08：main 合入 feat/trigger-history —— 两侧手加端点取并集（178 ∪ 180 → 183），
         //             与 `Cargo.lock` 之外唯一真相 routes.json 的 `route_count` 一致。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            178,
+            183,
             "0.1.21 真路由器整份重抓 167 条；\
              2026-12-02 并入 Nous#95 的 POST /v1/modules/{{name}}/enabled（Desk#25，手加，合并部署后复核，168）；\
              main 并入 skills/prompts 的 duplicate 2 条（169/170）；\
-             2026-12-03 并入上游 preview / states（170 → 172），再并入 purge（172 → 173），再并入 avatar（173 → 174）；\
-             2026-12-05 并入 extensions/refs 与 extensions/probe（174 → 175），手加；\
-             2026-12-07 并入 tags / check 两条（175 → 176 → 178 与 refs/probe 并集），手加"
+             2026-12-03 并入上游 preview / states（170 → 172），再并入 purge（172 → 173），手加；\
+             2026-12-04 并入触发器历史 / 回滚 2 条（173 → 175），再并入 validate（→ 176）、test（→ 177）、\
+             preflight（→ 178）；\
+             2026-12-05 再并入 extensions/refs 与 extensions/probe（→ 180），手加；\
+             2026-12-06/07 并入 upstream/avatar（→ 181）与 upstream/{{id}}/tags、{{id}}/check（→ 183），手加"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }

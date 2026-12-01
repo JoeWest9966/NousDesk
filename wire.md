@@ -914,11 +914,12 @@ diff 由 Desk 对「当前原文 vs 第 n 版原文」做文本计算（`crates/
 （body `{message?}`），以及三仓 `/{op}` 旧拓扑化石（不可再调用）。
 UI 入口在 `resource_write.rs`，形状在 `resource.rs`。
 
-### 触发器工程面（15；Nous#95 + 排序）
+### 触发器工程面（20；Nous#95 + 排序 + 历史/回滚 + 清单校验 + 试跑 + 发布前 preflight）
 
 `GET /v1/trigger-projects`、`GET .../{files,file}`、`PUT .../file`、
-`POST .../create|publish|archive|restore|purge|category|categories|sync`、
-`GET|PUT .../order`。
+`POST .../create|publish|validate|test|archive|restore|purge|category|categories|sync`、
+`GET|PUT .../order`、`GET .../history`、`POST .../rollback`、
+`GET .../{name}/preflight`。
 请求/回包类型在 `triggers.rs`（`TriggerClient`），页面在 `triggers.rs`。
 
 - 数据根是引擎那台机器的 `NOUS_TRIGGERS`（默认 `/opt/Nous-Trigger`），**不是**客户端路径；
@@ -926,6 +927,18 @@ UI 入口在 `resource_write.rs`，形状在 `resource.rs`。
 - **保存 ≠ 发布**：`PUT file` 只落盘；`POST publish` 是同步长请求
   （`cargo check → cargo build → index.json → commit → push`），中途没有进度帧。
   失败回 **422 + `stage`**（`check|build|index|commit`），后面的步骤不跑、不提交。
+- **publish / rollback 是同步长请求，客户端无总超时**（Desk#41）：`TriggerClient` 分两条通道 ——
+  清单等短请求照旧挂总超时，publish / rollback 走 `long`（只 `connect_timeout(15s)` +
+  `read_timeout(420s)` = 引擎 `BUILD_TIMEOUT` 180s/步 × 2 + 余量）。踩过：共用一个
+  `timeout(30s)` 的 client 时，30 秒后 reqwest 掐连接、界面报「任务挂了」，而引擎还在跑、
+  跑完照样 commit + push。**引擎同名互斥**（Nous#109）：正在发布中再打 publish / rollback →
+  **409 + `stage:"lock"`**，界面展示成「正在发布，等这一趟跑完」，不是红错、不当失败。
+- **`affected`（Nous#117，Desk#41 的补充）**：publish / rollback 回执里可带
+  `affected:[{combo, params, reason}]` —— 发 v12 前引擎先说「谁会坏」（改参数面）。
+  判定是**引擎算的**（publish / rollback 同一个函数），Desk 只渲染
+  （`trigger_refs::impact` + `impact_table` 一处实现，发布回执 / 回滚回执 / 回滚确认屏三处用）。
+  **字段缺席 = `None`**（老引擎 / 117 未落地）→ 这一节不画；`[]` = 引擎明确说没人受影响。
+  两者不许混。`affected: null`（组合根没装配，判不了）也是 `None` —— **不许画成「没人坏」**。
 - `base` 是保存的并发闸：它等于上次读到的 `etag`，不符 → **409**，盘上不动。
 - `sync` 只提交词表 / 清单（`categories.json`、`index.json`、各 `nous.json`），不碰 `.rs`。
 - 与 `GET /v1/triggers`（定义 + 调度 + 点火账）是**两层**：那边是库里的行，这边是盘上的项目。
@@ -934,6 +947,141 @@ UI 入口在 `resource_write.rs`，形状在 `resource.rs`。
   `PUT .../order`（body `{order:[...]}`）整段写盘，回包同 `GET`。两条都**不提交 git** ——
   和 `category` 一样等 `POST .../sync`/`publish` 一起提交，所以拖完一次要在「提交并推送」里落一次。
   `GET /v1/trigger-projects` 的 `triggers` 顺序就是这个顺序（引擎已排好，客户端**不许**再排一次）。
+- **发布历史 / 回滚**（Desk#36，引擎半边 Nous#107）：`GET .../history?name=<name>` →
+  `{"history":[{version, commit, time, summary}]}`（从新到旧，引擎排好，不重排）；
+  `POST .../rollback`（body `{name, toVersion, requestId}`）→ 与 `publish` **同形状**的回执。
+  名字走 query / body，**不**做 `/:name/history` 路径段（与 `publish`/`archive` 同款拓扑）。
+  `requestId` 必填、是幂等锚（语义照 pin：重放同一串回第一次的回执，证据看 `version` 不看 `changed`）。
+  错误：`toVersion` 不存在 → **404**；该触发器正在发布中 → **409 + `stage:"lock"`**（Nous#109 的 busy 锁）；都不许当成功。
+  回滚本身也是同步长请求（复用发布那五步），超时口径同 `publish`（Desk#41）：同走无总超时的 `long` 通道。
+- **历史条目的参数快照**（Desk#37，功能 7 ④）：条目上可能带 `params`（参数快照：
+  `[{name,...}]` 或 `["name"]` 两种形态都认）。客户端拿**相邻两条**相减得出
+  `+1 参数` / `−1 参数`（机器算，不靠 summary 人写）—— 这是客户端唯一自己算的 diff，
+  相减的两边都是引擎给的快照；**缺快照就不画那一行，参数没变也不画**，不编 `+0/−0`。
+  条目还可能带 `files`（`["src/main.rs",…]`），回滚确认屏的「N 个文件回到旧版本」
+  直接用它，客户端不去猜哪些文件会变。
+- **历史条目的 `version` 数字 / 字符串都收**（`12` / `"12"` / `"v12"`）：清单那格
+  `triggers[].version` 是字符串，引擎哪天把历史也对齐成字符串，硬绑 `i64` 会让整条
+  history 解析失败、详情页那一节静默收起。认不出整数（`"0.1.0"`）才报错 —— 不静默折 0。
+- **影响面是引擎的**：确认屏上「谁会被覆盖、哪个参数会没、几个文件要回」全部来自
+  回包字段；客户端只把字段拼成句子。哪天后端能算「哪些调用方会坏」（Nous#117 的
+  `affected`），那是引擎的事 —— Desk 不自己比调用方参数。
+
+#### 触发器引用面 `templateRef` / `firesAllowedBy` / `preflight`（Desk#69，引擎半边 Nous#117）
+
+```
+GET /v1/trigger-projects            → triggers[].templateRef / firesAllowedBy（老回包没有照收）
+GET /v1/trigger-projects/{name}/preflight
+→ { name, affected: [{ combo, params, reason }] | null }
+```
+
+- **正向两格**（在**既有**清单回包上加）：
+  - `templateRef`：`{ "kind": "preset", "ref": "nightly" }` 或 `null`。`ref` 是关键字，
+    客户端字段名 `ref_name` + serde `rename`；`kind` 不做封闭词表（引擎以后多一种也别炸）。
+  - `firesAllowedBy`：**字符串数组**，形状 `"<kind>:<id>"`（`["system:cron","human:joe"]`），
+    顺序即定义里的顺序。客户端**不解析、不排序、不去重** —— 只按 `:` 前那一截上色。
+  - 两格都 `#[serde(default)]`：老引擎缺字段 → `None` / `[]`，界面说「引用信息引擎没给」。
+- **反向清单不新增端点**：拿既有 `GET /v1/combos/{section}` 的 `trigger` 字段投影
+  （`trigger == 本触发器 code`，逐字相等）。**纯投影**：不算状态、不缓存过滤结果；
+  `enabled` / `problem` 是引擎算的，原样显示；**关着的、坏了的组合照样列** —— 删/改这个触发器
+  之前要知道。缓存的是整份 combos 回包，清单刷新（发布 / 回滚 / 归档）时作废重拉。
+- **`preflight` 是只读的发布前问话**：名字走**路径段**（不是 `?name=`），引擎拿 HEAD 里那版
+  `nous.json` 与盘上草稿比，先说这次改动会弄坏谁；判据与 `rollback` 回执里的 `affected` 同一个函数。
+  **Desk 在点「发布…」那一刻调它**（代码层发布检查单打开时），把「谁受影响」画在**确认之前**；
+  失败 / 老内核 404 → 静默跳过那一节，发布照常，不因为没有这一节而拦人。
+  工程不存在 → **404**；`params` 读不出来 → **400**（判不了就别说「没人坏」）；
+  组合根没装配 → 回包里 `affected: null`（客户端写「引擎判不了」，**不是**「没人受影响」）。
+  发布检查单那一节的判定**回执优先**（那一趟已经算过），回执里没有 `affected` 才看这份问话。
+- **回滚确认屏拿不到 `affected`**：引擎在回滚动作里才算（回执才有），所以那一屏的
+  「谁受影响」表用**同一份反向清单**渲染，第三列说组合**现在**的引擎判定，并注明
+  「回滚后会坏谁，引擎在回包 `affected` 里说。Desk 不算 diff」。反向清单还没拉到
+  （combos 没回来 / 拉失败）时那一格写「组合名单还没拿到」，**不**拿空表冒充「没人用」。
+- **能力面归属**：`GET/PATCH /v1/combos/*` 在 `capability::feature_for_path` 里归
+  **`Feature::Triggers`**（引用层是触发器页的一部分），Combos 页自己的入口仍按
+  `combos` 模块判定（`feature_enabled` → `gate`，不看路径归属）。两边分开才不会
+  「组合模块没声明」把触发器页的引用层整块灰掉。
+
+#### 清单校验 `POST /v1/trigger-projects/validate`（Desk#66，引擎半边 Nous#115）
+
+```
+body  { name, manifest }        // manifest 是**草稿**：对象或原文串，原样透传
+→     { ok, issues: [ { field, problem, line } ] }
+```
+
+- **与 `publish` 平级**，不是 `/publish/validate`；只读校验，毫秒级，不落盘不编译。
+- `manifest` 传**原文串**时引擎按原文算行号（`line` 1 起）—— 编辑器要行内标红，所以 Desk
+  传 `Value::String(Textarea 里的文本)`，**客户端不解析 JSON、不算行号**。传对象时引擎
+  一律按第 1 行报。
+- `ok` 是引擎算的那一个布尔（= `issues` 为空），客户端不重算 —— 两边算法分家就会出现
+  「chip 说没错、引擎发布时拦下」。
+- `issues[]` 未知字段（将来加 `severity` 之类）用 `extra` 收着透传；回包顶层同理。
+- **老内核没有这条端点 → 404**：`TriggerClient::validate` 保持 `Err`，**不许折成
+  `Ok(issues:[])`** —— 那等于告诉界面「清单没问题」。Desk 侧据此**静默降级**：不标红、
+  不拦保存、chip 不挂，编辑器零变化。
+- 校验**只管清单层**（跟发布同一份 `validate_manifest` 判据）；编译诊断不做 —— 那是
+  `publish`（分钟级）和沙箱试跑（`test`，秒级）的活，不是「保存前」能付的延迟。
+- Desk 侧交互（`decisions.md` 2026-12-04 钉死，demo C）：编辑停顿 **500ms 防抖**（只对
+  `nous.json`）+ 保存前强制一次；坏行 **gutter 红点**（编辑态 `Textarea` 不支持行内着色）
+  / 淡红底 + 行尾气泡（只读回看）；头部 chip `N 错` / `校验中` / `清单没问题`；红态点保存
+  **不发 PUT**，notice 说「清单不合法，先修 N 处（发布也会拦）」。
+
+#### 试跑 `POST /v1/trigger-projects/test`（Desk#40，引擎半边 Nous#108）
+
+```
+body  { name, event, params }        // event 是对象；params 是名 → 值
+→     { ok, exitCode, stdout, stderr, result, elapsedMs }
+```
+
+- **跑的是工作区那一版，不是 HEAD** —— 所以发布前能先问一句「改完会怎样」。不落盘、
+  不提交、不触发真事件；产物真跑，第一次可能还要编译，所以走 `publish` 那条
+  **无总超时的 `long` 通道**（只掐连不上和一直不来数据）。
+- **产物自己失败是 200 + `ok:false`**：那是「跑完了、它退了非 0」这个**结果**，不是协议错。
+  客户端拿它当成功解析（`stdout` / `stderr` / `exitCode` 都在回包里），红盒由 `ok` 决定，
+  不拿 `exitCode == 0` 再算一遍（两处各算一次就会出现「绿勾 + exit 2」）。
+- `result` 是产物打印的服务端结果（JSON）。**字段缺席 / `null` 都是 `None`** → 界面不画
+  RESULT 盒；`Some({})` 会画一个空对象（那是引擎明确给了一个空结果，两者不许混）。
+- 错误只有两类，都是 `Err`、原文透出、不美化：
+  - trigger 不存在 → **404**；
+  - 同名触发器正在发布 → **409 + `stage:"lock"`**（Nous#109 的 busy 锁）。
+- `event` 的**本地**校验只有一条：必须是一个 JSON 对象（不然请求发不出去）。`type` 合不
+  合法、`params` 必填 / 类型 / 枚举对不对，全在引擎 —— 试跑本来就是去问它「这样传对不对」。
+- 未知字段（回包顶层与将来加的格）用 `extra` 收着透传；不加 `deny_unknown_fields`。
+- Desk 侧交互（`decisions.md` 2026-12-04 钉死，demo C）：详情头「试跑 ›」→ 820px 宽层
+  （`top(56)`，与代码 / 流水同一交互位）；左栏事件 JSON + 参数取值 + 运行常驻（不折叠），
+  右栏 STDOUT / STDERR / RESULT 常驻；头部副标题写死「工作区版（不是 HEAD）」；跑中只
+  脉动 + 「已用 Ns」，**不装进度帧**（引擎一次跑完才回话）。
+
+#### 触发流水 `GET /v1/triggers/{code}/fires`（Desk#65，引擎半边 Nous#114）
+
+```
+?limit=&since=            // limit 默认 50、上限 1000；since 是 fire_at 游标
+→ { code,
+    counts: { done, skipped, orphaned, pending },
+    fires: [ { fireAt, state, firedBy, event, params, note,
+               requestId, paramsTruncated } ] }
+```
+
+- **老路径、新回包**：`GET /v1/triggers/{code}/fires` 从 #58 就在（定义面那一层，
+  **不是** `/v1/trigger-projects/*`）。Nous#114 在**同一路径**上补了三列 + 游标 + 计数，
+  所以 `CLIENT_PATHS` / 活路由表都不新增路径，只扩回包。`{code}` 是路径段、不是 query。
+- **`since` 是 `fire_at` 的严格上界**（`fire_at < since`），不是 offset：翻页期间账本还在长
+  （新触发不断插到最前面），offset 会让第二页漏行或重复。客户端拿**已拉到的最旧那一行**
+  的 `fire_at` 当游标，原样带回去；第一页不发这个键（发 `since=0` 会被当成「比 0 小」翻出空页）。
+- **`counts` 是整本账**（引擎一次 `GROUP BY`），**不随游标缩水**：否则「共 N 条」会跟着
+  翻页变，读的人没法判断翻到头了没有。客户端**不重数** —— 这一页只有 20 行，数出来的数
+  会跟「共 N 条」打架。
+- **老引擎（#114 之前）回 null 照收**：`firedBy` / `event` / `params` 全 `Option`，
+  `counts` 缺省全 0。账本半空的触发器照常显示，列里是 `—`，不灰层、不炸。
+- `params` 是**引擎落库的 JSON 原文串**（不是对象）：客户端原样显示，不解析、不美化 ——
+  排障要的是引擎当时收到的那一份。`paramsTruncated` 恒在：`true` = 落库时砍过尾巴
+  （只有前 4KB）；**`false` 不等于「没参数」**，那看 `params` 是不是 null。
+- **404（code 不存在）→ `Err` 原文**：不许折成空账本 —— 那等于告诉人「这触发器还没被敲过」。
+  Desk 侧第一页失败整层说原文（带「重新拉一次」），翻页失败只丢这一页、已有行留着。
+- Desk 侧交互（`decisions.md` 2026-12-04 钉死，demo E）：详情面板只留**一行概要**
+  （`最近 14:32 · webhook:github · 成` / `坏了 N 条`）+ 打开 820px 宽层；层里 FireCounts 四格
+  + 筛选段（全部/失败/跳过）+ **六列真表格**（状态/时间/谁/事件/参数/结果）+ **点行就地展开**
+  （完整事件、参数整段、note 原文红、requestId）+ 底部 `since` 游标「再拉更早 20 条」。
+  卡片脚那行「流水 N 条 · 坏 M」只在**清单回包带 `counts`** 时画（没有就不画，不猜）。
 
 ### 统计 / 默认 / 选择 / 文档（客户端在用，字段合同在正文或协议层）
 
@@ -951,10 +1099,10 @@ UI 入口在 `resource_write.rs`，形状在 `resource.rs`。
 
 | 方法 | 路径 | 备注 |
 |---|---|---|
-| `GET` | `/v1/combos/{section}` | 组合清单。**段只有一个值：`Ultimate-Template`**（`Session-Template` 的条目是「开一条会话用什么」，不是组合；传它会 `400`）。回 `{ combos: [{ name, trigger, params, session, enabled, problem, version }] }`；`enabled` / `problem` 由引擎算，`version` 是下面 `PATCH` 的 `If-Match` 料 |
+| `GET` | `/v1/combos/{section}` | 组合清单。**段只有一个值：`Ultimate-Template`**（`Session-Template` 的条目是「开一条会话用什么」，不是组合；传它会 `400`）。回 `{ combos: [{ name, trigger, params, session, enabled, problem, version }] }`；`enabled` / `problem` 由引擎算，`version` 是下面 `PATCH` 的 `If-Match` 料。Desk#69 起它还是**触发器引用层的反向数据源**（按 `trigger` 投影出「谁钉着这个触发器」），该路径在能力面上归 `Feature::Triggers` |
 | `PATCH` | `/v1/combos/{section}/{name}` | 只翻 `{enabled}`，必带 `If-Match` + `requestId`；回包是**平铺的一条**（不是 `{combo:{…}}`），带新 `version` |
 | `GET` | `/v1/extensions` | **不是空清单**（0.1.9 起 `#81` 已解冻）。回 `{ items: [{name, version, kind, category, summary, loaded, pid, state, error}] }`；`kind` 是装载形态（`native` / `legacy-js` / `invalid` / `absent`），**不是分类**（`absent` = 装过又卸了，目录在 `<data>/extend-trash`，这条只为了让「安装」有个入口）。旧形状（`catalog` / `builtin` / `variants` / `archived`）新引擎不再回，客户端只在 `items` 为空时兜底 |
-| `GET` | `/v1/triggers` | 定义面的观测清单（`code` / `nextFireAt` / `lastFire` / `counts`）+ 点火账；盘上项目面见上一节 |
+| `GET` | `/v1/triggers` | 定义面的观测清单（`code` / `nextFireAt` / `lastFire` / `counts`）+ 点火账；盘上项目面见上一节。每条上的 `counts`（`{done,skipped,orphaned,pending}`）**有就画卡片脚那行「流水 N 条 · 坏 M」，没有就不画**（Desk#65） |
 | `POST` | `/v1/selection` | 写当前选择（板 / 机器 / 模型） |
 | `GET` | `/v1/fs/dirs` | 列的是 **引擎那台机器**的目录，不是客户端的 |
 

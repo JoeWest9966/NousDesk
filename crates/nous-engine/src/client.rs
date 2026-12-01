@@ -1584,6 +1584,10 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("PUT", "v1/trigger-projects/file"),
     ("POST", "v1/trigger-projects/create"),
     ("POST", "v1/trigger-projects/publish"),
+    // Desk#66：清单校验（引擎半边 Nous#115）。草稿进、问题出行号，不落盘不编译。
+    ("POST", "v1/trigger-projects/validate"),
+    // Desk#40：试跑（引擎半边 Nous#108）。跑工作区那一版、不落盘不提交。
+    ("POST", "v1/trigger-projects/test"),
     ("POST", "v1/trigger-projects/archive"),
     ("POST", "v1/trigger-projects/restore"),
     ("POST", "v1/trigger-projects/purge"),
@@ -1593,6 +1597,11 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("GET", "v1/trigger-projects/categories"),
     ("POST", "v1/trigger-projects/categories"),
     ("POST", "v1/trigger-projects/sync"),
+    // Desk#36：发布历史 + 一键回滚（引擎半边 Nous#107）。
+    ("GET", "v1/trigger-projects/history"),
+    ("POST", "v1/trigger-projects/rollback"),
+    // Desk#69：发布前的引用面（引擎半边 Nous#117）。名字走**路径段**，不是 query。
+    ("GET", "v1/trigger-projects/{name}/preflight"),
     ("GET", "v1/combos/{section}"),
     ("PATCH", "v1/combos/{section}/{name}"),
     ("GET", "v1/selection"),

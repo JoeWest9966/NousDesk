@@ -1,0 +1,742 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NousDesk · 触发流水（fires）· 4 套</title>
+<style>
+@font-face { font-family: Inter; src: url(fonts/inter-400.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: JBMono; src: url(fonts/jetbrainsmono-400.woff2) format("woff2"); font-display: swap; }
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+body {
+  background: #0a0b0c; color: #e7e9ea;
+  font: 400 12.5px/1.5 Inter, "Noto Sans CJK SC", "Source Han Sans SC", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased; display: flex; overflow: hidden;
+}
+:root {
+  --sidebar: #2e2e2e; --sidebar-hover: #3a3a3a; --sidebar-idle: #9a9a9a;
+  --panel: #fff; --panel2: #fafafa; --surface: #f6f6f6;
+  --ink: #1a1a1a; --ink2: #333; --muted: #999; --faint: #aaa;
+  --line: #e6e6e6; --line-soft: #eee;
+  --accent: #07c160; --accent-hover: #06ad56; --accent-soft: #e8f7ee; --accent-fg: #0a7a3f;
+  --danger: #d32f2f; --danger-soft: #fff1f0; --warn: #c77700; --warn-soft: #fff8ee;
+  --ok: #079c50; --ok-fg: #2e7d32; --hover: #f2f2f2;
+  --mono: JBMono, ui-monospace, monospace;
+}
+
+/* ── picker ─────────────────────────────────────────────── */
+.picker { width: 262px; flex: 0 0 262px; height: 100vh; overflow: auto; background: #111315;
+  border-right: 1px solid #202428; padding: 22px 16px 18px; }
+.picker::-webkit-scrollbar { width: 0; }
+.picker h1 { font-size: 13px; font-weight: 600; letter-spacing: .01em; }
+.picker .sub { font-size: 10.5px; line-height: 1.75; color: #7c848a; margin: 7px 0 16px; }
+.plist { display: flex; flex-direction: column; gap: 1px; }
+.plist button { display: flex; align-items: baseline; gap: 9px; padding: 6px 8px; border: 0;
+  border-left: 2px solid transparent; background: transparent; color: #98a0a6; font: inherit;
+  text-align: left; cursor: pointer; }
+.plist button:hover { color: #e7e9ea; background: #171a1d; }
+.plist button.on { border-left-color: var(--accent); color: #fff; background: #1b1f22; }
+.plist b { font: 500 9.5px/1 var(--mono); color: #5f676d; min-width: 18px; }
+.plist button.on b { color: var(--accent); }
+.plist span { font-size: 11px; }
+.states { display: flex; flex-direction: column; gap: 4px; margin-top: 14px; padding-top: 13px;
+  border-top: 1px solid #22262a; }
+.states .lb { font-size: 9.5px; letter-spacing: .14em; text-transform: uppercase; color: #5f676d;
+  margin-bottom: 5px; }
+.states button { border: 1px solid #202428; background: #15181a; color: #8a9298; font: inherit;
+  font-size: 10.5px; text-align: left; padding: 5px 9px; border-radius: 5px; cursor: pointer; }
+.states button:hover { color: #e7e9ea; }
+.states button.on { border-color: #2f4a3a; background: #16211b; color: #cfe9da; }
+.pnote { margin-top: 16px; padding-top: 14px; border-top: 1px solid #22262a;
+  font-size: 10.5px; line-height: 1.85; color: #8a9298; }
+.pnote b { display: block; color: #e7e9ea; font-weight: 600; margin-bottom: 5px; }
+.pnote em { font-style: normal; color: #b9c0c5; }
+.pfoot { margin-top: 16px; padding-top: 12px; border-top: 1px solid #22262a;
+  font-size: 9.5px; line-height: 1.9; color: #5f676d; }
+.pfoot code { font-family: var(--mono); color: #8a9298; }
+
+/* ── stage ──────────────────────────────────────────────── */
+.stage { flex: 1; height: 100vh; display: grid; place-items: center; overflow: hidden;
+  background: radial-gradient(1300px 760px at 58% 42%, #15181a 0%, #0a0b0c 72%); padding: 22px; }
+.scaler { position: relative; }
+.app { position: absolute; top: 0; left: 0; width: 1280px; height: 800px; display: none;
+  overflow: hidden; background: var(--panel); color: var(--ink); transform-origin: top left;
+  box-shadow: 0 34px 100px rgba(0,0,0,.65), 0 0 0 1px rgba(255,255,255,.05); }
+.app.on { display: flex; }
+
+/* ── rail / 类别 / 网格 ─────────────────────────────────── */
+.rail { width: 60px; flex: 0 0 60px; height: 100%; background: var(--sidebar);
+  display: flex; flex-direction: column; align-items: center; padding: 10px 0; gap: 6px; }
+.rbtn { width: 40px; height: 40px; display: grid; place-items: center; border: 0; border-radius: 8px;
+  background: transparent; color: var(--sidebar-idle); cursor: pointer; flex: 0 0 40px; }
+.rbtn.on { color: var(--accent); }
+.ic { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7;
+  stroke-linecap: round; stroke-linejoin: round; }
+.rail .ic { width: 22px; height: 22px; }
+.rsp { flex: 1; }
+
+.v1 { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
+.v1-top { height: 56px; flex: 0 0 56px; display: flex; align-items: center; gap: 10px;
+  padding: 0 20px; border-bottom: 1px solid var(--line); background: #fff; }
+.brand { display: flex; align-items: center; gap: 9px; }
+.brand .mark { width: 26px; height: 26px; border-radius: 7px; background: #f3f3f1; display: grid;
+  place-items: center; color: var(--ink2); }
+.brand .mark .ic { width: 15px; height: 15px; }
+.brand h1 { font-size: 13.5px; font-weight: 600; }
+.brand p { font-size: 10px; color: var(--faint); margin-top: 1px; font-family: var(--mono); }
+.sync-chip { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; height: 26px;
+  padding: 0 9px; border: 1px solid var(--line); border-radius: 13px; font: 10.5px var(--mono);
+  color: var(--ink2); }
+.dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex: 0 0 6px; }
+.v1-body { flex: 1; display: flex; min-height: 0; }
+.v1-rail { width: 214px; flex: 0 0 214px; background: var(--panel2); border-right: 1px solid var(--line);
+  display: flex; flex-direction: column; padding: 12px 0 0; }
+.v1-rail .rh { display: flex; align-items: baseline; gap: 7px; padding: 0 14px 9px; }
+.v1-rail .rh h3 { font-size: 10px; letter-spacing: .13em; text-transform: uppercase; color: var(--faint);
+  font-weight: 600; }
+.v1-rail .rh .n { margin-left: auto; font: 10px var(--mono); color: var(--faint); }
+.frow { display: flex; align-items: center; gap: 6px; height: 29px; padding: 0 14px; font-size: 12px;
+  color: var(--ink2); white-space: nowrap; }
+.frow.on { background: #ececeb; font-weight: 500; box-shadow: inset 2px 0 0 var(--accent); }
+.frow .n { margin-left: auto; font: 10px var(--mono); color: var(--faint); }
+.frow .tw { width: 11px; color: var(--faint); font-size: 9px; }
+.frow.ind { padding-left: 30px; }
+.v1-rail .foot { margin-top: auto; padding: 11px 14px; border-top: 1px solid var(--line-soft);
+  font: 9.5px/1.8 var(--mono); color: var(--faint); }
+.v1-main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: #fff; }
+.v1-filters { height: 44px; flex: 0 0 44px; display: flex; align-items: center; gap: 2px;
+  padding: 0 20px; border-bottom: 1px solid var(--line-soft); }
+.fbtn { height: 26px; padding: 0 9px; border: 0; border-radius: 5px; background: transparent;
+  font: inherit; font-size: 11px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+.fbtn.on { background: var(--surface); color: var(--ink); font-weight: 500; }
+.fbtn .n { font: 10px var(--mono); color: var(--faint); }
+.v1-tools { display: flex; align-items: center; gap: 10px; padding: 12px 20px 10px; }
+.v1-tools .count { font: 10.5px var(--mono); color: var(--faint); }
+.v1-grid { flex: 1; overflow: hidden; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px; padding: 4px 20px 20px; align-content: start; }
+.v1-card { border: 1px solid var(--line); border-radius: 9px; background: #fff; padding: 13px 14px 11px;
+  display: flex; flex-direction: column; min-height: 148px; }
+.v1-card.on { border-color: #cfcfcf; box-shadow: 0 3px 12px rgba(0,0,0,.06); }
+.v1-card .ch { display: flex; align-items: flex-start; gap: 9px; }
+.tile { width: 30px; height: 30px; border-radius: 7px; display: grid; place-items: center;
+  color: #fff; font: 600 12px var(--mono); flex: none; }
+.v1-card .nm { font: 500 11.5px var(--mono); color: var(--ink); margin-top: 2px; }
+.v1-card .ver { font: 9.5px var(--mono); color: var(--faint); margin-left: auto; }
+.v1-card .sum { font-size: 11px; line-height: 1.65; color: var(--muted); margin-top: 10px; }
+.v1-card .tags { display: flex; gap: 4px; margin-top: 9px; flex-wrap: wrap; }
+.v1-card .cf { margin-top: auto; padding-top: 10px; display: flex; align-items: center; gap: 7px; }
+.v1-card .cf .params { font: 9.5px var(--mono); color: var(--faint); }
+.chip { display: inline-flex; align-items: center; height: 19px; padding: 0 6px; border-radius: 4px;
+  background: var(--surface); color: var(--muted); font-size: 10.5px; white-space: nowrap; }
+.chip.line { background: transparent; border: 1px solid var(--line); }
+.chip.accent { background: var(--accent-soft); color: var(--accent-fg); }
+.chip.warn { background: var(--warn-soft); color: var(--warn); }
+.chip.danger { background: var(--danger-soft); color: var(--danger); }
+.chip.mono { font-family: var(--mono); font-size: 9.5px; }
+
+/* ── 详情面板（464px）────────────────────────────────────── */
+.dpanel { position: absolute; top: 56px; right: 0; bottom: 0; width: 464px; display: flex;
+  flex-direction: column; background: var(--panel); border-left: 1px solid var(--line);
+  box-shadow: -18px 0 44px rgba(0,0,0,.09); }
+.d-head { padding: 20px; border-bottom: 1px solid var(--line-soft); }
+.d-head .r { display: flex; align-items: flex-start; gap: 10px; }
+.d-head .tile { width: 40px; height: 40px; border-radius: 9px; font-size: 16px; }
+.d-head h2 { font-size: 16px; font-weight: 500; letter-spacing: -.01em; }
+.d-head .meta { font-size: 10.5px; color: var(--faint); margin-top: 3px; font-family: var(--mono); }
+.d-head .sum { font-size: 12px; line-height: 1.7; color: var(--ink2); margin-top: 11px; }
+.d-head .acts { display: flex; gap: 7px; margin-top: 12px; align-items: center; }
+.sp { flex: 1; }
+.status { height: 19px; padding: 0 6px; display: inline-flex; align-items: center; gap: 4px;
+  border-radius: 4px; font-size: 9.5px; }
+.status i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.status.ok { background: var(--accent-soft); color: var(--ok-fg); }
+.xbtn { width: 24px; height: 24px; border-radius: 5px; display: grid; place-items: center;
+  color: var(--muted); border: 0; background: transparent; cursor: pointer; }
+.btn { height: 26px; padding: 0 9px; border: 1px solid var(--line); background: #fff; color: var(--ink2);
+  font: inherit; font-size: 11px; border-radius: 5px; display: inline-flex; align-items: center; gap: 5px;
+  white-space: nowrap; cursor: pointer; }
+.btn .ic { width: 13px; height: 13px; color: var(--muted); }
+.btn.sm { height: 22px; padding: 0 7px; font-size: 10.5px; border-radius: 4px; }
+.btn.sm .ic { width: 11px; height: 11px; }
+.btn.pri { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 500; }
+.btn.pri .ic { color: #fff; }
+.btn.danger { color: var(--danger); border-color: #f0c9c6; }
+.btn.danger .ic { color: var(--danger); }
+.d-body { flex: 1; overflow: auto; }
+.d-body::-webkit-scrollbar { width: 0; }
+.d-sec { padding: 14px 20px; border-bottom: 1px solid var(--line-soft); }
+.d-sec.hl { background: #fcfdfc; }
+.d-sec h4 { font-size: 9.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--faint);
+  font-weight: 600; margin-bottom: 9px; display: flex; align-items: center; gap: 7px; }
+.d-sec h4 .n { font-family: var(--mono); font-weight: 400; letter-spacing: 0; }
+.d-sec h4 .new { font-size: 8.5px; letter-spacing: 0; padding: 1px 4px; border-radius: 3px;
+  background: var(--accent-soft); color: var(--accent-fg); font-weight: 600; }
+.d-row { display: flex; align-items: baseline; gap: 10px; padding: 3px 0; font-size: 11px; }
+.d-row .k { width: 78px; flex: 0 0 78px; color: var(--faint); font-size: 10.5px; }
+.d-row .v { color: var(--ink2); font-family: var(--mono); font-size: 10.5px; }
+.d-row .v.plain { font-family: inherit; font-size: 11px; }
+.pcard { border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; margin-bottom: 6px; }
+.pcard .l1 { display: flex; align-items: center; gap: 7px; }
+.pcard .nm { font: 500 10.5px var(--mono); }
+.pcard .ty { font: 9.5px var(--mono); color: var(--faint); }
+.pcard .req { font-size: 9px; color: var(--warn); background: var(--warn-soft); border-radius: 3px;
+  padding: 1px 4px; }
+.d-foot { padding: 10px 20px; border-top: 1px solid var(--line-soft); display: flex; align-items: center;
+  gap: 8px; font: 9.5px var(--mono); color: var(--faint); }
+.d-foot .ic { width: 11px; height: 11px; }
+
+/* ── 发布历史（B 方案已选，出现在所有 plan 里当参照物）── */
+.b-tb { border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.b-tb .hh { display: flex; gap: 8px; padding: 6px 10px; background: var(--panel2);
+  border-bottom: 1px solid var(--line); font: 9px var(--mono); color: var(--faint); letter-spacing: .08em; }
+.b-r { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--line-soft);
+  font-size: 10.5px; }
+.b-r:last-child { border-bottom: 0; }
+.b-r .v { font: 500 10.5px var(--mono); width: 34px; flex: 0 0 34px; color: var(--ink); }
+.b-r .s { flex: 1; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.b-r .cc { font: 9.5px var(--mono); color: var(--faint); width: 42px; text-align: right; }
+.b-r .t { font: 9.5px var(--mono); color: var(--faint); }
+
+/* ══ A · 流水紧凑表（跟历史 B 同款）════════════════════════ */
+.a-tb { border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.a-tb .hh { display: flex; gap: 8px; padding: 6px 10px; background: var(--panel2);
+  border-bottom: 1px solid var(--line); font: 9px var(--mono); color: var(--faint); letter-spacing: .08em; }
+.a-r { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--line-soft);
+  font-size: 10.5px; cursor: pointer; }
+.a-r:last-child { border-bottom: 0; }
+.a-r:hover { background: var(--hover); }
+.a-r.exp { background: #fbfcfb; }
+.a-r .st { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 8px; }
+.a-r .st.done { background: var(--ok); }
+.a-r .st.pending { background: var(--warn); }
+.a-r .st.skipped { background: #b8b8b8; }
+.a-r .st.orphaned { background: var(--danger); }
+.a-r .who { font: 9.5px var(--mono); color: var(--ink2); width: 52px; flex: 0 0 52px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.a-r .ev { flex: 1; color: var(--muted); font: 9.5px var(--mono);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.a-r .t { font: 9.5px var(--mono); color: var(--faint); flex: 0 0 auto; }
+.a-detail { padding: 7px 10px 9px 26px; background: #fbfcfb; border-bottom: 1px solid var(--line-soft);
+  font: 9.5px/1.8 var(--mono); color: var(--muted); }
+.a-detail .kv { display: flex; gap: 10px; }
+.a-detail .kv b { color: var(--faint); font-weight: 400; width: 60px; flex: 0 0 60px; }
+.a-detail .kv span { color: var(--ink2); word-break: break-all; }
+.a-more { font: 10.5px var(--mono); color: var(--muted); padding: 6px 0 0; }
+
+/* ══ B · 聊天流水式（像会话记录）═══════════════════════════ */
+.msg { display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line-soft); }
+.msg:last-child { border-bottom: 0; }
+.msg .ava { width: 26px; height: 26px; border-radius: 6px; flex: 0 0 26px; display: grid;
+  place-items: center; font: 600 10px var(--mono); color: #fff; }
+.msg .bd { flex: 1; min-width: 0; }
+.msg .l1 { display: flex; align-items: baseline; gap: 8px; }
+.msg .who { font-size: 10.5px; color: var(--ink2); font-weight: 500; }
+.msg .t { font: 9.5px var(--mono); color: var(--faint); margin-left: auto; }
+.msg .txt { font-size: 11px; color: var(--ink2); line-height: 1.65; margin-top: 2px; }
+.msg .res { margin-top: 5px; display: flex; align-items: center; gap: 6px; font: 9.5px var(--mono); }
+.msg .res .st { display: inline-flex; align-items: center; gap: 4px; }
+.msg .res i { width: 5px; height: 5px; border-radius: 50%; }
+.msg .res i.done { background: var(--ok); }
+.msg .res i.pending { background: var(--warn); }
+.msg .res i.skipped { background: #b8b8b8; }
+.msg .res i.orphaned { background: var(--danger); }
+.msg .res .note { color: var(--danger); }
+.msg .bad .txt { color: #a33; }
+
+/* ══ C · 统计头 + 表 ═══════════════════════════════════════ */
+.c-stat { display: flex; gap: 6px; margin-bottom: 10px; }
+.c-stat .s { flex: 1; border: 1px solid var(--line); border-radius: 7px; padding: 7px 0 6px;
+  text-align: center; }
+.c-stat .s .n { font: 600 15px var(--mono); }
+.c-stat .s .l { font-size: 9px; color: var(--faint); margin-top: 1px; }
+.c-stat .s.done .n { color: var(--ok-fg); }
+.c-stat .s.skipped .n { color: #777; }
+.c-stat .s.orphaned .n { color: var(--danger); }
+.c-stat .s.pending .n { color: var(--warn); }
+
+/* ══ D · 专属宽层（820px 双栏：左流水右详情）════════════════ */
+.wide { position: absolute; top: 56px; right: 0; bottom: 0; width: 820px; background: var(--panel);
+  border-left: 1px solid var(--line); box-shadow: -18px 0 44px rgba(0,0,0,.12); display: flex;
+  flex-direction: column; }
+.w-head { height: 46px; flex: 0 0 46px; display: flex; align-items: center; gap: 9px; padding: 0 18px;
+  border-bottom: 1px solid var(--line-soft); }
+.w-head h3 { font-size: 12.5px; font-weight: 600; }
+.w-head .sub2 { font: 9.5px var(--mono); color: var(--faint); }
+.w-body { flex: 1; display: flex; min-height: 0; }
+.w-col { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 14px 18px; overflow: auto; }
+.w-col::-webkit-scrollbar { width: 0; }
+.w-col:first-child { border-right: 1px solid var(--line-soft); }
+.tm-lb { font-size: 9.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--faint);
+  font-weight: 600; margin: 14px 0 7px; }
+.tm-lb:first-child { margin-top: 0; }
+.w-tools { display: flex; gap: 6px; align-items: center; margin-bottom: 9px; }
+.w-tools .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
+.w-tools .seg button { border: 0; background: #fff; font: inherit; font-size: 10.5px; color: var(--muted);
+  padding: 3px 9px; cursor: pointer; }
+.w-tools .seg button.on { background: var(--surface); color: var(--ink); font-weight: 500; }
+.w-tools .cnt { font: 9.5px var(--mono); color: var(--faint); margin-left: auto; }
+.fbig { border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.fbig .fr { display: flex; align-items: center; gap: 10px; padding: 8px 11px; border-bottom: 1px solid var(--line-soft);
+  font-size: 10.5px; cursor: pointer; }
+.fbig .fr:last-child { border-bottom: 0; }
+.fbig .fr:hover { background: var(--hover); }
+.fbig .fr.sel { background: var(--accent-soft); }
+.fbig .fr .t { font: 9.5px var(--mono); color: var(--faint); width: 78px; flex: 0 0 78px; }
+.fbig .fr .who { font: 10px var(--mono); color: var(--ink2); width: 88px; flex: 0 0 88px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fbig .fr .ev { flex: 1; color: var(--muted); font: 9.5px var(--mono);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fbig .fr .st { flex: 0 0 auto; }
+.fbig .fr .st i { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+.f-big-right .dv { padding: 4px 0; }
+.f-big-right h5 { font-size: 12px; font-weight: 600; margin-bottom: 2px; }
+.f-big-right .mt { font: 9.5px var(--mono); color: var(--faint); margin-bottom: 12px; }
+.f-big-right .kv { display: flex; gap: 10px; padding: 3px 0; font: 10px var(--mono); }
+.f-big-right .kv b { color: var(--faint); font-weight: 400; width: 64px; flex: 0 0 64px; }
+.f-big-right .kv span { color: var(--ink2); word-break: break-all; }
+.f-big-right .code { margin-top: 10px; border: 1px solid var(--line); border-radius: 7px;
+  padding: 9px 10px; font: 10px/1.7 var(--mono); color: var(--ink2); white-space: pre-wrap;
+  word-break: break-all; background: #fcfcfc; }
+.f-big-right .code.err { border-color: #e9c9c6; background: #fffdfc; color: #a33; }
+.f-empty { border: 1px dashed var(--line); border-radius: 7px; padding: 18px 12px; text-align: center;
+  font-size: 10.5px; color: var(--faint); line-height: 1.8; }
+
+/* ══ E · 宽层里把 C 的表摊成真表格（宽度换信息，不是放大）═══ */
+.e-wide .w-solo { flex: 1; min-height: 0; overflow: auto; padding: 14px 22px 18px; display: flex;
+  flex-direction: column; }
+.e-wide .w-solo::-webkit-scrollbar { width: 0; }
+.c-stat.big { margin-bottom: 0; }
+.c-stat.big .s { padding: 9px 0 8px; }
+.c-stat.big .s .n { font-size: 19px; }
+.c-stat.big .s .l { font-size: 9.5px; }
+
+/* 真表格：820px 下把「参数」「结果」从点击展开里解放成列 */
+.e-tb { border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.e-tb .hh { display: flex; gap: 10px; padding: 7px 12px; background: var(--panel2);
+  border-bottom: 1px solid var(--line); font: 9px var(--mono); color: var(--faint); letter-spacing: .08em; }
+.e-tb .hh span, .e-r span { flex: 0 0 auto; }
+.c-st { width: 14px; flex: 0 0 14px; }
+.c-t   { width: 78px; flex: 0 0 78px; }
+.c-who { width: 104px; flex: 0 0 104px; }
+.c-ev  { width: 210px; flex: 0 0 210px; }
+.c-arg { flex: 1 1 auto; min-width: 0; }
+.c-res { width: 84px; flex: 0 0 84px; }
+.e-r { display: flex; align-items: center; gap: 10px; padding: 7px 12px;
+  border-bottom: 1px solid var(--line-soft); font-size: 10.5px; cursor: pointer; }
+.e-r:last-child { border-bottom: 0; }
+.e-r:hover { background: var(--hover); }
+.e-r.exp { background: #fbfcfb; }
+.e-r .dot2 { width: 7px; height: 7px; border-radius: 50%; display: block; }
+.e-r .t2 { font: 9.5px var(--mono); color: var(--faint); }
+.e-r .who2 { font: 10px var(--mono); color: var(--ink2); overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.e-r .ev2 { color: var(--muted); font-size: 10.5px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.e-r .arg2 { font: 9.5px var(--mono); color: var(--faint); overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.e-r .res2 { font: 9.5px var(--mono); }
+.e-exp { padding: 9px 12px 11px 26px; background: #fbfcfb; border-bottom: 1px solid var(--line-soft);
+  font: 9.5px/1.8 var(--mono); }
+.e-exp .kv { display: flex; gap: 10px; }
+.e-exp .kv b { color: var(--faint); font-weight: 400; width: 64px; flex: 0 0 64px; }
+.e-exp .kv span { color: var(--ink2); word-break: break-all; }
+.e-exp .kv span.bad { color: #a33; }
+
+/* 状态点文字版（宽层用） */
+.stw { display: inline-flex; align-items: center; gap: 5px; font: 9.5px var(--mono); }
+.stw i { width: 6px; height: 6px; border-radius: 50%; }
+</style>
+</head>
+<body>
+
+<nav class="picker">
+  <h1>触发器 · 触发流水（fires）</h1>
+  <p class="sub">每个触发器一本账：什么时间、被谁、什么参数、跑成没跑成。4 套方案；每套都画上「发布历史」当参照，看两节会不会打架。</p>
+  <div class="plist" id="plist"></div>
+  <div class="states" id="states">
+    <div class="lb">账本状态</div>
+    <button data-st="ok" class="on">1 · 正常（混合）</button>
+    <button data-st="bad">2 · 有失败 + 展开行</button>
+    <button data-st="empty">3 · 空账本</button>
+  </div>
+  <div class="pnote" id="pnote"></div>
+  <div class="pfoot">
+    引擎已有半本账：fires 表（code/fire_at/state/request_id/note）+ 老端点<br>
+    <code>GET /v1/triggers/{code}/fires</code><br>
+    缺：fired_by / params 两列 + since 游标
+  </div>
+</nav>
+
+<main class="stage"><div class="scaler"><div id="apps"></div></div></main>
+
+<script>
+const PLANS = [
+  { id:'a', name:'紧凑表（同历史 B 款）',
+    why:'跟发布历史一张脸：状态点+谁+事件+时间一行，点行展开参数。',
+    note:'<b>A · 紧凑表</b>四列对齐（状态/谁/事件摘要/时间），点一行就地展开参数 JSON + note。跟上面的发布历史节视觉同构 —— 像一块面板长出来的两块表。<em>优点</em>密度最高、扫读最快；<em>代价</em>参数要点开才看得见，红跟灰要靠色点分辨。' },
+  { id:'b', name:'聊天流水式',
+    why:'像会话记录：每条触发一条消息，谁在左、结果在正文下。',
+    note:'<b>B · 聊天流水</b>头像 + 名字 + 时间 + 正文（事件/参数写成人话），结果行在下（状态 + note 原文）。像看微信记录一样看「它昨晚被谁敲过」。<em>优点</em>读起来最自然、失败 note 有地方放；<em>代价</em>一条占三行高，一屏只能看 6–7 条，密度是四套里最低的。' },
+  { id:'c', name:'统计头 + 紧凑表',
+    why:'先给四个数（done/skipped/orphaned/pending），表往下走。',
+    note:'<b>C · 统计头 + 表</b>引擎本来就有 GROUP BY 计数（FireCounts）—— 先亮四个数当「体检表」，下面还是 A 的紧凑表。<em>优点</em>「最近有没有坏」一眼判定，不用逐行扫色点；<em>代价</em>比 A 高一截（约 50px），空态时四格全 0 有点浪费。' },
+  { id:'d', name:'专属宽层（820px 双栏）',
+    why:'排障要对照参数和结果：左流水列表，右点选详情，像试跑层。',
+    note:'<b>D · 宽层</b>头部「流水」按钮 → 820px 层（跟代码/试跑同一交互位）：左栏带筛选（全部/失败/pending）的流水表，右栏点选后的完整一条（参数整段 JSON、note 原文、requestId 可复制）。<em>优点</em>参数超长也不折行、失败排查信息全平铺；<em>代价</em>多一层进出，面板里只剩一个入口 + 概要。' },
+  { id:'e', name:'E · 统计头宽层（宽度换信息）',
+    why:'C 的统计头 + 表放进 820px 宽层，但把 C 里要点开才见的「参数/结果」摊成真列。',
+    note:'<b>E · 统计头宽层</b>入口跟 D 一样（面板只留一行 + 打开层），层里是 C 的语义：顶部 FireCounts 四格当体检表，下面一张<b>带表头的真表格</b> —— 状态 / 时间 / 谁 / 事件 / 参数 / 结果六列对齐，<em>参数和结果不再是点开才有</em>，一眼能扫。只有完整 JSON、note 原文、requestId 留在点行展开里。<em>为什么不是放大版 C</em>：464px 时那两列只能藏着，820px 的宽度换来的正是「藏起来的东西摆出来」；点行展开的那些是真的长、真的低频。' },
+];
+
+const ICON = {
+  clock:'<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  x:'<svg class="ic" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+  chat:'<svg class="ic" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8Z"/></svg>',
+  search:'<svg class="ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+  bolt:'<svg class="ic" viewBox="0 0 24 24"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8Z"/></svg>',
+  file:'<svg class="ic" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/></svg>',
+  archive:'<svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11h14V8"/><path d="M10 12h4"/></svg>',
+  code:'<svg class="ic" viewBox="0 0 24 24"><path d="m9 8-4 4 4 4"/><path d="m15 8 4 4-4 4"/></svg>',
+  back:'<svg class="ic" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>',
+  list:'<svg class="ic" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/></svg>',
+};
+
+/* 账本数据（混合态） */
+const FIRES_OK = [
+  { t:'今天 14:32', who:'webhook:github', ev:'git.push · repo=nous · 2 commits', st:'done',
+    params:'{ "repo": "nous", "commits": 2, "pusher": "joe" }', note:null, rid:'fire(repo-watch,1774738320000)' },
+  { t:'今天 11:08', who:'tick:09:00', ev:'定时 · daily-digest', st:'done',
+    params:'{ "scope": "yesterday" }', note:null, rid:'fire(repo-watch,1774728480000)' },
+  { t:'昨天 19:44', who:'webhook:github', ev:'git.push · repo=Nous-Trigger · 1 commit', st:'done',
+    params:'{ "repo": "Nous-Trigger", "commits": 1 }', note:null, rid:'fire(repo-watch,1774652640000)' },
+  { t:'昨天 09:12', who:'webhook:github', ev:'git.push · repo=nous · 0 commits', st:'skipped',
+    params:'{ "repo": "nous", "commits": 0 }', note:'空 push 不触发（v11 起跳过）', rid:'fire(repo-watch,1774627920000)' },
+  { t:'昨天 08:40', who:'webhook:gitlab', ev:'git.push · repo=desk · 3 commits', st:'orphaned',
+    params:'{ "repo": "desk", "commits": 3 }', note:'产物不存在：target/debug/repo-watch 缺失，先发布', rid:'fire(repo-watch,1774624800000)' },
+  { t:'11-16 16:20', who:'test:agent', ev:'手动 · 首版验证', st:'done',
+    params:'{ "repo": "nous", "commits": 1 }', note:null, rid:'fire(repo-watch,1763281200000)' },
+];
+
+const FIRES_BAD = FIRES_OK.map(f=>({...f}));
+FIRES_BAD[2].st = 'orphaned';
+FIRES_BAD[2].note = 'cargo build 产物过期（v12 发布前），tick 到了跑不起来';
+
+/* 历史节（B 方案原样，当参照物） */
+const HIST = `
+<div class="b-tb">
+  <div class="hh"><span style="width:34px;flex:0 0 34px">VER</span><span style="flex:1">摘要</span>
+    <span style="width:42px;text-align:right">提交</span><span style="width:62px">时间</span></div>
+  <div class="b-r"><span class="v">v12</span><span class="s">新增 mode 参数，默认 single-shot</span><span class="cc">a91f3c2</span><span class="t">14:32</span></div>
+  <div class="b-r"><span class="v">v11</span><span class="s">修：空事件时不再重复触发</span><span class="cc">7bd0e41</span><span class="t">11:08</span></div>
+  <div class="b-r"><span class="v">v10</span><span class="s">把重试次数从 3 改成 2</span><span class="cc">3f92a8d</span><span class="t">昨天</span></div>
+</div>`;
+
+const stColor = { done:'var(--ok)', pending:'var(--warn)', skipped:'#b8b8b8', orphaned:'var(--danger)' };
+const stName = { done:'成', pending:'跑着', skipped:'跳过', orphaned:'坏' };
+
+/* ── A：紧凑表 + 行展开 ── */
+function aTable(fires, expandIdx){
+  const rows = fires.map((f,i)=>{
+    let s = `<div class="a-r ${expandIdx===i?'exp':''}"><span class="st ${f.st}" style="background:${stColor[f.st]}"></span>
+      <span class="who">${f.who}</span><span class="ev">${f.ev}</span><span class="t">${f.t}</span></div>`;
+    if (expandIdx===i) s += `<div class="a-detail">
+      <div class="kv"><b>参数</b><span>${f.params}</span></div>
+      ${f.note?`<div class="kv"><b>note</b><span style="color:#a33">${f.note}</span></div>`:''}
+      <div class="kv"><b>requestId</b><span>${f.rid}</span></div></div>`;
+    return s;
+  }).join('');
+  return `<div class="a-tb">${rows}</div><div class="a-more">最早 11-16 · 共 ${fires.length} 条</div>`;
+}
+
+/* ── B：聊天流水 ── */
+function chatFlow(fires){
+  const avColor = w => w.startsWith('webhook')?'#5b7c99':w.startsWith('tick')?'#7a5b32':w.startsWith('test')?'#79945b':'#6b4b6f';
+  return fires.map(f=>`
+  <div class="msg ${f.st==='orphaned'?'bad':''}">
+    <div class="ava" style="background:${avColor(f.who)}">${f.who.split(':')[1]?.[0]?.toUpperCase()||'·'}</div>
+    <div class="bd">
+      <div class="l1"><span class="who">${f.who}</span><span class="t">${f.t}</span></div>
+      <div class="txt">${f.st==='orphaned'?`<b style="color:#a33">${f.ev}</b>`:f.ev}</div>
+      <div class="res">
+        <span class="st"><i style="background:${stColor[f.st]}"></i>${stName[f.st]}</span>
+        ${f.note?`<span class="note">${f.note}</span>`:''}
+        <span style="color:var(--faint)">${f.rid.slice(0,28)}…</span>
+      </div>
+    </div>
+  </div>`).join('');
+}
+
+/* ── C：统计头 + A 的表 ── */
+function statHead(fires){
+  const c = {done:0,skipped:0,orphaned:0,pending:0};
+  fires.forEach(f=>c[f.st]++);
+  return `<div class="c-stat">
+    <div class="s done"><div class="n">${c.done}</div><div class="l">成</div></div>
+    <div class="s skipped"><div class="n">${c.skipped}</div><div class="l">跳过</div></div>
+    <div class="s orphaned"><div class="n">${c.orphaned}</div><div class="l">坏</div></div>
+    <div class="s pending"><div class="n">${c.pending}</div><div class="l">跑着</div></div>
+  </div>`;
+}
+
+/* ── 面板内嵌（A/B/C 共用壳）── */
+function panelBody(firesSec){ return `
+  <div class="d-sec">
+    <h4>参数 <span class="n">3</span></h4>
+    <div class="pcard"><div class="l1"><span class="nm">repo</span><span class="ty">string</span>
+      <span class="req">必填</span></div></div>
+    <div class="pcard"><div class="l1"><span class="nm">mode</span><span class="ty">enum</span></div></div>
+  </div>
+  <div class="d-sec hl"><h4>发布历史 <span class="n">5</span></h4>${HIST}</div>
+  ${firesSec}
+  <div class="d-sec">
+    <h4>仓库</h4>
+    <div class="d-row"><span class="k">发布</span><span class="v plain">已进 HEAD</span></div>
+    <div class="d-row"><span class="k">改动</span><span class="v plain">没有</span></div>
+  </div>`;
+}
+
+/* ── D：宽层 ── */
+function wide(fires, selIdx){
+  const sel = fires[selIdx];
+  const listRows = fires.map((f,i)=>`
+    <div class="fr ${i===selIdx?'sel':''}"><span class="t">${f.t}</span><span class="who">${f.who}</span>
+      <span class="ev">${f.ev}</span>
+      <span class="st"><span class="stw"><i style="background:${stColor[f.st]}"></i>${stName[f.st]}</span></span></div>`).join('');
+  return `
+  <div class="wide">
+    <div class="w-head">
+      <button class="btn sm">${ICON.back}详情</button>
+      <h3>流水 repo-watch</h3><span class="sub2">fires · 11-16 起 · 6 条</span>
+      <span class="sp"></span>
+      <span class="sub2">失败 2 · 最近 5 分钟前</span>
+    </div>
+    <div class="w-body">
+      <div class="w-col">
+        <div class="w-tools">
+          <span class="seg"><button class="on">全部</button><button>失败</button><button>跳过</button></span>
+          <span class="cnt">6 条</span>
+        </div>
+        <div class="fbig">${listRows}</div>
+        <div style="font:10px var(--mono);color:var(--faint);margin-top:8px">since=fire_at 游标 · 再拉更早的 20 条</div>
+      </div>
+      <div class="w-col f-big-right">
+        ${sel ? `
+        <h5>${sel.who} <span style="font:9.5px var(--mono);color:${stColor[sel.st]};font-weight:400">· ${stName[sel.st]}</span></h5>
+        <div class="mt">${sel.t} · ${sel.rid}</div>
+        <div class="kv"><b>事件</b><span>${sel.ev}</span></div>
+        <div class="kv"><b>参数</b><span>${sel.params}</span></div>
+        ${sel.note?`<div class="kv"><b>note</b><span style="color:#a33">${sel.note}</span></div>`:''}
+        <div class="code ${sel.st==='orphaned'?'err':''}">${sel.st==='orphaned'
+          ? 'orphaned：tick 命中但产物跑不起来\ncired_at=11-16 08:40 · 产物 target/debug/repo-watch 不存在\n  └ 上次 publish 在 11-16 之后（v11），没重跑 build'
+          : '{ "ok": true, "session": "s-1041", "entries": 1 }'}</div>
+        ` : `<div class="f-empty">左边点一条<br>参数 / note / requestId 在这里平铺</div>`}
+      </div>
+    </div>
+  </div>`;
+}
+
+/* ── E：统计头宽层 —— C 的单栏结构拉宽，不是双栏 ── */
+function wideE(fires, expIdx){
+  const c = {done:0,skipped:0,orphaned:0,pending:0};
+  fires.forEach(f=>c[f.st]++);
+  /* 820px 的真表格：C 里要点开才见的「参数」「结果」，在这里直接成列。 */
+  const rows = fires.map((f,i)=>{
+    const arg = f.params.replace(/\s+/g,' ');
+    const res = f.st==='orphaned' ? '坏 · 产物缺' : f.st==='skipped' ? '跳过 · 空事件' : f.st==='pending' ? '跑着' : '成 · 1 条 entry';
+    let s = `<div class="e-r ${expIdx===i?'exp':''}">
+      <span class="c-st"><span class="dot2" style="background:${stColor[f.st]}"></span></span>
+      <span class="c-t t2">${f.t}</span>
+      <span class="c-who who2">${f.who}</span>
+      <span class="c-ev ev2">${f.ev}</span>
+      <span class="c-arg arg2">${arg}</span>
+      <span class="c-res res2" style="color:${stColor[f.st]}">${res}</span></div>`;
+    if (expIdx===i) s += `<div class="e-exp">
+      <div class="kv"><b>事件</b><span>${f.ev}</span></div>
+      <div class="kv"><b>参数</b><span>${f.params}</span></div>
+      ${f.note?`<div class="kv"><b>note</b><span class="bad">${f.note}</span></div>`:''}
+      <div class="kv"><b>回包</b><span class="${f.st==='orphaned'?'bad':''}">${f.st==='orphaned'?'orphaned：产物 target/debug/repo-watch 不存在，先发布':'{ "ok": true, "session": "s-1041", "entries": 1 }'}</span></div>
+      <div class="kv"><b>requestId</b><span>${f.rid}</span></div></div>`;
+    return s;
+  }).join('');
+  return `
+  <div class="wide e-wide">
+    <div class="w-head">
+      <button class="btn sm">${ICON.back}详情</button>
+      <h3>流水 repo-watch</h3><span class="sub2">fires · 11-16 起</span>
+      <span class="sp"></span>
+      <span class="sub2">失败 ${c.orphaned} · 最近 5 分钟前</span>
+    </div>
+    <div class="w-solo">
+      <div class="c-stat big">
+        <div class="s done"><div class="n">${c.done}</div><div class="l">成</div></div>
+        <div class="s skipped"><div class="n">${c.skipped}</div><div class="l">跳过</div></div>
+        <div class="s orphaned"><div class="n">${c.orphaned}</div><div class="l">坏</div></div>
+        <div class="s pending"><div class="n">${c.pending}</div><div class="l">跑着</div></div>
+      </div>
+      <div class="w-tools" style="margin:12px 0 9px">
+        <span class="seg"><button class="on">全部</button><button>失败</button><button>跳过</button></span>
+        <span class="cnt">${fires.length} 条 · 点一行看完整参数</span>
+      </div>
+      <div class="e-tb">
+        <div class="hh"><span class="c-st"></span><span class="c-t">时间</span><span class="c-who">谁</span>
+          <span class="c-ev">事件</span><span class="c-arg">参数（一眼可读）</span><span class="c-res">结果</span></div>
+        ${rows}
+      </div>
+      <div style="font:10px var(--mono);color:var(--faint);margin-top:8px">since=fire_at 游标 · 再拉更早的 20 条</div>
+    </div>
+  </div>`;
+}
+
+/* ── 大壳 ── */
+const shell = extra => `
+<div class="rail">
+  <button class="rbtn">${ICON.chat}</button>
+  <button class="rbtn">${ICON.search}</button>
+  <button class="rbtn on">${ICON.bolt}</button>
+  <button class="rbtn">${ICON.file}</button>
+  <div class="rsp"></div>
+  <button class="rbtn">${ICON.archive}</button>
+</div>
+<div class="v1">
+  <div class="v1-top">
+    <div class="brand"><div class="mark">${ICON.bolt}</div>
+      <div><h1>触发器</h1><p>12 个项目 · HEAD a91f3c2</p></div></div>
+    <div class="sync-chip"><i class="dot"></i>清单已同步 · 8s</div>
+  </div>
+  <div class="v1-body">
+    <aside class="v1-rail">
+      <div class="rh"><h3>类别</h3><span class="n">12</span></div>
+      <div class="frow on"><span class="tw">▾</span>全部<span class="n">12</span></div>
+      <div class="frow ind"><span class="tw">▾</span>事件<span class="n">6</span></div>
+      <div class="frow" style="padding-left:44px">会话<span class="n">3</span></div>
+      <div class="frow ind"><span class="tw">▸</span>∅ 未分类<span class="n">2</span></div>
+      <div class="foot">清单 8 秒自动推<br>代码要发布</div>
+    </aside>
+    <div class="v1-main">
+      <div class="v1-filters">
+        <button class="fbtn on">全部<span class="n">12</span></button>
+        <button class="fbtn">已发布<span class="n">9</span></button>
+        <button class="fbtn">有改动<span class="n">2</span></button>
+        <button class="fbtn">未发布<span class="n">1</span></button>
+      </div>
+      <div class="v1-tools"><span class="count">12 个 · 按置顶 → 名称</span></div>
+      <div class="v1-grid">
+        <div class="v1-card on">
+          <div class="ch"><div class="tile" style="background:#8b7355">R</div>
+            <div><div class="nm">repo-watch</div></div><span class="ver">v12</span></div>
+          <div class="sum">仓库有新 commit 时开会话，参数 mode 决定 single-shot 还是持续。</div>
+          <div class="tags"><span class="chip">事件</span><span class="chip line">git</span></div>
+          <div class="cf"><span class="params">流水 6 条 · 坏 1</span><span class="sp"></span><span class="status ok"><i></i>已发布</span></div>
+        </div>
+        <div class="v1-card">
+          <div class="ch"><div class="tile" style="background:#5b7c99">D</div>
+            <div><div class="nm">daily-digest</div></div><span class="ver">v4</span></div>
+          <div class="sum">每天 09:00 汇总昨天的会话。</div>
+          <div class="tags"><span class="chip">定时</span></div>
+          <div class="cf"><span class="params">流水 23 条</span><span class="sp"></span><span class="status ok"><i></i>已发布</span></div>
+        </div>
+        <div class="v1-card">
+          <div class="ch"><div class="tile" style="background:#79945b">F</div>
+            <div><div class="nm">feed-pull</div></div><span class="ver">v2</span></div>
+          <div class="sum">拉 RSS，有新条目就投进 inbox。</div>
+          <div class="tags"><span class="chip">采集</span></div>
+          <div class="cf"><span class="params">流水 0 条</span><span class="sp"></span><span class="status ok"><i></i>已发布</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <aside class="dpanel">
+    <div class="d-head">
+      <div class="r">
+        <div class="tile" style="background:#8b7355">R</div>
+        <div class="sp"><h2>repo-watch</h2>
+          <div class="meta">v12 · 事件 / git · 产物 repo-watch</div></div>
+        <span class="status ok"><i></i>已发布</span>
+        <button class="xbtn">${ICON.x}</button>
+      </div>
+      <div class="sum">仓库有新 commit 时开会话，参数 mode 决定 single-shot 还是持续。</div>
+      <div class="acts">
+        <button class="btn">${ICON.code}代码 ›</button>
+        <button class="btn">${ICON.list}流水 ›</button>
+        <span class="sp"></span>
+        <button class="btn danger">${ICON.archive}归档</button>
+      </div>
+    </div>
+    <div class="d-body" id="dbody"></div>
+    <div class="d-foot">账本在引擎 fires 表 · 排障只读<span class="sp"></span><span>${ICON.clock}</span></div>
+  </aside>
+</div>`;
+
+const apps = document.getElementById('apps');
+document.getElementById('plist').innerHTML = PLANS.map((p,i)=>
+  `<button data-p="${p.id}" class="${i===0?'on':''}"><b>${String.fromCharCode(65+i)}</b><span>${p.name}</span></button>`).join('');
+
+PLANS.forEach((p,i)=>{
+  const d = document.createElement('div');
+  d.className = 'app' + (i===0?' on':'');
+  d.id = 'app-' + p.id;
+  d.innerHTML = shell();
+  if (p.id === 'd' || p.id === 'e') d.insertAdjacentHTML('beforeend','<div id="tv-wide-'+p.id+'" style="position:absolute;inset:0;pointer-events:none"></div>');
+  apps.appendChild(d);
+});
+
+const Q = new URLSearchParams(location.search);
+let sel = Q.get('plan') || 'a', st = Q.get('st') || 'ok';
+
+function firesNow(){ return st === 'bad' ? FIRES_BAD : FIRES_OK; }
+
+function paint(){
+  PLANS.forEach(p=>document.getElementById('app-'+p.id).classList.toggle('on', p.id===sel));
+  document.getElementById('pnote').innerHTML = PLANS.find(p=>p.id===sel).note;
+  document.querySelectorAll('#plist button').forEach(b=>b.classList.toggle('on', b.dataset.p===sel));
+  document.querySelectorAll('#states button').forEach(b=>b.classList.toggle('on', b.dataset.st===st));
+
+  const fires = firesNow();
+  if (sel === 'a' || sel === 'b' || sel === 'c') {
+    let sec;
+    if (st === 'empty') {
+      sec = `<div class="d-sec hl"><h4>触发流水 <span class="n">0</span><span class="new">新</span></h4>
+        <div class="f-empty">这个触发器还没被敲过<br>发一次 webhook / 到点 tick，账本从第一条开始记</div></div>`;
+    } else if (sel === 'a') {
+      sec = `<div class="d-sec hl"><h4>触发流水 <span class="n">6</span><span class="new">新</span></h4>${aTable(fires, st==='bad'?2:-1)}</div>`;
+    } else if (sel === 'b') {
+      sec = `<div class="d-sec hl"><h4>触发流水 <span class="n">6</span><span class="new">新</span></h4>${chatFlow(fires)}</div>`;
+    } else {
+      sec = `<div class="d-sec hl"><h4>触发流水 <span class="n">6</span><span class="new">新</span></h4>${statHead(fires)}${aTable(fires, -1)}</div>`;
+    }
+    document.querySelector('#app-'+sel+' .d-body').innerHTML = panelBody(sec);
+  } else if (sel === 'd' || sel === 'e') {
+    const summary = `<div class="d-sec hl"><h4>触发流水 <span class="n">6</span><span class="new">新</span></h4>
+        <div class="d-row"><span class="k">最近</span><span class="v plain">14:32 · webhook:github · 成</span></div>
+        <div class="d-row"><span class="k">坏了</span><span class="v plain" style="color:${st==='bad'?'var(--danger)':'var(--ink2)'}">${st==='bad'?'2 条（点开看）':'1 条（昨天的孤儿）'}</span></div>
+        <div style="margin-top:7px"><button class="btn sm">${ICON.list}打开流水层 ›</button></div></div>`;
+    const panelSec = st === 'empty'
+      ? `<div class="d-sec hl"><h4>触发流水 <span class="n">0</span><span class="new">新</span></h4>
+          <div class="f-empty">这个触发器还没被敲过<br>发一次 webhook / 到点 tick，账本从第一条开始记</div></div>`
+      : summary;
+    document.querySelector('#app-'+sel+' .d-body').innerHTML = panelBody(panelSec);
+    const host = document.getElementById('tv-wide-' + sel);
+    if (st !== 'empty') { host.style.pointerEvents=''; host.innerHTML = sel==='e' ? wideE(fires, st==='bad'?2:0) : wide(fires, st==='bad'?2:0); }
+    else { host.style.pointerEvents='none'; host.innerHTML=''; }
+  }
+}
+document.getElementById('plist').addEventListener('click', e=>{
+  const b = e.target.closest('button'); if(!b) return; sel = b.dataset.p; paint();
+});
+document.getElementById('states').addEventListener('click', e=>{
+  const b = e.target.closest('button'); if(!b) return; st = b.dataset.st; paint();
+});
+paint();
+
+function fit(){
+  const st = document.querySelector('.stage'), sc = document.querySelector('.scaler');
+  const k = Math.min((st.clientWidth-44)/1280, (st.clientHeight-44)/800);
+  sc.style.width = 1280*k+'px'; sc.style.height = 800*k+'px';
+  document.querySelectorAll('.app').forEach(a=>a.style.transform = `scale(${k})`);
+}
+addEventListener('resize', fit); fit();
+</script>
+</body>
+</html>
