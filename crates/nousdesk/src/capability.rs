@@ -1487,9 +1487,21 @@ mod tests {
         assert_eq!(got, want, "presets 路径表漂移：多一条少一条都算红");
     }
 
-    /// 判据 5：41 条调用路径一条都不许漏。这里列的是 client.rs 实际打出的路径模板。
     /// Desk#14：运行时 `_routes` 对齐是纯集合比较；探针失败（空回包）不算漂移。
     #[test]
+    fn route_drift_reports_missing_and_extra() {
+        let client = ["GET /v1/sessions", "POST /v1/sessions/:id/pin"];
+        let engine = [("GET", "/v1/sessions"), ("GET", "/v1/origins")];
+        let (count, drift) = route_drift(&client, &engine);
+        assert_eq!(count, 2);
+        assert_eq!(drift.len(), 1, "客户端两条，引擎缺一条：{drift:?}");
+        assert!(drift[0].contains("/v1/sessions/:id/pin"));
+
+        let (count, drift) = route_drift(&["GET /v1/sessions"], &[]);
+        assert_eq!(count, 0);
+        assert!(drift.is_empty(), "探针失败 = 没抓到，不当成「引擎零路由」");
+    }
+
     /// 引擎的路径参数模板要能匹配客户端的具体地址，否则每次连上都报一串假漂移。
     #[test]
     fn route_drift_understands_path_parameters() {
@@ -1508,19 +1520,6 @@ mod tests {
             &[("POST", "/v1/repos/:repo/archive")],
         );
         assert_eq!(drift.len(), 1, "真没有的端点还得报");
-    }
-
-    fn route_drift_reports_missing_and_extra() {
-        let client = ["GET /v1/sessions", "POST /v1/sessions/:id/pin"];
-        let engine = [("GET", "/v1/sessions"), ("GET", "/v1/origins")];
-        let (count, drift) = route_drift(&client, &engine);
-        assert_eq!(count, 2);
-        assert_eq!(drift.len(), 1, "客户端两条，引擎缺一条：{drift:?}");
-        assert!(drift[0].contains("/v1/sessions/:id/pin"));
-
-        let (count, drift) = route_drift(&["GET /v1/sessions"], &[]);
-        assert_eq!(count, 0);
-        assert!(drift.is_empty(), "探针失败 = 没抓到，不当成「引擎零路由」");
     }
 
     /// Desk#37：发布历史 / 回滚这两条新路径归 `Feature::Triggers`。
@@ -1597,6 +1596,7 @@ mod tests {
         );
     }
 
+    /// 判据 5：41 条调用路径一条都不许漏。这里列的是 client.rs 实际打出的路径模板。
     #[test]
     fn all_41_client_paths_are_mapped_to_a_feature() {
         const PATHS: &[(&str, &str)] = &[
