@@ -76,9 +76,31 @@ mod 发布历史与回滚 {
     #[test]
     fn 时间列_今天给钟点_更早给月日() {
         use chrono::{Local, TimeZone as _};
-        let now = Local.with_ymd_and_hms(2026, 12, 5, 15, 30, 0).unwrap();
-        assert_eq!(short_time_with(Some("2026-12-05T09:14:00+08:00"), now), "今天 09:14");
-        assert_eq!(short_time_with(Some("2026-11-28T21:40:00+08:00"), now), "11-28 21:40");
+        // 期望值不能用字面量：`short_time_with` 把 ISO 时间转到 Local 再格式化，
+        // CI 的 runner 是 UTC（坑：v0.9.46/v0.9.47 两次 tag 就这么红的）。
+        // 夹具的 `at` 是 +08:00 钟点，期望值用**同一个函数**从同一时区推，两边永远一致。
+        let fmt = |iso: &str, pat: &str| {
+            chrono::DateTime::parse_from_rfc3339(iso)
+                .unwrap()
+                .with_timezone(&Local)
+                .format(pat)
+                .to_string()
+        };
+        // 「今天」的判定要跟着时区走：夹具的钟点是 +08:00 的，换到纽约这种地方
+        // 会落到「昨天」—— 所以 `now` 不再拍脑袋定，而是从夹具那条换算出来的
+        // 日期里挑一个当天下午的钟点（保证同一天、且比 09:14 晚，断言更有区分度）。
+        let in_day = chrono::DateTime::parse_from_rfc3339("2026-12-05T09:14:00+08:00")
+            .unwrap()
+            .with_timezone(&Local);
+        let now = in_day
+            .date_naive()
+            .and_hms_opt(15, 30, 0)
+            .and_then(|d| Local.from_local_datetime(&d).single())
+            .unwrap();
+        let today = fmt("2026-12-05T09:14:00+08:00", "今天 %H:%M");
+        let earlier = fmt("2026-11-28T21:40:00+08:00", "%m-%d %H:%M");
+        assert_eq!(short_time_with(Some("2026-12-05T09:14:00+08:00"), now), today);
+        assert_eq!(short_time_with(Some("2026-11-28T21:40:00+08:00"), now), earlier);
         // 引擎没给时间：给「—」，不拿别的时间填（跟会话列表那一格同规矩）。
         assert_eq!(short_time_with(None, now), "—");
         assert_eq!(short_time_with(Some("不是时间"), now), "—");
@@ -98,8 +120,14 @@ mod 发布历史与回滚 {
 
     #[test]
     fn 整页底部条_已选版本时间文案() {
+        // 期望的时间串跟着 Local 时区走（CI 是 UTC；字面量见坑：v0.9.46/v0.9.47）。
+        let time = chrono::DateTime::parse_from_rfc3339("2026-11-28T21:40:00+08:00")
+            .unwrap()
+            .with_timezone(&chrono::Local)
+            .format("%m-%d %H:%M")
+            .to_string();
         let rows = history_rows(&six(), None);
-        assert_eq!(page_foot(&rows[1]), "已选 v1.1.0 · 11-28 21:40 · 修：盘满时不再静默丢行");
+        assert_eq!(page_foot(&rows[1]), format!("已选 v1.1.0 · {time} · 修：盘满时不再静默丢行"));
     }
 
     #[test]
