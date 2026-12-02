@@ -492,7 +492,7 @@ pub(crate) struct ResourceState {
     /// 渲染与动作在 `ext_history.rs` —— 这一页只留字段与三处接线。
     pub(crate) hist: crate::ext_history::ExtHistoryState,
     /// 三个 tab 各自的类别筛选，切来切去能回到原来那一行。
-    cat: [Option<String>; 3],
+    pub(crate) cat: [Option<String>; 3],
     /// Desk#70：三段的正文索引（客户端拉的全文，按 etag 缓存）。
     /// 每段一份 —— 切段不重拉另一段，也不拿另一段的缓存凑数。
     pub(crate) bodies: [BodyIndex; 3],
@@ -596,7 +596,7 @@ impl ResourceState {
 
 
     /// 当前段的槽位。转给 [`Section::slot`] —— 下标只在那里排一次。
-    fn slot(&self) -> usize {
+    pub(crate) fn slot(&self) -> usize {
         self.section.slot()
     }
 

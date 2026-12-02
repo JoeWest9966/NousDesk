@@ -826,6 +826,7 @@ impl Desktop {
             act: ConfirmAct::CategoryRemove,
             busy: false,
             err: None,
+            batch_count: 0,
         });
         cx.notify();
     }
@@ -880,8 +881,20 @@ impl Desktop {
             let res = handle
                 .spawn(async move {
                     let to = call_to.as_deref();
+                    // requestId：写端点的幂等锚，一次用户动作一个（同 editor.rs 的规矩）。
+                    let request_id = format!(
+                        "desk-cat-{}-{}",
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_nanos(),
+                        std::process::id()
+                    );
                     match section.preset_id() {
-                        Some(id) => match engine.preset_categories_op(id, op, &call_from, to).await {
+                        Some(id) => match engine
+                            .preset_categories_op(id, op, &call_from, to, &request_id)
+                            .await
+                        {
                             Ok(_) => Ok(None),
                             Err(e) => Err(e),
                         },
@@ -1812,16 +1825,25 @@ impl Desktop {
                     let word = n.clone();
                     handle
                         .spawn(async move {
+                            // requestId：幂等锚，同 cat_write 的规矩。
+                            let request_id = format!(
+                                "desk-catdel-{}-{}",
+                                std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .unwrap_or_default()
+                                    .as_nanos(),
+                                std::process::id()
+                            );
                             match kind {
                                 Kind::Skill => {
                                     engine
-                                        .preset_categories_op("skills", "remove", &word, None)
+                                        .preset_categories_op("skills", "remove", &word, None, &request_id)
                                         .await
                                         .map(|_| serde_json::Value::Null)
                                 }
                                 Kind::Prompt => {
                                     engine
-                                        .preset_categories_op("prompts", "remove", &word, None)
+                                        .preset_categories_op("prompts", "remove", &word, None, &request_id)
                                         .await
                                         .map(|_| serde_json::Value::Null)
                                 }
