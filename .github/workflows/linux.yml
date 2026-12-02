@@ -56,10 +56,6 @@ jobs:
 
       - name: 单测（协议层 + 应用层）
         # 应用层的测试要两个 md example 先编出来（见 坑.md），跟本机验证过的那套一致。
-        # TZ 钉在上海：历史 tag（v0.9.46/47）上的时间断言写死了 +08:00，
-        # runner 默认 UTC 会红；v0.9.48 起测试自己已跟时区走，钉不变也无妨。
-        env:
-          TZ: Asia/Shanghai
         run: |
           cargo build --examples -p nousdesk
           cargo test -p nous-engine
