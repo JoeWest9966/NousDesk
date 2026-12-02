@@ -56,7 +56,8 @@ impl Feature {
         }
     }
 
-    /// 插件页左栏的中文名。#18 + #12 合并后共 12 个 Feature 逐个钉字，新增变体必须同时补这里。
+    /// 这一页的中文名。settings 页的链路行（① Feature::X → ② probe …）仍在生产里读它。
+    /// （历史上资源页「类别词表」也用过它当标题，那页删了，但 settings 页还在用。）
     pub fn label(self) -> &'static str {
         match self {
             Self::Sessions => "会话",

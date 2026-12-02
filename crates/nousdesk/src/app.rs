@@ -1811,6 +1811,11 @@ impl Desktop {
                         }
                         if this.tab == Tab::Resources {
                             this.load_resources(false, cx);
+                            // 验界面用：`NOUS_AUTO_CAT_MENU=Basics` 直接把类别右键菜单摆出来
+                            // （headless / 截图时点不动鼠标，跟 `=newcat` 是同一族钩子）。
+                            if let Ok(word) = std::env::var("NOUS_AUTO_CAT_MENU") {
+                                this.resources.auto_cat_menu = Some(word);
+                            }
                         }
                         if this.auto_upstream {
                             this.auto_upstream = false;
@@ -8044,6 +8049,11 @@ impl Render for Desktop {
             .children(
                 (self.tab == Tab::Triggers && self.triggers.cat_menu.is_some())
                     .then(|| self.cat_menu_overlay(cx)),
+            )
+            // 资源页的类别行右键菜单：同样挂在整窗（坐标才是窗口坐标）。
+            .children(
+                (self.tab == Tab::Resources && self.resources.cat_menu.is_some())
+                    .then(|| crate::resources::cat_menu_overlay(self, cx)),
             )
             .children(
                 (self.tab == Tab::Triggers && self.triggers.cat_form.is_some())

@@ -26,7 +26,7 @@ use gpui_kit::*;
 use nous_engine::resource::{NewExtension, NewPrompt, NewSkill, Repo, ResourceFileEntry, SaveFile};
 
 use crate::app::{Desktop, NoticeKind};
-use crate::resources::Selected;
+use crate::resources::{CatMenu, CatRename, CatScope, Section, Selected};
 
 fn t() -> crate::theme::Skin {
     crate::theme::cur()
@@ -104,10 +104,6 @@ pub(crate) enum View {
     Variant,
     /// 改一条扩展的类别（`POST /v1/extensions/category`）。
     Category,
-    /// 类别**词表**管理（`POST /v1/extensions/categories` 的 add / rename / remove）。
-    /// 与 `Category` 分开：那个改一条扩展挂哪个类别，这个改词表本身（且改名 / 删会
-    /// 连带改写所有挂着它的清单）。
-    Categories,
     /// 垃圾站：卸载过、还没真删的源码目录（`GET /v1/extensions/trash`）。
     Trash,
     /// 上游工作台（GitHub 订阅 / 导入 / 治理）。**一个视图三态**（浏览 / 挑选 / 治理）：
@@ -141,15 +137,6 @@ pub(crate) enum VariantMode {
 pub(crate) struct CategoryForm {
     pub(crate) name: String,
     pub(crate) input: Entity<InputState>,
-    pub(crate) busy: bool,
-    pub(crate) err: Option<String>,
-}
-
-/// 类别词表管理：一个「新增」框 + 一条「正在改名」的内联输入。
-pub(crate) struct CategoriesForm {
-    pub(crate) new: Entity<InputState>,
-    /// 正在改名的那一条（原名字, 输入框）。同一时刻只改一条：词表是一屏能看完的东西。
-    pub(crate) editing: Option<(String, Entity<InputState>)>,
     pub(crate) busy: bool,
     pub(crate) err: Option<String>,
 }
@@ -294,10 +281,12 @@ impl Confirm {
                 "删掉变体的工作树与分支。有没合的提交时引擎会拒（带 unmerged 列表），\
                  这条不替你强推。".into()
             }
-            ConfirmAct::CategoryRemove => {
-                "词表里划掉这一条，挂着它的扩展的 category 也一并清成未分类。\
-                 扩展本身不动，随时能重新挂上。".into()
-            }
+            ConfirmAct::CategoryRemove => format!(
+                "词表里划掉这一条，挂着它的{}的 category 也一并清成未分类。\
+                 {}本身不动，随时能重新挂上。",
+                self.kind.label(),
+                self.kind.label()
+            ),
             ConfirmAct::TrashPurge => {
                 "只删垃圾站里的这一份，源码根和删除名单都不动。不可逆 —— 删完只能从 HEAD 装回。".into()
             }
@@ -365,6 +354,17 @@ impl Confirm {
 }
 
 // ── 纯函数（好单测）────────────────────────────────────────────────────
+
+/// 闸门要问的那条路径。**用模板而不是展开后的真路径**：`capability::feature_for_path`
+/// 只认登记过的模板（`/v1/presets/{section}/categories`），拿 `v1/presets/skills/...`
+/// 去问会落到 `Gate::Unknown` —— 于是「引擎明明有这个端点，按钮却一直是灰的」。
+/// 具体段名由 `nous-engine` 在发请求时拼（那里才是唯一拼 URL 的地方）。
+pub(crate) fn cat_write_path(section: Section) -> &'static str {
+    match section {
+        Section::Skills | Section::Prompts => "/v1/presets/{section}/categories",
+        Section::Extensions => "/v1/extensions/categories",
+    }
+}
 
 /// 类别输入框 → 词表。逗号（中英）+ 空白都算分隔，跟引擎 `normalizeCategories` 同口径。
 pub(crate) fn parse_categories(raw: &str) -> Vec<String> {
@@ -694,199 +694,134 @@ impl Desktop {
         .detach();
     }
 
-    // ── 类别词表（增 / 改名 / 删）──────────────────────────────────
+    // ── 类别：两档 + 就地改名 / 右键删除（三段同一套）────────────
 
-    pub(crate) fn resource_open_categories(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let new = cx.new(|cx| InputState::new(window, cx).placeholder("新类别名"));
-        let sub = cx.subscribe_in(&new, window, |_, _, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::Change) {
-                cx.notify();
-            }
-        });
-        self.resources.write_subs.push(sub);
-        self.resources.cats = Some(CategoriesForm {
-            new,
-            editing: None,
-            busy: false,
-            err: None,
-        });
-        self.resources.view = View::Categories;
+    /// 换档：系统 ↔ 类别。这是**视图过滤**，不是导航 —— 不动选中、不动窄窗层级。
+    /// 但要把这一档的临时状态收掉：菜单属于上一档的那一行，输入框同理。
+    pub(crate) fn resource_scope(&mut self, scope: CatScope, cx: &mut Context<Self>) {
+        let slot = self.resources.slot();
+        if self.resources.scope[slot] == scope {
+            return;
+        }
+        self.resources.scope[slot] = scope;
+        self.resources.cat_menu = None;
+        self.resources.cat_rename = None;
+        self.resources.cat[slot] = None;
         cx.notify();
     }
 
-    pub(crate) fn resource_cancel_categories(&mut self, cx: &mut Context<Self>) {
-        self.resources.cats = None;
-        self.resources.view = View::Browse;
-        // 改名 / 删除会连带改写扩展的清单 —— 回来时那份缓存已经过时了。
-        self.load_resources(true, cx);
+    pub(crate) fn resource_cat_menu(&mut self, path: String, x: f32, y: f32, cx: &mut Context<Self>) {
+        self.resources.cat_menu = Some(CatMenu { path, x, y });
+        self.resources.cat_rename = None;
         cx.notify();
     }
 
-    /// 词表的三个动作共用一条路：乐观地 `busy`、失败把引擎原话摆在表单上。
-    fn resource_cat_op(
+    pub(crate) fn resource_cat_menu_close(&mut self, cx: &mut Context<Self>) {
+        if self.resources.cat_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// 就地改名：那一行变成输入框。名字带进去、光标全选 —— 接着敲就是改。
+    pub(crate) fn resource_cat_rename_start(
         &mut self,
-        op: &'static str,
-        name: String,
-        to: Option<String>,
+        path: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(engine) = self.engine.clone() else {
-            self.notify("还没连上引擎", NoticeKind::Error, cx);
-            return;
-        };
-        if let Some(reason) = self.resource_write_gate("POST", "/v1/extensions/categories") {
-            self.notify(reason, NoticeKind::Error, cx);
-            return;
-        }
-        if let Some(f) = self.resources.cats.as_mut() {
-            f.busy = true;
-            f.err = None;
-        }
-        cx.notify();
-
-        cx.spawn_in(window, async move |this, cx| {
-            let Some(handle) = crate::TOKIO.get().cloned() else { return };
-            let (n, shown) = (name.clone(), to.clone());
-            let res = handle
-                .spawn(async move { engine.ext_categories_op(op, &n, shown.as_deref()).await })
-                .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                let Some(f) = this.resources.cats.as_mut() else { return };
-                f.busy = false;
-                match res {
-                    Ok(Ok(v)) => {
-                        f.editing = None;
-                        f.err = None;
-                        // 新增成功后清空输入框：不清就是「刚加的那个还挂着」，
-                        // 下一次点「加进词表」会撞上一个已存在的名字。
-                        if op == "add" {
-                            let input = f.new.clone();
-                            input.update(cx, |state, cx| {
-                                state.set_value("", window, cx);
-                            });
-                        }
-                        let affected = v
-                            .get("affected")
-                            .and_then(|a| a.as_array())
-                            .map(|a| a.len())
-                            .unwrap_or(0);
-                        this.notify(
-                            match (op, to.as_deref()) {
-                                ("add", _) => format!("类别加进词表：{name}"),
-                                ("rename", Some(to)) => {
-                                    if affected > 0 {
-                                        format!("类别 {name} 改成 {to}，{affected} 条扩展跟着改")
-                                    } else {
-                                        format!("类别 {name} 改成 {to}")
-                                    }
-                                }
-                                ("remove", _) => {
-                                    if affected > 0 {
-                                        format!("类别 {name} 删了，{affected} 条扩展清成未分类")
-                                    } else {
-                                        format!("类别 {name} 删了")
-                                    }
-                                }
-                                _ => format!("词表更新了（{op}）"),
-                            },
-                            NoticeKind::Info,
-                            cx,
-                        );
-                        this.load_resources(true, cx);
-                    }
-                    Ok(Err(e)) => f.err = Some(format!("{e}")),
-                    Err(e) => f.err = Some(format!("任务挂了：{e}")),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(crate) fn resource_cat_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(f) = self.resources.cats.as_ref() else { return };
-        let name = f.new.read(cx).value().trim().to_string();
-        if name.is_empty() {
-            if let Some(f) = self.resources.cats.as_mut() {
-                f.err = Some("先写个类别名".into());
-            }
-            cx.notify();
-            return;
-        }
-        // 词表里已经有：不发请求，直接说清楚（引擎是幂等的，但「没变化」也得让人知道）。
-        let known = self
-            .resources
-            .ext_cats
-            .as_ref()
-            .map(|c| c.categories.iter().any(|x| x == &name))
-            .unwrap_or(false);
-        if known {
-            if let Some(f) = self.resources.cats.as_mut() {
-                f.err = Some(format!("词表里已经有 {name} 了"));
-            }
-            cx.notify();
-            return;
-        }
-        self.resource_cat_op("add", name, None, window, cx);
-    }
-
-    pub(crate) fn resource_cat_start_rename(
-        &mut self,
-        name: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let value = name.clone();
+        let value = path.clone();
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("新名字")
                 .default_value(value)
         });
-        let sub = cx.subscribe_in(&input, window, |_, _, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::Change) {
-                cx.notify();
-            }
+        self.wire_cat_input(input.clone(), window, cx);
+        input.update(cx, |st, cx| st.focus(window, cx));
+        self.resources.cat_menu = None;
+        self.resources.cat_rename = Some(CatRename {
+            from: path,
+            input,
+            err: None,
+            busy: false,
+        });
+        cx.notify();
+    }
+
+    /// 就地新增：同一行的空白版（`from` 为空 = 这次是 `add`）。
+    pub(crate) fn resource_cat_add_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.resources.cat_rename.is_some() {
+            return;
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("新类别名"));
+        self.wire_cat_input(input.clone(), window, cx);
+        input.update(cx, |st, cx| st.focus(window, cx));
+        self.resources.cat_rename = Some(CatRename {
+            from: String::new(),
+            input,
+            err: None,
+            busy: false,
+        });
+        cx.notify();
+    }
+
+    /// 输入框的订阅：改字重画；回车提交。**回车必须订阅在输入框自己的事件上** ——
+    /// 挂在祖先的 `on_key_down` 会被输入框的 key binding 先吃掉（`坑.md` 72 同一族）。
+    fn wire_cat_input(
+        &mut self,
+        input: Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Change => cx.notify(),
+            InputEvent::PressEnter { .. } => this.resource_cat_rename_submit(window, cx),
+            _ => {}
         });
         self.resources.write_subs.push(sub);
-        if let Some(f) = self.resources.cats.as_mut() {
-            f.editing = Some((name, input));
-            f.err = None;
-        }
-        cx.notify();
     }
 
-    pub(crate) fn resource_cat_cancel_rename(&mut self, cx: &mut Context<Self>) {
-        if let Some(f) = self.resources.cats.as_mut() {
-            f.editing = None;
-            f.err = None;
+    pub(crate) fn resource_cat_rename_cancel(&mut self, cx: &mut Context<Self>) {
+        if self.resources.cat_rename.take().is_some() {
+            cx.notify();
         }
-        cx.notify();
     }
 
-    pub(crate) fn resource_cat_submit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(f) = self.resources.cats.as_ref() else { return };
-        let Some((from, input)) = f.editing.clone() else { return };
-        let to = input.read(cx).value().trim().to_string();
+    pub(crate) fn resource_cat_rename_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rn) = self.resources.cat_rename.as_ref() else { return };
+        if rn.busy {
+            return;
+        }
+        let from = rn.from.clone();
+        let to = rn.input.read(cx).value().trim().to_string();
         if to.is_empty() {
-            if let Some(f) = self.resources.cats.as_mut() {
-                f.err = Some("新名字不能空".into());
+            if let Some(rn) = self.resources.cat_rename.as_mut() {
+                rn.err = Some("名字不能空".into());
             }
             cx.notify();
             return;
         }
-        if to == from {
-            self.resource_cat_cancel_rename(cx);
+        // 没改就当取消：别发一条「把 A 改成 A」的请求去撞引擎的幂等。
+        if !from.is_empty() && to == from {
+            self.resource_cat_rename_cancel(cx);
             return;
         }
-        self.resource_cat_op("rename", from, Some(to), window, cx);
+        let _ = window;
+        self.cat_write(
+            if from.is_empty() { "add" } else { "rename" },
+            from,
+            Some(to),
+            cx,
+        );
     }
 
-    /// 删类别不可逆（挂着它的扩展会被清成未分类），先过确认层。
-    pub(crate) fn resource_cat_ask_remove(&mut self, name: String, cx: &mut Context<Self>) {
+    /// 删类别不可逆（挂着它的条目会被清成未分类），先过确认层 —— 跟归档 / 真删同一层，
+    /// 全仓只有一套确认框（用户 2026-11-28 选的 B：改名就地、删除过层）。
+    pub(crate) fn resource_ask_cat_remove(&mut self, path: String, cx: &mut Context<Self>) {
+        let kind = self.section_kind();
+        self.resources.cat_menu = None;
         self.resources.confirm = Some(Confirm {
-            kind: Kind::Ext,
-            name,
+            kind,
+            name: path,
             entry: None,
             act: ConfirmAct::CategoryRemove,
             busy: false,
@@ -894,6 +829,126 @@ impl Desktop {
             batch_count: 0,
         });
         cx.notify();
+    }
+
+    pub(crate) fn section_kind(&self) -> Kind {
+        match self.resources.section {
+            Section::Skills => Kind::Skill,
+            Section::Prompts => Kind::Prompt,
+            Section::Extensions => Kind::Ext,
+        }
+    }
+
+    /// 词表写操作（`add` / `rename` / `remove`）的唯一出口。三段各走各的端点：
+    /// 技能 / 提示词是 `POST /v1/presets/{section}/categories`，扩展是
+    /// `POST /v1/extensions/categories` —— 两边回包形状不同，但**词表语义相同**
+    /// （改名 / 删会连带改写挂着它的条目），所以 UI 一套、请求分派在这里。
+    fn cat_write(
+        &mut self,
+        op: &'static str,
+        from: String,
+        to: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(engine) = self.engine.clone() else {
+            if let Some(rn) = self.resources.cat_rename.as_mut() {
+                rn.err = Some("还没连上引擎".into());
+                rn.busy = false;
+            }
+            self.notify("还没连上引擎", NoticeKind::Error, cx);
+            cx.notify();
+            return;
+        };
+        let section = self.resources.section;
+        if let Some(reason) = self.resource_write_gate("POST", cat_write_path(section)) {
+            if let Some(rn) = self.resources.cat_rename.as_mut() {
+                rn.err = Some(reason.clone());
+            }
+            self.notify(reason, NoticeKind::Error, cx);
+            cx.notify();
+            return;
+        }
+        if let Some(rn) = self.resources.cat_rename.as_mut() {
+            rn.busy = true;
+            rn.err = None;
+        }
+        cx.notify();
+
+        let (n, shown, echo) = (from.clone(), to.clone(), to.clone());
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let (call_from, call_to) = (from.clone(), to.clone());
+            let res = handle
+                .spawn(async move {
+                    let to = call_to.as_deref();
+                    // requestId：写端点的幂等锚，一次用户动作一个（同 editor.rs 的规矩）。
+                    let request_id = format!(
+                        "desk-cat-{}-{}",
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_nanos(),
+                        std::process::id()
+                    );
+                    match section.preset_id() {
+                        Some(id) => match engine
+                            .preset_categories_op(id, op, &call_from, to, &request_id)
+                            .await
+                        {
+                            Ok(_) => Ok(None),
+                            Err(e) => Err(e),
+                        },
+                        None => match engine.ext_categories_op(op, &call_from, to).await {
+                            Ok(v) => Ok(Some(v)),
+                            Err(e) => Err(e),
+                        },
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(rn) = this.resources.cat_rename.as_mut() {
+                    rn.busy = false;
+                }
+                match res {
+                    Ok(Ok(ext)) => {
+                        let affected = ext
+                            .as_ref()
+                            .and_then(|v| v.get("affected"))
+                            .and_then(|a| a.as_array())
+                            .map(|a| a.len())
+                            .unwrap_or(0);
+                        this.resources.cat_rename = None;
+                        let label = this.resources.section.label();
+                        let msg = match (op, shown.as_deref()) {
+                            ("add", _) => format!("{label}段加了类别 {}", echo.clone().unwrap_or_default()),
+                            ("rename", Some(to)) => {
+                                if affected > 0 {
+                                    format!("类别 {n} 改成 {to}，{affected} 条跟着改")
+                                } else {
+                                    format!("类别 {n} 改成 {to}")
+                                }
+                            }
+                            _ => format!("词表更新了（{op}）"),
+                        };
+                        // 改名 / 删除会连带改写条目的 category —— 本地那份缓存已经过时。
+                        this.load_resources(true, cx);
+                        this.notify(msg, NoticeKind::Info, cx);
+                    }
+                    Ok(Err(e)) => {
+                        if let Some(rn) = this.resources.cat_rename.as_mut() {
+                            rn.err = Some(format!("{e}"));
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(rn) = this.resources.cat_rename.as_mut() {
+                            rn.err = Some(format!("任务挂了：{e}"));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     // ── 垃圾站 ────────────────────────────────────────────────────
@@ -1693,7 +1748,11 @@ impl Desktop {
             Some(ConfirmAct::PublishVariant) => "/v1/repos/extend/variants/publish",
             Some(ConfirmAct::Unbind) => "/v1/repos/extend/variants/unbind",
             Some(ConfirmAct::Prune) => "/v1/repos/extend/variants/prune",
-            Some(ConfirmAct::CategoryRemove) => "/v1/extensions/categories",
+            // 删类别：技能 / 提示词走 presets 那套（闸门问模板路径），扩展走自己那条。
+            Some(ConfirmAct::CategoryRemove) => match kind {
+                Some(Kind::Skill) | Some(Kind::Prompt) => "/v1/presets/{section}/categories",
+                _ => "/v1/extensions/categories",
+            },
             Some(ConfirmAct::TrashPurge) => "/v1/extensions/trash/purge",
             _ => match kind {
                 Some(Kind::Skill) => "/v1/repos/skills/archive",
@@ -1765,7 +1824,32 @@ impl Desktop {
                 ConfirmAct::CategoryRemove => {
                     let word = n.clone();
                     handle
-                        .spawn(async move { engine.ext_categories_op("remove", &word, None).await })
+                        .spawn(async move {
+                            // requestId：幂等锚，同 cat_write 的规矩。
+                            let request_id = format!(
+                                "desk-catdel-{}-{}",
+                                std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .unwrap_or_default()
+                                    .as_nanos(),
+                                std::process::id()
+                            );
+                            match kind {
+                                Kind::Skill => {
+                                    engine
+                                        .preset_categories_op("skills", "remove", &word, None, &request_id)
+                                        .await
+                                        .map(|_| serde_json::Value::Null)
+                                }
+                                Kind::Prompt => {
+                                    engine
+                                        .preset_categories_op("prompts", "remove", &word, None, &request_id)
+                                        .await
+                                        .map(|_| serde_json::Value::Null)
+                                }
+                                Kind::Ext => engine.ext_categories_op("remove", &word, None).await,
+                            }
+                        })
                         .await
                 }
                 ConfirmAct::TrashPurge => {
@@ -1798,7 +1882,7 @@ impl Desktop {
                             ConfirmAct::PublishVariant => "变体分支推出去了",
                             ConfirmAct::Unbind => "解绑了（工作树还在，重新绑才回来）",
                             ConfirmAct::Prune => "清理了（工作树与分支都删了）",
-                            ConfirmAct::CategoryRemove => "类别删了（挂着它的扩展清成未分类）",
+                            ConfirmAct::CategoryRemove => "类别删了（挂着它的条目清成未分类）",
                             ConfirmAct::TrashPurge => "垃圾站那份真删了",
                             ConfirmAct::DiscardEdit | ConfirmAct::Rollback => unreachable!(),
                             ConfirmAct::BatchArchive
@@ -2078,209 +2162,6 @@ pub(crate) fn render_category(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyE
                 .min_h(t().d(0.))
                 .overflow_y_scroll()
                 .child(left),
-        )
-        .child(foot)
-        .into_any_element()
-}
-
-/// 类别词表管理：一屏能看完的清单 + 一个新增框。
-///
-/// 这一页的重点不是「增删」而是**影响面**：改名 / 删会连带改写所有挂着它的扩展的
-/// `nous.json`，所以每行都写着「挂着几条」，删那一列还要过确认层。
-pub(crate) fn render_categories(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
-    let Some(form) = desk.resources.cats.as_ref() else {
-        return div().into_any_element();
-    };
-    let busy = form.busy;
-    let words: Vec<String> = desk
-        .resources
-        .ext_cats
-        .as_ref()
-        .map(|c| c.categories.clone())
-        .unwrap_or_default();
-    // 每条类别挂着几条扩展：跟类别树同一份数据，不另数一遍。
-    let used: Vec<(String, usize)> = words
-        .iter()
-        .map(|w| {
-            let n = desk
-                .resources
-                .exts
-                .as_ref()
-                .map(|e| {
-                    e.items
-                        .iter()
-                        .filter(|i| i.category.as_deref() == Some(w.as_str()))
-                        .count()
-                })
-                .unwrap_or(0);
-            (w.clone(), n)
-        })
-        .collect();
-
-    let mut body = div().flex().flex_col().w_full();
-
-    // 新增一行永远在顶上：加类别是最常做的那件事。
-    body = body.child(
-        div()
-            .flex()
-            .items_center()
-            .gap(t().d(8.))
-            .pb(t().d(10.))
-            .child(
-                div()
-                    .flex_1()
-                    .h(t().d(31.))
-                    .child(Input::new(&form.new).appearance(true)),
-            )
-            .child(btn("res-catadd", "加进词表", true).on_click(cx.listener(
-                |this, _: &ClickEvent, window, cx| {
-                    this.resource_cat_add(window, cx);
-                },
-            ))),
-    );
-
-    if used.is_empty() {
-        body = body.child(
-            div()
-                .py(t().d(14.))
-                .text_size(t().fs(11.5))
-                .text_color(rgb(muted()))
-                .child("词表是空的。加进来的类别会出现在左边那棵树上，哪怕暂时没有扩展用它。"),
-        );
-    }
-
-    for (word, n) in used {
-        let editing = form.editing.as_ref().filter(|(w, _)| w == &word);
-        let mut row = div()
-            .flex()
-            .items_center()
-            .gap(t().d(8.))
-            .px(t().d(10.))
-            .py(t().d(7.))
-            .rounded(t().r(6.))
-            .hover(|el| el.bg(rgb(t().p.hover)));
-
-        match editing {
-            Some((_, input)) => {
-                let w = word.clone();
-                row = row
-                    .child(
-                        div()
-                            .flex_1()
-                            .h(t().d(28.))
-                            .child(Input::new(input).appearance(true)),
-                    )
-                    .child(ghost_btn("res-cat-rename-cancel", "取消").on_click(cx.listener(
-                        |this, _: &ClickEvent, _, cx| this.resource_cat_cancel_rename(cx),
-                    )))
-                    .child(btn("res-cat-rename-yes", "改名", true).on_click(cx.listener(
-                        move |this, _: &ClickEvent, window, cx| {
-                            this.resource_cat_submit_rename(window, cx);
-                        },
-                    )));
-                let _ = w;
-            }
-            None => {
-                let w1 = word.clone();
-                let w2 = word.clone();
-                // id 必须带名字：整页一帧里重复的 ElementId 会让点击落到第一行上
-                // （三行都叫 `res-cat-rename` 时，点第三行的「改名」改的是第一行）。
-                let id_rename = format!("res-cat-rename-{word}");
-                let id_remove = format!("res-cat-remove-{word}");
-                row = row
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(t().fs(12.5))
-                            .text_color(rgb(text_color()))
-                            .child(word.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(t().fs(11.))
-                            .text_color(rgb(muted()))
-                            .child(if n == 0 {
-                                "没扩展用它".to_string()
-                            } else {
-                                format!("{n} 条挂着")
-                            }),
-                    )
-                    .child(ghost_btn(&id_rename, "改名").on_click(cx.listener(
-                        move |this, _: &ClickEvent, window, cx| {
-                            this.resource_cat_start_rename(w1.clone(), window, cx);
-                        },
-                    )))
-                    .child(
-                        ghost_btn(&id_remove, "删除")
-                            .text_color(rgb(t().p.danger_fg))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.resource_cat_ask_remove(w2.clone(), cx);
-                            })),
-                    );
-            }
-        }
-        body = body.child(row);
-    }
-
-    if let Some(err) = form.err.as_ref() {
-        body = body.child(
-            div()
-                .mt(t().d(8.))
-                .px(t().d(10.))
-                .py(t().d(8.))
-                .rounded(t().r(6.))
-                .bg(rgb(t().p.danger_soft))
-                .text_size(t().fs(11.5))
-                .text_color(rgb(t().p.danger_fg))
-                .child(err.clone()),
-        );
-    }
-
-    let foot = div()
-        .flex()
-        .items_center()
-        .gap(t().d(10.))
-        .px(t().d(22.))
-        .py(t().d(11.))
-        .border_t(t().d(1.))
-        .border_color(rgb(t().p.line_soft))
-        .child(
-            div()
-                .flex_1()
-                .text_size(t().fs(11.5))
-                .text_color(rgb(muted()))
-                .child(if busy {
-                    "正在问引擎…".to_string()
-                } else {
-                    format!("词表 {} 条 · 改名 / 删除会连带改写挂着它的扩展", words.len())
-                }),
-        )
-        .child(ghost_btn("res-cats-back", "返回").on_click(cx.listener(
-            |this, _: &ClickEvent, _, cx| this.resource_cancel_categories(cx),
-        )));
-
-    div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .h_full()
-        .min_w(t().d(0.))
-        .bg(rgb(t().p.panel))
-        .child(page_head(
-            "类别词表",
-            "类别在私库根的 categories.json 里（随发布进历史）。改名 / 删除会连带改写挂着它的扩展的清单。",
-        ))
-        .child(
-            div()
-                .id("res-cats-body")
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h(t().d(0.))
-                .overflow_y_scroll()
-                .px(t().d(22.))
-                .py(t().d(18.))
-                .child(body),
         )
         .child(foot)
         .into_any_element()

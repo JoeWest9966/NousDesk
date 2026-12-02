@@ -3948,7 +3948,7 @@ dependencies = [
 
 [[package]]
 name = "nous-engine"
-version = "0.9.45"
+version = "0.9.47"
 dependencies = [
  "bytes",
  "futures-util",
@@ -3962,20 +3962,23 @@ dependencies = [
 
 [[package]]
 name = "nousdesk"
-version = "0.9.45"
+version = "0.9.47"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
  "futures-util",
  "gpui-kit",
+ "image",
  "log",
  "nous-engine",
  "serde",
  "serde_json",
+ "smallvec",
  "smol",
  "syntect",
  "tokio",
  "toml 0.8.23",
+ "url",
  "zbus",
 ]
 

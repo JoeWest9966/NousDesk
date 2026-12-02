@@ -148,6 +148,16 @@ impl Section {
         Self::from_repo(repo).slot()
     }
 
+    /// 引擎里 `presets` 那一段的 id（词表走 `POST /v1/presets/:section/categories`）。
+    /// 扩展不走这套：它的词表在自己那条 `/v1/extensions/categories` 上。
+    pub(crate) fn preset_id(self) -> Option<&'static str> {
+        match self {
+            Self::Skills => Some("skills"),
+            Self::Prompts => Some("prompts"),
+            Self::Extensions => None,
+        }
+    }
+
     /// 这一段对应的私库（`/v1/repos/{repo}/*` 用的仓名）。
     pub(crate) fn repo(self) -> Repo {
         match self {
@@ -156,6 +166,48 @@ impl Section {
             Self::Extensions => Repo::Extensions,
         }
     }
+}
+
+/// 类别列站在哪一档。**默认「系统」**：进来先看整体（启用中 / 内置 / 未分类这些是
+/// 引擎算的，人改不了），要改类别得先点「类别」。
+///
+/// 为什么分档（2026-11-28 用户定，demo `ext-cat-split` 的方案 02）：两样东西原来平级
+/// 排在一条列里 —— 系统档不能改、自定义类别能改，没有任何视觉线索，右键还得猜
+/// 「这一行能不能改」。分开之后**能改的和不能改的不在同一列**，右键也就有了明确作用域。
+/// 代价：`启用中 3` 和 `Basics 3` 不再同屏（用户看过 demo 后拍的，记 `decisions.md`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum CatScope {
+    #[default]
+    System,
+    Category,
+}
+
+/// 自绘标题栏吃掉的高度。鼠标给的是**窗口坐标**，浮层挂在标题栏下面那一层 ——
+/// 不减掉这一截，菜单会比光标低 34px（2026-11-28 在真机上量出来的）。
+/// 非 Linux 没有这条自绘标题栏（Windows 冻结、macOS 用系统那套），所以是 0。
+#[cfg(target_os = "linux")]
+const MENU_TOPBAR: f32 = crate::chrome::TITLE_BAR_H;
+#[cfg(not(target_os = "linux"))]
+const MENU_TOPBAR: f32 = 0.;
+
+/// 类别行右键菜单。坐标是**窗口坐标**（`MouseDownEvent::position`），所以浮层挂在
+/// app 那一层画 —— 挂进这一栏的话坐标会差一个左栏宽度。
+pub(crate) struct CatMenu {
+    pub(crate) path: String,
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+}
+
+/// 就地改名 / 就地新增那一行：输入框 + 它的原文。
+///
+/// `from` 是空串时这一行是「新增」（`op = add`），否则是改名。两者共用一条路 ——
+/// 差别只在提交时发给引擎的 op，不另写一套表单。
+pub(crate) struct CatRename {
+    pub(crate) from: String,
+    pub(crate) input: Entity<InputState>,
+    /// 上一次失败的原因（空名 / 引擎拒绝）。摆在这行下面，不弹窗。
+    pub(crate) err: Option<String>,
+    pub(crate) busy: bool,
 }
 
 /// 列表选中项。用名字（不是下标）：刷新之后行序可能变，id 才不会指错行。
@@ -440,7 +492,7 @@ pub(crate) struct ResourceState {
     /// 渲染与动作在 `ext_history.rs` —— 这一页只留字段与三处接线。
     pub(crate) hist: crate::ext_history::ExtHistoryState,
     /// 三个 tab 各自的类别筛选，切来切去能回到原来那一行。
-    cat: [Option<String>; 3],
+    pub(crate) cat: [Option<String>; 3],
     /// Desk#70：三段的正文索引（客户端拉的全文，按 etag 缓存）。
     /// 每段一份 —— 切段不重拉另一段，也不拿另一段的缓存凑数。
     pub(crate) bodies: [BodyIndex; 3],
@@ -468,8 +520,16 @@ pub(crate) struct ResourceState {
     pub(crate) variant: Option<crate::resource_write::VariantForm>,
     /// 改类别表单。
     pub(crate) category: Option<crate::resource_write::CategoryForm>,
-    /// 类别词表管理（增 / 改名 / 删）。
-    pub(crate) cats: Option<crate::resource_write::CategoriesForm>,
+    /// 三段各自的档位（系统 / 类别）。**各存一份**：在扩展段点到「类别」再切去技能，
+    /// 回来还是原来的档 —— 跟 `cat` 筛选同款语义。
+    pub(crate) scope: [CatScope; 3],
+    /// 类别行右键菜单（只活在类别档）。
+    pub(crate) cat_menu: Option<CatMenu>,
+    /// 正在就地改名 / 新增的那一行。
+    pub(crate) cat_rename: Option<CatRename>,
+    /// 验界面用（`NOUS_AUTO_CAT_MENU=Basics`）：数据回来就把这个类别的右键菜单摆出来。
+    /// headless 里点不动鼠标，跟 `auto_newcat` 同一族 —— 只为准，不是功能。
+    pub(crate) auto_cat_menu: Option<String>,
     pub(crate) edit: Option<crate::resource_write::EditSession>,
     pub(crate) publish: crate::resource_write::PublishState,
     /// 归档 / 真删 / 丢掉改动 的确认层。不可逆的动作必须先过这一步。
@@ -522,19 +582,52 @@ impl ResourceState {
             form: None,
             variant: None,
             category: None,
-            cats: None,
             edit: None,
             publish: Default::default(),
             confirm: None,
             batch: Default::default(),
+            scope: [CatScope::System; 3],
+            cat_menu: None,
+            cat_rename: None,
+            auto_cat_menu: None,
             write_subs: Vec::new(),
         }
     }
 
 
     /// 当前段的槽位。转给 [`Section::slot`] —— 下标只在那里排一次。
-    fn slot(&self) -> usize {
+    pub(crate) fn slot(&self) -> usize {
         self.section.slot()
+    }
+
+    pub(crate) fn scope(&self) -> CatScope {
+        self.scope[self.slot()]
+    }
+
+    /// 这一段的类别**词表**（含零计数类别）。三段各一份来源，别在渲染里各写一遍：
+    /// 技能 / 提示词随名册一起回来（`skills.categories` / `prompts.categories`），
+    /// 扩展优先取词表端点，没有再退回清单里那份（老形状）。顺序照抄，不再排一次
+    /// （引擎已经父在子前、逐段 zh-CN 排好）。
+    pub(crate) fn vocab(&self) -> Vec<String> {
+        match self.section {
+            Section::Skills => self
+                .skills
+                .as_ref()
+                .map(|s| s.categories.clone())
+                .unwrap_or_default(),
+            Section::Prompts => self
+                .prompts
+                .as_ref()
+                .map(|p| p.categories.clone())
+                .unwrap_or_default(),
+            Section::Extensions => self
+                .ext_cats
+                .as_ref()
+                .map(|c| c.categories.clone())
+                .filter(|c| !c.is_empty())
+                .or_else(|| self.exts.as_ref().map(|e| e.categories.clone()))
+                .unwrap_or_default(),
+        }
     }
 
     fn hydrated(&self) -> bool {
@@ -966,6 +1059,33 @@ impl Desktop {
                 }
                 // 清单到之前就打过字的话，这一刻才有「可见条目」可拉 —— 接上，别等下一次按键。
                 this.resource_search_typed(cx);
+                // 验界面钩子：数据到位之后把那个类别的菜单摆出来（只做一次）。
+                if let Some(word) = this.resources.auto_cat_menu.take() {
+                    // 先看哪一段有这个类别（技能仓词表常为空，默认段多半没有）。
+                    let has_here = this.resources.vocab().iter().any(|c| c == &word);
+                    if !has_here {
+                        for sec in [Section::Prompts, Section::Extensions, Section::Skills] {
+                            this.resources.section = sec;
+                            if this.resources.vocab().iter().any(|c| c == &word) {
+                                break;
+                            }
+                        }
+                    }
+                    let slot = this.resources.section.slot();
+                    let has = this.resources.vocab().iter().any(|c| c == &word);
+                    if has {
+                        this.resources.scope[slot] = CatScope::Category;
+                        log::info!("NOUS_AUTO_CAT_MENU：菜单摆在 {word} 上（验界面用）");
+                        this.resources.cat_menu = Some(CatMenu {
+                            path: word,
+                            x: 120.,
+                            y: 200.,
+                        });
+                    } else {
+                        log::warn!("NOUS_AUTO_CAT_MENU：词表里没有 {word}");
+                    }
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -1406,7 +1526,6 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) ->
         View::Publish => crate::resource_write::render_publish(desk, cx),
         View::Variant => crate::resource_write::render_variant(desk, cx),
         View::Category => crate::resource_write::render_category(desk, cx),
-        View::Categories => crate::resource_write::render_categories(desk, cx),
         View::Trash => crate::resource_write::render_trash(desk, cx),
         View::Upstream => crate::upstream::render(desk, cx),
         // Desk#67：发布历史整页 —— 列表 + 详情那一块整块让位（左树留着，
@@ -1487,12 +1606,13 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
     );
 
     // 类别树：复用 category.rs 的纯函数，不第三次写 count + sort。
+    // 词表来源只有 `vocab()` 一处（三段各不同），这里不再按段各拼一遍。
+    let cats: Vec<String> = r.vocab();
     let (cat_nodes, special): (Vec<CatNode>, Vec<(&str, String)>) = match r.section {
         Section::Skills => {
             let skills = r.skills.as_ref().map(|s| s.skills.as_slice()).unwrap_or(&[]);
-            let cats = r.skills.as_ref().map(|s| s.categories.as_slice()).unwrap_or(&[]);
             (
-                build_tree(cats, skills.iter().map(|s| s.category.as_slice())),
+                build_tree(&cats, skills.iter().map(|s| s.category.as_slice())),
                 r.skills.as_ref().map(|s| vec![
                     ("∅", format!("未分类  {}", s.skills.iter().filter(|x| x.category.is_empty() && !x.hidden).count())),
                     ("@hidden", format!("隐藏（模型看不见）  {}", hidden_skills(s).len())),
@@ -1501,9 +1621,8 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
         }
         Section::Prompts => {
             let prompts = r.prompts.as_ref().map(|p| p.prompts.as_slice()).unwrap_or(&[]);
-            let cats = r.prompts.as_ref().map(|p| p.categories.as_slice()).unwrap_or(&[]);
             (
-                build_tree(cats, prompts.iter().map(|p| p.category.as_slice())),
+                build_tree(&cats, prompts.iter().map(|p| p.category.as_slice())),
                 r.prompts.as_ref().map(|p| vec![
                     ("∅", format!("未分类  {}", p.prompts.iter().filter(|x| x.category.is_empty()).count())),
                     ("@default", format!("默认  {}", p.default.as_deref().unwrap_or("—"))),
@@ -1511,35 +1630,10 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
             )
         }
         Section::Extensions => {
-            let exts = r.exts.as_ref();
-            // 类别树要的是「这个仓定义了哪几个类别」：优先取词表
-            // （`GET /v1/extensions/categories`，住在私库里、随发布走），没有再退回
-            // 老形状的 `Extensions.categories`。一个类别下暂时没条目也要留在树上 ——
-            // 只按条目凑，空类别会悄悄消失。
-            let cats: &[String] = r
-                .ext_cats
-                .as_ref()
-                .map(|c| c.categories.as_slice())
-                .filter(|c| !c.is_empty())
-                .or_else(|| exts.map(|e| e.categories.as_slice()))
-                .unwrap_or(&[]);
-            // 每条一个类别列表，交给 `build_tree` 去数。
-            let items: Vec<Vec<String>> = exts
-                .map(|e| {
-                    if e.items.is_empty() {
-                        e.catalog.iter().map(|x| x.category.clone())
-                            .chain(e.archived.iter().map(|x| x.category.clone()))
-                            .collect()
-                    } else {
-                        e.items
-                            .iter()
-                            .map(|x| x.category.clone().into_iter().collect())
-                            .collect()
-                    }
-                })
-                .unwrap_or_default();
+            // 每条一个类别列表，交给 `build_tree` 去数（口径在 `ext_item_cats` 一处）。
+            let items: Vec<Vec<String>> = r.exts.as_ref().map(ext_item_cats).unwrap_or_default();
             (
-                build_tree(cats, items.iter().map(|v| v.as_slice())),
+                build_tree(&cats, items.iter().map(|v| v.as_slice())),
                 vec![
                     ("@on", "启用中".into()),
                     ("@bad", "加载失败".into()),
@@ -1568,6 +1662,29 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
             .child(format!("{}  {n}", section.label()))
     };
 
+    // 档位：系统 / 类别。实心 pill（跟段按钮同样的形状，但更矮、字更小）——
+    // 它和段按钮是**两层**：上面换「哪一批」，下面换「这一批的哪一半能改」。
+    let scope_btn = |scope: CatScope, label: &'static str, id: &'static str, cx: &mut Context<Desktop>| {
+        let on = r.scope() == scope;
+        div()
+            .id(ElementId::Name(id.into()))
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .py(t().d(5.))
+            .text_size(t().fs(11.))
+            .text_color(rgb(if on { t().p.on_accent } else { muted() }))
+            .when(on, |el| el.bg(rgb(t().p.accent)))
+            .when(!on, |el| {
+                el.hover(|h| h.bg(rgb(t().p.hover)).text_color(rgb(t().p.text_2)))
+            })
+            .child(label)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.resource_scope(scope, cx);
+            }))
+    };
+
     let slot = r.slot();
     let active = r.cat[slot].as_deref();
     let mut tree = div()
@@ -1579,18 +1696,63 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
         .gap(t().d(1.))
 ;
 
-    for (key, label) in &special {
-        tree = tree.child(cat_row(label, active == Some(*key), 0, *key, cx));
+    match r.scope() {
+        CatScope::System => {
+            // 只看系统档：这里**不画类别**。以前两样混在一列，谁能不能改看不出 ——
+            // 分档的全部意义就是把这一列切开。
+            for (key, label) in &special {
+                tree = tree.child(cat_row(label, active == Some(*key), 0, *key, cx));
+            }
+        }
+        CatScope::Category => {
+            // 类别档：只有词表里的类别（含零计数的）+「未分类」+ 就地新增那一行。
+            // 系统行（启用中 / 内置…）在这一档**不画** —— 这就是分档的意义。
+            let renaming = r.cat_rename.as_ref();
+            for node in &cat_nodes {
+                let rn = renaming.filter(|rn| !rn.from.is_empty() && rn.from == node.path);
+                tree = tree.child(match rn {
+                    Some(rn) => cat_editor_row(&node.path, node.depth, rn, cx),
+                    None => cat_live_row(
+                        &node.label,
+                        node.count,
+                        active == Some(node.path.as_str()),
+                        node.depth,
+                        &node.path,
+                        cx,
+                    ),
+                });
+            }
+            // 「未分类」不是词表里的一条，但它得能在这一档点得到 —— 否则清空类别之后
+            // 那批条目在这一档就消失了（人只会以为条目丢了）。
+            tree = tree.child(cat_row(
+                &format!("未分类  {}", uncat_count(r)),
+                active == Some("∅"),
+                0,
+                "∅",
+                cx,
+            ));
+            // 底下一行「+ 加类别」：就地变输入框，**就在这一行变**（跳去顶上变
+            // 是让人重新找位置，还是「点了就往下长」符合直觉）。跟改名共用一条提交路。
+            match r.cat_rename.as_ref().filter(|rn| rn.from.is_empty()) {
+                Some(rn) => tree = tree.child(cat_editor_row("", 0, rn, cx)),
+                None => tree = tree.child(
+                    div()
+                        .id("res-cat-add")
+                        .mt(t().d(8.))
+                        .px(t().d(10.))
+                        .py(t().d(5.))
+                        .text_size(t().fs(11.5))
+                        .text_color(rgb(muted()))
+                        .hover(|h| h.bg(rgb(t().p.hover)).text_color(rgb(t().p.text_2)))
+                        .child("+ 加类别")
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.resource_cat_add_start(window, cx);
+                        })),
+                ),
+            }
+        }
     }
-    for node in &cat_nodes {
-        tree = tree.child(cat_row(
-            &format!("{}  {}", node.label, node.count),
-            active == Some(node.path.as_str()),
-            node.depth,
-            &node.path,
-            cx,
-        ));
-    }
+
     // 垃圾站单独一行：它不是一个筛选，是另一页（卸载过的东西不在清单里，
     // 混进类别树会被当成「另一个类别」）。
     if r.section == Section::Extensions {
@@ -1668,6 +1830,18 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                     .child(seg_btn(Section::Prompts, n_prompts, "res-seg-prompts", cx))
                     .child(seg_btn(Section::Extensions, n_ext, "res-seg-ext", cx)),
             )
+            // 第二层：这一段的哪一半能改。只挂在宽窗（窄窗的树是一条钻出来的列，
+            // 两层切换挤在 240 宽里会把人绕晕）。
+            .child(
+                div()
+                    .mx(t().d(10.))
+                    .mb(t().d(8.))
+                    .flex()
+                    .border(t().d(1.))
+                    .border_color(rgb(line_color()))
+                    .child(scope_btn(CatScope::System, "系统", "res-scope-sys", cx))
+                    .child(scope_btn(CatScope::Category, "类别", "res-scope-cat", cx)),
+            )
         })
         .child(tree)
         .into_any_element()
@@ -1709,8 +1883,6 @@ fn filter_pill(
 pub(crate) enum ExtMenu {
     /// 重扫扩展目录。技能 / 提示词没有进程，改完文件即生效，所以只有这一段有。
     Reload,
-    /// 类别词表：改的是「有哪些类别」，不是某条扩展挂哪个。
-    Categories,
     /// 垃圾站里有几份。
     Trash(usize),
 }
@@ -1721,7 +1893,9 @@ pub(crate) enum ExtMenu {
 /// 空着再给一个菜单项就是同一页两个入口。菜单这一项只在「刚卸载完、想回去看」
 /// 时有用 —— 那时它必然非空。
 pub(crate) fn ext_menu_items(trash_len: usize) -> Vec<ExtMenu> {
-    let mut items = vec![ExtMenu::Reload, ExtMenu::Categories];
+    // 类别不再进 `⋯`：三段统一的入口是「类别档里右键那一行」（改名 / 新建 / 删除），
+    // 同一个动作只留一个入口，别在这儿再开一个（用户 2026-11-28 定的 B 方案）。
+    let mut items = vec![ExtMenu::Reload];
     if trash_len > 0 {
         items.push(ExtMenu::Trash(trash_len));
     }
@@ -1758,16 +1932,6 @@ fn more_btn(r: &ResourceState, cx: &mut Context<Desktop>) -> AnyElement {
                             move |_: &ClickEvent, window, cx: &mut App| {
                                 let _ = this
                                     .update(cx, |this, cx| this.resource_ext_reload(window, cx));
-                            },
-                        ))
-                    }
-                    ExtMenu::Categories => {
-                        let this = this.clone();
-                        menu.item(PopupMenuItem::new("类别词表…").on_click(
-                            move |_: &ClickEvent, window, cx: &mut App| {
-                                let _ = this.update(cx, |this, cx| {
-                                    this.resource_open_categories(window, cx)
-                                });
                             },
                         ))
                     }
@@ -1816,6 +1980,286 @@ fn cat_row(label: &str, on: bool, depth: usize, key: &str, cx: &mut Context<Desk
         .hover(|el| el.bg(rgb(t().p.row_hover)))
         .child(label.to_string())
         .into_any_element()
+}
+
+/// 类别行右键菜单。挂在 **app 那一层**画（坐标是窗口坐标），这一层只负责长什么样。
+///
+/// 为什么不用 gpui-kit 的 `ContextMenuExt`：那是「一整个列表共用一套菜单」的用法，
+/// 而这里菜单要**记住是哪一行**（`path` 跟着菜单走），而且删除需要先过确认层 ——
+/// 触发器页早就是这么做的（`triggers::cat_menu_overlay`），同一套办法，别再造一个。
+pub(crate) fn cat_menu_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let Some(menu) = desk.resources.cat_menu.as_ref() else {
+        return div().into_any_element();
+    };
+    let (x, y) = (menu.x, menu.y);
+
+    let path = menu.path.clone();
+    let ren = path.clone();
+    let del = path.clone();
+
+    let row = |id: &'static str, text: String, danger: bool| {
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .px(t().d(10.))
+            .h(t().d(28.))
+            .rounded(t().r(5.))
+            .text_size(t().fs(11.5))
+            .text_color(rgb(if danger { t().p.danger } else { t().p.text }))
+            .cursor_pointer()
+            .hover(|h| h.bg(rgb(t().p.hover)))
+            .child(text)
+    };
+
+    div()
+        // **必须 `inset_0`，不能只写 `absolute + size_full`**：绝对定位元素没给
+        // left/top 时停在「前一个兄弟之后」的静态位置 —— body 的头一个孩子是满高的
+        // 壳子，于是这层浮层被摆到 y=820 之下，画得出来、看不见（2026-11-28 踩的坑）。
+        .absolute()
+        .inset_0()
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        this.resource_cat_menu_close(cx);
+                    }),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(t().d(172.))
+                .flex()
+                .flex_col()
+                .p(t().d(4.))
+                .rounded(t().r(7.))
+                .bg(rgb(t().p.overlay))
+                .border(t().d(1.))
+                .border_color(rgb(t().p.line))
+                .child(row("res-cat-rename", "改名…".into(), false).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.resource_cat_rename_start(ren.clone(), window, cx);
+                    }),
+                ))
+                .child(row("res-cat-new", "新建类别…".into(), false).on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.resource_cat_menu_close(cx);
+                        this.resource_cat_add_start(window, cx);
+                    }),
+                ))
+                .child(
+                    div()
+                        .h(t().d(1.))
+                        .mx(t().d(6.))
+                        .my(t().d(4.))
+                        .bg(rgb(t().p.line_soft)),
+                )
+                .child(row("res-cat-remove", "删除…".into(), true).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.resource_ask_cat_remove(del.clone(), cx);
+                    }),
+                ))
+                .child(
+                    div()
+                        .px(t().d(10.))
+                        .pb(t().d(4.))
+                        .text_size(t().fs(10.))
+                        .line_height(t().d(15.))
+                        .text_color(rgb(muted()))
+                        .child("改名 / 删除会连带改写挂着它的条目"),
+                ),
+        )
+        .into_any_element()
+}
+
+/// 类别档里的一行：能点（筛选）、能右键（菜单）。
+///
+/// 系统档的 `cat_row` 没有右键 —— 那些行没有能改的东西，给它挂菜单就是骗人。
+fn cat_live_row(
+    label: &str,
+    count: usize,
+    on: bool,
+    depth: usize,
+    key: &str,
+    cx: &mut Context<Desktop>,
+) -> AnyElement {
+    let key = key.to_string();
+    let menu_key = key.clone();
+    div()
+        .id(ElementId::Name(format!("res-cat-{key}").into()))
+        .on_click(cx.listener({
+            let key = key.clone();
+            move |this, _: &ClickEvent, _, cx| {
+                let next =
+                    if this.resources.cat[this.resources.slot()].as_deref() == Some(key.as_str()) {
+                        None
+                    } else {
+                        Some(key.clone())
+                    };
+                this.resource_cat(next, cx);
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                // `ev.position` 是**窗口坐标**，而浮层挂在标题栏下面那一层：Linux 自绘
+                // 标题栏占掉顶部 34px（`chrome::TITLE_BAR_H`），不减掉的话菜单会比光标
+                // 低 34px —— 看着像「没对准」，点起来还会点空。
+                this.resource_cat_menu(
+                    menu_key.clone(),
+                    ev.position.x.into(),
+                    (ev.position.y - px(MENU_TOPBAR)).into(),
+                    cx,
+                );
+            }),
+        )
+        .flex()
+        .items_center()
+        .px(t().d(10.))
+        .py(t().d(5.))
+        .pl(t().d(10. + depth as f32 * 12.))
+        .rounded(t().r(5.))
+        .text_size(t().fs(12.))
+        .text_color(rgb(if on { t().p.accent_fg } else { text_color() }))
+        .cursor_pointer()
+        .when(on, |el| el.bg(rgb(t().p.accent_soft)))
+        .hover(|el| el.bg(rgb(t().p.row_hover)))
+        .child(label.to_string())
+        .child(div().flex_1())
+        .child(
+            div()
+                .text_size(t().fs(11.))
+                .text_color(rgb(muted()))
+                .child(count.to_string()),
+        )
+        .into_any_element()
+}
+
+/// 就地改名 / 就地新增那一行：输入框顶掉标签，下面一行「改名 / 取消 + 错误」。
+///
+/// 为什么不用浮层：改个名字弹一层对话框，等于把「一行的事」升格成「一页的事」；
+/// 而删除反过来 —— 那一层确认必须留住（不可逆）。同名两件事不同重量。
+fn cat_editor_row(from: &str, depth: usize, rn: &CatRename, cx: &mut Context<Desktop>) -> AnyElement {
+    let typing = !from.is_empty();
+    let busy = rn.busy;
+    let mut row = div()
+        .flex()
+        .flex_col()
+        .gap(t().d(4.))
+        .px(t().d(6.))
+        .py(t().d(4.))
+        .pl(t().d(6. + depth as f32 * 12.));
+    row = row.child(div().h(t().d(26.)).child(Input::new(&rn.input).appearance(true)));
+    let mut btns = div().flex().items_center().gap(t().d(6.));
+    btns = btns.child(
+        div()
+            .id("res-cat-rename-ok")
+            .px(t().d(7.))
+            .py(t().d(2.))
+            .rounded(t().r(5.))
+            .bg(rgb(t().p.accent))
+            .text_size(t().fs(11.))
+            .text_color(rgb(t().p.on_accent))
+            .when(busy, |el| el.opacity(0.5))
+            .child(if busy {
+                "保存中…"
+            } else if typing {
+                "改名"
+            } else {
+                "加进词表"
+            })
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.resource_cat_rename_submit(window, cx);
+            })),
+    );
+    btns = btns.child(
+        div()
+            .id("res-cat-rename-no")
+            .px(t().d(7.))
+            .py(t().d(2.))
+            .rounded(t().r(5.))
+            .border(t().d(1.))
+            .border_color(rgb(t().p.line_soft))
+            .text_size(t().fs(11.))
+            .text_color(rgb(muted()))
+            .hover(|el| el.text_color(rgb(t().p.text_2)))
+            .child("取消")
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.resource_cat_rename_cancel(cx);
+            })),
+    );
+    btns = btns.child(div().flex_1()).child(
+        div()
+            .text_size(t().fs(10.))
+            .text_color(rgb(muted()))
+            .child("↵ 落盘"),
+    );
+    row = row.child(btns);
+    if let Some(err) = rn.err.as_ref() {
+        row = row.child(
+            div()
+                .text_size(t().fs(10.5))
+                .text_color(rgb(t().p.danger))
+                .child(err.clone()),
+        );
+    }
+    // Esc 取消。挂在整行上：输入框自己不吃 Esc（它只吃字符键与回车）。
+    row.on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+        if ev.keystroke.key == "escape" {
+            this.resource_cat_rename_cancel(cx);
+        }
+    }))
+    .into_any_element()
+}
+
+/// 扩展清单归一成「每条一个类别列表」——树和未分类计数共用这一份，
+/// 别在渲染里再数一遍（两处数法迟早不一致）。
+fn ext_item_cats(exts: &Extensions) -> Vec<Vec<String>> {
+    if exts.items.is_empty() {
+        exts.catalog
+            .iter()
+            .map(|x| x.category.clone())
+            .chain(exts.archived.iter().map(|x| x.category.clone()))
+            .collect()
+    } else {
+        exts.items
+            .iter()
+            .map(|x| x.category.clone().into_iter().collect())
+            .collect()
+    }
+}
+
+/// 这一段的「未分类」有几条。口径跟树里那行一致（技能排除 hidden —— 隐藏的不在人
+/// 能看见的清单里，数进来就是多一条找不到的）。
+fn uncat_count(r: &ResourceState) -> usize {
+    match r.section {
+        Section::Skills => r
+            .skills
+            .as_ref()
+            .map(|s| {
+                s.skills
+                    .iter()
+                    .filter(|x| x.category.is_empty() && !x.hidden)
+                    .count()
+            })
+            .unwrap_or(0),
+        Section::Prompts => r
+            .prompts
+            .as_ref()
+            .map(|p| p.prompts.iter().filter(|x| x.category.is_empty()).count())
+            .unwrap_or(0),
+        Section::Extensions => r
+            .exts
+            .as_ref()
+            .map(|e| ext_item_cats(e).iter().filter(|c| c.is_empty()).count())
+            .unwrap_or(0),
+    }
 }
 
 /// 垃圾站那一行。数字是「有几份」——同一扩展卸载过两次就是两份，别拿扩展数糊弄。

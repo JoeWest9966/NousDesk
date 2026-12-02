@@ -620,11 +620,11 @@ fn 扩展段菜单空垃圾站只有两项() {
     use crate::resources::{ExtMenu, ext_menu_items};
     assert_eq!(
         ext_menu_items(0),
-        vec![ExtMenu::Reload, ExtMenu::Categories]
+        vec![ExtMenu::Reload]
     );
     assert_eq!(
         ext_menu_items(3),
-        vec![ExtMenu::Reload, ExtMenu::Categories, ExtMenu::Trash(3)],
+        vec![ExtMenu::Reload, ExtMenu::Trash(3)],
         "有东西才出垃圾站，且带份数"
     );
 }
@@ -670,4 +670,33 @@ fn 只有http链接才会被交给系统浏览器() {
     // 带空白 / 控制字符的整串丢掉：那是拼错了，不是链接。
     assert_eq!(external_url("https://a b.com"), None);
     assert_eq!(external_url("https://a.com\nrm -rf /"), None);
+}
+
+/// 词表写操作的闸门路径**必须是模板**，不能是展开后的真路径。
+///
+/// `capability::feature_for_path` 只认登记过的模板（`v1/presets/{section}/categories`）：
+/// 拿 `v1/presets/skills/categories` 去问会落到 `Gate::Unknown`，于是引擎明明有这个端点、
+/// 按钮却一直是灰的（2026-11-28 踩过一次）。这条测试把这个口径钉住。
+#[test]
+fn 词表写操作问的是模板路径而不是展开后的段名() {
+    use crate::resources::Section;
+    use crate::resource_write::cat_write_path;
+
+    assert_eq!(cat_write_path(Section::Skills), "/v1/presets/{section}/categories");
+    assert_eq!(cat_write_path(Section::Prompts), "/v1/presets/{section}/categories");
+    // 扩展的词表不在 presets 那套上，它自己一条。
+    assert_eq!(cat_write_path(Section::Extensions), "/v1/extensions/categories");
+
+    // 三条都能在能力表里找到归属 —— 找不到就说明用了展开后的路径（灰按钮那种）。
+    for (sec, path) in [
+        (Section::Skills, cat_write_path(Section::Skills)),
+        (Section::Prompts, cat_write_path(Section::Prompts)),
+        (Section::Extensions, cat_write_path(Section::Extensions)),
+    ] {
+        assert!(
+            crate::capability::feature_for_path("POST", path).is_some(),
+            "{:?} 的闸门路径 {path} 在能力表里没有归属",
+            sec
+        );
+    }
 }
