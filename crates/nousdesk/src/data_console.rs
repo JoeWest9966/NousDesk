@@ -1862,7 +1862,7 @@ impl Desktop {
                 .map(|doc| {
                     let kind = doc.get("kind").and_then(serde_json::Value::as_str).unwrap_or("");
                     let value = doc.get("value").cloned().unwrap_or(serde_json::Value::Null);
-                    let document_id = doc.get("documentId").and_then(serde_json::Value::as_i64).unwrap_or(0);
+                    let document_id = doc.get("documentId").and_then(serde_json::Value::as_i64);
                     let key = doc.get("key").cloned().unwrap_or(serde_json::Value::Null);
                     nous_engine::sse::DocumentValue {
                         document_id,
