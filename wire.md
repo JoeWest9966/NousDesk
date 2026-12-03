@@ -91,11 +91,18 @@ Nous 已重写成 Rust（一个进程 `nous-app`，`board` / `block` / `resolve`
 
 ### POST /v1/sessions/:id/messages
 
-body `{ content, requestId?, waitMs?, whenBusy? }`。
+body `{ content, requestId?, waitMs?, whenBusy?, onAbort? }`。
 
 - `requestId` 是幂等锚：重连重发同一句拿到同一次提交，不会答两遍。**桌面端一定要传**。
 - 不传 `waitMs` 时立即回 `202 { submissionId, status: "queued" }`，真正的流走 SSE。
   桌面端就按这条来：发消息 → 拿 202 → 靠 SSE 收内容。别用 `waitMs` 等同步。
+- Desk-A4（#83）：忙时发送带 `whenBusy`（取值域以 `capabilities.agent.whenBusy` 的
+  封闭清单为准；部署引擎收 `queue` / `interrupt` / `followUp`，`followUp` 是 `queue`
+  的别名；`steer` / `reject` 回 400 —— Desk 的能力门把它们拦在发送之前）。
+  `onAbort`（`withdraw` / `keep`）按 `SubmissionDraft` 契约发；部署引擎的 HTTP
+  `SubmitBody` 还没这个字段（未知字段被忽略），引擎接线后自然生效。
+  **旧值迁移**（`queue` / `interrupt` → 新值域）由 Nous #156 决定，Desk 不自造映射：
+  能力门说收哪个就发哪个。
 
 ### GET /v1/sessions/:id/events —— SSE
 

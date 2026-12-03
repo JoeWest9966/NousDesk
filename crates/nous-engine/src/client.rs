@@ -878,11 +878,18 @@ impl EngineClient {
     }
 
     /// 发一条。`request_id` 是幂等锚，桌面端**必须传**（重发不会答两遍）。
+    ///
+    /// Desk-A4（#83）：`when_busy` / `on_abort` 按 Nous `SubmissionDraft` 契约透传
+    /// （`Some` 才进 body，缺席 = 引擎默认 `queue` / `withdraw`）。协议层保持哑：
+    /// 收哪个值、怎么映射是引擎的事（部署引擎收 `queue`/`interrupt`/`followUp`，
+    /// `steer`/`reject` 回 400 —— 那由能力门拦在发送之前）。
     pub async fn send_message(
         &self,
         id: i64,
         content: &str,
         request_id: &str,
+        when_busy: Option<&str>,
+        on_abort: Option<&str>,
     ) -> Result<Submission, EngineError> {
         // **键名必须是 camelCase `requestId`**：内核 `SubmitBody` 是
         // `#[serde(rename_all = "camelCase")]` 且没有 alias，发 `request_id` 会被
@@ -894,6 +901,10 @@ impl EngineClient {
             content: &'a str,
             #[serde(rename = "requestId")]
             request_id: &'a str,
+            #[serde(rename = "whenBusy", skip_serializing_if = "Option::is_none")]
+            when_busy: Option<&'a str>,
+            #[serde(rename = "onAbort", skip_serializing_if = "Option::is_none")]
+            on_abort: Option<&'a str>,
         }
         let resp = self
             .http
@@ -901,6 +912,8 @@ impl EngineClient {
             .json(&Body {
                 content,
                 request_id,
+                when_busy,
+                on_abort,
             })
             .send()
             .await?;

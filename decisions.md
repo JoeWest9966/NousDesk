@@ -3303,3 +3303,29 @@ connection 归 `nous_engine::link`（不存第二份）；run 身份 = `live.run
 **回放用量关联**（`data_console.rs` 回放屏）：从 `documents[]` 里取 `pi.usage` 文档，嵌套调用无普通 entry 时用量在 tools 桶——不靠缺 entry 把它的用量丢掉（判据 7）。
 
 **stats usage 夹具**：`kernel_stats/stats_usage.json` 新增，`kernel_stats_shapes.rs` 加解析断言（rows 的和回到 totals）。
+
+## 2026-12-09 · Desk-A4（#83）Inbox / Composer / 本地发件箱 v2 —— 已完成层 + 待 demo 定案层
+
+**已落（协议 / 状态 / 发件箱逻辑层，不涉外观）**：
+1. `EngineClient::send_message` 按 `SubmissionDraft` 契约带 `whenBusy` / `onAbort`
+   （`Some` 才进 body，缺席 = 引擎缺省）。协议层保持哑：收哪个值、怎么映射是引擎的事。
+2. outbox v2：条目带 `busy`（`queue`/`interrupt`/`followUp`/`steer`）与 `abort`
+   （`withdraw`/`keep`），v1 文件按缺省迁移（判据：重启恢复同策略）。
+3. `SessionState` 加 `submission(id)` 与 `inbox_queue()`（引擎队列序 = `pi.inbox`
+   数组序，靠 id 关联）—— 每条 submission 独立跟踪，不再用单一 `pending` 代表全部。
+4. 忙时发送路由：`followUp` 能力在 → 忙时按「随后追问」发（引擎 queue 别名）；
+   `steer` 能力在但选择控件未落地 → 明确拦下，不默认插话；都不支持 → 拦下（Composer
+   提示照旧）。能力判定只在 `capability.rs`（`busy_send_policy` 只消费）。
+5. 4xx 拒绝（409 ConversationBusy / ConversationIdle / validation）：不自动重试，
+   撤乐观气泡 + 正文回输入框（`draft_fill`），红条说引擎原话，「用同一锚重试」幂等。
+6. 乐观气泡对账：失败路径撤（`drop_optimistic` 按 null-id + 正文匹配）；历史重拉
+   整份替换照旧。远端无单独撤销端点 → 本地「撤回」只对本地条目生效，不谎称撤销远端。
+
+**待 demo 定案（外观，未动 Rust）**：`demo/desk-a4-inbox/preview.html`（方案 A 分段控件 /
+方案 B 默认追问 + 六态：本地待发 / 引擎排队 / 插话 / 随后追问 / 停止保留 / 停止撤销）。
+Composer 的忙时选择行、队列条、抽屉徽章都在等用户挑。**反悔点**：若选 B（回车默认
+followUp），`busy_send_policy` 的默认项从「能力在就 followUp」改成「UI 选中项」，
+一处改（`send_with` 顶部）。
+
+**夹具缺口**：部署引擎 faux 场景不写 `pi.inbox` 文档（steer 报未实现）—— 契约按
+`harness/inbox.rs::InboxItem` 源码建（#79 已记），真夹具回来再回填。
