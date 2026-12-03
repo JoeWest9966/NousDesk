@@ -1457,7 +1457,7 @@ impl Desktop {
                 .child(arrow())
                 .child(colored(
                     c.gate,
-                    match crate::capability::gate(caps, feature) {
+                    match crate::capability::gate_feature(caps, feature) {
                         crate::capability::Gate::Enabled => "③ Enabled".to_string(),
                         crate::capability::Gate::Disabled { .. } => "③ Disabled".to_string(),
                         crate::capability::Gate::Unknown => "③ Unknown（16 行里没有）".to_string(),
