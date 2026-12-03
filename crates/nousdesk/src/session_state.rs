@@ -601,6 +601,38 @@ impl SessionState {
     pub fn foreground_error(&self) -> Option<String> {
         self.notices.foreground_error.clone()
     }
+
+    /// 按 durable id 查一条 submission（Desk-A4：不再用单一 `pending` 代表全部）。
+    /// 找不到 = 还没见过这条（快照没带、事件没到）—— 返回 `None`，不猜。
+    #[cfg_attr(not(test), expect(dead_code, reason = "Desk-A4 UI 消费（Composer 队列指示 / 失败对账）"))]
+    pub fn submission(&self, id: i64) -> Option<&SubmissionState> {
+        self.submissions
+            .iter()
+            .find(|submission| submission.id == Some(id))
+    }
+
+    /// 引擎队列序（Desk-A4）：`pi.inbox` 数组顺序解析好、靠 id 关联到 submission。
+    ///
+    /// 硬规矩 1（`inbox.rs`）：**数组顺序就是队列顺序**，客户端不按 id 重排；
+    /// 硬规矩 2：靠 id 关联，不用下标。UI（Composer 的排队指示 / 发件箱对照）
+    /// 只消费这一份，不拿 `submissions` 自己排。
+    #[cfg_attr(not(test), expect(dead_code, reason = "Desk-A4 UI 消费（Composer 队列指示 / 发件箱对照）"))]
+    pub fn inbox_queue(&self) -> Vec<(nous_engine::InboxItem, Option<SubmissionState>)> {
+        let Some(inbox) = &self.inbox else {
+            return Vec::new();
+        };
+        inbox
+            .items
+            .iter()
+            .map(|item| {
+                let submission = item
+                    .submission_id()
+                    .and_then(|id| self.submission(id))
+                    .cloned();
+                (item.clone(), submission)
+            })
+            .collect()
+    }
 }
 
 /// run 的相位证据全部来自快照（判据 8：prepare / retry / deferred / tools / finish /
@@ -1092,6 +1124,102 @@ mod tests {
             .submissions
             .iter()
             .any(|s| matches!(s.status, SubmissionStatus::Unanswered(_))));
+    }
+
+    /// Desk-A4（#83）：每条 submission 按 id 独立查询 —— 不再用单一 `pending` 代表全部。
+    /// 忙时连续发三条（steer / followUp 各按选择进正确位置）：三条各自独立结算。
+    #[test]
+    fn 每条_submission_按_id_独立查询与结算() {
+        let mut state = SessionState::new(1);
+        for (id, status) in [
+            (51, "placed"),
+            (52, "queued"),
+            (53, "queued"),
+        ] {
+            state.apply_event(
+                &SseEvent::Submission {
+                    record: Some(nous_engine::sse::SubmissionRecord {
+                        status: Some(status.into()),
+                        reason: None,
+                        detail: None,
+                    }),
+                    submission_id: Some(serde_json::json!(id)),
+                    request_id: Some(format!("anchor-{id}")),
+                },
+                1,
+            );
+        }
+        assert_eq!(state.submissions.len(), 3);
+        // 按 id 查得到（不用下标 / 到达顺序猜）。
+        assert_eq!(state.submission(52).unwrap().request_id.as_deref(), Some("anchor-52"));
+        assert!(state.submission(99).is_none());
+        // 各自独立结算：51 答了，52 / 53 还没 —— 不许串。
+        state.apply_event(
+            &SseEvent::Submission {
+                record: Some(nous_engine::sse::SubmissionRecord {
+                    status: Some("unanswered".into()),
+                    reason: Some("model_error".into()),
+                    detail: None,
+                }),
+                submission_id: Some(serde_json::json!(52)),
+                request_id: Some("anchor-52".into()),
+            },
+            1,
+        );
+        assert_eq!(
+            state.submission(51).unwrap().status,
+            SubmissionStatus::Placed,
+            "51 没动"
+        );
+        assert!(matches!(
+            state.submission(52).unwrap().status,
+            SubmissionStatus::Unanswered(_)
+        ));
+        assert_eq!(
+            state.submission(53).unwrap().status,
+            SubmissionStatus::Queued,
+            "53 还是排队中"
+        );
+    }
+
+    /// Desk-A4（#83）：引擎队列序 = `pi.inbox` 数组顺序（不是 id 升序、不是 submissions 序）。
+    /// 队列顺序与结算 reason 都从状态层取，UI 不自己排。
+    #[test]
+    fn 引擎队列序取_inbox_数组顺序并关联_submission() {
+        let mut state = SessionState::new(1);
+        // 快照带 pi.inbox：数组序 [followUp(52), steer(51)] —— id 升序是 [51, 52]，
+        // 队列必须按数组序（inbox.rs 的硬规矩 1 在状态层的投影）。
+        state.inbox = Some(nous_engine::InboxState::from_value(&serde_json::json!({
+            "items": [
+                { "mode": "followUp", "id": 52, "content": "追问" },
+                { "mode": "steer", "id": 51, "content": "插一句", "onAbort": "keep" }
+            ]
+        })));
+        for (id, status) in [(51, "placed"), (52, "queued")] {
+            state.apply_event(
+                &SseEvent::Submission {
+                    record: Some(nous_engine::sse::SubmissionRecord {
+                        status: Some(status.into()),
+                        reason: None,
+                        detail: None,
+                    }),
+                    submission_id: Some(serde_json::json!(id)),
+                    request_id: Some(format!("anchor-{id}")),
+                },
+                1,
+            );
+        }
+        let queue = state.inbox_queue();
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue[0].0.mode(), "followUp", "数组序第一是 followUp(52)");
+        assert_eq!(queue[0].1.as_ref().unwrap().id, Some(52));
+        assert_eq!(queue[0].1.as_ref().unwrap().status, SubmissionStatus::Queued);
+        assert_eq!(queue[1].0.mode(), "steer");
+        assert_eq!(queue[1].0.on_abort(), Some("keep"), "abort keep 策略原样带出");
+        assert_eq!(queue[1].1.as_ref().unwrap().id, Some(51));
+        // 没 inbox 文档时队列是空的（不是拿 submissions 猜一个）。
+        let empty = SessionState::new(1);
+        assert!(empty.inbox_queue().is_empty());
     }
 
     /// 七个 phase 任意一点杀引擎再恢复：重连后状态等于最新 snapshot

@@ -1133,7 +1133,7 @@ async fn main() {
     }
 
     let submission = good
-        .send_message(id, "ping", "desk-probe-1")
+        .send_message(id, "ping", "desk-probe-1", None, None)
         .await
         .expect("发消息 202");
     assert_line(

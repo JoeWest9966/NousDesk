@@ -3331,10 +3331,20 @@ impl Desktop {
         if self.slash_visible(cx) {
             return false;
         }
-        // 生成中**不发**：回车这时只想接着写，不该把半句话塞进队列。
-        // 引擎的 `whenBusy` 值域还没确认，先不传 —— 确认了只需要在这一个入口加分支。
-        if self.streaming {
-            log::info!("正在生成，这一句不发（回车被拦下）");
+        // ── 忙时发送语义（Desk-A4）──
+        // 生成中**可以**发，但语义必须明确：能力门（capability.rs）说了算，
+        // 这里只消费判定，不悄悄换行为：
+        // - followUp 可用 → 按「随后追问」发（引擎 queue 别名，忙时排队）；
+        // - steer 可用 → 需要 UI 选择（选择控件 demo 定案后接；没接前明确拦下）；
+        // - 都不支持 → 退回明确拦下（Composer 那行「正在生成」提示照旧）。
+        let was_busy = self.streaming;
+        let (busy, abort) = if was_busy {
+            self.busy_send_policy()
+        } else {
+            (None, crate::outbox::AbortPolicy::Withdraw)
+        };
+        if self.streaming && busy.is_none() {
+            log::info!("正在生成且能力不支持忙时发送，这一句不发（回车被拦下）");
             return false;
         }
         let Some(id) = self.selected else {
@@ -3397,6 +3407,7 @@ impl Desktop {
             },
         };
         // 锚归这一条消息：后面的自动重试、红条上的「重试」都从这里取。
+        // Desk-A4：忙时策略在发送时现算（能力门说了算），随条目入队存档。
         self.pending = Some(Pending {
             session: id,
             text: text.clone(),
@@ -3419,8 +3430,29 @@ impl Desktop {
         let live = self.live_state.clone();
         cx.notify();
 
-        self.spawn_send(engine, id, text, anchor, live, cx);
+        self.spawn_send(engine, id, text, anchor, busy, abort, was_busy, live, cx);
         true
+    }
+
+    /// 忙时发送策略（Desk-A4）：能力门唯一判定（`capability.rs`），这里只消费。
+    ///
+    /// 返回 `(busy, abort)`：`busy = None` = 此刻不该发（能力不支持忙时语义）。
+    /// 部署引擎：`followUp` 已收（`queue` 别名）；`steer` 还没接线
+    /// （`agent.features.steer = false`）—— steer 亮了也要等选择控件落地，
+    /// 不许「支持就默认插话」这种悄悄换行为。
+    fn busy_send_policy(&self) -> (Option<crate::outbox::BusyPolicy>, crate::outbox::AbortPolicy) {
+        if self.feature_enabled(crate::capability::Feature::FollowUp) {
+            log::info!("忙时发送：按「随后追问」排队（followUp）");
+            return (
+                Some(crate::outbox::BusyPolicy::FollowUp),
+                crate::outbox::AbortPolicy::Withdraw,
+            );
+        }
+        if self.feature_enabled(crate::capability::Feature::Steer) {
+            // steer 能力在、选择控件还没落地（demo 定案后接）：明确拦下，不默认插话。
+            log::info!("忙时发送：steer 能力在但选择控件未落地，这一句不发");
+        }
+        (None, crate::outbox::AbortPolicy::Withdraw)
     }
 
     /// 发消息 + **静默幂等重试**（Desk#61，demo 04-B）+ **离线进发件箱**（Desk#60，03-B）。
@@ -3438,12 +3470,18 @@ impl Desktop {
     /// 用户按停止、换会话、又发一条新的 → `retry.alive(token)` 不成立：**收尾时先校验
     /// token**，对不上就一个字都不许改（既不写红条，也不去清别人新一轮的 `retry` /
     /// `streaming` / `live`）。
+    // Desk-A4：`busy` / `abort` / `was_busy` 三根线跟着锚走，与 `outbox.rs` 的
+    // `row()` 同款手法（参数到 10，收包要动调用点，暂 allow）。
+    #[allow(clippy::too_many_arguments, reason = "Desk-A4：策略线跟着锚走")]
     fn spawn_send(
         &mut self,
         engine: std::sync::Arc<nous_engine::EngineClient>,
         id: i64,
         text: String,
         anchor: String,
+        busy: Option<crate::outbox::BusyPolicy>,
+        abort: crate::outbox::AbortPolicy,
+        was_busy: bool,
         live: Live,
         cx: &mut Context<Self>,
     ) {
@@ -3457,12 +3495,15 @@ impl Desktop {
                 // 一次 `send_message` = 一次 HTTP：循环在**这一层**，不塞进协议层
                 // （塞进去的话 `Submission` 回执会被循环吞掉，发件箱的送达确认就没了）。
                 // 三分支与锚的复制都收在 `retry::send_once`（和发件箱那条循环共用）。
+                // Desk-A4：忙时策略原样带进每次重发（同锚同策略，重放不落第二条）。
                 let outcome = crate::retry::send_once(
                     handle.clone(),
                     engine.clone(),
                     id,
                     text.clone(),
                     anchor.clone(),
+                    busy.as_ref().map(|b| b.as_str().to_string()),
+                    Some(abort.as_str().to_string()),
                 )
                 .await;
                 let err = match outcome {
@@ -3522,9 +3563,17 @@ impl Desktop {
                     SendEnd::Sent => {}
                     // 进发件箱：**不出红条**（它是「晚点到」，不是「失败」），也
                     // **不在聊天里留乐观气泡**（重连后历史里会有真的那条）。
-                    SendEnd::Queued(err) => this.outbox_after_send(id, &text, &anchor, &err, cx),
-                    // 4xx 才落红条（`live.fail` → 16ms 合帧那条通道）。
-                    SendEnd::Failed(err) => live.fail(err.to_string()),
+                    // Desk-A4：策略随条目入队（同策略恢复）。
+                    SendEnd::Queued(err) => {
+                        this.outbox_after_send(id, &text, &anchor, busy, abort, was_busy, &err, cx)
+                    }
+                    // 4xx（409 ConversationBusy / ConversationIdle / validation 等拒绝）：
+                    // **不自动重试**（`after_failure` 已判 Fail），红条照旧，
+                    // 但正文回到可编辑 / 可重发位置（判据 8：不丢话）。
+                    SendEnd::Failed(err) => {
+                        this.restore_failed_text(id, &text, &err, cx);
+                        live.fail(err.to_string());
+                    }
                     // 结果未知：不弹红条、不置 Sent、不入队（锚还是那一个，用户重试
                     // 会是同一个锚 → 引擎当重放，不会落第二条）。
                     SendEnd::Unknown(why) => {
@@ -3535,6 +3584,27 @@ impl Desktop {
             });
         })
         .detach();
+    }
+
+    /// 4xx 拒绝后的正文恢复（Desk-A4 判据 8）：撤回乐观气泡 + 正文回输入框。
+    ///
+    /// 「可编辑 / 可重发位置」= 输入框（`draft_fill` 下一帧填，`set_value` 要 `&Window`）。
+    /// 不自动重试：红条上的「重试」按钮用**同一个锚**重发（幂等，不会落第二条）。
+    /// 只在当前还选着这条会话时回填 —— 切走了就留在 `pending`，重试时取。
+    fn restore_failed_text(
+        &mut self,
+        session: i64,
+        text: &str,
+        err: &EngineError,
+        cx: &mut Context<Self>,
+    ) {
+        self.drop_optimistic(text);
+        log::warn!("发消息被拒（{err}）：正文回到输入框，不自动重试");
+        if self.selected == Some(session) {
+            self.draft_fill = Some(text.to_string());
+            self.draft_fill_is_new = false;
+        }
+        cx.notify();
     }
 
     /// 退避前：把「↻ 重试中」立起来，返回 false = 这一轮已经不该重试了
@@ -3557,23 +3627,37 @@ impl Desktop {
     ///    （票面 §3：重连后历史里会来真的那条，两条并排就是假的）；
     /// 2. **把“正在生成”收掉** —— 并没有任何一轮在跑，输入区要回到能发的样子；
     /// 3. 落盘 —— 不落盘就只是「内存里的一个列表」，重启就没了。
+    #[allow(clippy::too_many_arguments, reason = "Desk-A4：策略线跟着条目走")]
     fn outbox_after_send(
         &mut self,
         session: i64,
         text: &str,
         anchor: &str,
+        busy: Option<crate::outbox::BusyPolicy>,
+        abort: crate::outbox::AbortPolicy,
+        was_busy: bool,
         err: &EngineError,
         cx: &mut Context<Self>,
     ) {
         self.drop_optimistic(text);
-        self.streaming = false;
-        self.live_messages.clear();
-        self.live_tools.clear();
-        let n = self.outbox.enqueue(crate::outbox::Item::new(
+        if !was_busy {
+            // 新一轮根本没跑起来（离线 / 没连上）：「正在生成」收掉，输入区回到能发。
+            self.streaming = false;
+            self.live_messages.clear();
+            self.live_tools.clear();
+        }
+        // was_busy（忙时 followUp 发送失败）：**这一轮还在跑** —— 不动 streaming /
+        // live 状态，只撤这一条消息的乐观气泡；队列里留着，下一边界再试。
+        // Desk-A4：策略随条目入队 —— 重启恢复时同策略补发（离线时选了
+        // 「随后追问」，重启后不能悄悄变成普通排队）。
+        let busy = busy.unwrap_or(crate::outbox::BusyPolicy::Queue);
+        let n = self.outbox.enqueue(crate::outbox::Item::with_policy(
             session,
             text,
             anchor.to_string(),
             crate::local_store::now_secs(),
+            busy,
+            abort,
         ));
         log::warn!("消息进发件箱（会话 {session}，第 {n} 条）：{err}");
         self.outbox_persist("入队");
@@ -3745,6 +3829,8 @@ impl Desktop {
                 };
                 let (session, text, anchor) = (job.session, job.text.clone(), job.anchor.clone());
                 // 一次 `send_message` = 一次 HTTP，锚原样复用：重放不会落第二条。
+                // Desk-A4：忙时 / abort 策略从**条目**读（入队时存的），不靠 UI 现猜 ——
+                // 重启恢复后同策略补发。
                 // 三分支的收口与 `spawn_send` 共用 `retry::send_once`。
                 let outcome = crate::retry::send_once(
                     handle.clone(),
@@ -3752,6 +3838,8 @@ impl Desktop {
                     session,
                     text,
                     anchor,
+                    Some(job.busy.as_str().to_string()),
+                    job.on_abort().map(|s| s.to_string()),
                 )
                 .await;
                 let cont = this

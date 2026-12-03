@@ -79,16 +79,28 @@ pub(crate) enum Outcome {
 /// 发一次：`handle.spawn(engine.send_message(..)).await` + 三分支。
 ///
 /// `spawn_send`（单条发送 + 重试）与 `outbox_pump`（发件箱按序补发）**共用这一份**：
-/// 同一个锚原样传进去、同一份错误分类，两边不会各自漂。
+/// 同一个锚原样传进去、同一份错误分类、同一份忙时策略（Desk-A4），两边不会各自漂。
 pub(crate) async fn send_once(
     handle: tokio::runtime::Handle,
     engine: std::sync::Arc<nous_engine::EngineClient>,
     session: i64,
     text: String,
     anchor: String,
+    when_busy: Option<String>,
+    on_abort: Option<String>,
 ) -> Outcome {
     match handle
-        .spawn(async move { engine.send_message(session, &text, &anchor).await })
+        .spawn(async move {
+            engine
+                .send_message(
+                    session,
+                    &text,
+                    &anchor,
+                    when_busy.as_deref(),
+                    on_abort.as_deref(),
+                )
+                .await
+        })
         .await
     {
         Ok(Ok(_)) => Outcome::Delivered,
@@ -243,7 +255,7 @@ mod tests {
         )
         .expect("客户端建得起来");
         let err = client
-            .send_message(1, "喂", "desk-1-1")
+            .send_message(1, "喂", "desk-1-1", None, None)
             .await
             .expect_err("没人听的端口必须报网络错");
         assert!(matches!(err, EngineError::Http(_)), "该是网络错，实际 {err:?}");

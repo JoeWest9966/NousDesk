@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>NousDesk Desk-A4 · 忙时发送 / 队列状态 / 失败恢复（六态）</title>
+<style>
+  @font-face { font-family: InterFallback; src: local("Inter"), local("Manrope"), local("Noto Sans CJK SC"), local("Source Han Sans SC"); }
+  :root{
+    --rail:#2e2e2e; --list-bg:#f7f7f7; --panel:#ffffff; --well:#f2f2f2;
+    --text:#1a1a1a; --text-2:#333333; --muted:#8a8a8a; --faint:#b8bdc4;
+    --accent:#07c160; --accent-fg:#ffffff; --accent-soft:#e8f7ef; --accent-tint:#c9ecd8;
+    --danger:#e64340; --danger-soft:#fdecec; --warn:#f0a020; --warn-soft:#fdf3e2;
+    --line:#e6e6e6; --line-soft:#efefef; --disabled:#e9e9e9; --disabled-fg:#b2b2b2;
+    --titlebar:#f7f7f7; --surface:#fafafa;
+  }
+  *{box-sizing:border-box; margin:0}
+  body{
+    font-family: InterFallback, system-ui, sans-serif;
+    background:#e9e9e9; color:var(--text);
+    padding:28px 32px 64px; -webkit-font-smoothing:antialiased;
+  }
+  h1{font-size:18px; font-weight:600; letter-spacing:-.01em; margin-bottom:4px}
+  .sub{font-size:12.5px; color:#666; margin-bottom:6px}
+  .tabs{display:flex; gap:8px; margin-bottom:18px}
+  .tabs button{
+    font:inherit; font-size:12.5px; padding:7px 14px; border-radius:8px; cursor:pointer;
+    border:1px solid #d5d5d5; background:#fff; color:#333;
+  }
+  .tabs button[aria-selected="true"]{background:#1a1a1a; border-color:#1a1a1a; color:#fff}
+  .note{font-size:12px; color:#555; margin:10px 0 22px; line-height:1.6; max-width:780px}
+  .note b{color:#1a1a1a}
+
+  /* ── 窗口外壳：微信骨架（标题栏 + 窄图标条 + 列表 + 主内容） ── */
+  .win{
+    width:1060px; background:var(--panel); border-radius:10px; overflow:hidden;
+    box-shadow:0 12px 34px rgba(0,0,0,.16); border:1px solid #dcdcdc;
+  }
+  .titlebar{
+    height:34px; display:flex; align-items:center; gap:0;
+    background:var(--titlebar); border-bottom:1px solid var(--line); padding:0 10px;
+  }
+  .brand{font-size:11.5px; font-weight:600; letter-spacing:.02em; color:#333}
+  .titlebar .spacer{flex:1}
+  .titlebar .pill{
+    font-size:11px; color:var(--muted); border:1px solid var(--line);
+    border-radius:6px; padding:2px 8px; background:var(--panel); cursor:pointer;
+  }
+  .titlebar .pill b{color:var(--warn); font-weight:600}
+  .body{display:flex; height:560px}
+  .rail{
+    width:56px; background:var(--rail); display:flex; flex-direction:column;
+    align-items:center; gap:6px; padding:10px 0;
+  }
+  .rail .ic{
+    width:34px; height:34px; border-radius:9px; display:grid; place-items:center;
+    color:#9a9a9a; font-size:15px;
+  }
+  .rail .ic[aria-current="true"]{background:#3a3a3a; color:#fff}
+  .list{
+    width:230px; background:var(--list-bg); border-right:1px solid var(--line);
+    padding:8px; overflow:hidden;
+  }
+  .lrow{
+    display:flex; gap:8px; align-items:center; padding:8px; border-radius:8px;
+    font-size:12.5px; color:var(--text-2);
+  }
+  .lrow[aria-current="true"]{background:#e3e3e3; color:var(--text); font-weight:500}
+  .lrow .av{
+    width:30px; height:30px; border-radius:8px; background:#dcdcdc; flex:none;
+    display:grid; place-items:center; font-size:12px; color:#777;
+  }
+  .lrow .t{flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .main{flex:1; display:flex; flex-direction:column; min-width:0; background:var(--panel)}
+
+  /* ── 聊天区 ── */
+  .chat{flex:1; overflow:hidden; padding:16px 18px 8px; display:flex; flex-direction:column; gap:10px}
+  .round{display:flex; flex-direction:column; gap:10px}
+  .row{display:flex; gap:8px; align-items:flex-end; max-width:78%}
+  .row.me{align-self:flex-end; flex-direction:row-reverse}
+  .row .av{
+    width:28px; height:28px; border-radius:8px; flex:none;
+    display:grid; place-items:center; font-size:11px;
+  }
+  .row.me .av{background:#07c160; color:#fff}
+  .row.bot .av{background:#e8e8e8; color:#666}
+  .bubble{
+    padding:8px 12px; border-radius:12px; font-size:13px; line-height:1.6;
+    max-width:100%; white-space:pre-wrap; word-break:break-word;
+  }
+  .row.me .bubble{background:#95ec69; color:#1a1a1a; border-bottom-right-radius:4px}
+  .row.bot .bubble{background:#f0f0f0; color:#1a1a1a; border-bottom-left-radius:4px}
+  .bubble.typing{color:var(--muted)}
+  .cursor{display:inline-block; width:2px; height:14px; background:var(--muted);
+    vertical-align:-2px; animation:blink 1s step-end infinite}
+  @keyframes blink{50%{opacity:0}}
+  .meta{font-size:10.5px; color:var(--faint); align-self:flex-end; padding:0 4px}
+
+  /* ── 引擎排队条（方案里唯一的「引擎真相」指示） ── */
+  .qstrip{
+    display:flex; gap:8px; align-items:center; flex-wrap:wrap;
+    padding:8px 12px; margin:0 18px; border-radius:10px;
+    background:var(--accent-soft); border:1px solid var(--accent-tint);
+  }
+  .qstrip .qlabel{font-size:11px; color:#0c8a4e; font-weight:600; flex:none}
+  .qchip{
+    display:inline-flex; gap:6px; align-items:center; font-size:11.5px;
+    background:#fff; border:1px solid var(--accent-tint); border-radius:6px;
+    padding:3px 8px; color:#0c8a4e;
+  }
+  .qchip .mode{
+    font-size:10px; font-weight:700; border-radius:3px; padding:1px 4px;
+    background:var(--accent); color:#fff; letter-spacing:.02em;
+  }
+  .qchip.st {background:var(--warn-soft); border-color:#f3d9a4; color:#96650f}
+  .qchip.st .mode{background:var(--warn)}
+  .qchip.fu {background:var(--accent-soft); border-color:var(--accent-tint); color:#0c8a4e}
+  .qchip.fu .mode{background:var(--accent)}
+  .qchip.bad{background:var(--danger-soft); border-color:#f6c9c7; color:#a33}
+  .qchip.bad .mode{background:var(--danger)}
+  .qstrip .empty{font-size:11px; color:#0c8a4e; opacity:.75}
+
+  /* ── Composer（照 demo2 1 号规格书：真字号真栏宽） ── */
+  .composer{
+    background:var(--well); padding:8px 10px 10px; position:relative;
+  }
+  .card{
+    background:var(--panel); border-radius:12px; border:1px solid rgba(0,0,0,.05);
+    box-shadow:0 1px 3px rgba(0,0,0,.08); overflow:hidden;
+  }
+  .input{
+    min-height:44px; max-height:172px; overflow-y:auto; padding:10px 12px 4px;
+    font-size:13.5px; line-height:20px; color:var(--text);
+  }
+  .input[contenteditable]:empty::before{
+    content:attr(data-ph); color:var(--faint);
+  }
+  .genhint{
+    padding:6px 12px 2px; font-size:11px; color:var(--gen-hint,#8a8a8a);
+  }
+  .bar{
+    display:flex; align-items:center; gap:8px; padding:2px 8px 8px;
+  }
+  .tools{display:flex; align-items:center; gap:8px; opacity:.4}
+  .tools .ic{width:28px; height:28px; display:grid; place-items:center; color:#4d5156; font-size:15px}
+  .tools .wide{width:34px}
+  .grow{flex:1; min-width:0; font-size:10px; color:var(--faint);
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:0 4px}
+  .send{
+    height:26px; padding:0 14px; border-radius:4px; font-size:12.5px;
+    background:var(--accent); color:#fff; cursor:pointer; flex:none;
+  }
+  .send.idle{background:var(--disabled); color:var(--disabled-fg); cursor:default}
+  .stop{
+    height:26px; padding:0 12px; border-radius:4px; font-size:12.5px;
+    background:var(--well); color:var(--danger); cursor:pointer; flex:none;
+  }
+
+  /* ── 忙时发送选择（本次 demo 的核心新控件） ── */
+  .busychoice{
+    display:none; align-items:center; gap:10px; flex-wrap:wrap;
+    padding:6px 12px 0; font-size:11.5px; color:var(--muted);
+  }
+  .busychoice.show{display:flex}
+  .seg{display:inline-flex; border:1px solid var(--line); border-radius:6px; overflow:hidden}
+  .seg button{
+    font:inherit; font-size:11.5px; padding:4px 10px; border:none; background:#fff;
+    color:var(--text-2); cursor:pointer;
+  }
+  .seg button+button{border-left:1px solid var(--line)}
+  .seg button[aria-pressed="true"]{background:#1a1a1a; color:#fff}
+  .seg button[disabled]{opacity:.4; cursor:default}
+  .busychoice .why{font-size:11px; color:var(--muted)}
+
+  /* ── 失败恢复 ── */
+  .failbar{
+    display:none; align-items:center; gap:10px; margin:8px 18px 0;
+    background:var(--danger-soft); border:1px solid #f6c9c7; border-radius:8px;
+    padding:7px 10px; font-size:12px; color:#a33;
+  }
+  .failbar.show{display:flex}
+  .failbar .retry{
+    margin-left:auto; font:inherit; font-size:11.5px; padding:3px 10px;
+    border-radius:4px; border:1px solid #f6c9c7; background:#fff; color:#a33; cursor:pointer;
+  }
+
+  /* ── 发件箱抽屉（浮层，340px） ── */
+  .drawer{
+    position:absolute; top:8px; right:8px; width:340px; max-height:420px;
+    background:var(--panel); border:1px solid var(--line); border-radius:10px;
+    box-shadow:0 12px 30px rgba(0,0,0,.18); display:flex; flex-direction:column;
+    overflow:hidden; z-index:5;
+  }
+  .drawer .head{
+    display:flex; align-items:center; gap:8px; padding:0 14px; height:38px;
+    border-bottom:1px solid var(--line-soft); background:var(--surface); flex:none;
+  }
+  .drawer .head .t{font-size:12.5px; font-weight:600}
+  .drawer .head .s{flex:1; font-size:11px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .drawer .list{flex:1; overflow-y:auto}
+  .drow{
+    padding:9px 14px; border-bottom:1px solid var(--line-soft); display:flex; flex-direction:column; gap:4px;
+  }
+  .drow .r1{display:flex; gap:6px; align-items:center; font-size:11px; color:var(--muted)}
+  .drow .r1 .sess{overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1}
+  .drow .r2{font-size:12.5px; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .drow .r3{display:flex; gap:8px; align-items:center; font-size:11px; color:var(--muted)}
+  .drow .r3 .grow{flex:1}
+  .drow .chip{
+    font-size:11px; padding:1px 5px; border-radius:4px; cursor:pointer;
+    color:var(--link,#576b95); text-decoration:none;
+  }
+  .drow .chip.danger{color:var(--danger)}
+  .drow .chip.off{color:var(--faint); cursor:default; text-decoration:none}
+  .badge{
+    font-size:10px; font-weight:700; border-radius:3px; padding:1px 4px; color:#fff; flex:none;
+  }
+  .badge.local{background:#8a8a8a}
+  .badge.engine{background:var(--accent)}
+  .badge.engine.st{background:var(--warn)}
+  .badge.engine.bad{background:var(--danger)}
+  .drawer .empty{padding:18px 14px; font-size:11.5px; color:var(--muted); line-height:1.7}
+
+  .cap{margin-top:26px; display:flex; flex-direction:column; gap:10px; max-width:1060px}
+  .cap .blk{
+    background:#fff; border:1px solid var(--line); border-radius:10px; padding:12px 16px;
+    font-size:12.5px; color:#333; line-height:1.7;
+  }
+  .cap .blk h3{font-size:13px; font-weight:600; margin-bottom:6px}
+  .cap .blk ul{margin:6px 0 0 1.2em}
+  .cap .blk li{margin:3px 0}
+  code{background:#f2f2f2; border-radius:4px; padding:1px 5px; font-size:11.5px}
+</style>
+</head>
+<body>
+<h1>Desk-A4 · Inbox / Composer 与本地发件箱 v2</h1>
+<div class="sub">微信的骨架 + Tesla 的设计语言 · Composer 忙时发送 / 队列状态 / 失败恢复 · 真字号（正文 13.5 / 按钮 12.5 / 队列条 11.5）真栏宽（内容区 774 / 抽屉 340）</div>
+
+<div class="tabs" role="tablist">
+  <button aria-selected="true" onclick="tab('a')">方案 A · 忙时选择行（分段控件）</button>
+  <button aria-selected="false" onclick="tab('b')">方案 B · 发送键长按语义（默认追问）</button>
+</div>
+
+<p class="note">
+<b>这一版想干什么</b>：忙的时候回车到底把这句话送到哪儿 —— 引擎 inbox 的 <code>steer</code>（插进当前 run）或 <code>followUp</code>（随后追问）。
+六态全在这一个画布里：<b>① 本地待发</b>（离线进发件箱，抽屉里可编辑/撤回）、<b>② 引擎排队</b>（已受理，引擎为真相，队列条显示）、<b>③ 插话</b>、<b>④ 随后追问</b>、<b>⑤ 停止保留</b>（abort 后排队项留着）、<b>⑥ 停止撤销</b>（abort 后撤掉）。
+本地发件箱与引擎 inbox 是两份状态，界面分开说清：<b>灰色徽章 = 本地未送达</b>，<b>绿色/黄色徽章 = 引擎已排队</b>。远端没有单独撤销端点时，本地「撤回」只对本地条目生效，不谎称撤销了远端。
+</p>
+
+<!-- ═══════════════ 方案 A：分段控件 ═══════════════ -->
+<div id="win-a" class="win">
+  <div class="titlebar">
+    <span class="brand">NousDesk</span><span class="spacer"></span>
+    <span class="pill">发件箱 <b>2</b></span>
+  </div>
+  <div class="body">
+    <div class="rail">
+      <div class="ic" aria-current="true">✉</div><div class="ic">▦</div><div class="ic">★</div>
+      <div class="ic">⚙</div><div class="ic">ⓘ</div>
+    </div>
+    <div class="list">
+      <div class="lrow" aria-current="true"><div class="av">A</div><div class="t">Agent 对齐周会</div></div>
+      <div class="lrow"><div class="av">B</div><div class="t">j1900 部署清单</div></div>
+      <div class="lrow"><div class="av">C</div><div class="t">写作 · 周报</div></div>
+    </div>
+    <div class="main">
+      <div class="chat">
+        <div class="round">
+          <div class="row bot"><div class="av">AI</div><div class="bubble">好的，我先把三栏布局对一遍，再看 Composer 的忙时语义。</div></div>
+          <div class="row me"><div class="av">我</div><div class="bubble">对，重点是回车在忙时不能石沉大海。</div></div>
+          <div class="row bot"><div class="av">AI</div><div class="bubble">正在核对 inbox 契约<span class="cursor"></span></div></div>
+        </div>
+      </div>
+
+      <!-- ② 引擎排队条：引擎已受理的 steer/followUp -->
+      <div class="qstrip" id="qstrip-a">
+        <span class="qlabel">引擎排队 2</span>
+        <span class="qchip fu"><span class="mode">followUp</span>追问：锚复用了吗？</span>
+        <span class="qchip st"><span class="mode">steer</span>插一句：先看 A 方案</span>
+      </div>
+
+      <div class="composer">
+        <div class="card">
+          <div class="input" contenteditable="true" data-ph="忙时也可以发 —— 选好去向再回车"></div>
+          <!-- ③④ 忙时发送选择 -->
+          <div class="busychoice show" id="bc-a">
+            <span>忙时发送：</span>
+            <span class="seg" role="group" aria-label="忙时去向">
+              <button aria-pressed="false" onclick="pick(this)">插话 steer</button>
+              <button aria-pressed="true" onclick="pick(this)">随后追问 followUp</button>
+              <button aria-pressed="false" disabled title="引擎未声明 steer">插话（不可用）</button>
+            </span>
+            <span class="why" id="bcwhy-a">引擎收 followUp（queue 别名）；steer 未声明时灰掉，不悄悄换行为</span>
+          </div>
+          <div class="genhint">正在生成 —— 按上面选的去向发送，或点「停止」</div>
+          <div class="bar">
+            <span class="tools">
+              <span class="ic">⬡</span><span class="ic">📁</span><span class="ic wide">✂⌄</span><span class="ic">🎤</span>
+            </span>
+            <span class="grow">表情 / 更多 / 文件 / 截图 / 语音：引擎暂不支持，按钮已禁用</span>
+            <span class="stop">停 止</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- ⑧ 失败恢复：409 拒绝后正文回输入框 -->
+      <div class="failbar show" id="fail-a">
+        <span>引擎拒收：ConversationBusy（409）—— 正文已回到输入框，不自动重试</span>
+        <button class="retry">用同一锚重试</button>
+      </div>
+    </div>
+
+    <!-- ① 本地待发抽屉 -->
+    <div class="drawer" id="drawer-a">
+      <div class="head">
+        <span class="t">发件箱</span>
+        <span class="s">2 条 · 恢复连接后按序发送</span>
+        <span style="cursor:pointer;color:var(--muted)">✕</span>
+      </div>
+      <div class="list">
+        <div class="drow">
+          <div class="r1"><span class="badge local">本地</span><span class="sess">Agent 对齐周会</span></div>
+          <div class="r2">离线时发的这条：引擎还没受理，本机保存中</div>
+          <div class="r3"><span>刚刚 · 18 字 · 第 1 次尝试</span><span class="grow"></span>
+            <span class="chip">编辑</span><span class="chip">立即发送</span><span class="chip danger">撤回</span></div>
+        </div>
+        <div class="drow">
+          <div class="r1"><span class="badge local">本地</span><span class="sess">Agent 对齐周会</span></div>
+          <div class="r2">第二条离线消息（同锚复用，重启后同顺序）</div>
+          <div class="r3"><span>2 分钟前 · 9 字 · 第 1 次尝试</span><span class="grow"></span>
+            <span class="chip">编辑</span><span class="chip">立即发送</span><span class="chip danger">撤回</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════ 方案 B：默认追问 + 键位语义 ═══════════════ -->
+<div id="win-b" class="win" style="display:none; margin-top:26px">
+  <div class="titlebar">
+    <span class="brand">NousDesk</span><span class="spacer"></span>
+    <span class="pill">发件箱 <b>2</b></span>
+  </div>
+  <div class="body">
+    <div class="rail">
+      <div class="ic" aria-current="true">✉</div><div class="ic">▦</div><div class="ic">★</div>
+      <div class="ic">⚙</div><div class="ic">ⓘ</div>
+    </div>
+    <div class="list">
+      <div class="lrow" aria-current="true"><div class="av">A</div><div class="t">Agent 对齐周会</div></div>
+      <div class="lrow"><div class="av">B</div><div class="t">j1900 部署清单</div></div>
+      <div class="lrow"><div class="av">C</div><div class="t">写作 · 周报</div></div>
+    </div>
+    <div class="main">
+      <div class="chat">
+        <div class="round">
+          <div class="row bot"><div class="av">AI</div><div class="bubble">先核对三栏布局。</div></div>
+          <div class="row me"><div class="av">我</div><div class="bubble">回车在忙时不能石沉大海。</div></div>
+          <div class="row bot"><div class="av">AI</div><div class="bubble">正在核对 inbox 契约<span class="cursor"></span></div></div>
+        </div>
+      </div>
+
+      <div class="qstrip">
+        <span class="qlabel">引擎排队 2</span>
+        <span class="qchip fu"><span class="mode">followUp</span>追问：锚复用了吗？</span>
+        <span class="qchip st"><span class="mode">steer</span>插一句：先看 A 方案</span>
+      </div>
+
+      <div class="composer">
+        <div class="card">
+          <div class="input" contenteditable="true" data-ph="回车 = 随后追问（默认）；点「插话」改去向"></div>
+          <div class="busychoice show">
+            <span>忙时发送：</span>
+            <span class="seg" role="group" aria-label="忙时去向">
+              <button aria-pressed="false" onclick="pick(this)" title="插进当前 run 下一步">插话</button>
+              <button aria-pressed="true" onclick="pick(this)">随后追问</button>
+            </span>
+            <span class="why">回车 = 当前选中项；steer 未声明时这一组只亮 followUp</span>
+          </div>
+          <div class="genhint">正在生成 —— 回车按上面选的去向发送</div>
+          <div class="bar">
+            <span class="tools">
+              <span class="ic">⬡</span><span class="ic">📁</span><span class="ic wide">✂⌄</span><span class="ic">🎤</span>
+            </span>
+            <span class="grow">表情 / 更多 / 文件 / 截图 / 语音：引擎暂不支持，按钮已禁用</span>
+            <span class="stop">停 止</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="failbar show">
+        <span>引擎拒收：validation（400）—— 正文已回到输入框，不自动重试</span>
+        <button class="retry">用同一锚重试</button>
+      </div>
+    </div>
+
+    <div class="drawer">
+      <div class="head">
+        <span class="t">发件箱</span>
+        <span class="s">2 条 · 恢复连接后按序发送</span>
+        <span style="cursor:pointer;color:var(--muted)">✕</span>
+      </div>
+      <div class="list">
+        <div class="drow">
+          <div class="r1"><span class="badge local">本地</span><span class="sess">Agent 对齐周会</span></div>
+          <div class="r2">离线时发的这条：引擎还没受理，本机保存中</div>
+          <div class="r3"><span>刚刚 · 18 字 · 第 1 次尝试</span><span class="grow"></span>
+            <span class="chip">编辑</span><span class="chip">立即发送</span><span class="chip danger">撤回</span></div>
+        </div>
+        <div class="drow">
+          <div class="r1"><span class="badge local">本地</span><span class="sess">Agent 对齐周会</span></div>
+          <div class="r2">第二条离线消息（同锚复用，重启后同顺序）</div>
+          <div class="r3"><span>2 分钟前 · 9 字 · 第 1 次尝试</span><span class="grow"></span>
+            <span class="chip">编辑</span><span class="chip">立即发送</span><span class="chip danger">撤回</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════ 六态对照说明 ═══════════════ -->
+<div class="cap">
+  <div class="blk">
+    <h3>六态对照（判据）</h3>
+    <ul>
+      <li><b>① 本地待发</b>：离线 / 5xx 退避用尽 → 进发件箱（灰色「本地」徽章）。可编辑（换锚）、可撤回（只删本地条目，不谎称撤销远端）、按 <code>created_at</code> 顺序补发。</li>
+      <li><b>② 引擎排队</b>：已受理（202）→ 引擎为真相。Composer 上方队列条按引擎 inbox 数组序显示（steer 黄 / followUp 绿），不按 id 重排。</li>
+      <li><b>③ 插话 steer</b>：插进当前 run 下一步（postTools 边界）。引擎未声明时灰掉（方案 A 第三颗），不悄悄换成排队。</li>
+      <li><b>④ 随后追问 followUp</b>：排到 run 之后。部署引擎已收（<code>queue</code> 别名）；默认项。</li>
+      <li><b>⑤ 停止保留</b>：abort 时 <code>onAbort: "keep"</code> 的排队项留着，答下一轮 —— 队列条上该项不消失。</li>
+      <li><b>⑥ 停止撤销</b>：abort 时 <code>onAbort: "withdraw"</code>（缺省）的排队项撤掉 —— 队列条上该项标成已撤销（红），不留在下一轮。</li>
+    </ul>
+  </div>
+  <div class="blk">
+    <h3>失败恢复（判据 8）</h3>
+    <p>409 ConversationBusy / ConversationIdle / validation 等拒绝：<b>不自动重试</b>，红条说引擎原话，正文回到输入框（可编辑），「用同一锚重试」按钮幂等重发 —— 不落第二条。</p>
+  </div>
+  <div class="blk">
+    <h3>两份状态不混（判据 4）</h3>
+    <p>本地 outbox 只装<b>尚未被引擎 durable 受理</b>的话；引擎已受理的 followUp/steer 以引擎 inbox 为真相。抽屉里引擎已受理的条目（若展示）标「引擎」徽章且<b>没有撤回按钮</b> —— 远端没有单独撤销端点时不放假按钮。</p>
+  </div>
+</div>
+
+<script>
+  function tab(v){
+    document.querySelectorAll('.tabs button').forEach(b=>{
+      b.setAttribute('aria-selected', b.textContent.includes(v==='a'?'方案 A':'方案 B'));
+    });
+    document.getElementById('win-a').style.display = v==='a'?'':'none';
+    document.getElementById('win-b').style.display = v==='b'?'block':'none';
+  }
+  function pick(btn){
+    btn.parentElement.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed','false'));
+    btn.setAttribute('aria-pressed','true');
+  }
+  // 队列条演示：⑤/⑥ 停止语义切换
+  const qs = document.querySelectorAll('.qstrip');
+  let stopped = false;
+  document.querySelectorAll('.stop').forEach(s=>s.addEventListener('click',()=>{
+    stopped = !stopped;
+    qs.forEach(q=>{
+      q.innerHTML = stopped
+        ? '<span class="qlabel">已停止 · 保留 1 · 撤销 1</span>'+
+          '<span class="qchip fu"><span class="mode">followUp</span>追问：锚复用了吗？<span style="opacity:.6">→ 下一轮答</span></span>'+
+          '<span class="qchip bad"><span class="mode">steer</span>插一句：先看 A 方案<span style="opacity:.6">→ 已撤销</span></span>'
+        : '<span class="qlabel">引擎排队 2</span>'+
+          '<span class="qchip fu"><span class="mode">followUp</span>追问：锚复用了吗？</span>'+
+          '<span class="qchip st"><span class="mode">steer</span>插一句：先看 A 方案</span>';
+    }));
+  }));
+</script>
+</body>
+</html>
