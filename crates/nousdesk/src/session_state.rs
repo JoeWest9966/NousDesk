@@ -344,8 +344,9 @@ impl SessionState {
             .messages
             .iter()
             .any(|message| message.finalized);
+        let run_ended = had_run && new_run.is_none();
         self.run = new_run;
-        if had_run && new_run.is_none() {
+        if run_ended {
             self.notices.run_settled = true;
             self.notices.answered = answered;
             // 结算：答过的 placed submission 收口成 Answered（unanswered 的不动）。
