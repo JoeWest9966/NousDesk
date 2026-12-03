@@ -108,9 +108,9 @@ body `{ content, requestId?, waitMs?, whenBusy? }`。
 | `snapshot` | `generation?.message`；`entries[].model[].timestamp`；另有 `live` / `tasks` / `submissions` / `documents` / `signals` / `context`（见「首帧」一节） | 重连第一帧 + **完整基线**（同一读事务、同一 `seq` 切点）。**`entries` 是唯一的时间源**：`/v1/entries` 不给时间（引擎的 `activity.json` 只按会话记一个时刻），按天分组目录读这里 |
 | `message_start` | `message.role === "assistant"`；`messageId` | user/system 也发，只有 assistant 该开口一个气泡 |
 | `message_update` | `changes[]`；`messageId` | 见下 |
-| `message_end` | `entry.kind === "pi.assistant"` 时收尾；`entryId` | 助手气泡结束，把攒的字定稿 |
+| `message_end` | `entry.kind === "pi.assistant"` 时收尾；`entryId` | 助手气泡结束，把攒的字定稿。**一条 message_end ≠ 整轮结束**（Desk-A1 #80）：整轮收场看 run 没了——`run_end`（未知关键帧）触发权威重拉，新快照里 `live.run` 缺席才是终态真相 |
 | `entry_appended` | `entry.kind` | 别的标签页 / 客户端加的东西；`pi.user` `pi.tool-result` 才补 |
-| `submission` | `record.status === "unanswered"` 时弹错误；`submissionId` `requestId` | `record.reason` / `record.detail` 是「没答上来」的原因 |
+| `submission` | `record.status === "unanswered"` 时弹错误；`submissionId` `requestId` | `record.reason` / `record.detail` 是「没答上来」的原因。Desk-A1 按 reason 分语义：`turn_limit`（轮数上限）/ `reset`（会话重置）/ `abort`（按预期中止，不出红条）/ `model_error` / 真 unanswered——**不全部画成同一种红错** |
 | `task_failed` | `message` `taskId` | **只在任务进入终态且 `outcome.status == "failed"` 时发**；中途状态与成功的终态都不发。**不带前台/后台归属** —— 后台任务（afterRun / compaction）失败不许被当成前台这一轮失败 |
 | `tool_execution_start` | `toolCallId` `toolName`（嵌套的另有 `parentCallId`） | 开一个工具卡片 |
 | `tool_execution_update` | `toolCallId` `output` | `output.append` / `output.set` 追加 / 覆盖 |
@@ -149,6 +149,11 @@ body `{ content, requestId?, waitMs?, whenBusy? }`。
 变成 entry。**`contentIndex` 是块下标，不是消息身份** —— 别拿它当 key 去重。
 
 #### 首帧 `snapshot`：完整基线（#156，Desk#79 承接）
+
+> **Desk-A1（#80）起，这份基线是桌面侧状态机的唯一权威**：SSE connection 归
+> `nous_engine::link`；run / message / submission / task / inbox 五个维度全部从
+> 「快照整份替换 + 增量事件」归账（`crates/nousdesk/src/session_state.rs`，纯 reducer）。
+> 旧模型 `streaming + done` 两个布尔已删：一条 assistant message 结束 ≠ 整轮结束。
 
 `snapshot` 是**替换基线**，不是叠加。它在**同一个读事务**里取下面这些，信封上的 `seq`
 就是那个切点（不存在「快照到 N、另一个 GET 读到 N+10」）：

@@ -427,8 +427,8 @@ pub struct Desktop {
     turn_error: Option<String>,
     pub(crate) loading: bool,
     input: Entity<TextareaState>,
-    /// 正在生成的那条助手消息（流式）。
-    live: Option<String>,
+    /// 正在生成的那几条助手消息（流式；onYield 的多段各一条，#80）。
+    live_messages: Vec<crate::session_state::MessageState>,
     /// 共享给 tokio 任务的流式状态。
     live_state: Live,
     /// 有没有一条流正在跑，防止重复点火。
@@ -1569,7 +1569,7 @@ impl Desktop {
             route_drift: Vec::new(),
             engine_node: None,
             device: None,
-            live: None,
+            live_messages: vec![],
             live_state: Live::new(),
             streaming: false,
             pending: None,
@@ -3402,7 +3402,7 @@ impl Desktop {
             text: text.clone(),
             anchor: anchor.clone(),
         });
-        self.live = Some(String::new());
+        self.live_messages.clear();
         self.live_tools.clear();
         // **不换 Live**：常连的合帧循环靠 `Arc::ptr_eq` 认身份，换掉会让循环退场。
         self.live_state.reset_round();
@@ -3567,7 +3567,7 @@ impl Desktop {
     ) {
         self.drop_optimistic(text);
         self.streaming = false;
-        self.live = None;
+        self.live_messages.clear();
         self.live_tools.clear();
         let n = self.outbox.enqueue(crate::outbox::Item::new(
             session,
@@ -3906,8 +3906,11 @@ impl Desktop {
             return;
         }
         self.stream_for = Some(id);
-        self.live = None;
+        self.live_messages.clear();
         self.live_state = Live::new();
+        // 这份 Live 属于哪条会话：之后信封 sessionId 对不上的帧整条丢弃
+        // （切会话后旧会话的回包不写进新会话，#80 判据）。
+        self.live_state.bind_session(id);
         // 换会话 = 主动换订阅：不把上一条会话的「断了 / 倒计时」带过来。
         // `Offline` 不画状态条（没断过就不说断），新的一圈连上就转 `Online`。
         self.link = Link::Offline;
@@ -4053,10 +4056,16 @@ impl Desktop {
         })
         .detach();
 
-        // UI 侧 16ms 一帧：把攒下的字写进气泡。
+        // UI 侧 16ms 一帧：把状态机归好账的变化写进界面（#80）。
         let live = self.live_state.clone();
         cx.spawn(async move |this, cx| {
-            // 看门狗：这一轮最后一条「有新东西」的时刻。
+            // 看门狗**只剩一条**：快照明说「此刻没有 run、没有正在生成的消息」时，
+            // 8 秒还没动静就判「这一轮没起来」。
+            //
+            // 「在线 30 秒无正文就失败」的通用判定**已删**（#80 判据 9）：sleeping /
+            // waiting / park / 长 afterRun 都不是文本超时 —— 那些局面里 run 在场，
+            // 状态机的 `idle_snapshot` 是 false，看门狗根本不点火。真正的传输健康
+            // 归 `nous_engine::link`（状态条上的倒计时）。
             let mut last_change = std::time::Instant::now();
             // 收到过「此刻没在生成」的快照。上游报错时失败事件可能早于我们订阅，
             // 之后这条流只剩一个空 snapshot —— 不设上限就会永远停在「停止」。
@@ -4079,85 +4088,82 @@ impl Desktop {
                             return false;
                         }
                         let Some(drained) = drained else {
-                            // 没有新事件：把「永远等下去」变成一句能重试的话。
-                            //
-                            // 但**流断着的时候不判**：没输出是因为连接没了，不是模型卡住 ——
-                            // 那种时候该出现的是状态条上的倒计时，不是「30 秒没有任何输出」
-                            // 的红条（Desk#62 把这两件事分开了）。
-                            if this.streaming && this.link.is_online() {
-                                let limit = if idle_snapshot {
-                                    Duration::from_secs(8)
-                                } else {
-                                    Duration::from_secs(30)
-                                };
-                                if last_change.elapsed() > limit {
-                                    this.live = None;
-                                    this.streaming = false;
-                                    if !this.user_stopped {
-                                        let why = if idle_snapshot {
-                                            "这一轮没有跑起来（引擎那边没有正在生成的消息）"
-                                        } else {
-                                            "30 秒没有任何输出"
-                                        };
-                                        log::warn!("{why}，判定本轮失败");
-                                        // 你看着屏幕时，红条自己会跳出来；不看着才需要声音。
-                                        crate::sound::chime(
-                                            this.sound,
-                                            crate::sound::Cue::Error,
-                                            !this.focused,
-                                        );
-                                        this.turn_error = Some(format!("{why}，可以重试"));
-                                    }
-                                    cx.notify();
+                            // 没有新事件：「这一轮没起来」是唯一还剩的看门狗。
+                            // 流断着的时候不判：没输出是因为连接没了，不是模型卡住
+                            // （Desk#62：那种时候该出现的是状态条上的倒计时）。
+                            if this.streaming && this.link.is_online() && idle_snapshot
+                                && last_change.elapsed() > Duration::from_secs(8)
+                            {
+                                this.live_messages.clear();
+                                this.streaming = false;
+                                if !this.user_stopped {
+                                    log::warn!("这一轮没有跑起来（引擎那边没有正在生成的消息）");
+                                    // 你看着屏幕时，红条自己会跳出来；不看着才需要声音。
+                                    crate::sound::chime(
+                                        this.sound,
+                                        crate::sound::Cue::Error,
+                                        !this.focused,
+                                    );
+                                    this.turn_error = Some("这一轮没有跑起来，可以重试".to_string());
                                 }
+                                cx.notify();
                             }
                             return true;
                         };
                         last_change = std::time::Instant::now();
-                        if drained.idle_snapshot && drained.text.is_empty() && !drained.done {
-                            idle_snapshot = true;
-                        }
-                        if let Some(err) = drained.error {
-                            this.live = None;
+                        idle_snapshot = drained.state.idle_snapshot;
+                        // ── 前台失败 → 红条（#80：归因到这一轮的才走这条通道）──
+                        if let Some(why) = drained.notices.foreground_error.clone() {
+                            this.live_messages.clear();
                             this.streaming = false;
                             if this.user_stopped {
                                 // 用户按了停止：流被掐断是**预期**，别弹红条。
-                                log::info!("停止后流断开，按预期忽略：{err}");
+                                log::info!("停止后流断开，按预期忽略：{why}");
                             } else {
-                                log::warn!("生成失败：{err}");
+                                log::warn!("生成失败：{why}");
                                 crate::sound::chime(
                                     this.sound,
                                     crate::sound::Cue::Error,
                                     !this.focused,
                                 );
-                                this.turn_error = Some(err);
+                                this.turn_error = Some(why);
                             }
                             cx.notify();
                             return true;
                         }
-                        this.live = Some(drained.text);
+                        // ── 后台任务失败：只记账，不动前台 ──
+                        // afterRun / compaction / 后台工具的失败不许把已答的
+                        // submission retroactively 改成失败（#80 判据 5/6）。
+                        for (task_id, why) in &drained.notices.background_failures {
+                            log::warn!("后台任务失败（taskId={task_id}，不动前台）：{why}");
+                        }
+                        // ── 消息正文（onYield 的多段各一条气泡）──
+                        this.live_messages = drained.state.messages.clone();
                         // 工具卡片：这一轮调过哪些工具，SSE 里是带名字的（`ToolRun.name`）。
-                        // 以前 `Drained.tools` 没人看，所以 `live.rs` 里那两个字段一直是死代码。
                         this.live_tools = drained.tools;
                         // SSE 首帧带来的时间戳：按天分组目录靠它，不自己编日期。
                         if let Some(times) = drained.times {
                             this.nav.times = times;
                         }
                         this.scroll.scroll_to_bottom();
-                        if drained.done {
-                            // 一轮结束：交出去，历史以引擎为准重拉一遍。流不关，继续等下一轮。
-                            // **只在窗口不在前台时响**：正看着它跑完，视觉反馈已经够了；
-                            // 而"发出去、切去干活、回来看见跑完了"正是这一声的全部意义。
-                            crate::sound::chime(
-                                this.sound,
-                                crate::sound::Cue::Done,
-                                !this.focused,
-                            );
+                        // ── 本轮收场：交出去，历史以引擎为准重拉一遍 ──
+                        // 完成音的判据是「答过了」+ run 收场，不是每条 message_end
+                        // （#80 判据 10：一条 message_end ≠ 整轮完成）。
+                        if drained.notices.run_settled {
                             this.streaming = false;
-                            idle_snapshot = false;
-                            reload = true;
                             // 转成历史之前先收起来：历史版会按引擎的说法重画一遍。
+                            this.live_messages.clear();
                             this.live_tools.clear();
+                            if drained.notices.answered && !this.user_stopped {
+                                // **只在窗口不在前台时响**：正看着它跑完，视觉反馈已经够了；
+                                // 而"发出去、切去干活、回来看见跑完了"正是这一声的全部意义。
+                                crate::sound::chime(
+                                    this.sound,
+                                    crate::sound::Cue::Done,
+                                    !this.focused,
+                                );
+                            }
+                            reload = true;
                         }
                         cx.notify();
                         true
@@ -4168,7 +4174,6 @@ impl Desktop {
                 }
                 if reload {
                     let _ = this.update(cx, |this, cx| {
-                        this.live = None;
                         this.select_session(id, true, cx);
                     });
                 }
@@ -4208,7 +4213,7 @@ impl Desktop {
                 Err(e) => log::warn!("停止任务没跑完：{e}"),
             }
             let _ = this.update(cx, |this, cx| {
-                this.live = None;
+                this.live_messages.clear();
                 this.select_session(id, true, cx);
             });
         })
@@ -4473,7 +4478,7 @@ impl Desktop {
         self.entries_error = None;
         self.turn_error = None;
         self.retry.idle();
-        self.live = None;
+        self.live_messages.clear();
         self.live_state = Live::new();
         self.stream_for = None;
         // 主动断开：不是「断了」，状态条不该跳出来。
@@ -6339,29 +6344,37 @@ impl Desktop {
         for t in &self.live_tools {
             out.push(self.tool_card(&format!("live-{}", t.id), Some(&t.name), &t.output, cx));
         }
-        // 正在生成的那条：跟助手气泡同一个样子，只是文字还在长。
-        if let Some(live) = &self.live {
-            if !live.is_empty() {
-                out.push(
-                    div()
-                        .flex()
-                        .justify_start()
-                        .px(t().d(12.))
-                        .py(t().d(4.))
-                        .child(
-                            div()
-                                .max_w(t().d(480.))
-                                .px(t().d(12.))
-                                .py(t().d(8.))
-                                .rounded(t().r(6.))
-                                .bg(rgb(t().p.bubble_other))
-                                .child(live.clone()),
-                        )
-                        .into_any_element(),
-                );
+        // 正在生成的消息：跟助手气泡同一个样子，只是文字还在长。
+        // onYield 的多段各一条（#80：一条 assistant message 结束 ≠ 整轮结束，
+        // 上一段不清、下一段不提前结束）。
+        for message in &self.live_messages {
+            let text = message.text();
+            if text.is_empty() {
+                continue;
             }
+            out.push(self.live_bubble(&text, cx));
         }
         out
+    }
+
+    /// 正在生成的那条助手消息的气泡：跟 `bubble` 同一个样子（同一套间距 / 圆角 /
+    /// 底色），只是文字还在长。抽出来是因为 onYield 会一次画多条。
+    fn live_bubble(&self, text: &str, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .justify_start()
+            .px(t().d(12.))
+            .py(t().d(4.))
+            .child(
+                div()
+                    .max_w(t().d(480.))
+                    .px(t().d(12.))
+                    .py(t().d(8.))
+                    .rounded(t().r(6.))
+                    .bg(rgb(t().p.bubble_other))
+                    .child(text.to_string()),
+            )
+            .into_any_element()
     }
 
     // ── 会话内跳转：目录 + 历史抽屉（J + 9） ────────────────────────────

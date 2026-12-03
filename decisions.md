@@ -3251,3 +3251,41 @@ steer/followUp 混排、abort `keep`/`withdraw` 之后 id 顺序和真实队列�
 5. **场景桩 ≠ 真实契约（上游 bug 待修）。** `Nous/Server/src/scenarios.rs` 的 `steer-followup`
    写的是 `{kind, submissionId, requestId}`，与 `harness/inbox.rs::InboxItem` 不符。已记入
    `wire.md`「被上游阻塞」；Nous 修好前，`steer-followup.json` 的 `pi.inbox` 段不能当形状依据。
+
+## 2026-12-09 · Desk-A1：会话实时状态机（message / run / submission / connection 分家）（#80）
+
+**选了什么**：新增纯 reducer `crates/nousdesk/src/session_state.rs`（`SessionState` +
+`UiNotices`），把旧 `LiveState` 里 `streaming + done + error` 三个压扁的维度拆开：
+connection 归 `nous_engine::link`（不存第二份）；run 身份 = `live.run.taskId`；
+每条 assistant message 各自定稿（onYield 多段）；每条 submission 按 `submissionId`
+关联；afterRun / 后台任务按 `taskId` 归因。`Live` 只剩传输侧（信封校验、round、
+工具卡正文、时间戳、权威重拉请求）。
+
+**为什么**：
+1. **一条 message_end ≠ 整轮结束**。旧代码一条 `message_end(pi.assistant)` 就置 done、
+   恢复发送、清工具卡、重拉历史 —— onYield / afterRun 落地后全不成立。整轮收场的
+   真相只在「run 没了」：run_end 是未知关键帧 → 权威重拉 → 新快照整份替换，
+   `live.run` 缺席才 settle。判据可离线验（夹具 afterrun.json / park.json /
+   retry-poll-limit.json 全部喂得进去）。
+2. **30 秒无正文的通用判定删掉**。sleeping / waiting / park / 长 afterRun 都有 run
+   在场，`idle_snapshot`（run 与 generation.message **都**不在）才是「这一轮没起来」
+   的证据；传输健康归 link 的倒计时。看门狗只剩这一条（8 秒）。
+3. **失败归因按 task / owner 分**。generation task 挂了 → 前台红条 + 本轮结算；
+   afterRun / compaction / 后台工具挂了 → 只记这条任务，已答的 submission 不许被
+   retroactively 改成失败。`unanswered` 按 reason 分语义（turn_limit / reset /
+   abort / model_error / 其他），abort 与 reset 不出红条（按预期发生的事）。
+4. **streaming 门 = run 在场且相位不是 afterRun**。onYield 续跑期间输入区保持锁
+   （「续跑不得提前恢复空闲」）；afterRun 期间答已落、后台在跑，输入区回到能发
+   ——旧 Desk 在 message_end 就恢复发，对 onYield 恰好错、对 afterRun 恰好对。
+5. **完成音的判据 = run 收场且答过**，不是每条 message_end（判据 10）。
+
+**反悔点**：
+1. **`prepare` / `finish` / `drain` 三个相位快照不单独区分**，按可得证据落
+   Prepare / Streaming / Tools（判据 8 说的是「能恢复」，不是「逐相位可见」）。引擎
+   将来若在 `live.generation` 里加相位字段，再细分。
+2. **重连竞态窗口**（`start_stream` 建 Live → `reset_round` 之间）理论上能吃到旧轮
+   事件，但随后的 reset 整份清状态，效果被抹掉；round 号守卫再兜一层。
+3. **后台任务失败目前只记日志**（不动红条）。Desk-A2 工具时间线落地后，那条失败
+   应该画在它自己的卡片上 —— 届时把 `UiNotices::background_failures` 接到那里。
+4. **abort / reset 的 unanswered 不出红条**，只结算轮 + 记日志。若真人验下来用户
+   觉得「点了没反应」，再补一个中性提示条（那是外观，要先出 demo）。

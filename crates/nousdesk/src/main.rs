@@ -83,6 +83,7 @@ mod resources_probe_tests;
 mod resources_tests;
 mod search;
 mod session_nav;
+mod session_state;
 mod settings;
 mod sound;
 mod slash;
