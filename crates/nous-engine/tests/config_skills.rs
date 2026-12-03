@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use nous_engine::types::{ConfigPatch, RelativeChange};
+use nous_engine::types::{ConfigPatch, ModelRef, RelativeChange};
 use nous_engine::EngineClient;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -123,7 +123,7 @@ async fn add_only_still_has_both_keys() {
 async fn empty_change_omits_skills_field() {
     let (base, recorded) = fake_engine(SESSION_CONFIG_BODY).await;
     let patch = ConfigPatch {
-        model: Some("p/m".into()),
+        model: Some(ModelRef::new("p", "m")),
         skills: Some(RelativeChange::default()),
         ..Default::default()
     };
@@ -133,5 +133,10 @@ async fn empty_change_omits_skills_field() {
         body.get("skills").is_none(),
         "增删都空时整个 skills 字段该省略：{body}"
     );
-    assert_eq!(body["model"], serde_json::json!("p/m"));
+    // 发的是对象（引擎 config 契约），不是字符串。
+    assert_eq!(
+        body["model"],
+        serde_json::json!({ "provider": "p", "modelId": "m" }),
+        "model 必须是 {{provider, modelId}} 对象：{body}"
+    );
 }

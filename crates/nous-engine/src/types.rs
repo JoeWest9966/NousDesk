@@ -792,6 +792,11 @@ impl ModelRef {
     pub fn key(&self) -> String {
         format!("{}/{}", self.provider, self.model_id)
     }
+
+    /// 从拆开的 `(provider, modelId)` 拼一个引用；`extra` 留空（普通换模型用不到）。
+    pub fn new(provider: impl Into<String>, model_id: impl Into<String>) -> Self {
+        Self { provider: provider.into(), model_id: model_id.into(), extra: HashMap::new() }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1205,6 +1210,32 @@ impl Prompt {
     }
 }
 
+/// `SessionConfig.model` 的兼容解析：引擎回的是 `{provider, modelId}` **对象**（
+/// 这是 `POST /config` 的契约形状），但老引擎 / 某些路径也可能回 `"provider/modelId"`
+/// **字符串**。两种都收下，统一归一成 `"provider/modelId"` 字符串 —— 面板和 `Session`
+/// 内部只认这一个键。收到看不懂的形状当 `null`，不让整份回包因一个字段解析失败。
+fn de_model_key<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize as _;
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match value {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(key)) => Some(key),
+        Some(serde_json::Value::Object(map)) => {
+            match (
+                map.get("provider").and_then(|v| v.as_str()),
+                map.get("modelId").and_then(|v| v.as_str()),
+            ) {
+                (Some(provider), Some(model_id)) => Some(format!("{provider}/{model_id}")),
+                _ => None,
+            }
+        }
+        Some(_) => None,
+    })
+}
+
 /// `POST /v1/sessions/:id/config` 的回包。**回的是生效值，不是请求值** ——
 /// 服务端先 `configure` 再读 agent 状态回来，前端拿它重画就不会跟真相分叉。
 ///
@@ -1221,6 +1252,9 @@ pub struct SessionConfig {
     pub id: i64,
     #[serde(default)]
     pub skills: Vec<String>,
+    /// 回包是生效值：新引擎是 `{provider, modelId}` 对象，老引擎是 `"p/m"` 字符串。
+    /// 这里两种都收，归一成 `"provider/modelId"`（见 [`de_model_key`]）。
+    #[serde(default, deserialize_with = "de_model_key")]
     pub model: Option<String>,
     pub thinking_level: Option<serde_json::Value>,
     pub template: Option<String>,
@@ -1270,9 +1304,12 @@ fn relative_change_is_empty(v: &Option<RelativeChange>) -> bool {
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigPatch {
-    /// `"provider/modelId"`，比如 `Qoder/DeepSeek-Flash`。
+    /// `{provider, modelId}` 对象 —— 引擎 `POST /v1/sessions/:id/config` 的契约形状
+    /// （`configure_session` 原样写进 `pi.agent.model`，`/v1/sessions` 再按对象拼回
+    /// `"provider/modelId"` 字符串）。**不能发字符串**：发字符串会被原样存成字符串，
+    /// 列表投影按对象读 → `model: null`，面板模型列永远空（见 `坑.md`）。
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
+    pub model: Option<ModelRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<String>,
     /// **相对改法**：内核只增删差集，不是把完整数组写回去 ——
