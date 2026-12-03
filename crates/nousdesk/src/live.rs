@@ -147,7 +147,12 @@ impl Live {
         state.error = None;
         state.idle_snapshot = false;
         state.tools.clear();
+        // `#79`：**重拉请求必须清**。它是「上一条流」里某帧的身份（`sessionId` + `seq`），
+        // 留着的话下一轮第一帧就会拿一条陈旧的请求去断流重连 —— 白断一次。
+        state.resync = None;
         // 换一轮不清时间：目录按天分组靠它，清了会闪回「更早」。
+        // 也不清 `snapshot`：它是**最近一次权威基线**，清掉只会让读它的人（Desk-A1 #80）
+        // 看不到任何事实。新一轮的 run 由随后的帧 + 下一次快照校正。
     }
 
     /// 这两份 `Live` 是不是**同一轮**（每次 `send()` 都会换一个新的）。
@@ -901,6 +906,51 @@ mod tests {
             live.drain().is_none(),
             "噪音帧既不改状态也不该让 UI 重绘"
         );
+    }
+
+    /// 换一轮（`send()` 那一刻）要清掉**陈旧的**重拉请求：它的 `seq` 属于上一条流，
+    /// 留着的话下一轮第一帧就会白断一次连接。
+    #[test]
+    fn 换轮清掉陈旧的重拉请求() {
+        let live = Live::new();
+        live.ingest_frame(&nous_engine::Frame::with_envelope(
+            SseEvent::Other {
+                type_name: "run_end".into(),
+                payload: serde_json::json!({}),
+            },
+            nous_engine::Envelope {
+                session_id: Some(1),
+                seq: Some(9),
+                seq_from: None,
+            },
+        ));
+        assert!(live.take_resync().is_some(), "先有一条请求");
+        // 再放一条回去，然后换轮。
+        live.ingest_frame(&nous_engine::Frame::with_envelope(
+            SseEvent::Other {
+                type_name: "inbox_update".into(),
+                payload: serde_json::json!({}),
+            },
+            nous_engine::Envelope {
+                session_id: Some(1),
+                seq: Some(10),
+                seq_from: None,
+            },
+        ));
+        assert!(live.take_resync().is_some());
+        live.ingest_frame(&nous_engine::Frame::with_envelope(
+            SseEvent::Other {
+                type_name: "inbox_update".into(),
+                payload: serde_json::json!({}),
+            },
+            nous_engine::Envelope {
+                session_id: Some(1),
+                seq: Some(11),
+                seq_from: None,
+            },
+        ));
+        live.reset_round();
+        assert!(live.take_resync().is_none(), "换轮之后不该还挂着上一条流的请求");
     }
 
     /// 老引擎一帧都不带信封：`ingest` 这条路照样工作（不许因为缺 `seq` 就罢工）。
