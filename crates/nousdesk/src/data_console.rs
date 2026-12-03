@@ -747,7 +747,7 @@ impl BucketAt for CostBucket {
 /// 不许把两者混成一个布尔：那样「灰着但偷偷拉」或「能拉却继续灰」都测不出来。
 pub(crate) fn archive_should_fetch(caps: Option<&nous_engine::Capabilities>) -> bool {
     caps.is_some_and(|caps| {
-        crate::capability::gate(caps, crate::capability::Feature::Archive)
+        crate::capability::gate_feature(caps, crate::capability::Feature::Archive)
             == crate::capability::Gate::Enabled
     })
 }

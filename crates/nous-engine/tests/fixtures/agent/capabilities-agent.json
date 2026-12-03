@@ -1,0 +1,92 @@
+{
+  "_captured_at": "2026-12-03",
+  "_engine_version": "0.1.50",
+  "_provenance": {
+    "source": "GET /v1/capabilities 的 `agent` 键（现抓，逐字节）",
+    "repo": "JoeWest9966/Nous",
+    "commit": "0.1.50 build f555d43a（Nous main @ #156 合入之后）",
+    "host": "远程开发机 cnb.space（临时库）",
+    "environment": "faux 引擎（NOUS_PROVIDER=faux）+ 空库"
+  },
+  "agent": {
+    "contract": 2,
+    "snapshot": {
+      "cut": "seq",
+      "fields": [
+        "session",
+        "generation",
+        "live",
+        "entries",
+        "tasks",
+        "submissions",
+        "documents",
+        "signals",
+        "context"
+      ]
+    },
+    "events": {
+      "identity": [
+        "sessionId",
+        "seq",
+        "taskId",
+        "submissionId",
+        "requestId",
+        "callId",
+        "parentCallId",
+        "messageId",
+        "entryId"
+      ],
+      "runIdentity": "live.run.taskId",
+      "seq": {
+        "last": "seq",
+        "first": "seqFrom",
+        "gapsAreLossless": true
+      },
+      "slowConsumer": "disconnect"
+    },
+    "features": {
+      "signals": true,
+      "approvals": false,
+      "steer": false,
+      "followUp": true,
+      "reset": false,
+      "handoff": false,
+      "compaction": {
+        "configure": true,
+        "manual": false,
+        "auto": false,
+        "triggers": []
+      },
+      "nestedTools": {
+        "snapshot": true,
+        "events": false
+      },
+      "backgroundTasks": {
+        "observe": true,
+        "signal": true,
+        "abort": false
+      }
+    },
+    "whenBusy": {
+      "accepted": [
+        "queue",
+        "interrupt",
+        "followUp"
+      ],
+      "aliases": {
+        "followUp": "queue"
+      },
+      "unsupported": [
+        "steer",
+        "reject"
+      ]
+    },
+    "extensions": {
+      "protocol": 4,
+      "stateDocument": "pi.ext",
+      "reload": true,
+      "probe": true,
+      "registryRefresh": "reload"
+    }
+  }
+}

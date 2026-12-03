@@ -230,6 +230,22 @@ for assert_name in fs_dirs.start fs_dirs.enter config.skills.add config.skills.r
     || { echo "FAIL: config 面板对表少了一条断言：$assert_name"; exit 1; }
 done
 
+# Desk#79 / Nous#156：SSE 信封 + 完整快照基线。
+#
+# 少一条就是那一类静默回归又能滑过去：
+# - `sse.snapshot.envelope.*` 掉了 → 快照没有切点，"快照到 N、另一个 GET 读到 N+10"
+#   这种对不上账的局面没人发现；
+# - `sse.frame.session` 掉了 → 帧可能挂到别的会话上，那是串会话；
+# - `sse.snapshot.cut.seq` / `.live` 掉了 → 引擎声明了快照九件却没真给。
+for assert_name in sse.snapshot sse.snapshot.envelope.session sse.snapshot.envelope.seq \
+                  sse.snapshot.session sse.snapshot.cut.seq sse.snapshot.live \
+                  sse.frame.session sse.message_start sse.entry_appended sse.message_end; do
+  grep -q "^ASSERT OK $assert_name" "$WORK/positive.log" \
+    || { echo "FAIL: SSE 信封 / 快照基线少了一条断言：$assert_name"; \
+         echo "      （若是 SKIP：引擎没有 capabilities.agent —— Desk 认 contract 2，换新引擎再跑）"; \
+         exit 1; }
+done
+
 # 负向哨兵：错 token 必须 401，且会话 / entries 条数不变。
 # 若这里居然全绿，说明 401 闸门失效 —— 把 sentinel 反过来验一次：
 # 探针自己会把「没被挡住」报 FAIL，脚本跟着红。

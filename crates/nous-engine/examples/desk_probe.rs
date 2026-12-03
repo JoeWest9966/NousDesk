@@ -10,10 +10,15 @@
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use nous_engine::sse::SseEvent;
+use nous_engine::sse::{Frame, SseEvent};
 use nous_engine::resource::{pending_unit_count, Repo};
 use nous_engine::types::{CreateSession, Entries};
 use nous_engine::{ElementKind, EngineClient, EngineError, PinClient, PinError, StatsClient};
+
+/// Desk 认的合同主版本（探针只用来打诊断，判定在 `capability.rs`）。
+fn nousdesk_contract_hint() -> u32 {
+    2
+}
 
 fn assert_line(ok: bool, label: &str, detail: impl std::fmt::Display) {
     println!("ASSERT {} {} | {}", if ok { "OK" } else { "FAIL" }, label, detail);
@@ -1055,16 +1060,77 @@ async fn main() {
 
     // ── SSE：先订阅、等 snapshot，再发消息 ──────────────────────────
     let mut stream = good.events(id).await.expect("SSE 200").boxed_local();
-    let first = tokio::time::timeout(Duration::from_secs(5), stream.next())
+    let first: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
         .await
         .expect("SSE 首帧及时")
         .expect("SSE 有首帧")
         .expect("首帧可解析");
+    assert_line(first.is_snapshot(), "sse.snapshot", first.event.type_name());
+    // #79 / #156：首帧的信封（`sessionId` + `seq`）是快照的**切点**。没有它就没法跟
+    // 后续帧对账 —— 「快照到 N、另一个 GET 读到 N+10」那种事会安静地发生。
     assert_line(
-        matches!(first, SseEvent::Snapshot { .. }),
-        "sse.snapshot",
-        format!("{first:?}").chars().take(80).collect::<String>(),
+        first.session_id() == Some(id),
+        "sse.snapshot.envelope.session",
+        format!("{:?}", first.session_id()),
     );
+    assert_line(
+        first.seq().is_some(),
+        "sse.snapshot.envelope.seq",
+        format!("{:?}", first.seq()),
+    );
+    // #79：完整基线的九件。老引擎少几件不算错（加法键），但**声明了就得真给**。
+    if let SseEvent::Snapshot(snapshot) = &first.event {
+        assert_line(
+            snapshot.session.is_some(),
+            "sse.snapshot.session",
+            snapshot.session.is_some(),
+        );
+        // `session` 之外的部分**只按引擎声明去验**（`tasks` 为空到底是「没有活任务」还是
+        // 「引擎不给」这里分不出来 —— 空表不是证据）。判据在 `sse.rs` 的夹具测试里。
+        match caps.agent() {
+            Some(agent) => {
+                if agent.snapshot_cut_is_seq() {
+                    assert_line(
+                        first.seq().is_some(),
+                        "sse.snapshot.cut.seq",
+                        format!("{:?}", first.seq()),
+                    );
+                } else {
+                    println!("SKIP sse.snapshot.cut.seq | 引擎没声明 agent.snapshot.cut == seq");
+                }
+                if agent
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.has("live"))
+                {
+                    // `live` 是**可选**的：会话没有 `pi.live` 文档时引擎给 `null`（空会话
+                    // 就是这种）。所以判据是「有没有 `live` 必须跟有没有 `pi.live` 文档一致」，
+                    // 不是「声明了就必须有」—— 后者在空会话上会误报。
+                    let has_live_doc = snapshot
+                        .documents
+                        .iter()
+                        .any(|document| document.kind == "pi.live");
+                    assert_line(
+                        snapshot.live.is_some() == has_live_doc,
+                        "sse.snapshot.live",
+                        format!("live={} pi.live 文档={has_live_doc}", snapshot.live.is_some()),
+                    );
+                } else {
+                    println!("SKIP sse.snapshot.live | 引擎没声明 agent.snapshot.fields 里有 live");
+                }
+            }
+            // 老引擎（没有 `agent` 块）：两条 SKIP，并且**明说**是引擎缺声明 ——
+            // 不是适配没做。`check-desk.sh` 会因此红，那是要的：本仓的合同是 2。
+            None => {
+                println!(
+                    "SKIP sse.snapshot.cut.seq | 引擎没有 capabilities.agent（engine {}，Desk 认 contract {}）",
+                    caps.server.version,
+                    nousdesk_contract_hint()
+                );
+                println!("SKIP sse.snapshot.live | 同上");
+            }
+        }
+    }
 
     let submission = good
         .send_message(id, "ping", "desk-probe-1")
@@ -1084,8 +1150,16 @@ async fn main() {
             .await
             .expect("SSE 帧及时");
         let Some(frame) = frame else { break };
-        let frame = frame.expect("SSE 帧可解析");
-        match frame {
+        let frame: Frame = frame.expect("SSE 帧可解析");
+        // #79：后续帧也带信封。会话 id 必须与订阅的那条一致（串会话 = 最坏的一种错）。
+        if let Some(session) = frame.session_id() {
+            assert_line(
+                session == id,
+                "sse.frame.session",
+                format!("{session} == {id}"),
+            );
+        }
+        match frame.event {
             SseEvent::MessageStart { .. } => starts += 1,
             SseEvent::EntryAppended { entry } => {
                 appended += 1;
@@ -1094,7 +1168,7 @@ async fn main() {
                     entry.as_ref().and_then(|e| e.extra.get("reason"))
                 );
             }
-            SseEvent::MessageEnd { entry } => {
+            SseEvent::MessageEnd { entry, .. } => {
                 ends += 1;
                 done_reason = entry
                     .as_ref()

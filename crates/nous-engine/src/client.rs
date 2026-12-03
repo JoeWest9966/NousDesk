@@ -9,7 +9,8 @@ use serde::Serialize;
 use url::Url;
 
 use crate::capabilities::{Capabilities, ModuleGraph};
-use crate::sse::{SseError, SseEvent};
+use crate::sse::{Frame, SseError};
+use crate::urlencoding;
 use crate::elements::{
     ElementFile, ElementKind, ElementList, ElementPush, ElementReceipt, Elements,
 };
@@ -1391,11 +1392,16 @@ impl EngineClient {
         self.json(resp).await
     }
 
-    /// SSE。拿到的是解析好的事件流，合帧是 UI 层的事。
+    /// SSE。拿到的是**带信封**的帧流（`Frame` = 事件体 + `sessionId`/`seq`/`seqFrom`），
+    /// 合帧是 UI 层的事。
+    ///
+    /// 每帧的 `seq` 是**提交序**，跳号不是丢帧（一条提交可以产 0 帧）。唯一认丢帧的方式
+    /// 是这条流结束 —— 服务端在慢消费者 `Lagged` 时**关流**（`#156` §3），调用方重连
+    /// 拿新 `snapshot`，那是**替换基线**而不是叠加。
     pub async fn events(
         &self,
         id: i64,
-    ) -> Result<impl Stream<Item = Result<SseEvent, SseError>>, EngineError> {
+    ) -> Result<impl Stream<Item = Result<Frame, SseError>>, EngineError> {
         let resp = self
             .sse
             .get(self.url(&format!("v1/sessions/{id}/events"))?)
@@ -1822,6 +1828,10 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("GET", "v1/selection"),
     ("POST", "v1/selection"),
     ("GET", "v1/sessions/:id/events"),
+    // #79 / Nous#139（B2）：signal 投递。审批门、park 唤醒都走这一条 ——
+    // 客户端**不**在 `Sessions` 模块 enabled 上猜它有没有，`capabilities.agent.features.signals`
+    // 才是门（`capability.rs` 的 `Feature::Signals`）。
+    ("POST", "v1/tasks/:id/signal"),
 ];
 /// `EngineClient::client_paths_manifest` 的自由函数别名（静态清单用）。
 pub fn client_paths() -> &'static [(&'static str, &'static str)] {
@@ -1861,18 +1871,6 @@ const RESOURCES: &str = "v1/resources";
 /// 元素库的单条路径。`id` 就是文件名，但仍编码：不对未来形状设限，也防 `/` 穿越。
 fn element_url(kind: ElementKind, id: &str) -> String {
     format!("{ELEMENTS}/{}/{}", kind.dir(), urlencoding(id))
-}
-
-/// 最保守的一层：非 `[A-Za-z0-9._-]` 全部百分号编码。
-fn urlencoding(segment: &str) -> String {
-    let mut out = String::with_capacity(segment.len());
-    for b in segment.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-' => out.push(b as char),
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
 }
 
 /// 写请求体：`{ fields, base?, requestId? }`。空值不出现（服务端按缺省处理）。

@@ -101,19 +101,74 @@ body `{ content, requestId?, waitMs?, whenBusy? }`。
 
 连上先推一帧 `snapshot`，然后是增量事件。**这是桌面的心跳，也是最容易写坏的一层。**
 
-事件类型（`event.type`）：
+事件类型（`event.type`）。**每一帧都带信封**（见下面「帧信封」）：
 
 | type | 我们依赖什么 | 备注 |
 |---|---|---|
-| `snapshot` | `generation?.message`；`entries[].model[].timestamp` | 重连第一帧。有正在生成的消息就续上，没有就只当「连上了」。**`entries` 是唯一的时间源**：`/v1/entries` 不给时间（引擎的 `activity.json` 只按会话记一个时刻），按天分组目录读这里 |
-| `message_start` | `message.role === "assistant"` | user/system 也发，只有 assistant 该开口一个气泡 |
-| `message_update` | `changes[]` | 见下 |
-| `message_end` | `entry.kind === "pi.assistant"` 时收尾 | 助手气泡结束，把攒的字定稿 |
+| `snapshot` | `generation?.message`；`entries[].model[].timestamp`；另有 `live` / `tasks` / `submissions` / `documents` / `signals` / `context`（见「首帧」一节） | 重连第一帧 + **完整基线**（同一读事务、同一 `seq` 切点）。**`entries` 是唯一的时间源**：`/v1/entries` 不给时间（引擎的 `activity.json` 只按会话记一个时刻），按天分组目录读这里 |
+| `message_start` | `message.role === "assistant"`；`messageId` | user/system 也发，只有 assistant 该开口一个气泡 |
+| `message_update` | `changes[]`；`messageId` | 见下 |
+| `message_end` | `entry.kind === "pi.assistant"` 时收尾；`entryId` | 助手气泡结束，把攒的字定稿 |
 | `entry_appended` | `entry.kind` | 别的标签页 / 客户端加的东西；`pi.user` `pi.tool-result` 才补 |
-| `submission` | `record.status === "unanswered"` 时弹错误 | `record.reason` / `record.detail` 是「没答上来」的原因 |
-| `task_failed` | `message` | 任务挂了，弹一句 |
-| `tool_execution_start` | `toolCallId` `toolName` | 开一个工具卡片 |
+| `submission` | `record.status === "unanswered"` 时弹错误；`submissionId` `requestId` | `record.reason` / `record.detail` 是「没答上来」的原因 |
+| `task_failed` | `message` `taskId` | **只在任务进入终态且 `outcome.status == "failed"` 时发**；中途状态与成功的终态都不发。**不带前台/后台归属** —— 后台任务（afterRun / compaction）失败不许被当成前台这一轮失败 |
+| `tool_execution_start` | `toolCallId` `toolName`（嵌套的另有 `parentCallId`） | 开一个工具卡片 |
 | `tool_execution_update` | `toolCallId` `output` | `output.append` / `output.set` 追加 / 覆盖 |
+
+#### 帧信封：`sessionId` + `seq`（#156，Desk#79 承接）
+
+每一帧都带两个**信封**字段（加法，事件体一个字段都不改）：
+
+- `sessionId`（数字）：这一帧属于哪条会话。
+- `seq`（数字）：这一帧对应的**提交序**。快照帧的 `seq` 是**切点**。
+- `seqFrom`（数字，**只在合帧跨提交时出现**）：这一帧合并的第一条提交；`seq` 是最后一条。
+  单提交帧不带它，客户端别把它当「总是有」。
+
+规则：
+
+- **`seq` 跳号不是丢帧。** 一条提交可以产 0 帧，客户端**不许**假设 `seq + 1`。
+  唯一认丢帧的方式是连接被关。
+- **同一份提交重放 = 逐字节相同的帧。** 客户端按身份（`seq` + 对象 id）去重，不按到达顺序。
+- **状态转换不被文本合帧压住**：只有 `message_update` 参与 16ms 合帧；遇到别的帧先把缓冲
+  冲掉再发它（`tool_execution_start` 不许等工具结束）。
+- group commit（Nous D6 #155）不改变逐提交的 `seq` 与发布线序。
+
+稳定身份（能挂对象的键，**不许**用数组下标 / 进程内计数 / 正文 / 到达顺序）：
+
+| 对象 | 身份键 |
+|---|---|
+| 会话 / 提交 | `sessionId`、`seq` |
+| run | `pi.live.run.taskId`（generation 的任务；**没有**单独的 `runId`） |
+| 任务 | `taskId`（`task_failed.taskId`、快照 `tasks[].id`、`live.compactions[].taskId` …） |
+| 提交 / 输入 | `submissionId`、`requestId`（幂等锚） |
+| 工具调用 | `callId`；嵌套调用再加 `parentCallId`（=`<父 callId>/<key>` 的前缀） |
+| 消息 / entry | `messageId`（= entry id）、`entryId`（`entry.id`） |
+
+**流式中的那条消息还没有 entry id**：`message_update` 靠 `sessionId` + `seq` 关联（一条会话
+同一刻只有一条 live generation；`pi.live.generation.startedAt` 是它的开始时刻）。它收尾时才
+变成 entry。**`contentIndex` 是块下标，不是消息身份** —— 别拿它当 key 去重。
+
+#### 首帧 `snapshot`：完整基线（#156，Desk#79 承接）
+
+`snapshot` 是**替换基线**，不是叠加。它在**同一个读事务**里取下面这些，信封上的 `seq`
+就是那个切点（不存在「快照到 N、另一个 GET 读到 N+10」）：
+
+| 字段 | 内容 | 老客户端 |
+|---|---|---|
+| `session` | `GET /v1/sessions` 里那一条 | 同前 |
+| `generation.message` | 正在生成的半截消息（= `live.generation.message`） | 同前 |
+| `entries` | entry 历史，**新的在前**；唯一的时间源 | 同前 |
+| `live` | **完整 `pi.live`**：`run`（`taskId` / `inputs` / `turns` / `first` / `afterRun` / `yield`）、`generation`（`attempt` / `startedAt` / `message` / `retry` / `deferred`）、`tools`、`nestedTools`、`compactions`、`compactionFailure`、`runFailure`。**这一项缺席 = 这条会话没有 `pi.live` 文档**（空会话 / run 从没跑过），不是 `{}` —— 判据是「`pi.live` 文档在不在」，不是「声明了就必须有」（真机踩过，见 `坑.md`） | 加法键 |
+| `tasks` | 活的 `tasks` 记录（`status != "terminal"`），id 升序 | 加法键 |
+| `submissions` | 还没收场的提交（`queued` / `placed` / `unanswered`），**id 升序 = 队列顺序** | 加法键 |
+| `documents` | 会话作用域文档的当前值 `[{documentId, kind, key, value}]`：`pi.inbox`（队列）/ `pi.agent`（设置）/ `pi.live` / **`pi.usage`（用量账本）** …。`value` 是**引擎原文**，客户端不解释它的业务含义；`/v1/stats/*` 才是用量投影，Desk 不从 `pi.usage` 自己算账单 | 加法键 |
+| `signals` | 还没消费 / 没过期的等待键：`{taskId, signal, version?, key, deadline?, arrived}`。`arrived:true` = 值已到、任务还没消费（early signal） | 加法键 |
+| `context` | 当前上下文起点：`{startEntryId, boundary:{entryId, kind, head}}`。`pi.reset` 的 `head` 是自己；`pi.compaction` 的 `head` 是第一条保留的 entry（库里渲染成 `parent`）；两者都没有 = `startEntryId:null`（从第一条起） | 加法键 |
+
+**慢消费者：`broadcast::Lagged` 后关流，不 `continue`。** 服务端不替客户端重放补丁流
+（`docs/streaming.md` §2.2：补丁流不是可独立应用的快照）。落后超过通道容量、或未发送
+字节撞 1MB 硬顶，这条 SSE 连接就被关闭；客户端重连拿一份新 `snapshot`。没有
+`resync_required` 事件 —— 关流本身就是信号，少一种客户端必须解释的帧。
 
 `message_update` 的 `changes[]` —— **全集来自 pi-durable 的 `MessageChange`**
 （`node_modules/@earendil-works/pi-durable/dist/harness/events.d.ts`），不是猜的：
@@ -132,10 +187,99 @@ body `{ content, requestId?, waitMs?, whenBusy? }`。
 其他事件的全集（同一个 d.ts 里的 `AgentEvent`）还有 `run_start` / `run_end` / `turn_start` /
 `turn_end` / `inbox_update` / `agent_changed` / `usage_changed` / `auto_retry_start` /
 `auto_retry_end` / `deferred_poll` / `tool_execution_end` / `compaction_start` / `compaction_end`。
-我们不认识的走 `Other`（`#[serde(other)]`），加事件不该让我们编译失败。
+加事件不该让我们编译失败 —— 但**未知不等于没发生**，见下一条。
+
+#### `pi.inbox`：排队队列（#156 §6，Desk#79 承接强类型）
+
+`snapshot.documents[]` 里 `kind == "pi.inbox"` 的那份文档，`value` 是引擎的 `InboxState`：
+一个**有序**的排队项表。强类型在 `crates/nous-engine/src/inbox.rs`（`InboxState` / `InboxItem`）。
+
+形状的真相是引擎 `crates/Pi/Durable/src/harness/inbox.rs` 的 `InboxItem`（Nous#150 / D1，CLOSED），
+**内部标签枚举 `mode`**：
+
+```jsonc
+{ "items": [
+  { "mode": "steer",    "id": 51, "content": "插一句", "onAbort": "keep" },
+  { "mode": "followUp", "id": 52, "content": [{ "type": "text", "text": "追问" }] },
+  { "mode": "write",    "id": 53, "entry": { "kind": "pi.system", "data": {} } }
+] }
+```
+
+| 字段 | 含义 |
+|---|---|
+| `mode` | `steer`（插进当前 run 下一步）/ `followUp`（排到 run 之后）/ `write`（落一条 entry、不产生回答） |
+| `id` | **对应的 submission id**（`InboxItem::id()` 的语义）。`steer` / `followUp` / `write` 都有 |
+| `content` | `steer` / `followUp` 的用户输入（`UserInput`：字符串或段落数组，引擎侧也是 `Value`，原样透传） |
+| `entry` | `steer` / `followUp` 可选的 `{kind, data}`；`write` 必有的 EntryDraft 原文 |
+| `onAbort` | 只有 `steer` / `followUp`：`"keep"`（abort 时留着）/ `"withdraw"` 或缺席（撤掉） |
+
+**三条硬规矩（踩错就是队列顺序误判）**：
+
+1. **队列顺序 = `items[]` 数组顺序。** 客户端**不许**按 `submission.id` 升序自己重排。
+   steer / followUp 混合、abort `keep` / `withdraw` 之后，id 顺序与真实队列顺序会不一致
+   （`inbox.rs` 的 `queue_order_is_array_order_not_id_order` 就是这么钉的）。
+2. **item 与 submission 靠 `id` 关联**，不是下标、不是到达顺序（`InboxState::resolve`）。
+3. **未知字段原样透传**（每个结构体 `extra`）；**未知 `mode` 不崩**（落 `InboxItem::Other{raw}`）。
+   所以就算引擎将来加第 4 种 mode，也只会落 `Other`，不会把整条会话流打断。
+
+> ⚠ **被上游阻塞**：目前**没有任何已发产物能给出「填了内容的」`pi.inbox` 真实夹具**——
+> `nous-app 0.1.50`（build `f555d43a`）在这些 faux 场景里根本不写 `pi.inbox` 文档（真机验过：
+> 发 `followUp` 直接 `done`、库里没有 `pi.inbox` 记录），而 `Nous/Server/src/scenarios.rs` 的
+> `steer-followup` 场景手写了一份 `{kind, submissionId, requestId}` 的桩，**和上面的真实契约
+> （`mode` / `id` / `content`）对不上**。所以本强类型是按 `Pi/Durable/src/harness/inbox.rs`
+> 的**源码契约**建的（Nous#150 CLOSED），**不是**按已发产物验的；等 Nous 修好场景（或发出真会
+> 落 `pi.inbox` 的引擎）后补一份真夹具再回填。详见 `验证.md` 2026-12-03「被上游阻塞」。
+
+#### 未知事件：保留 type 与 payload，关键族触发权威重拉（Desk#79）
+
+`crates/nous-engine/src/sse.rs` 的 `SseEvent::Other { type_name, payload }` 保留**原始
+`type` 与整份 payload**（`nous_wire` 那边是「丢掉 type 的 `Unknown`」，我们不吃那一套：
+丢掉 type 就再也没法按名字判定「这一条会不会改变关键状态」）。
+
+判据 `SseEvent::resync_policy()`：
+
+| 未知事件的 `type` | 处置 |
+|---|---|
+| 落在 `CRITICAL_FAMILIES` 前缀里（`run_` / `turn_` / `task_` / `submission` / `inbox` / `compaction` / `signal` / `gate` / `approval` / `reset` / `handoff` / `agent_` / `usage_` / `auto_retry` / `retry` / `deferred` / `tool_execution` / `nested` / `park` / `sleep` / `wake` / `queue`），或整名在 `CRITICAL_NAMES` 里（`abort` / `aborted` / `steer` / `followup` / `follow_up`） | **`Refetch`**：`Live::ingest_frame` 记一条 `ResyncRequest`，UI 重连拿新 `snapshot` |
+| 其余（`typing_indicator` / 心跳 / 以后加的纯展示事件） | `Ignore`：记一行 `debug` 日志，不动状态 |
+
+保守方向是明确的：**判不出来就重拉**。重拉一次 `snapshot` 的代价是几十 KB，猜错的代价是
+界面说谎（永远停在「正在生成」或者「还没压缩」）。
+
+重拉是**真的做**，不是只记一行日志：读流那只任务取走这条请求 → 主动结束当前流 → 外面那条
+已有的重连循环连上去拿新 `snapshot`（`app.rs::start_stream`）。两条约束：
+**不自己开第二条读循环**（两份读循环共用一个 `Live` 会把正文灌两遍），
+**冷却 3 秒 + 同一条 `seq` 只认一次**（引擎若每次提交都发一条我们不认识的关键帧，
+不冷却就是重连风暴）。更完整的重同步语义（重复 / 迟到事件、性能预算）归 Desk-A11 #90。
+
+`message_update.changes[]` 里认不出来的 change 也是 `Change::Other { type_name, payload }`，
+但它**不触发重拉**：正文/思考块的增量重拉也补不出来（真相在 entry 里，收尾的 `message_end` 会到）。
 
 **合帧铁律**：`text_delta` 只改内存里的 `Map<contentIndex, String>`，16ms 定时器读一次再
 `cx.notify()`。一个 token 一次 notify 会在 `Entity<T>` 不匹配报错之前，先把 CPU 烧穿。
+
+### POST /v1/tasks/:id/signal
+
+投一个 signal 给一条活任务（审批门、park 唤醒都走这一条；Nous#139 B2 落地，Desk#79 接）。
+
+请求体 `{ signal, version?, key, value, schema? }` —— `version` 缺省 1，`schema` 给了就由引擎
+校验 `value`（**客户端不校验**，那是业务规则）。
+
+回包 `{ "result": <五值之一> }`，HTTP 状态码是结果的镜像：
+
+| `result` | HTTP | 意思 |
+|---|---|---|
+| `delivered` | 200 | 值已落进任务的 memo |
+| `duplicate` | 200 | 同一个 `(signal, key)` 同一版本已投过 —— 幂等命中，**不是失败** |
+| `invalid` | 400 | 值不合 schema / 名字带 `/` / 版本非正 |
+| `closed` | 409 | 任务已收场，不再收 signal |
+| `not_found` | 404 | 没这条任务 |
+
+- **`duplicate` 与 `delivered` 都算「值到了」**：幂等命中说明第一次到了。
+- **`404` 不许当成功**（`坑.md` 98 的置顶就是这么坏的）。
+- 只有 5xx / 429 / 网络错值得重发；`invalid` / `closed` / `not_found` 再发一次拿同一个答案。
+- 门是 `capabilities.agent.features.signals`（Desk 的 `Feature::Signals`），**不是**
+  `Sessions` 模块的 `enabled`：「Sessions 装着」不等于「signal 投得进」。
 
 ### POST /v1/sessions/:id/pin
 
@@ -603,6 +747,162 @@ GET  …/upstream/diff?name=&from=&to=  两个版本之间的文件级增删改�
 所以：启动时打 `GET /v1/device` 记引擎版本，About 里显示，出问题先对版本。
 
 ---
+
+## 能力粒度：`capabilities.agent`（Nous#156，Desk#79 承接）
+
+`Sessions` 模块的 `enabled` 只说「装没装」，说不了「能不能 steer」「审批门在哪」
+「慢客户端会怎样」。桌面端的 `capability.rs` **只读这一块**，不靠 404 猜。
+
+- 顶层 `contract` 从 1 升到 **2**（`whenBusy` 加了 `followUp` 别名、`agent` 是加法块）。
+  Desk 的 `CLIENT_CONTRACT` 也跟着是 2：引擎报 1 时界面出「版本不匹配」横幅。
+- 块里的值按功能票落地推进；**未实现就写 `false`，不写「大概能用」**。
+- 三态：`true` / `false` 整块可用与否；对象表示「同一能力里分几件」，**每件单独给值**
+  （压缩的 configure / manual / auto；嵌套工具的 snapshot / events；后台任务的
+  observe / signal / abort）。客户端**不许拿对象当 truthy**。
+
+<!-- agent-capabilities:start -->
+```json
+{
+  "contract": 2,
+  "snapshot": {
+    "cut": "seq",
+    "fields": [
+      "session", "generation", "live", "entries", "tasks",
+      "submissions", "documents", "signals", "context"
+    ]
+  },
+  "events": {
+    "identity": [
+      "sessionId", "seq", "taskId", "submissionId", "requestId",
+      "callId", "parentCallId", "messageId", "entryId"
+    ],
+    "runIdentity": "live.run.taskId",
+    "seq": { "last": "seq", "first": "seqFrom", "gapsAreLossless": true },
+    "slowConsumer": "disconnect"
+  },
+  "features": {
+    "signals": true,
+    "approvals": false,
+    "steer": false,
+    "followUp": true,
+    "reset": false,
+    "handoff": false,
+    "compaction": { "configure": true, "manual": false, "auto": false, "triggers": [] },
+    "nestedTools": { "snapshot": true, "events": false },
+    "backgroundTasks": { "observe": true, "signal": true, "abort": false }
+  },
+  "whenBusy": {
+    "accepted": ["queue", "interrupt", "followUp"],
+    "aliases": { "followUp": "queue" },
+    "unsupported": ["steer", "reject"]
+  },
+  "extensions": {
+    "protocol": 4,
+    "stateDocument": "pi.ext",
+    "reload": true,
+    "probe": true,
+    "registryRefresh": "reload"
+  }
+}
+```
+<!-- agent-capabilities:end -->
+
+**上面这段 JSON 是 `nous-app 0.1.50` 现抓的原文**（`/v1/capabilities` 的 `agent` 键，
+逐字节）。判据 `crates/nous-engine/tests/fixtures/agent/*.json` 与 `sse.rs` 的单测
+逐条钉住；`crates/nousdesk/src/capability.rs` 的 `agent_gate` 是唯一的消费口。
+
+### Desk 侧的九项门（`Feature::AGENT`）
+
+| Feature | 读的声明 | 探针路径 |
+|---|---|---|
+| `Signals` | `features.signals` | `POST /v1/tasks/{id}/signal` |
+| `Approvals` | `features.approvals` | 同 signal（审批走同一投递端点，门不同） |
+| `Steer` | `features.steer` | `POST /v1/sessions/{id}/messages` |
+| `FollowUp` | `features.followUp` | 同 messages |
+| `Reset` | `features.reset` | 同 messages（reset / handoff 现在**没有** `/v1` 入口） |
+| `Handoff` | `features.handoff` | 同 messages |
+| `Compaction` | `compaction` 的**任意一件**为 true | `POST /v1/sessions/{id}/config` |
+| `NestedTools` | `nestedTools.snapshot` | `GET /v1/sessions/{id}/events` |
+| `BackgroundTasks` | `backgroundTasks` 的**任意一件**为 true | 同 events |
+
+三条规矩：
+
+1. **没有 `agent` 块 = 全部不可用**（老引擎）。不许把「没声明」猜成「大概能用」。
+2. **`Sessions` 模块关着时，九项一项都不亮**：它们的端点全在 `Sessions` 行。
+3. **理由是引擎给的**：模块关着 → 取 `capabilities.reason.message` 原文；模块开着但能力
+   没声明 → 统一那句「服务端未声明这个功能」。客户端**不编**「这个功能还没做」。
+4. **灰态同时拦点击与键盘 Action**：`feature_enabled` 与 `disabled_reason` 是同一个
+   `feature_gate` 的两种消费方式，判定函数只有一份。
+
+### 新旧 Desk × 新旧引擎矩阵
+
+`#79` 的判据 7：两个方向的错配都得说清会怎样。
+
+| | 旧 Desk（contract 1，不认识 `agent`） | 新 Desk（contract 2，读 `agent`） |
+|---|---|---|
+| **旧引擎**（0.1.21 一类：contract 1，无 `agent`，快照只有 `generation` + `entries`） | 正常：`whenBusy` 只发 `queue` / `interrupt`；快照少几个加法键没人读 | **横幅报「版本不匹配」**；`agent_gate` 九项全 `Unknown`（灰 + 「服务端未声明」）；SSE 帧没有信封 → `ingest_frame` 退回 `ingest` 的语义（`Envelope::default()`），正文/工具/收尾一字不变；`snapshot.live` 是 `None`，`SnapshotState` 是空基线（`run_active() == false`） |
+| **新引擎**（0.1.50：contract 2，有 `agent`，快照九件，帧带信封） | 能跑：多出来的加法键被忽略；`whenBusy` 只发 `queue` / `interrupt`（都是新引擎 `accepted` 里的值）；信封字段被旧的 `serde(other)` 忽略 | 正常：九项按声明亮 / 灰；快照整份换基线；`seq` 跳号不报错；未知关键帧触发 `Refetch` |
+| **新引擎 + 只删掉一条声明**（例如把 `signals` 删了） | 行为不变（它本来就不读） | `Feature::Signals` 变灰、点击与键盘都拦住，理由「服务端未声明这个功能」——**删声明必须等于关入口** |
+| **新引擎 + 把 `approvals` 翻成 `true`** | 行为不变（不认识审批） | 门自动亮（`agent_gate` 只读声明），但审批**交互**仍归 Desk-A3 #82 —— 那之前只有门没有面板，入口不出现 |
+
+反过来那一格（旧 Desk × 新引擎）有一条要注意：**旧 Desk 的 `CLIENT_CONTRACT` 是 1，新引擎报
+2，所以旧 Desk 会出横幅**。这是有意的：`#156` 明确说 `contract` 升到 2，旧客户端不该假装
+兼容。真要长期共存，只能在引擎侧给旧客户端一个 contract 1 的投影 —— 那不在本票边界里。
+
+### #79「契约承接」的依据（版本 / contract / 票据）
+
+这条票说的是「承接 Nous#156 的契约」，所以必须写清依据是哪一份，以及**哪些已被真产物确认、
+哪些还等上游**（`#156` 已 CLOSED，但契约里仍有未由产物覆盖的部分，不能写成「全部定稿」）：
+
+| 依据 | 值 | 怎么核的 |
+|---|---|---|
+| 引擎产物 | `nous-app 0.1.50`，`--version` = `nous-app 0.1.50 (build f555d43a, x86_64-unknown-linux-gnu)` | 远程开发机 `GET /v1/capabilities` / `GET /v1/_routes` / 11 条 faux 场景现抓 |
+| ⚠ build 来源 | `f555d43a` **不在** Nous 仓 `main` 的 tag 里（`v0.1.50` tag 是 `74f860d4`）。它是集成分支的构建 —— **运行时行为以这个二进制为准**，不以 tag 源码为准 | `git cat-file -t f555d43a` → 不存在 |
+| contract | `2`（`whenBusy` 加 `followUp` 别名、`agent` 是加法块、快照九件） | `caps.contract == 2`；`CLIENT_CONTRACT = 2` 对应 |
+| 契约总票 | Nous#156 **CLOSED**（2026-12-02）；D1 inbox Nous#150 **CLOSED** | `gh issue view` |
+| 源码契约（inbox） | `crates/Pi/Durable/src/harness/inbox.rs::InboxItem`（`mode` 标签枚举） | 直接读 `main` 源码；**未被任何产物验过**，见「被上游阻塞」 |
+
+**已由 0.1.50 真产物确认**：`capabilities.agent` 块逐字段（`agent_contract.rs` 对表）、
+`/v1/_routes` 191 条、SSE 信封（`sessionId` / `seq` / `seqFrom`）、快照九件与 `pi.live`
+缺席语义、11 条 faux 首帧、`signal` 端点在路由表里。
+
+**仍等上游（不在本票宣称「已定稿」）**：
+- **填了内容的 `pi.inbox` 真实夹具**：0.1.50 根本不写 `pi.inbox`，`scenarios.rs` 的场景桩形状
+  又与真实 `InboxItem` 不符 → 强类型按源码建，**未由产物验**（见 `#### pi.inbox` 那条）。
+- **`pi.usage` 强类型 / 统计语义**：当前只原样透传，等 Nous#152 的形状在产物里出现（见 `验证.md`）。
+- **审批 / steer / reset / handoff / compaction 的行为本体**：`capabilities` 里大多是 `false`，
+  门先按声明亮 / 灰；真跑通是 #133–#155 与 Desk-A3 之后的票。
+
+### 夹具（真实，不是按 Desk 实现反向编的）
+
+`crates/nous-engine/tests/fixtures/agent/` 是 `nous-app 0.1.50` 的 11 条 faux 场景
+（`NOUS_FAUX_SCENARIO=<name>`，目录见 Nous `docs/faux-scenarios.md`）**现抓的首帧**：
+
+| 文件 | 场景 | 能画什么 |
+|---|---|---|
+| `multi-message.json` | `multi-message` | 空会话的首帧（连发两条的序列在 `sse.rs` 里另有一条断言） |
+| `afterrun.json` | `afterrun` | `run.afterRun.tasks` + 活 `pi.afterRun` 任务；答已落库、会话仍忙 |
+| `retry-poll-limit.json` | `retry-poll-limit` | `generation.retry` / `deferred.pollAt` / `run.turns=5` / `runFailure.reason=turn_limit` |
+| `park.json` | `park` | 工具槽 `sleeping` / `waiting`；任务 `sleeping`（带 signal 键）与 `waiting`（`policy:any`） |
+| `approval.json` | `approval` | 审批门：等着的键、已到未消费的键、过期值（不进快照） |
+| `nested.json` | `nested` | 父工具 + 两个嵌套槽（`parentCallId` / `taskId` / `output` / `summary`） |
+| `steer-followup.json` | `steer-followup` | `run.inputs`、`submissions` 的 `requestId`；**`pi.inbox` 那份是场景手写桩（`{kind,submissionId}`），与真实 `InboxItem` 契约不符 —— 别拿它当 `pi.inbox` 形状的依据（见上「被上游阻塞」）** |
+| `reset-handoff.json` | `reset-handoff` | `context.startEntryId` 落在 `pi.reset`，旧 entry 仍在 |
+| `compaction.json` | `compaction` | `live.compactions` / `compactionFailure` / `pi.compaction` 的 `firstKept` 边界 |
+| `recovered.json` | `recovered` | kill -9 之后**收尾的**现场：历史里只有一个 assistant 气泡，`generation` 已清 |
+| `slow-stream.json` | `slow-stream` | 空会话的首帧（40 token/s 的多帧序列另有一条断言） |
+
+复现（远程开发机，`nous-app` 0.1.50）：
+
+```bash
+NOUS_PROVIDER=faux NOUS_FAUX_SCENARIO=<name> NOUS_LISTEN=127.0.0.1:0 nous-app
+curl -N -H "Authorization: Bearer <token>" \
+  "http://<addr>/v1/sessions/1/events" | head -1   # 第一帧 data: 就是这份夹具
+```
+
+**诚实边界**：`状态` 类型的场景给的是**形状**，不是引擎把状态跑过去的过程（park / 审批 /
+压缩 / steer / reset 的转移动本体在 Nous #133–#155）。夹具不按 Desk 当前实现反向编造 ——
+`nested.json` 里那两个嵌套槽 Desk 现在还画不出来（工具时间线归 Desk-A2 #81），夹具照抓。
 
 ## 旧面板取数：已删（Desk#13）
 
