@@ -29,7 +29,7 @@ use gpui_kit::prelude::StatefulInteractiveElement as _;
 use gpui_kit::*;
 use nous_engine::link::Link;
 use nous_engine::pins::PinClient;
-use nous_engine::types::{ConfigPatch, Entry, Session, Unread};
+use nous_engine::types::{ConfigPatch, Entry, ModelRef, Session, Unread};
 use nous_engine::{EngineClient, EngineError};
 use smol::Timer;
 
@@ -3240,7 +3240,10 @@ impl Desktop {
                 }
                 this.cfg_apply(
                     ConfigPatch {
-                        model: Some(format!("{provider}/{model_id}")),
+                        // 发**对象** `{provider, modelId}`：这是引擎 config 的契约形状。
+                        // 发字符串会被原样存成字符串，`/v1/sessions` 按对象读回 null，
+                        // 面板模型列就永远空（曾是这个 bug）。
+                        model: Some(ModelRef::new(provider.clone(), model_id.clone())),
                         ..Default::default()
                     },
                     cx,

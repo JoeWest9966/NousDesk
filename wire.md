@@ -900,6 +900,11 @@ MANIFEST」）：引擎 **0.1.42** 起 `capabilities.modules` 是 16 个，它�
 | `POST` | `/v1/sessions/:id/purge` |
 | `POST` | `/v1/sessions/:id/config` |
 
+> **`/config` 的 `model` 必须是对象 `{provider, modelId}`**（引擎 `configure_session` 原样存进
+> `pi.agent.model`，`/v1/sessions` 再按对象拼回 `"provider/modelId"` 字符串）。发字符串会被存成
+> 字符串、列表投影读回 `null` —— 会话设置模型列就永远空、换模型档位被夹回 `off`（`坑.md` 2026-12-03）。
+> Desk 侧已用 `ModelRef` 发对象。
+
 ### 预设端点（TS 内核同形，Nous#60 恢复）
 
 `Desk#11` 曾把这一族收窄成 12 条并丢掉 `resolved` / 扁平 `spec`，导致模板页画不出关系图、

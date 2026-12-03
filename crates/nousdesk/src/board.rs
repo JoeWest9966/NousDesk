@@ -33,8 +33,8 @@ use gpui_kit::*;
 
 use nous_engine::EngineError;
 use nous_engine::types::{
-    ConfigPatch, CreateSession, CreatedSession, Dirs, Extensions, Machines, Model, Models, Prompt,
-    Prompts, Skill, Skills,
+    ConfigPatch, CreateSession, CreatedSession, Dirs, Extensions, Machines, Model, ModelRef, Models,
+    Prompt, Prompts, Skill, Skills,
 };
 
 use crate::app::Desktop;
@@ -584,7 +584,9 @@ impl Desktop {
         let picked: Vec<String> = self.newchat.picked_skills.iter().cloned().collect();
         let skills = crate::slash::relative_change(&current, &picked);
         let patch = ConfigPatch {
-            model: Some(format!("{provider}/{model_id}")),
+            // 发对象 `{provider, modelId}`，与引擎 config 契约一致（发字符串会被存成
+            // 字符串、列表投影读回 null，模型列空）。
+            model: Some(ModelRef::new(provider.clone(), model_id.clone())),
             thinking_level: Some(self.newchat.level.clone()),
             skills: Some(skills),
             template: Some(self.newchat.template.clone()),
