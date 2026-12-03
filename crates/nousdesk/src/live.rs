@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
-use nous_engine::{Envelope, Live, ResyncPolicy, SseEvent};
+use nous_engine::{Envelope, ResyncPolicy, SseEvent};
 
 use crate::session_nav::entry_key;
 
@@ -69,7 +69,7 @@ pub struct SnapshotState {
     /// 快照的切点（`sessionId` + `seq`）。之后的帧 `seq` 只会更大（不保证 +1）。
     pub envelope: Envelope,
     /// 完整 `pi.live`。
-    pub live: Live,
+    pub live: nous_engine::Live,
     /// 活的 `tasks`（`status != "terminal"`），id 升序。
     pub tasks: Vec<nous_engine::Task>,
     /// 还没收场的提交，id 升序 = 队列顺序。
