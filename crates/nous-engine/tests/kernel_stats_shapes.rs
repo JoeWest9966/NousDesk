@@ -7,11 +7,12 @@
 //!
 //! 更新夹具的方式写在同目录 `README.md`。
 
-use nous_engine::console::{StatsConvs, StatsCost, StatsHealth, StatsOverview, StatsReplay};
+use nous_engine::console::{StatsConvs, StatsCost, StatsHealth, StatsOverview, StatsReplay, StatsUsage};
 
 fn load(name: &str) -> serde_json::Value {
     let raw = match name {
         "overview" => include_str!("fixtures/kernel_stats/stats_overview.json"),
+        "usage" => include_str!("fixtures/kernel_stats/stats_usage.json"),
         "conversations" => include_str!("fixtures/kernel_stats/stats_conversations.json"),
         "conversation" => include_str!("fixtures/kernel_stats/stats_conversation.json"),
         "cost" => include_str!("fixtures/kernel_stats/stats_cost.json"),
@@ -36,6 +37,25 @@ fn overview_wire_deserializes_into_desk_struct() {
     );
     assert!(ov.counts.get("entries") > 0);
     assert!(ov.integrity.checked, "integrity 应真跑过");
+}
+
+#[test]
+fn usage_wire_deserializes_into_desk_struct() {
+    // Desk-A8（#87）：`/v1/stats/usage` 从每会话的 `pi.usage` 文档现算（#152 / D3）。
+    // 端点形状不变：`groupBy` + `totals`（totalTokens / costTotal / requests / errors）+ rows。
+    let u: StatsUsage = serde_json::from_value(load("usage")).expect("usage 形状");
+    assert_eq!(u.group_by, "day");
+    assert!(u.totals.total_tokens > 0, "totalTokens 应有值");
+    assert!(!u.rows.is_empty(), "rows 不该空");
+    // rows 的和回到 totals（归桶不漏）。
+    let sum: i64 = u.rows.iter().map(|r| {
+        r.get("totalTokens").and_then(serde_json::Value::as_i64).unwrap_or(0)
+    }).sum();
+    assert_eq!(sum, u.totals.total_tokens, "rows 的 totalTokens 之和 = totals");
+    let req_sum: i64 = u.rows.iter().map(|r| {
+        r.get("requests").and_then(serde_json::Value::as_i64).unwrap_or(0)
+    }).sum();
+    assert_eq!(req_sum, u.totals.requests, "rows 的 requests 之和 = totals");
 }
 
 #[test]
@@ -83,6 +103,8 @@ fn health_wire_deserializes_into_desk_struct() {
     let h: StatsHealth = serde_json::from_value(load("health")).expect("health 形状");
     assert!(h.tasks.total > 0);
     assert!(!h.tasks.by_status.is_empty());
+    // Desk-A8（#87）判据 6：sleeping 是独立口径，不是 stuck。
+    assert!(h.tasks.sleeping >= 0, "sleeping 字段该在");
     // 维修屏的明细（卡住/最慢/提交/文档）都要有来源。
     assert!(!h.submissions.unanswered.is_empty(), "未答提交应有来源");
     assert!(h.documents.revisions > 0, "document revisions 应有来源");
