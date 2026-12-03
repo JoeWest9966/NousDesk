@@ -92,19 +92,19 @@ pub struct SnapshotState {
 impl SnapshotState {
     /// run 还在跑吗（`pi.live.run` 有值）。**这不是「正在生成一条消息」** ——
     /// afterRun / onYield 的时候 run 在跑、消息已经收尾了。
-    #[cfg_attr(not(test), expect(dead_code, reason = "Desk-A2 / 审批门查询"))]
+    #[expect(dead_code, reason = "Desk-A2 / 审批门查询")]
     pub fn run_active(&self) -> bool {
         self.live.run.is_some()
     }
 
     /// run 的身份（= generation 的那个任务）。
-    #[cfg_attr(not(test), expect(dead_code, reason = "Desk-A2 查询"))]
+    #[expect(dead_code, reason = "Desk-A2 查询")]
     pub fn run_id(&self) -> Option<i64> {
         self.live.run_id()
     }
 
     /// 这条会话此刻在等哪些 signal（`arrived:false` 的那些）。
-    #[cfg_attr(not(test), expect(dead_code, reason = "审批 / park 在 Desk-A4 / A5 消费"))]
+    #[expect(dead_code, reason = "审批 / park 在 Desk-A4 / A5 消费")]
     pub fn waiting_signals(&self) -> impl Iterator<Item = &nous_engine::Signal> {
         self.signals.iter().filter(|signal| !signal.arrived)
     }

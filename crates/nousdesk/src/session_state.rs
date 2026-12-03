@@ -597,7 +597,7 @@ impl SessionState {
     }
 
     /// 这一轮此刻有没有前台错误（红条）。通知走 `UiNotices`，这条给恢复后查询。
-    #[cfg_attr(not(test), expect(dead_code, reason = "恢复后查询"))]
+    #[expect(dead_code, reason = "恢复后查询")]
     pub fn foreground_error(&self) -> Option<String> {
         self.notices.foreground_error.clone()
     }
