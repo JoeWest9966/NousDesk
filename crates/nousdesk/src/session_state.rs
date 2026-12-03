@@ -281,7 +281,7 @@ impl SessionState {
                 id: task.id,
                 kind: task.kind.clone(),
                 background: task.background,
-                status: task.status().cloned(),
+                status: task.status().map(|s| s.to_string()),
                 failed: None,
             })
             .collect();
@@ -317,9 +317,15 @@ impl SessionState {
         }
 
         // ── run：身份是 live.run.taskId ──（快照顶层的 `generation` 与
-        // `live.generation` 是同一份现场，wire.md 明说；两边都认，老引擎只给一边。）
+        // `live.generation` 是同一份现场的两半：顶层只带 message，live 那份带
+        // attempt / retry / deferred。两边都认，老引擎只给一边。）
         let live = &snap.live;
-        let generation = snap.generation.as_ref().or(live.generation.as_ref());
+        let live_generation = live.generation.as_ref();
+        let generation_message = snap
+            .generation
+            .as_ref()
+            .and_then(|g| g.message.as_ref())
+            .or_else(|| live_generation.and_then(|g| g.message.as_ref()));
         let new_run = live.run.as_ref().map(|run| RunState {
             task_id: run.task_id,
             after_run: run
@@ -328,7 +334,7 @@ impl SessionState {
                 .map(|after| after.tasks.clone())
                 .unwrap_or_default(),
             yielded: run.yield_.is_some(),
-            phase: derive_phase(live, generation, &self.messages),
+            phase: derive_phase(live, live_generation, generation_message, &self.messages),
         });
 
         // run Some → None = 本轮收场（判据：run_end 触发权威重拉之后，snapshot
@@ -351,8 +357,7 @@ impl SessionState {
         }
 
         // ── 重连续写：快照带着半截消息就以它为准（改动前的救命语义）──
-        if let Some(text) = generation
-            .and_then(|g| g.message.as_ref())
+        if let Some(text) = generation_message
             .and_then(message_text)
             && !text.is_empty()
         {
@@ -372,8 +377,7 @@ impl SessionState {
 
         // ── 「此刻没有正在生成」：run 与 generation.message **都**不在才算 ──
         // sleeping / waiting / park / 长 afterRun 都有 run 在场，不算空闲。
-        self.idle_snapshot = live.run.is_none()
-            && generation.and_then(|g| g.message.as_ref()).is_none();
+        self.idle_snapshot = live.run.is_none() && generation_message.is_none();
     }
 
     /// 增量事件。`round` 对不上就整条丢弃（旧 run 的迟到事件不改新 run）。
@@ -594,6 +598,7 @@ impl SessionState {
 fn derive_phase(
     live: &nous_engine::Live,
     generation: Option<&nous_engine::sse::LiveGeneration>,
+    message: Option<&serde_json::Value>,
     messages: &[MessageState],
 ) -> GenerationPhase {
     if generation.and_then(|g| g.retry.as_ref()).is_some() {
@@ -605,10 +610,7 @@ fn derive_phase(
     if live.tools.iter().any(|tool| tool.status.as_deref() == Some("running")) {
         return GenerationPhase::Tools;
     }
-    let generating = generation
-        .and_then(|g| g.message.as_ref())
-        .is_some()
-        || messages.iter().any(|message| !message.finalized);
+    let generating = message.is_some() || messages.iter().any(|message| !message.finalized);
     if generating {
         return GenerationPhase::Streaming;
     }
