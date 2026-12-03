@@ -254,4 +254,47 @@ run_probe negative --negative
 grep -E '^ASSERT OK' "$WORK/negative.log"
 grep -q '^DONE$' "$WORK/negative.log" || { echo "FAIL: negative 没有 DONE"; exit 1; }
 
+# Desk-A6（#85）：reset / handoff 场景 —— 独立的引擎实例（NOUS_FAUX_SCENARIO=
+# reset-handoff），验 context 起点落在 pi.reset、旧 entry 仍在、run 继续、
+# reset 能力声明为 false（入口灰）。
+RESET_WORK="$(mktemp -d /tmp/desk-reset.XXXXXX)"
+RESET_SERVER_PID=""
+cleanup_reset() {
+  if [[ -n "$RESET_SERVER_PID" ]]; then kill "$RESET_SERVER_PID" 2>/dev/null || true; wait "$RESET_SERVER_PID" 2>/dev/null || true; fi
+  rm -rf "$RESET_WORK"
+}
+trap 'cleanup; cleanup_reset' EXIT
+mkdir -p "$RESET_WORK/home/.config/nous"
+printf '%s\n' "$TOKEN" > "$RESET_WORK/home/.config/nous/token"
+chmod 600 "$RESET_WORK/home/.config/nous/token"
+HOME="$RESET_WORK/home" NOUS_PROVIDER=faux NOUS_FAUX_SCENARIO=reset-handoff NOUS_LISTEN=127.0.0.1:0 \
+  NOUS_PRESETS="$WORK/presets" NOUS_DB="$RESET_WORK/nous.db" NOUS_PLUGINS_DB="$RESET_WORK/nous-plugins.db" \
+  NOUS_EXTEND="$WORK/extend" NOUS_ELEMENTS="$WORK/elements" \
+  "$NOUS_BIN" > "$RESET_WORK/server.out" 2> "$RESET_WORK/server.err" &
+RESET_SERVER_PID=$!
+RESET_ADDR=""
+for _ in $(seq 1 200); do
+  RESET_ADDR="$(sed -n 's/^listening on //p' "$RESET_WORK/server.out" | head -1)"
+  [[ -n "$RESET_ADDR" ]] && break
+  if ! kill -0 "$RESET_SERVER_PID" 2>/dev/null; then
+    echo "FAIL: reset 场景的 nous-app 没起来"; cat "$RESET_WORK/server.err"; exit 1
+  fi
+  sleep 0.05
+done
+if [[ -z "$RESET_ADDR" ]]; then echo "FAIL: 没等到 reset 场景的 listening on"; cat "$RESET_WORK/server.err"; exit 1; fi
+cat > "$RESET_WORK/desktop.toml" <<EOF
+host = "http://$RESET_ADDR"
+token = "$TOKEN"
+EOF
+NOUS_DESKTOP_CONFIG="$RESET_WORK/desktop.toml" HOME="$RESET_WORK/home" \
+  RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+  cargo run --quiet --manifest-path "$ROOT/Cargo.toml" -p nous-engine --example desk_probe -- \
+  "http://$RESET_ADDR" "$TOKEN" --reset 2>&1 | tee "$WORK/reset.log"
+for assert_name in reset.context.start reset.context.kind reset.context.head.self \
+                  reset.entry.in.history reset.old-entry.kept reset.run.continues \
+                  reset.capability.declared; do
+  grep -q "^ASSERT OK $assert_name" "$WORK/reset.log" \
+    || { echo "FAIL: reset / handoff 场景少了一条断言：$assert_name"; exit 1; }
+done
+
 echo "DONE"

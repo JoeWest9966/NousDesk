@@ -6892,12 +6892,19 @@ impl Desktop {
     fn session_row(&self, s: &Session, q: &str, cx: &mut Context<Self>) -> AnyElement {
         // 预览是最后一条 entry 的原文，带换行/连续空白是常态（工具输出整段）。
         // 摊平成一行，配合 `.truncate()` 才是微信那种单行摘要。
+        // Desk-A6（#85）判据 9：列表摘要能表达边界 —— 最后一条是 `pi.reset` 时
+        // 画成「上下文已重置 · handoff 摘要」，不拿交接说明冒充一条用户消息。
         let preview = s
             .last
             .as_ref()
-            .and_then(|l| l.text.as_deref())
-            // markdown 记号在这一层摘掉：预览是给人扫的，不是给渲染器看的（`preview.rs`）。
-            .map(|t| crate::preview::plain(t))
+            .map(|l| {
+                let text = l.text.as_deref().map(crate::preview::plain).unwrap_or_default();
+                if l.kind == "pi.reset" {
+                    format!("上下文已重置 · {text}")
+                } else {
+                    text
+                }
+            })
             .unwrap_or_default();
         let selected = self.selected == Some(s.id);
         // `busy` 是 `"queued" | "running" | <task kind> | null`，不是布尔（`wire.md`）。

@@ -30,6 +30,10 @@ pub struct NavRound {
     pub codes: usize,
     /// 这一轮在读水位之后（引擎没给水位就不标）。
     pub after_read: bool,
+    /// Desk-A6（#85）：这一轮是新上下文（`pi.reset` 之后）的第一问 ——
+    /// 目录里画边界标记，导出 / 目录轮次能表达边界。**一轮最多一次**
+    /// （reset 只切一次上下文；compaction 的边界不标，那是 #86 的语义）。
+    pub reset: bool,
 }
 
 /// 一组（一天，或者「更早」）。
@@ -60,6 +64,10 @@ pub fn build_nav(
 ) -> Vec<NavDay> {
     let mut rounds: Vec<NavRound> = Vec::new();
     let mut cur: Option<NavRound> = None;
+    // reset 之后的第一问：这一轮带边界标记（Desk-A6）。reset 条目本身不占一轮
+    // —— 它不是用户消息，画成一轮「（空）」反而把目录搅乱；边界信息落在
+    // **新上下文的第一个用户问题**上（那才是用户重新进场的地方）。
+    let mut pending_reset = false;
 
     for (i, e) in entries.iter().enumerate() {
         if e.kind == "pi.user" {
@@ -85,7 +93,18 @@ pub fn build_nav(
                 after_read: has_unread
                     && read_at.is_some()
                     && at.is_some_and(|t| t > read_at.unwrap_or(i64::MAX)),
+                reset: pending_reset,
             });
+            pending_reset = false;
+            continue;
+        }
+        if e.kind == "pi.reset" {
+            // 上下文边界：关掉当前轮，下一个用户问题带 reset 标记。
+            // 空正文也认（`handoff: None` 的 reset 没有正文）。
+            pending_reset = true;
+            if let Some(done) = cur.take() {
+                rounds.push(done);
+            }
             continue;
         }
         if let Some(r) = cur.as_mut() {
@@ -214,6 +233,39 @@ mod tests {
             parent: None,
             extra: HashMap::new(),
         }
+    }
+
+    /// Desk-A6（#85）判据 9：目录轮次能表达边界 —— reset 之后的第一问带
+    /// `reset: true` 标记（目录里画边界标记）；reset 条目本身不占一轮。
+    /// compaction 的边界（`pi.compaction`）不标 —— 那是 #86 的语义。
+    #[test]
+    fn reset_之后的第一问带边界标记() {
+        let es = vec![
+            e(1, "pi.user", "旧对话"),
+            e(2, "pi.assistant", "旧回答"),
+            e(3, "pi.reset", "handoff: 继续"),
+            e(4, "pi.user", "新对话"),
+            e(5, "pi.assistant", "新回答"),
+        ];
+        let days = build_nav(&es, &HashMap::new(), None, false);
+        let mut all: Vec<_> = days.iter().flat_map(|g| g.rounds.iter()).collect();
+        all.sort_by_key(|r| r.index);
+        assert_eq!(all.len(), 2, "reset 不额外占一轮");
+        assert!(!all[0].reset, "旧上下文那轮不带标记");
+        assert!(all[1].reset, "reset 之后的第一问带边界标记");
+        assert_eq!(all[1].text, "新对话");
+        assert_eq!(all[1].entry_index, 3, "跳转到新上下文那轮的用户消息（0 起）");
+    }
+
+    /// 无交接说明的 reset（正文空）同样切轮 —— 空正文不吞边界。
+    #[test]
+    fn 无交接说明的_reset_也切轮() {
+        let es = vec![e(1, "pi.user", "旧"), e(2, "pi.reset", ""), e(3, "pi.user", "新")];
+        let days = build_nav(&es, &HashMap::new(), None, false);
+        let mut all: Vec<_> = days.iter().flat_map(|g| g.rounds.iter()).collect();
+        all.sort_by_key(|r| r.index);
+        assert_eq!(all.len(), 2);
+        assert!(all[1].reset);
     }
 
     /// 三轮、两个工具、一个代码块、一条没时间 —— 切得对不对。

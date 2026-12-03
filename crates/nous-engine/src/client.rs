@@ -19,7 +19,7 @@ use crate::types::{
     DefaultSet, Dirs, Entries, ExtCategories, ExtRefs, Extensions, Forked, Machines, Models, ModelRef,
     ModuleEnabled, NewPreset, PluginReadme, PresetFile, PresetValidation, Presets, Prompts, ReadReceipt, Renamed, ReorderedPreset,
     ProbeOut, RepoArchive, RepoVariants,
-    SessionConfig, Sessions, Skills, Submission, Triggers, Unread,
+    ResetOutcome, SessionConfig, Sessions, Skills, Submission, Triggers, Unread,
 };
 use crate::resource::{RepoHistory, RepoPending, RepoStatus, RollbackResult};
 
@@ -914,6 +914,44 @@ impl EngineClient {
                 request_id,
                 when_busy,
                 on_abort,
+            })
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
+    /// 手动重置上下文（Desk-A6 / #85）：`POST /v1/sessions/:id/reset`，
+    /// body `{handoff?, requestId}`，回 `{submissionId, entryId, status}`（与 Nous
+    /// durable `ResetOutcome` 同形）。
+    ///
+    /// `handoff: None` = 从零开始；`Some(text)` = 带交接说明起新上下文。后者引擎原样
+    /// 写进 `pi.reset` entry 的 `model` —— **Desk 不自己拼摘要**。忙时引擎排进
+    /// `pi.inbox`（`status: "queued"`），落地时当前 run 以 `unanswered` + reason
+    /// `reset` 结算、排队输入在新 context 里跑（Desk 只转发，语义全在引擎）。
+    ///
+    /// 入口灰不灰由 `capability.rs` 的 `Feature::Reset` 按 `agent.features.reset`
+    /// 拦在发送之前；现在部署引擎还没这个端点（能力 false），点亮归上游接线。
+    pub async fn reset_session(
+        &self,
+        id: i64,
+        handoff: Option<&str>,
+        request_id: &str,
+    ) -> Result<ResetOutcome, EngineError> {
+        // 键名 camelCase 同 `send_message`：`requestId` 发 `request_id` 会被
+        // 静默丢掉，幂等分支根本不进（Desk#61 同款坑）。
+        #[derive(Serialize)]
+        struct Body<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            handoff: Option<&'a str>,
+            #[serde(rename = "requestId")]
+            request_id: &'a str,
+        }
+        let resp = self
+            .http
+            .post(self.url(&format!("v1/sessions/{id}/reset"))?)
+            .json(&Body {
+                handoff,
+                request_id,
             })
             .send()
             .await?;

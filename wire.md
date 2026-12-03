@@ -182,6 +182,36 @@ body `{ content, requestId?, waitMs?, whenBusy?, onAbort? }`。
 字节撞 1MB 硬顶，这条 SSE 连接就被关闭；客户端重连拿一份新 `snapshot`。没有
 `resync_required` 事件 —— 关流本身就是信号，少一种客户端必须解释的帧。
 
+### Reset / Handoff（Desk-A6 / #85）
+
+`reset()` 开一个新上下文：**模型不再看见旧 entry，旧 entry 留在库里**（可查看 / fork /
+导出）。它不是删除、归档或 compaction（那三件事各有各的入口；`pi.compaction` 的边界
+见 Desk-A7 / #86）。
+
+**HTTP 面（Desk 侧预期，引擎未接线）**：`POST /v1/sessions/:id/reset`，body
+`{ handoff?, requestId }`，回 `{ submissionId, entryId, status }` —— 与 Nous durable
+`session::commands::reset()` 的 `ResetRequest` / `ResetOutcome` 逐键对齐：
+
+- `handoff: None` = 从零开始；`Some(text)` = 带交接说明（引擎原样写进 `pi.reset`
+  entry 的 `model`，role user —— **Desk 不自己拼摘要**）；
+- `requestId` 是幂等锚（同锚重放 = 第一次的回执）；
+- 空闲落地：`status: "done"`、`entryId` = 新建的 `pi.reset` entry；忙时排队：
+  `status: "queued"`、`entryId: null`，落地由引擎在工具轮边界做 —— 当前 run 以
+  `unanswered` + reason `reset` 结算（**不是模型故障**，Desk 不出红条），排队输入
+  在新 context 里跑。
+
+⚠️ **今天部署引擎（Nous main）没有这个端点**：`capabilities.agent.features.reset`
+与 `features.handoff` 都是 `false`（「只有库面，没有 /v1 入口」）。Desk 的手动 reset
+入口按声明灰掉（理由「服务端未声明这个功能」），引擎接线翻 true 才亮 —— **不靠 404
+猜**。路径若上游另选，改 `client.rs::reset_session` 一处。
+
+**历史里的边界（客户端渲染依据）**：`GET /v1/entries` 与快照 `entries[]` 里的
+`pi.reset` entry：`{id, kind:"pi.reset", text: handoff 正文或 null, parent, head: <自己的 id>}`。
+`context.startEntryId` 就是它 —— Desk 拿 entry id 画上下文分隔线（旧 entry 在下方
+照常可查看）。工具 `control.handoff` 自动落地时写同一条 reset，**run 继续**（下一次
+模型请求进新上下文）；本轮所有调用都带 `terminate` 时 run 在 handoff 之后结束 ——
+两种收尾按引擎事件显示，Desk 不推。
+
 `message_update` 的 `changes[]` —— **全集来自 pi-durable 的 `MessageChange`**
 （`node_modules/@earendil-works/pi-durable/dist/harness/events.d.ts`），不是猜的：
 

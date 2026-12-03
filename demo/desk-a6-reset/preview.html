@@ -1,0 +1,355 @@
+<!doctype html>
+<!-- Desk-A6（#85）：Reset / Handoff 与上下文边界 —— 外观 demo。
+     微信骨架（右栏聊天 640px + 底部输入卡；确认框走居中对话框）+ Tesla 设计语言
+     （黑白灰、一个强调色、大留白、短直动效）。真字号真栏宽：聊天 640px、边界条 11px、
+     确认框 13px、排队提示 12px。字体走系统几何无衬线（Inter 回退栈），不引外网。
+
+     四块新可见 UI，每块给两案并排：
+     1. 手动 reset 确认：方案 A —— 居中确认框（两模式单选 + 取消）；
+        方案 B —— 输入卡工具行「重置上下文」先弹底部动作单（radio 行）。
+     2. reset 边界：方案 A —— 历史里居中细分隔线卡（「── 新上下文 ──」+ 交接说明引用）；
+        方案 B —— 普通 muted 小字行。
+     3. 自动 handoff 边界：同上分隔线 + 「由工具交接触发」标记 + run 继续（下方助手
+        气泡还在生成，streaming 光标在动）。
+     4. 忙时排队提示：reset 点了引擎忙 → 输入区上方一条 pill「已排队：当前工具轮结束后
+        生效」（位置以引擎队列为准，Desk 不按本地时间重排）。
+     另附：reset 入口灰态（引擎未声明 features.reset，理由「服务端未声明这个功能」）。 -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Desk-A6 Reset / Handoff · preview</title>
+<style>
+  :root{
+    --bg:#f5f5f7; --chat:#ffffff; --card:#ffffff; --line:#e8e8eb;
+    --text:#1c1c1e; --muted:#8e8e93; --accent:#0a7cff; --accent-soft:#e8f1ff;
+    --warn:#b25000; --warn-soft:#fff4e5; --danger:#d70015; --danger-soft:#ffecec;
+    --mono:"SF Mono","JetBrains Mono",Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+       font-family:"Inter","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+       -webkit-font-smoothing:antialiased}
+  .wrap{max-width:1060px;margin:0 auto;padding:28px 20px 60px}
+  h1{font-size:17px;font-weight:600;letter-spacing:.2px;margin:0 0 4px}
+  .sub{font-size:12px;color:var(--muted);margin:0 0 22px}
+  .sub b{color:var(--text);font-weight:600}
+  .cols{display:flex;gap:22px;align-items:flex-start;flex-wrap:wrap}
+  .col{flex:1 1 340px;min-width:320px}
+  .col > h2{font-size:13px;font-weight:600;margin:0 0 3px}
+  .col > .cap{font-size:11px;color:var(--muted);margin:0 0 12px;line-height:1.5}
+  .col > .cap b{color:var(--text);font-weight:600}
+  hr.sep{border:0;border-top:1px solid var(--line);margin:26px 0 18px}
+  /* ── 聊天区：微信骨架的右栏，640 真宽 ── */
+  .chat{width:640px;max-width:100%;background:var(--chat);border:1px solid var(--line);
+        border-radius:12px;overflow:hidden}
+  .scroll{height:250px;overflow-y:auto;display:flex;flex-direction:column;
+          justify-content:flex-end;padding:0 0 8px}
+  .bub{max-width:78%;padding:9px 12px;border-radius:12px;font-size:13px;
+       line-height:1.55;margin:10px 14px;white-space:pre-wrap}
+  .user{align-self:flex-end;background:#e9f0ff;color:#0b1f3a;border-bottom-right-radius:4px}
+  .asst{align-self:flex-start;background:#f2f2f4;color:var(--text);border-bottom-left-radius:4px}
+  .spin{display:inline-block;width:11px;height:11px;border:1.5px solid var(--line);
+        border-top-color:var(--accent);border-radius:50%;animation:sp .8s linear infinite;
+        vertical-align:-1px;margin-right:5px}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  /* ── 案 A：上下文分隔线卡（居中，上下细线） ── */
+  .divA{margin:12px 14px;padding:9px 12px;border-top:1px solid var(--line);
+        border-bottom:1px solid var(--line);font-size:11px;color:var(--muted);
+        background:#fafafa;border-radius:8px;line-height:1.6}
+  .divA b{color:var(--text);font-weight:500;letter-spacing:.3px}
+  .divA .ho{display:block;margin-top:5px;color:var(--text);font-size:12px}
+  .divA .tag{display:inline-block;margin-top:6px;font-size:10px;padding:1px 6px;
+            border-radius:4px;background:var(--accent-soft);color:#084fc4}
+  /* ── 案 B：muted 小字行 ── */
+  .divB{margin:10px 14px;font-size:11px;color:var(--muted);text-align:center;
+        border-top:1px solid var(--line);border-bottom:1px solid var(--line);
+        line-height:1.6}
+  .divB b{color:var(--text);font-weight:500}
+  /* ── 案 A：确认框（居中，微信确认框骨架） ── */
+  .mask{position:relative}
+  .mask::after{content:"";position:absolute;inset:0;background:rgba(28,28,30,.28);
+              border-radius:12px;pointer-events:none}
+  .confirm{position:relative;margin:26px auto 0;width:400px;max-width:100%;
+          background:var(--card);border:1px solid var(--line);border-radius:14px;
+          padding:18px 18px 14px;box-shadow:0 12px 32px rgba(28,28,30,.14)}
+  .confirm h3{margin:0 0 8px;font-size:14px;font-weight:600}
+  .confirm .why{font-size:12px;color:var(--muted);line-height:1.65;margin:0 0 14px}
+  .confirm .why b{color:var(--text);font-weight:500}
+  .radio{display:flex;align-items:flex-start;gap:8px;padding:9px 10px;border:1px solid var(--line);
+         border-radius:9px;margin-bottom:8px;cursor:pointer;font-size:12.5px;line-height:1.5}
+  .radio.on{border-color:var(--accent);background:var(--accent-soft)}
+  .radio .dot{width:14px;height:14px;border-radius:50%;border:1.5px solid #c7c7cc;
+              flex:none;margin-top:1px;position:relative}
+  .radio.on .dot{border-color:var(--accent)}
+  .radio.on .dot::after{content:"";position:absolute;inset:2.5px;border-radius:50%;
+                       background:var(--accent)}
+  .radio .t b{display:block;font-weight:600}
+  .radio .t span{color:var(--muted);font-size:11px}
+  .hoinput{margin:0 0 12px}
+  .hoinput textarea{width:100%;height:52px;border:1px solid var(--line);border-radius:9px;
+                   padding:8px 10px;font:inherit;font-size:12.5px;resize:none;
+                   background:#fafafa;color:var(--text)}
+  .hoinput label{display:block;font-size:11px;color:var(--muted);margin-bottom:5px}
+  .btns{display:flex;gap:8px;justify-content:flex-end}
+  .btn{font:inherit;font-size:12.5px;padding:7px 14px;border-radius:8px;cursor:pointer;
+       border:1px solid var(--line);background:#fff;color:var(--text)}
+  .btn.pri{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:500}
+  /* ── 案 B：底部动作单（sheet） ── */
+  .sheet{position:relative;margin:14px auto 0;width:640px;max-width:100%}
+  .sheet .scrim{height:26px;background:rgba(28,28,30,.06);border-radius:10px 10px 0 0}
+  .sheet .body{background:var(--card);border:1px solid var(--line);border-top:0;
+               border-radius:0 0 14px 14px;padding:14px 16px 12px}
+  .sheet h3{margin:0 0 4px;font-size:13.5px;font-weight:600}
+  .sheet .why{font-size:11.5px;color:var(--muted);line-height:1.6;margin:0 0 12px}
+  /* ── 忙时排队提示（输入区上方 pill） ── */
+  .queue{display:none;align-items:center;gap:7px;margin:0 14px 6px;padding:6px 11px;
+         border-radius:8px;background:var(--warn-soft);font-size:12px;color:var(--warn);
+         border:1px solid #f3e2c8}
+  .queue.on{display:flex}
+  .queue .spin{border-color:#e8d5b0;border-top-color:var(--warn)}
+  .queue b{color:#8a3d00;font-weight:500}
+  /* ── 输入卡（微信骨架底部） ── */
+  .composer{border-top:1px solid var(--line);padding:10px 14px 12px;background:var(--chat)}
+  .composer .tools{display:flex;gap:6px;margin-bottom:8px;align-items:center}
+  .tool{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--text);
+        padding:4px 9px;border-radius:7px;border:1px solid var(--line);background:#fff;
+        cursor:pointer}
+  .tool:hover{border-color:#c7c7cc}
+  .tool.off{color:var(--muted);background:#fafafa;cursor:not-allowed;border-color:var(--line)}
+  .tool .tip{font-size:10px;color:var(--muted)}
+  .composer .input{display:flex;gap:8px;align-items:center}
+  .composer .field{flex:1;border:1px solid var(--line);border-radius:10px;padding:9px 12px;
+                   font-size:13px;color:var(--muted);background:#fafafa}
+  .composer .send{align-self:stretch;padding:0 16px;border-radius:10px;background:var(--accent);
+        color:#fff;font-size:12.5px;font-weight:500;cursor:pointer}
+  .composer.stop{background:var(--danger)}
+  .legend{font-size:11px;color:var(--muted);margin:8px 2px 0;line-height:1.6}
+  .legend b{color:var(--text);font-weight:500}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Desk-A6 · Reset / Handoff 与上下文边界</h1>
+  <p class="sub">微信骨架 + Tesla 设计语言。聊天区 640 真宽；<b>四块新可见 UI，每块两案并排</b> ——
+  挑完写 <code>decisions.md</code> 才动 Rust。</p>
+
+  <div class="cols">
+    <div class="col">
+      <h2>① 手动 reset 确认 · 案 A：居中确认框</h2>
+      <p class="cap">这套想干什么：<b>先说清后果再动手</b> —— reset 不是删除、不是归档、
+      不是压缩；旧 entry 全保留，模型从此只看新上下文。两个模式单选：带不带交接说明。</p>
+      <div class="chat">
+        <div class="scroll">
+          <div class="bub user">帮我把这个仓库的 CI 修一下</div>
+          <div class="bub asst">好的，我先看 workflow 文件……</div>
+        </div>
+        <div class="mask" style="height:210px">
+          <div class="confirm">
+            <h3>重置上下文？</h3>
+            <p class="why">模型从下一条消息起只看<b>新上下文</b>；之前的对话<b>全部保留</b>
+            在历史里，可随时翻看、fork、导出。这不是删除，也不是压缩。</p>
+            <div class="radio on" onclick="pick(this)">
+              <span class="dot"></span>
+              <span class="t"><b>不带交接说明，从零开始</b>
+              <span>新上下文是空的；旧对话留在历史里</span></span>
+            </div>
+            <div class="radio" onclick="pick(this)">
+              <span class="dot"></span>
+              <span class="t"><b>带交接说明</b>
+              <span>给新上下文一段开场（引擎原样写进 reset entry）</span></span>
+            </div>
+            <div class="hoinput" style="display:none">
+              <label>交接说明（可选）</label>
+              <textarea placeholder="继续修 CI，先看 .github/workflows/…"></textarea>
+            </div>
+            <div class="btns">
+              <button class="btn">取消</button>
+              <button class="btn pri">重置上下文</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p class="legend"><b>文案钉死的三件事</b>：模型从此看新上下文 / 旧 entry 保留 /
+      它不是删除·归档·压缩。接不带交接说明是<b>两个入口</b>，不自己拼摘要。</p>
+    </div>
+
+    <div class="col">
+      <h2>① 手动 reset 确认 · 案 B：底部动作单</h2>
+      <p class="cap">这套想干什么：<b>少一次模态</b> —— 输入卡工具行「重置上下文」先弹
+      底部 sheet，两个模式做成单选行；确认就一个键。适合把 reset 当高频轻动作的取向。</p>
+      <div class="chat">
+        <div class="scroll">
+          <div class="bub user">帮我把这个仓库的 CI 修一下</div>
+          <div class="bub asst">好的，我先看 workflow 文件……</div>
+        </div>
+        <div class="composer">
+          <div class="tools">
+            <span class="tool">⚙ 设置</span>
+            <span class="tool">📝 草稿</span>
+            <span class="tool">↺ 重置上下文</span>
+          </div>
+          <div class="sheet" style="margin:10px 14px 0">
+            <div class="scrim"></div>
+            <div class="body">
+              <h3>重置上下文</h3>
+              <p class="why">模型从此只看新上下文；旧 entry 全部保留（可翻看 / fork /
+              导出）。不是删除，也不是压缩。</p>
+              <div class="radio on" onclick="pick(this)" style="margin-bottom:6px">
+                <span class="dot"></span>
+                <span class="t"><b>不带交接说明，从零开始</b></span>
+              </div>
+              <div class="radio" onclick="pick(this)">
+                <span class="dot"></span>
+                <span class="t"><b>带交接说明</b></span>
+              </div>
+              <div class="btns" style="margin-top:10px">
+                <button class="btn">取消</button>
+                <button class="btn pri">重置</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p class="legend">案 B 的 sheet 压在输入卡上（同一个卡片族，不引入第三种弹层）。</p>
+    </div>
+  </div>
+
+  <hr class="sep">
+  <div class="cols">
+    <div class="col">
+      <h2>② reset 边界 · 案 A：细分隔线卡</h2>
+      <p class="cap">这套想干什么：<b>边界一眼可辨</b> —— 上下细线夹一条居中标记；
+      交接说明引用展示。旧 entry 在下方照常可查看 / fork / 导出。</p>
+      <div class="chat">
+        <div class="scroll">
+          <div class="bub user">帮我把这个仓库的 CI 修一下</div>
+          <div class="bub asst">好的，我先看 workflow 文件……</div>
+          <div class="divA">
+            <b>── 新上下文 ──</b>
+            模型从这条起看新上下文；之前的对话保留在下方
+            <span class="ho">「继续修 CI，先看 .github/workflows/」</span>
+            <span class="tag">pi.reset · #12</span>
+          </div>
+          <div class="bub user">新上下文的第一句</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col">
+      <h2>② reset 边界 · 案 B：muted 小字行</h2>
+      <p class="cap">这套想干什么：<b>克制</b> —— 一条 muted 小字行就够，不引入卡片
+      底色；信息密度低、扫读快（跟 Tesla「大留白少分隔」同一取向）。</p>
+      <div class="chat">
+        <div class="scroll">
+          <div class="bub user">帮我把这个仓库的 CI 修一下</div>
+          <div class="bub asst">好的，我先看 workflow 文件……</div>
+          <div class="divB"><b>── 新上下文 ──</b> 模型从此看新上下文，之前的对话保留在下方</div>
+          <div class="bub user">新上下文的第一句</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <hr class="sep">
+  <div class="cols">
+    <div class="col">
+      <h2>③ 自动 handoff 边界（工具 control.handoff）</h2>
+      <p class="cap">这套想干什么：<b>自动落地也要说清楚</b> —— 边界条带「由工具交接触发」
+      标记；<b>run 继续</b>（下方助手气泡还在生成，streaming 不因 reset entry 出现而停）。</p>
+      <div class="chat">
+        <div class="scroll">
+          <div class="bub user">跑一下全量测试并汇总失败原因</div>
+          <div class="bub asst"><span class="spin"></span>正在调用 run_tests …</div>
+          <div class="divA">
+            <b>── 新上下文 ──</b>
+            由工具交接触发；当前 run 继续
+            <span class="ho">「失败集中在 workflow 的 concurrency 组，接着修那里」</span>
+            <span class="tag">工具 handoff · #31</span>
+          </div>
+          <div class="bub asst"><span class="spin"></span>正在整理失败清单 …</div>
+        </div>
+      </div>
+      <p class="legend">handoff 不是 assistant 回答 —— 它不进气泡正文，只作边界说明。</p>
+    </div>
+
+    <div class="col">
+      <h2>④ 忙时 reset 排队提示</h2>
+      <p class="cap">这套想干什么：<b>排队要说清落点</b> —— reset 点了引擎正忙时，输入区上方
+      一条 pill：当前工具轮结束后生效；<b>位置以引擎队列为准</b>，Desk 不按本地时间重排。</p>
+      <div class="chat">
+        <div class="scroll">
+          <div class="bub user">跑一下全量测试并汇总失败原因</div>
+          <div class="bub asst"><span class="spin"></span>正在调用 run_tests …</div>
+        </div>
+        <div class="queue on"><span class="spin"></span><b>已排队</b>：上下文重置在当前工具轮结束后生效</div>
+        <div class="composer">
+          <div class="tools">
+            <span class="tool">⚙ 设置</span>
+            <span class="tool">↺ 重置上下文</span>
+          </div>
+          <div class="input">
+            <div class="field">先等等……</div>
+            <button class="send stop">停止</button>
+          </div>
+        </div>
+      </div>
+      <p class="legend">落地后当前 run 以 <b>reset</b> 结算 —— 界面不画成模型故障（无红条、
+      无错误音），composer 当帧恢复。</p>
+    </div>
+  </div>
+
+  <hr class="sep">
+  <div class="cols">
+    <div class="col">
+      <h2>附：reset 入口灰态（引擎未声明）</h2>
+      <p class="cap">部署引擎（Nous main）<code>features.reset = false</code> ——
+      入口灰、理由「服务端未声明这个功能」；引擎接线翻 true 才亮，<b>不靠 404 猜</b>。</p>
+      <div class="chat">
+        <div class="composer">
+          <div class="tools">
+            <span class="tool">⚙ 设置</span>
+            <span class="tool off">↺ 重置上下文
+              <span class="tip">服务端未声明这个功能</span></span>
+          </div>
+          <div class="input">
+            <div class="field">说点什么……</div>
+            <button class="send">发送</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="col">
+      <h2>附：目录里的边界标记</h2>
+      <p class="cap">判据 9「目录轮次能表达边界」：reset 之后的第一问带「新上下文」小标记
+      （数据层 <code>NavRound.reset</code> 已落地，渲染跟案 A/B 同一套语言）。</p>
+      <div style="width:240px;background:var(--chat);border:1px solid var(--line);
+                  border-radius:12px;padding:8px 0">
+        <div style="font-size:11px;color:var(--muted);padding:6px 12px 4px">更早</div>
+        <div style="display:flex;align-items:center;gap:7px;padding:6px 8px;font-size:12.5px">
+          <span style="color:var(--faint,#c7c7cc);width:18px">1</span>
+          <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+            帮我把这个仓库的 CI 修一下</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:7px;padding:6px 8px;font-size:12.5px">
+          <span style="color:#c7c7cc;width:18px">2</span>
+          <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+            新上下文第一句</span>
+          <span style="font-size:10px;padding:1px 6px;border-radius:4px;background:var(--accent-soft);
+                color:#084fc4">新上下文</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+  // 单选交互（仅 demo 用）：选「带交接说明」展开输入框。
+  function pick(el){
+    document.querySelectorAll('.radio').forEach(r=>r.classList.remove('on'));
+    el.classList.add('on');
+    var row = el.closest('.col, .confirm, .body');
+    var inputs = row ? row.querySelectorAll('.hoinput') : [];
+    inputs.forEach(i=>i.style.display = el.textContent.indexOf('带交接说明')>=0 ? 'block':'none');
+  }
+</script>
+</body>
+</html>

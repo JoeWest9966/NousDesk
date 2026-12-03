@@ -535,12 +535,83 @@ async fn elements_checks(client: &EngineClient, repo: &str) {
     );
 }
 
+/// Desk-A6（#85）：reset / handoff 场景的引擎侧断言（`--reset` 模式）。
+///
+/// 场景引擎由 `check-desk.sh` 用 `NOUS_FAUX_SCENARIO=reset-handoff` 起，
+/// 会话 id 是 1（见 `crates/nous-engine/tests/fixtures/agent/reset-handoff.json`）。
+async fn reset_scenario_checks(client: &EngineClient) {
+    let mut stream = client.events(1).await.expect("SSE 200").boxed_local();
+    let first: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("SSE 首帧及时")
+        .expect("SSE 有首帧")
+        .expect("首帧可解析");
+    let SseEvent::Snapshot(snapshot) = &first.event else {
+        panic!("reset 场景的首帧不是 snapshot");
+    };
+    // 判据 6：新上下文起点 = 那条 `pi.reset`（稳定标识 = entry id）。
+    let start = snapshot.context.as_ref().and_then(|c| c.start_entry_id);
+    assert_line(
+        start == Some(12),
+        "reset.context.start",
+        format!("{start:?}"),
+    );
+    let boundary = snapshot.context.as_ref().and_then(|c| c.boundary.as_ref());
+    assert_line(
+        boundary.is_some_and(|b| b.kind.as_deref() == Some("pi.reset")),
+        "reset.context.kind",
+        format!("{boundary:?}"),
+    );
+    assert_line(
+        boundary.is_some_and(|b| b.head == serde_json::json!(12)),
+        "reset.context.head.self",
+        "pi.reset 的 head 是自己（不是别的保留 entry）",
+    );
+    // 判据 2：旧 entry 全在（新的在前：reset 12 在前，旧 user 10 在后）。
+    assert_line(
+        snapshot
+            .entries
+            .iter()
+            .any(|e| e.id == serde_json::json!(12) && e.kind == "pi.reset"),
+        "reset.entry.in.history",
+        "新上下文起点 entry 在历史里（不是只在 context 键里）"
+    );
+    assert_line(
+        snapshot
+            .entries
+            .iter()
+            .any(|e| e.id == serde_json::json!(10) && e.kind == "pi.user"),
+        "reset.old-entry.kept",
+        "旧 entry 全在：模型不再看见，但库里还在（可查看 / fork / 导出）"
+    );
+    // 判据 4：工具 handoff 落地后**当前 run 可继续** —— live.run 还在场。
+    assert_line(
+        snapshot.live.as_ref().is_some_and(|live| {
+            live.run.as_ref().is_some_and(|run| run.task_id == Some(70))
+        }),
+        "reset.run.continues",
+        "handoff 落地不停 run（不能因 reset entry 出现就停止 streaming）"
+    );
+    // 能力门（判据：入口灰不灰按引擎声明）：今天部署引擎 reset = false
+    // （只有库面，没有 /v1 入口）—— 入口灰，引擎接线翻 true 才亮。
+    let caps = client.capabilities().await.expect("capabilities 可读");
+    let declared = caps.agent().and_then(|agent| agent.features.reset);
+    assert_line(
+        declared == Some(false),
+        "reset.capability.declared",
+        format!("{declared:?}（入口灰；引擎接线翻 true 才亮，不靠 404 猜）")
+    );
+}
+
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() {
     let mut args = std::env::args().skip(1);
     let host = args.next().unwrap_or_else(|| usage());
     let token = args.next().unwrap_or_else(|| usage());
     let mut negative = false;
+    // Desk-A6（#85）：`--reset` 打的是另一个引擎实例（check-desk.sh 用
+    // NOUS_FAUX_SCENARIO=reset-handoff 起的），验 reset / handoff 场景的引擎侧形状。
+    let mut reset_mode = false;
     // 私库根：给了就把「删除要真从盘上消失」也钉上（要读盘，所以得知道在哪）。
     let mut elements_repo: Option<String> = None;
     // `--docs`：服务端起了 `NOUS_DOCS_DIR`（产物里的 `docs/plugins`）。
@@ -550,6 +621,7 @@ async fn main() {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--negative" => negative = true,
+            "--reset" => reset_mode = true,
             "--elements" => elements_repo = args.next(),
             "--docs" => docs_ready = true,
             _ => usage(),
@@ -609,6 +681,17 @@ async fn main() {
             // 没有会话就没有 entries 可数 —— 明说跳过，不假装验过。
             println!("SKIP entries-unchanged | 引擎上一条会话都没有，没有 entries 可数");
         }
+        println!("DONE");
+        return;
+    }
+
+    // ── Desk-A6（#85）：reset / handoff 场景（独立的引擎实例，`--reset`） ──
+    // 现场（faux 场景 reset-handoff）：context 起点落在 `pi.reset`（id 12，带
+    // handoff 正文），旧 entry（id 10）仍在历史里，run 继续（taskId 70）——
+    // 判据 2 / 4 / 6 的引擎侧真相。Desk 侧的归账在 session_state 的夹具单测里
+    // （同一份夹具文件），这里钉「真引擎给的就是这个形状」。
+    if reset_mode {
+        reset_scenario_checks(&good).await;
         println!("DONE");
         return;
     }

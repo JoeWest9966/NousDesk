@@ -276,6 +276,31 @@ impl SessionState {
         self.round
     }
 
+    /// 当前上下文起点（Desk-A6 / #85）：`snapshot.context.startEntryId` ——
+    /// 新上下文第一条 entry 的 durable id。`None` = 从第一条 entry 起（没 reset /
+    /// compaction 过）。UI 拿它画上下文分隔线：历史里 id 等于它的那条就是边界。
+    /// **本地不存第二份边界表** —— 重启后从快照恢复的就是同一个切点。
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Desk-A6 UI 渲染分隔线（demo 定案后消费）")
+    )]
+    pub fn context_start_entry_id(&self) -> Option<i64> {
+        self.context.as_ref().and_then(|c| c.start_entry_id)
+    }
+
+    /// 现在的上下文边界是不是 reset（`pi.reset`）开的。compaction 的边界
+    /// （`pi.compaction`）不算 —— 两者的语义与画法都不同（#85 / #86 分家）。
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Desk-A6 UI 分 reset / compaction 两种边界（demo 定案后消费）")
+    )]
+    pub fn is_reset_boundary(&self) -> bool {
+        self.context
+            .as_ref()
+            .and_then(|c| c.boundary.as_ref())
+            .is_some_and(|b| b.kind.as_deref() == Some("pi.reset"))
+    }
+
     /// 取走攒下的 UI 通知（16ms 合帧取走一次，不重复触发）。
     pub fn take_notices(&mut self) -> UiNotices {
         std::mem::take(&mut self.notices)
@@ -1705,6 +1730,171 @@ mod tests {
             state.run.as_ref().unwrap().phase,
             GenerationPhase::Tools
         );
+    }
+
+    // ── Desk-A6（#85）：Reset / Handoff 与上下文边界 ─────────────────────
+
+    /// 判据 6：新上下文起点在状态里有稳定标识 —— `snapshot.context.startEntryId`
+    /// 落在那条 `pi.reset` 上（夹具 `reset-handoff`：entry 12 是 reset，旧 entry 10
+    /// 仍在 entries 里）。UI 拿它画分隔线，不靠正文猜。
+    #[test]
+    fn reset_边界进状态机_起点可查询() {
+        let raw = include_str!("../../nous-engine/tests/fixtures/agent/reset-handoff.json");
+        let snap = fixture(raw);
+        let mut state = SessionState::new(0);
+        state.apply_snapshot(&snap);
+        assert_eq!(
+            state.context_start_entry_id(),
+            Some(12),
+            "context.startEntryId 就是新上下文的第一条 entry"
+        );
+        assert!(state.is_reset_boundary(), "pi.reset 的 head 是自己 = reset 边界");
+        // 旧 entry 仍在快照窗口里（判据：旧 entry 全在、可查看）。
+        assert!(snap
+            .entries
+            .iter()
+            .any(|e| e.kind == "pi.user" && e.id == serde_json::json!(10)));
+    }
+
+    /// 判据 8：会话 id 不变时，reset 快照不碰别的维度 —— 草稿 / outbox / 未读 /
+    /// 目录都按会话键存，reset 只动 context。两条会话各一份状态，喂一条的
+    /// reset 快照，另一条原样不动（不串会话）。
+    #[test]
+    fn reset_快照不串另一条会话() {
+        let raw = include_str!("../../nous-engine/tests/fixtures/agent/reset-handoff.json");
+        let snap = fixture(raw);
+        let mut a = SessionState::new(1);
+        let mut b = SessionState::new(1);
+        b.apply_event(&assistant_start(), 1);
+        a.apply_snapshot(&snap);
+        assert_eq!(a.context_start_entry_id(), Some(12));
+        // b 没被这条快照碰过：run 维度还是它自己那轮。
+        assert!(b.run.is_none(), "另一条会话的状态不被 reset 快照改写");
+        assert_eq!(b.messages.len(), 1);
+    }
+
+    /// 判据（重启）：Desk 重启后边界仍在 —— 边界只从快照来（本地不存第二份
+    /// 边界表），新状态机吃同一份快照就恢复同一个切点。
+    #[test]
+    fn 重启后边界仍在() {
+        let raw = include_str!("../../nous-engine/tests/fixtures/agent/reset-handoff.json");
+        let snap = fixture(raw);
+        let mut first = SessionState::new(0);
+        first.apply_snapshot(&snap);
+        // 重启 = 全新状态机（round 从 0 起），吃同一份快照。
+        let mut restarted = SessionState::new(0);
+        restarted.apply_snapshot(&snap);
+        assert_eq!(restarted.context_start_entry_id(), Some(12));
+        assert_eq!(restarted.context_start_entry_id(), first.context_start_entry_id());
+    }
+
+    /// 判据 3/4：reset 落地时当前 run 以 `unanswered` + reason `reset` 结算 ——
+    /// 不画成模型故障（无红条、无错误音），composer 当帧恢复能发。
+    /// 快照路径：run Some → None + submission unanswered/reset。
+    #[test]
+    fn reset_结算不出红条_composer恢复() {
+        let mut state = SessionState::new(1);
+        // 先前有一轮在跑（round 1）。
+        state.apply_snapshot(&snapshot_state_of(snapshot(
+            run_of(70),
+            vec![],
+            vec![nous_engine::SubmissionEntry {
+                id: 51,
+                request_id: Some("req-1".into()),
+                ..Default::default()
+            }],
+            None,
+        )));
+        assert!(state.streaming());
+        // reset 落地：run 没了，submission 以 reason=reset 收场。
+        state.apply_snapshot(&snapshot_state_of(snapshot(
+            None,
+            vec![],
+            vec![nous_engine::SubmissionEntry {
+                id: 51,
+                request_id: Some("req-1".into()),
+                status: Some("unanswered".into()),
+                extra: std::collections::HashMap::from([(
+                    "reason".to_string(),
+                    serde_json::json!("reset"),
+                )]),
+                ..Default::default()
+            }],
+            None,
+        )));
+        let notices = state.take_notices();
+        assert!(notices.run_settled, "本轮收场，composer 恢复");
+        assert!(
+            notices.foreground_error.is_none(),
+            "reset 是按预期发生的事，不是模型故障"
+        );
+        assert!(!state.streaming(), "结算后输入区回到能发的样子");
+    }
+
+    /// 判据 4：工具 `control.handoff` 自动落地时**当前 run 可继续** ——
+    /// reset entry 出现不等于整轮结束：快照里 run 还在（新上下文的第一个 run），
+    /// streaming 不许因边界出现就停。
+    #[test]
+    fn handoff_落地后_run_继续_streaming不锁() {
+        let raw = include_str!("../../nous-engine/tests/fixtures/agent/reset-handoff.json");
+        let snap = fixture(raw);
+        let mut state = SessionState::new(0);
+        state.apply_snapshot(&snap);
+        assert!(state.run.is_some(), "handoff 后 run 继续（夹具 taskId=70）");
+        assert!(state.streaming(), "边界出现不停 streaming");
+        assert_eq!(
+            state.run.as_ref().unwrap().task_id,
+            Some(70),
+            "run 身份还是引擎给的那个 taskId"
+        );
+    }
+
+    /// 判据（迟到事件）：reset 之后旧任务的迟到事件不许改写新状态 ——
+    /// A1 的 round 底座：换轮（新 run）+1，旧轮事件整条丢弃。这里钉 reset
+    /// 专用的形状：reset 落地(startEntryId 12) 后新 run 起来，round 1 的
+    /// message_update 到达 → 丢弃，新 run 的状态一字不动。
+    #[test]
+    fn reset_之后旧轮迟到事件丢弃() {
+        // 旧轮（round 1）现场：先有一轮在跑、正文在长。
+        let mut old = SessionState::new(1);
+        old.apply_event(&assistant_start(), 1);
+        old.apply_event(&text_delta(0, "旧轮正文"), 1);
+        assert_eq!(old.messages.len(), 1);
+
+        // reset 落地 + 新 run 起来 → `Live::reset_round`（round 2），
+        // 新状态机吃带 context 边界的快照（起点 12，run 是新的一轮 taskId 71）。
+        let snap = snapshot_state_of(SseEvent::Snapshot(Box::new(nous_engine::Snapshot {
+            context: Some(nous_engine::ContextBoundary {
+                start_entry_id: Some(12),
+                boundary: Some(nous_engine::Boundary {
+                    entry_id: Some(12),
+                    kind: Some("pi.reset".into()),
+                    head: serde_json::json!(12),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            live: Some(nous_engine::Live {
+                run: Some(Run {
+                    task_id: Some(71),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })));
+        let mut next = SessionState::new(2);
+        next.apply_snapshot(&snap);
+        assert_eq!(next.context_start_entry_id(), Some(12));
+
+        // 旧轮（round 1）的迟到事件一律丢弃 —— reset 之后旧任务不许改写新状态。
+        assert!(!next.apply_event(&text_delta(0, "旧任务的迟到正文"), 1));
+        assert!(next.messages.is_empty(), "新轮没开过消息");
+        // 新轮自己的事件照旧收。
+        assert!(next.apply_event(&assistant_start(), 2));
+        next.apply_event(&text_delta(0, "新上下文第一句"), 2);
+        assert_eq!(next.messages.len(), 1);
+        assert!(next.messages[0].text().contains("新上下文第一句"));
     }
 
     /// 吃一份真实夹具（`nous-app 0.1.50` 现抓的 snapshot 帧）。
