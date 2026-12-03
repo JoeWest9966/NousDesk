@@ -1364,6 +1364,46 @@ pub struct CompactionSettings {
     pub model_overrides: Option<std::collections::HashMap<String, CompactionSettings>>,
 }
 
+/// `POST /v1/sessions/:id/reset` 的**请求**体（Desk-A6 / #85，Nous A4 #137 的 HTTP 面）。
+///
+/// 与 Nous durable `session::commands::ResetRequest` 逐键对齐：
+/// `reset()` 开一个新上下文 —— 模型不再看见旧 entry，旧 entry 留在库里。
+/// `handoff: None` = 从零开始；`Some(text)` = 带一段交接说明起新上下文（引擎
+/// 原样写进 `pi.reset` entry 的 `model`，role user —— **Desk 不自己拼摘要**）。
+///
+/// `request_id` 是幂等锚：会话重发同一锚拿到同一次回执（version 不涨）。
+/// 协议层保持哑：忙时排不排队、什么时候落地全是引擎的事。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetRequest {
+    /// 交接说明正文（`None` = 从零开始）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<String>,
+    /// 幂等锚（桌面端必须传）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+}
+
+/// `POST /v1/sessions/:id/reset` 的**回包**（Desk-A6 / #85，与 durable
+/// `ResetOutcome` 同形）。
+///
+/// - 空闲落地：`status: "done"`，`entryId` 是新建的 `pi.reset` entry；
+/// - 忙时排队：`status: "queued"`（或 `placed`），`entryId: null` ——
+///   落地由引擎在工具轮边界做，当前 run 以 `unanswered` + reason `reset` 结算。
+///
+/// 未知字段原样收着（协议哑，引擎加字段不许让 Desk 解析炸）。
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetOutcome {
+    pub submission_id: serde_json::Value,
+    /// 空闲落地时是新建的 `pi.reset` entry id；排队时为 `null`。
+    #[serde(default)]
+    pub entry_id: Option<serde_json::Value>,
+    pub status: String,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
 /// `GET /v1/machines`。会话跑在哪台机器上，`null` = 本机。
 #[derive(Debug, Clone, Deserialize)]
 pub struct Machines {

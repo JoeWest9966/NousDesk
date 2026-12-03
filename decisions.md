@@ -3358,3 +3358,44 @@ followUp），`busy_send_policy` 的默认项从「能力在就 followUp」改�
 
 **夹具缺口**：部署引擎 faux 场景不写 `pi.inbox` 文档（steer 报未实现）—— 契约按
 `harness/inbox.rs::InboxItem` 源码建（#79 已记），真夹具回来再回填。
+
+## 2026-12-09 · Desk-A6（#85）Reset / Handoff 与上下文边界 —— 协议 / 状态层已落，UI 待 demo 定案
+
+**已落（不涉外观）**：
+1. 协议层（nous-engine，哑客户端）：`types.rs` 的 `ResetRequest` / `ResetOutcome`
+   与 Nous durable `session::commands::reset()` 逐键对齐；`EngineClient::reset_session`
+   POST `v1/sessions/{id}/reset`，body `{handoff?, requestId}`。**路径是 Desk 侧预期**：
+   上游 #156 §4 要求 A4 给出 reset 的路径 / body / 忙时响应，A4 收口时只落了库面
+   （`features.reset = false`，没有 /v1 入口）—— Desk 按 durable 形状先把客户端这
+   一侧写好，引擎接线翻 true 即亮。**反悔点**：上游若另选路径（并入 messages 或
+   插件），改 `client.rs::reset_session` 一处 + wire.md 那一节。
+2. 状态层（session_state.rs）：`context_start_entry_id()` / `is_reset_boundary()`
+   两个查询口（边界只从快照来，本地不存第二份边界表 —— 重启后同一个切点）；reset
+   的 unanswered 结算不出红条（`UnansweredReason::Reset`，A1 已有，A6 补了快照路径
+   的单测）；reset 之后旧轮迟到事件照旧被 round 底座丢弃（A6 专用形状单测）。
+3. 能力门：`Feature::Reset` / `Feature::Handoff` 按 `agent.features.reset` /
+   `.handoff` 灰（部署引擎 false → 入口灰，理由「服务端未声明这个功能」）—— A0
+   已建，A6 实测复验（check-desk.sh 的 `reset.capability.declared`）。
+4. 导出（export.rs）：`pi.reset` 画成上下文边界（分隔线 + 交接说明引用），不是
+   用户气泡、不是 assistant 回答；无交接说明的 reset（空正文）也画边界 —— 空正文
+   跳过不能吞边界；头部「N 条消息」不把边界算进去。
+5. 目录（session_nav.rs）：reset 条目关掉当前轮，**下一个用户问题**带 `reset: true`
+   标记（边界信息落在用户重新进场的地方；reset 条目本身不占一轮，画「（空）」轮
+   反而搅乱目录）；渲染侧在轮次小标记里加「新上下文」chip（nav_ui.rs）。
+6. 列表摘要（app.rs session_row）：最后一条是 `pi.reset` 时预览画
+   「上下文已重置 · handoff 摘要」，不拿交接说明冒充用户消息。
+7. 验收（check-desk.sh）：独立引擎实例 `NOUS_FAUX_SCENARIO=reset-handoff` +
+   探针 `--reset` 模式，七条断言（context 起点 / kind / head / entry 在历史 /
+   旧 entry 保留 / run 继续 / 能力声明 false）。
+
+**待 demo 定案（外观，未动 Rust）**：`demo/desk-a6-reset/preview.html` —— 手动 reset
+确认（案 A 居中确认框 / 案 B 底部动作单）、reset 边界（案 A 细分隔线卡 / 案 B
+muted 小字行）、自动 handoff 边界（工具触发标记 + run 继续）、忙时排队提示（输入区
+上方 pill），另附入口灰态与目录边界标记。**选完才动** composer 入口 / 边界渲染 /
+确认框的 Rust。**反悔点**：若边界选案 B（纯小字行），`bubble()` 里 `pi.reset` 的
+渲染分支从「分隔线卡」改成一行 muted 文本，一处改。
+
+**被上游阻塞**：手动 reset 的真跑通（空闲 / 忙时排队 / handoff+terminate 收尾）
+等引擎 /v1 接线 —— 今天只能验场景形状（faux reset-handoff 首帧）与 Desk 侧归账
+（同一份夹具的单测）。四种场景的引擎侧过程事件（排队 reset 的 inbox 落地、
+terminate 轮 run.last）未由产物覆盖，如实记。

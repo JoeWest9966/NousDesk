@@ -67,10 +67,19 @@ impl Opts {
 /// （协议是哑的，将来多一种条目不该让导出悄悄少东西）。
 pub fn export_markdown(session: &Session, entries: &[Entry], opts: Opts) -> String {
     let mut blocks: Vec<String> = Vec::new();
+    // 边界不算「消息」（判据 9：reset 不是用户气泡 —— 头部那条计数只数真消息）。
+    let mut boundaries = 0usize;
 
     for entry in entries {
         // 壳是给模型看的，文件里不要。
         let text = md::strip_harness(entry.text.as_deref().unwrap_or(""));
+        // Desk-A6（#85）：`pi.reset` = 上下文边界，**先判**（空正文跳过那条
+        // 不能把边界一起吞掉 —— 无交接说明的 reset 正文就是空的）。
+        if entry.kind == "pi.reset" {
+            boundaries += 1;
+            blocks.push(reset_boundary(&text));
+            continue;
+        }
         if text.trim().is_empty() {
             // 空正文（空回复、被过滤的条目）没有导出价值。
             continue;
@@ -100,7 +109,7 @@ pub fn export_markdown(session: &Session, entries: &[Entry], opts: Opts) -> Stri
         "# {}\n\n> 由 NousDesk 导出于 {} · {} 条消息\n> 会话 #{}",
         title(session),
         opts.stamp.trim(),
-        blocks.len(),
+        blocks.len() - boundaries,
         session.id
     );
     if let Some(model) = session
@@ -159,6 +168,20 @@ fn who(kind: &str) -> &str {
 /// 折叠块。`body` 自己可以带围栏 / 段落。
 fn details(summary: &str, body: &str) -> String {
     format!("<details>\n<summary>{summary}</summary>\n\n{body}\n\n</details>")
+}
+
+/// `pi.reset` entry → 上下文边界（Desk-A6 / #85）：分隔线 + 标记 + 交接说明引用。
+///
+/// 不是用户气泡、不是 assistant 回答 —— 旧 entry 原样保留在导出里（可查看 /
+/// fork / 导出），模型从这条起看新上下文。交接说明是引擎写进 entry 正文的原文，
+/// Desk 不自己拼摘要。
+fn reset_boundary(text: &str) -> String {
+    let mut out = String::from("---\n\n**── 新上下文 ──**\n");
+    let trimmed = text.trim();
+    if !trimmed.is_empty() {
+        out.push_str(&format!("\n> 交接说明：{trimmed}\n"));
+    }
+    out
 }
 
 /// 前 `n` 个字 + 省略号（`<summary>` 那一行不能整段塞进去）。
@@ -274,6 +297,52 @@ mod tests {
 **我：** 嗨
 "
         );
+    }
+
+    /// Desk-A6（#85）判据 9：reset 不是用户气泡、handoff 不是 assistant 回答 ——
+    /// 导出里画成**上下文边界**（分隔线 + 交接说明引用），旧 entry 原样保留在下方
+    /// （可查看 / fork / 导出）。无交接说明的 reset 只画边界标记。
+    #[test]
+    fn reset_画成上下文边界不是气泡() {
+        let s = sess("边界", None);
+        let entries = vec![
+            entry("pi.user", "第一段对话"),
+            entry("pi.assistant", "第一段回答"),
+            entry("pi.reset", "handoff: 继续做 Phase 2"),
+            entry("pi.user", "新上下文第一句"),
+        ];
+        let doc = export_markdown(&s, &entries, opts());
+        assert!(
+            doc.contains("**── 新上下文 ──**"),
+            "reset 画成边界标记，不是气泡：{doc}"
+        );
+        assert!(
+            doc.contains("> 交接说明：handoff: 继续做 Phase 2"),
+            "handoff 文本保留成引用：{doc}"
+        );
+        assert!(
+            !doc.contains("**pi.reset：**"),
+            "不画成普通 kind 气泡：{doc}"
+        );
+        assert!(
+            !doc.contains("**我：** handoff"),
+            "handoff 不是用户气泡：{doc}"
+        );
+        // 旧 entry 仍在、顺序不变（导出能表达边界）。
+        assert!(doc.find("第一段对话").unwrap() < doc.find("新上下文第一句").unwrap());
+        assert!(doc.find("第一段对话").unwrap() < doc.find("── 新上下文 ──").unwrap());
+    }
+
+    /// 无交接说明的 reset（`handoff: None` = 从零开始）：正文为空也要画边界 ——
+    /// 空正文跳过（坑.md 7）不能把边界一起吞掉。
+    #[test]
+    fn 无交接说明的_reset_也画边界() {
+        let s = sess("从零", None);
+        let entries = vec![entry("pi.user", "旧对话"), entry("pi.reset", "")];
+        let doc = export_markdown(&s, &entries, opts());
+        assert!(doc.contains("**── 新上下文 ──**"), "{doc}");
+        assert!(!doc.contains("交接说明"), "没给交接说明就不编一段：{doc}");
+        assert!(doc.contains("**我：** 旧对话"), "旧 entry 保留：{doc}");
     }
 
     /// 一条消息都没有：只留头 + 一句说明，不产出空文件。

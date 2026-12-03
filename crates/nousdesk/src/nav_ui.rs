@@ -519,6 +519,22 @@ fn meta_line(r: &NavRound, day: &str) -> String {
 
 fn marks(r: &NavRound) -> Vec<AnyElement> {
     let mut out = Vec::new();
+    if r.reset {
+        // Desk-A6（#85）：这一轮是新上下文的第一问 —— 目录里画边界标记，
+        // 「旧轮与新一轮怎么分」在目录里也说清楚。
+        out.push(
+            div()
+                .flex_none()
+                .px(t().d(3.))
+                .py(t().d(1.))
+                .rounded(t().r(3.))
+                .bg(rgb(t().p.code_bg))
+                .text_size(t().fs(10.))
+                .text_color(rgb(t().p.accent))
+                .child("新上下文".to_string())
+                .into_any_element(),
+        );
+    }
     if r.tools > 0 {
         out.push(mark(r.tools.to_string()));
     }

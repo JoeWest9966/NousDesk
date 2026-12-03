@@ -17,6 +17,7 @@ fn day(label: &str) -> NavDay {
             tools: 0,
             codes: 0,
             after_read: false,
+            reset: false,
         }],
     }
 }
