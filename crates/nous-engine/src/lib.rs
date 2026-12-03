@@ -23,6 +23,7 @@ pub mod conflict;
 pub mod console;
 pub mod diff;
 pub mod elements;
+pub mod inbox;
 pub mod link;
 pub mod pins;
 pub mod resource;
@@ -92,6 +93,7 @@ pub use elements::{
     ElementResolved, Elements,
 };
 pub use types::{ProbeOut, ProbeStep, PROBE_STEPS};
+pub use inbox::{InboxItem, InboxState, QueuedInput, QueuedSubmission, QueuedWrite, INBOX_KIND};
 pub use pins::{PinClient, PinError, pin_paths};
 pub use resource::{
     ellipsis_middle, is_repo_level_file, pending_unit_count, HistoryItem, NewExtension, NewPrompt,

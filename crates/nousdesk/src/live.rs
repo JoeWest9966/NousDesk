@@ -66,56 +66,58 @@ pub struct ToolRun {
 /// `None` / 空表，所以这里没有「有没有这一件」的二义：老引擎没有 = 空。
 // `#79` 的边界是「承接契约，不写状态机」：这一份基线现在只由 `ingest_frame` 填、
 // 由 `Drained` 递给 UI 线程，真正读它的状态机是 Desk-A1 #80（run / submission /
-// connection 分家）与 Desk-A2 #81（工具时间线）。在那之前这几个读口没有调用点 ——
-// 留着是为了 #80 一行接上，而不是让人重新从 `pi.live` 的裸 `Value` 里摸。
-#[allow(dead_code)]
+// connection 分家）与 Desk-A2 #81（工具时间线）。
+//
+// 每个字段都标了 `#[expect(dead_code, reason = "由 #80 消费")]`（`cfg_attr(not(test), …)`
+// 是为了让单测读它时不报「expectation 没兑现」）：**这不是永久豁免** —— #80 接上、字段
+// 真被读之后，这个 expect 会变成「未兑现的预期」而报警，正好提醒把它摘掉。
+// 测试里读的字段（`tasks` / `envelope` / `live`(经方法) / `signals`(经方法)）用 cfg 版本，
+// 测试不读的（`submissions` / `documents` / `context`）直接 expect。
 #[derive(Debug, Clone, Default)]
 pub struct SnapshotState {
     /// 快照的切点（`sessionId` + `seq`）。之后的帧 `seq` 只会更大（不保证 +1）。
+    #[cfg_attr(not(test), expect(dead_code, reason = "由 #80 消费"))]
     pub envelope: Envelope,
     /// 完整 `pi.live`。
+    #[cfg_attr(not(test), expect(dead_code, reason = "由 #80 消费"))]
     pub live: nous_engine::Live,
     /// 活的 `tasks`（`status != "terminal"`），id 升序。
+    #[cfg_attr(not(test), expect(dead_code, reason = "由 #80 / #81 消费"))]
     pub tasks: Vec<nous_engine::Task>,
     /// 还没收场的提交，id 升序 = 队列顺序。
+    #[expect(dead_code, reason = "由 #80 / #82 消费")]
     pub submissions: Vec<nous_engine::SubmissionEntry>,
     /// 会话作用域文档的当前值（`pi.inbox` / `pi.agent` …）。
+    #[expect(dead_code, reason = "由 #80 消费（pi.inbox 见 nous_engine::InboxState）")]
     pub documents: Vec<nous_engine::DocumentValue>,
     /// 还没消费 / 没过期的等待键。
+    #[cfg_attr(not(test), expect(dead_code, reason = "由 #80 / #85 消费"))]
     pub signals: Vec<nous_engine::Signal>,
     /// 当前上下文起点与 reset / compaction 边界。
+    #[expect(dead_code, reason = "由 #80 消费")]
     pub context: Option<nous_engine::ContextBoundary>,
 }
 
-#[allow(dead_code)]
 impl SnapshotState {
     /// run 还在跑吗（`pi.live.run` 有值）。**这不是「正在生成一条消息」** ——
     /// afterRun / onYield 的时候 run 在跑、消息已经收尾了。
+    #[cfg_attr(not(test), expect(dead_code, reason = "由 #80 消费"))]
     pub fn run_active(&self) -> bool {
         self.live.run.is_some()
     }
 
     /// run 的身份（= generation 的那个任务）。
+    #[cfg_attr(not(test), expect(dead_code, reason = "由 #80 消费"))]
     pub fn run_id(&self) -> Option<i64> {
         self.live.run_id()
     }
 
     /// 这条会话此刻在等哪些 signal（`arrived:false` 的那些）。
+    #[cfg_attr(not(test), expect(dead_code, reason = "由 #80 / #85 消费"))]
     pub fn waiting_signals(&self) -> impl Iterator<Item = &nous_engine::Signal> {
         self.signals.iter().filter(|signal| !signal.arrived)
     }
 
-    /// 已经到达、任务还没消费的 signal（「人已经批了、界面还在等」那种）。
-    pub fn arrived_signals(&self) -> impl Iterator<Item = &nous_engine::Signal> {
-        self.signals.iter().filter(|signal| signal.arrived)
-    }
-
-    /// 队列里的提交（按引擎给的 id 升序，客户端**不重排**）。
-    pub fn queued_submissions(&self) -> impl Iterator<Item = &nous_engine::SubmissionEntry> {
-        self.submissions
-            .iter()
-            .filter(|submission| submission.status.as_deref() == Some("queued"))
-    }
 }
 
 /// 一次权威重拉请求：为什么、以及这条帧的身份（日志与去重用）。
@@ -197,7 +199,7 @@ impl Live {
     ///
     /// 生产路径现在都走 [`Self::ingest_frame`]（`EngineClient::events` 给的就是带信封的
     /// `Frame`）；这条留给「手上只有一个裸事件」的调用方与单测。
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code, reason = "裸事件入口：生产走 ingest_frame，单测用这条"))]
     pub fn ingest(&self, event: &SseEvent) {
         let mut state = self.0.lock().unwrap();
         if event.resync_policy() == ResyncPolicy::Refetch {
@@ -264,14 +266,13 @@ impl Live {
                 None
             },
             snapshot: state.snapshot.clone(),
-            resync: state.resync.take(),
         })
     }
 }
 
-// `#79`：这一份是「协议层 → UI 线程」的交接形状。`snapshot` / `resync` 两个字段
-// 现在只有单测在读，真正的消费方是 Desk-A1 #80 的状态机（与 Desk-A11 #90 的重同步）。
-#[allow(dead_code)]
+// `#79`：这一份是「协议层 → UI 线程」的交接形状。`snapshot` 现在只有单测在读，真正的
+// 消费方是 Desk-A1 #80 的状态机。重同步（`resync`）不走这里 —— 它由读流那只 tokio 任务
+// 直接 `take_resync()` 取走（`app.rs`），若也从 `Drained` 取会两边抢、把请求吞掉。
 pub struct Drained {
     pub text: String,
     pub done: bool,
@@ -282,9 +283,8 @@ pub struct Drained {
     /// 首帧时间戳有没有变（变了就把整张表递给 UI，目录重算一次）。
     pub times: Option<HashMap<String, i64>>,
     /// 最近一次权威快照（`#79`）。UI 只在它变了的时候整份替换本地状态。
+    #[cfg_attr(not(test), expect(dead_code, reason = "由 #80 消费"))]
     pub snapshot: Option<SnapshotState>,
-    /// 要不要权威重拉（看不懂但会改关键状态的帧）。取走之后清掉。
-    pub resync: Option<ResyncRequest>,
 }
 
 /// 真正的「事件 → 内存状态」搬运。**不碰 UI、不碰 IO。**
@@ -885,13 +885,13 @@ mod tests {
             },
         );
         live.ingest_frame(&frame);
-        let d = live.drain().expect("重拉请求也算一次变化");
-        let resync = d.resync.expect("run_end 必须触发重拉");
+        // 重拉请求由读流那只 tokio 任务 `take_resync()` 取走（不走 `Drained`）。
+        let resync = live.take_resync().expect("run_end 必须触发重拉");
         assert_eq!(resync.event, "run_end");
         assert_eq!(resync.session_id, Some(3));
         assert_eq!(resync.seq, Some(11));
-        // 取走之后清掉：UI 已经安排了重拉，不该每 16ms 都再要一次。
-        assert!(live.drain().is_none() || live.drain().unwrap().resync.is_none());
+        // 取走之后清掉：重连已经安排，不该每 16ms 再要一次。
+        assert!(live.take_resync().is_none());
     }
 
     /// 噪音类的未知帧不重拉（否则每来一条心跳就重连一次）。
