@@ -4,7 +4,7 @@
 //! - `Live::ingest`（tokio 任务里跑）：只改内存，不碰 UI。
 //! - `Live::drain`（UI 侧 16ms 定时器里跑）：把攒下的文字取出来写进气泡。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use nous_engine::{Envelope, ResyncPolicy, SseEvent};
@@ -95,6 +95,9 @@ impl SnapshotState {
     }
 
     /// 这条会话此刻在等哪些 signal（`arrived:false` 的那些）。
+    ///
+    /// #79 只把这一份接进来；读它的是 Desk-A1 #80 的状态机（「等待中」那个态）。
+    #[allow(dead_code)]
     pub fn waiting_signals(&self) -> impl Iterator<Item = &nous_engine::Signal> {
         self.signals.iter().filter(|signal| !signal.arrived)
     }
@@ -270,17 +273,11 @@ pub struct Drained {
 /// 共用同一份语义 —— 两份实现迟早漂成「带信封的那条不更新 `idle_snapshot`」。
 fn ingest_into(state: &mut LiveState, event: &SseEvent, envelope: Envelope) {
     match event {
-        SseEvent::Snapshot {
-            generation,
-            entries,
-            live,
-            tasks,
-            submissions,
-            documents,
-            signals,
-            context,
-            ..
-        } => {
+        SseEvent::Snapshot(snapshot) => {
+            let (generation, entries) = (&snapshot.generation, &snapshot.entries);
+            let (live, tasks) = (&snapshot.live, &snapshot.tasks);
+            let (submissions, documents) = (&snapshot.submissions, &snapshot.documents);
+            let (signals, context) = (&snapshot.signals, &snapshot.context);
             // 快照里的全量历史带着 `model[].timestamp`。只取时间，不取正文 ——
             // 历史的真相仍是 GET /v1/entries。
             let mut times = HashMap::new();
@@ -533,17 +530,12 @@ mod tests {
         generation: Option<nous_engine::sse::Generation>,
         entries: Vec<nous_engine::sse::SnapshotEntry>,
     ) -> SseEvent {
-        SseEvent::Snapshot {
+        SseEvent::Snapshot(Box::new(nous_engine::Snapshot {
             session: None,
             generation,
             entries,
-            live: None,
-            tasks: vec![],
-            submissions: vec![],
-            documents: vec![],
-            signals: vec![],
-            context: None,
-        }
+            ..Default::default()
+        }))
     }
 
     fn assistant_start() -> SseEvent {
@@ -803,10 +795,7 @@ mod tests {
     fn 快照是替换基线不是叠加() {
         let live = Live::new();
         live.ingest_frame(&nous_engine::Frame::with_envelope(
-            SseEvent::Snapshot {
-                session: None,
-                generation: None,
-                entries: vec![],
+            SseEvent::Snapshot(Box::new(nous_engine::Snapshot {
                 live: Some(nous_engine::Live {
                     run: Some(nous_engine::Run {
                         task_id: Some(70),
@@ -819,8 +808,6 @@ mod tests {
                     kind: Some("pi.tool".into()),
                     ..Default::default()
                 }],
-                submissions: vec![],
-                documents: vec![],
                 signals: vec![nous_engine::Signal {
                     task_id: Some(71),
                     signal: "ci.done".into(),
@@ -828,8 +815,8 @@ mod tests {
                     arrived: false,
                     ..Default::default()
                 }],
-                context: None,
-            },
+                ..Default::default()
+            })),
             nous_engine::Envelope {
                 session_id: Some(1),
                 seq: Some(4),
@@ -845,17 +832,10 @@ mod tests {
 
         // 第二份快照：run 结束、任务收场、signal 没了。
         live.ingest_frame(&nous_engine::Frame::with_envelope(
-            SseEvent::Snapshot {
-                session: None,
-                generation: None,
-                entries: vec![],
+            SseEvent::Snapshot(Box::new(nous_engine::Snapshot {
                 live: Some(nous_engine::Live::default()),
-                tasks: vec![],
-                submissions: vec![],
-                documents: vec![],
-                signals: vec![],
-                context: None,
-            },
+                ..Default::default()
+            })),
             nous_engine::Envelope {
                 session_id: Some(1),
                 seq: Some(9),

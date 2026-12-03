@@ -90,7 +90,7 @@ impl Frame {
     }
 
     pub fn is_snapshot(&self) -> bool {
-        matches!(self.event, SseEvent::Snapshot { .. })
+        matches!(self.event, SseEvent::Snapshot(_))
     }
 
     /// 这条帧要不要让 UI 权威重拉（重连 `snapshot` / 重读历史）。
@@ -134,26 +134,10 @@ impl<'de> Deserialize<'de> for Frame {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SseEvent {
     /// 重连第一帧，也是**完整基线**（`wire.md` §「首帧 snapshot」）。
-    Snapshot {
-        /// `GET /v1/sessions` 里那一条。**不具名解析**：形状归引擎，解析失败不许把整帧弄丢。
-        session: Option<serde_json::Value>,
-        /// 正在生成的半截消息（= `live.generation.message`）。
-        generation: Option<Generation>,
-        /// 历史 entry，**新的在前**。唯一的时间源（`model[].timestamp`）。
-        entries: Vec<SnapshotEntry>,
-        /// 完整 `pi.live`。老引擎没有这个键 → `None`。
-        live: Option<Live>,
-        /// 活的 `tasks`（`status != "terminal"`），id 升序。
-        tasks: Vec<Task>,
-        /// 还没收场的提交，**id 升序 = 队列顺序**。
-        submissions: Vec<SubmissionEntry>,
-        /// 会话作用域文档的当前值（`pi.inbox` / `pi.agent` …）。
-        documents: Vec<DocumentValue>,
-        /// 还没消费 / 没过期的等待键。
-        signals: Vec<Signal>,
-        /// 当前 context 起点与 reset / compaction 边界。
-        context: Option<ContextBoundary>,
-    },
+    ///
+    /// 载荷装箱（[`Snapshot`]）：这个变体 1.5KB，而 `message_update` 只有几十字节 ——
+    /// 不装箱的话**每一帧**都得搬 1.5KB，流式回答里一秒钟几十次。
+    Snapshot(Box<Snapshot>),
     MessageStart {
         message: Option<RoleMessage>,
         /// `= entry.id`。流式中的那条消息还没有它（收尾时才有）。
@@ -202,6 +186,30 @@ pub enum SseEvent {
     },
 }
 
+/// `snapshot` 的载荷。九个键逐条对应 `wire.md` §「首帧 snapshot」的表；
+/// 老引擎缺的键一律 `None` / 空表（**不许编**）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Snapshot {
+    /// `GET /v1/sessions` 里那一条。**不具名解析**：形状归引擎，解析失败不许把整帧弄丢。
+    pub session: Option<serde_json::Value>,
+    /// 正在生成的半截消息（= `live.generation.message`）。
+    pub generation: Option<Generation>,
+    /// 历史 entry，**新的在前**。唯一的时间源（`model[].timestamp`）。
+    pub entries: Vec<SnapshotEntry>,
+    /// 完整 `pi.live`。老引擎没有这个键 → `None`。
+    pub live: Option<Live>,
+    /// 活的 `tasks`（`status != "terminal"`），id 升序。
+    pub tasks: Vec<Task>,
+    /// 还没收场的提交，**id 升序 = 队列顺序**。
+    pub submissions: Vec<SubmissionEntry>,
+    /// 会话作用域文档的当前值（`pi.inbox` / `pi.agent` …）。
+    pub documents: Vec<DocumentValue>,
+    /// 还没消费 / 没过期的等待键。
+    pub signals: Vec<Signal>,
+    /// 当前 context 起点与 reset / compaction 边界。
+    pub context: Option<ContextBoundary>,
+}
+
 impl SseEvent {
     /// 这一条帧要不要让 UI 权威重拉。
     ///
@@ -236,7 +244,7 @@ impl SseEvent {
     /// 事件的 `type` 字面量（`Other` 保留原值）。
     pub fn type_name(&self) -> &str {
         match self {
-            SseEvent::Snapshot { .. } => "snapshot",
+            SseEvent::Snapshot(_) => "snapshot",
             SseEvent::MessageStart { .. } => "message_start",
             SseEvent::MessageUpdate { .. } => "message_update",
             SseEvent::MessageEnd { .. } => "message_end",
@@ -315,7 +323,7 @@ impl<'de> Deserialize<'de> for SseEvent {
         let event = match type_name.as_str() {
             "snapshot" => {
                 let body: SnapshotBody = serde_json::from_value(body).map_err(D::Error::custom)?;
-                SseEvent::Snapshot {
+                SseEvent::Snapshot(Box::new(Snapshot {
                     session: body.session,
                     generation: body.generation,
                     entries: body.entries,
@@ -325,7 +333,7 @@ impl<'de> Deserialize<'de> for SseEvent {
                     documents: body.documents,
                     signals: body.signals,
                     context: body.context,
-                }
+                }))
             }
             "message_start" => {
                 let body: MessageStartBody = serde_json::from_value(body).map_err(D::Error::custom)?;
@@ -1434,7 +1442,8 @@ mod tests {
             {"id":12,"kind":"pi.system","model":[{"role":"system"}]}
         ]}"#;
         let ev: Frame = serde_json::from_str(data).expect("解析");
-        let SseEvent::Snapshot { entries, .. } = ev.event else { panic!("不是快照") };
+        let SseEvent::Snapshot(snapshot) = ev.event else { panic!("不是快照") };
+        let entries = snapshot.entries;
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].key(), "9");
         assert_eq!(entries[0].timestamp(), Some(1793156783434));
@@ -1446,11 +1455,16 @@ mod tests {
     fn 快照没有_entries_也能解() {
         let ev: Frame = serde_json::from_str(r#"{"type":"snapshot","generation":null}"#)
             .expect("解析");
-        let SseEvent::Snapshot { entries, live, tasks, submissions, documents, signals, context, .. } =
-            ev.event
-        else {
-            panic!("不是快照")
-        };
+        let SseEvent::Snapshot(snapshot) = ev.event else { panic!("不是快照") };
+        let (entries, live, tasks, submissions, documents, signals, context) = (
+            snapshot.entries,
+            snapshot.live,
+            snapshot.tasks,
+            snapshot.submissions,
+            snapshot.documents,
+            snapshot.signals,
+            snapshot.context,
+        );
         assert!(entries.is_empty());
         assert!(live.is_none(), "老引擎没有 live：不许编一个空的出来");
         assert!(tasks.is_empty() && submissions.is_empty() && documents.is_empty());
@@ -1462,7 +1476,7 @@ mod tests {
 
     /// `crates/nous-engine/tests/fixtures/agent/*.json` 是 `nous-app 0.1.50` 的
     /// 11 条 faux 场景**现抓**的首帧（不是按 Desk 实现反向编的）。每份都必须解析通过。
-    fn scenario(name: &str) -> SseEvent {
+    fn scenario(name: &str) -> Snapshot {
         let raw = match name {
             "multi-message" => include_str!("../tests/fixtures/agent/multi-message.json"),
             "afterrun" => include_str!("../tests/fixtures/agent/afterrun.json"),
@@ -1478,7 +1492,10 @@ mod tests {
             other => panic!("没有这份夹具：{other}"),
         };
         let frame: Frame = serde_json::from_str(raw).unwrap_or_else(|e| panic!("{name} 解析失败：{e}"));
-        frame.event
+        match frame.event {
+            SseEvent::Snapshot(snapshot) => *snapshot,
+            other => panic!("{name} 的首帧不是 snapshot：{other:?}"),
+        }
     }
 
     #[test]
@@ -1496,10 +1513,12 @@ mod tests {
             "recovered",
             "slow-stream",
         ] {
-            let event = scenario(name);
+            let snapshot = scenario(name);
+            // 首帧一定是 snapshot（`scenario()` 已经断言过），这里再钉一次「有东西」：
+            // 九件里至少 session 在 —— 一个空 snapshot 不是基线。
             assert!(
-                matches!(event, SseEvent::Snapshot { .. }),
-                "{name} 的首帧应当是 snapshot，实际 {event:?}"
+                snapshot.session.is_some(),
+                "{name} 的首帧缺 session（那就不是基线）"
             );
         }
     }
@@ -1507,7 +1526,8 @@ mod tests {
     /// 多 submission / 多 task / 多 call 的 id 不许互相串（#79 判据 2）。
     #[test]
     fn 多_task_多_call_的_id_不串() {
-        let SseEvent::Snapshot { live, tasks, .. } = scenario("park") else { panic!("不是快照") };
+        let snapshot = scenario("park");
+        let (live, tasks) = (snapshot.live, snapshot.tasks);
         let live = live.expect("park 场景有 live");
         // 两个工具槽，两个不同的 callId、两个不同的 taskId。
         assert_eq!(live.tools.len(), 2);
@@ -1540,7 +1560,8 @@ mod tests {
     /// `<父>/<key>` 的前缀形态 —— 不是数组下标。
     #[test]
     fn 嵌套工具用_parentCallId_挂父槽() {
-        let SseEvent::Snapshot { live, .. } = scenario("nested") else { panic!("不是快照") };
+        let snapshot = scenario("nested");
+        let live = snapshot.live;
         let live = live.expect("nested 场景有 live");
         assert_eq!(live.tools.len(), 1);
         let parent = &live.tools[0];
@@ -1564,10 +1585,9 @@ mod tests {
     /// 多 submission：`id` 升序 = 队列顺序，`requestId` 各不相同（幂等锚不串）。
     #[test]
     fn 多_submission_的_id_与锚不串() {
-        let SseEvent::Snapshot { submissions, documents, live, .. } = scenario("steer-followup")
-        else {
-            panic!("不是快照")
-        };
+        let snapshot = scenario("steer-followup");
+        let (submissions, documents, live) =
+            (snapshot.submissions, snapshot.documents, snapshot.live);
         assert_eq!(submissions.len(), 2);
         assert_eq!(submissions[0].id, 51);
         assert_eq!(submissions[1].id, 52);
@@ -1599,9 +1619,8 @@ mod tests {
     /// 同时出现，`deadline` 只在等的那个上有；过期的值不许进快照。
     #[test]
     fn signal_区分等着与已到_过期的不进快照() {
-        let SseEvent::Snapshot { signals, tasks, .. } = scenario("approval") else {
-            panic!("不是快照")
-        };
+        let snapshot = scenario("approval");
+        let (signals, tasks) = (snapshot.signals, snapshot.tasks);
         assert_eq!(signals.len(), 2, "等的 + 已到的：{signals:?}");
         let waiting = signals.iter().find(|s| !s.arrived).expect("等着的那个");
         assert_eq!(waiting.signal, "app.approval");
@@ -1626,7 +1645,8 @@ mod tests {
     /// 是 runFailure 的理由（不是 task_failed 的 message）。
     #[test]
     fn retry_与_deferred_poll_与_turn_limit_各就各位() {
-        let SseEvent::Snapshot { live, .. } = scenario("retry-poll-limit") else { panic!("不是快照") };
+        let snapshot = scenario("retry-poll-limit");
+        let live = snapshot.live;
         let live = live.expect("live");
         let generation = live.generation.as_ref().expect("generation");
         assert_eq!(generation.attempt, Some(3));
@@ -1650,7 +1670,8 @@ mod tests {
     /// compaction：`compactions[]` 与 `compactionFailure` 是两件事，都要能同时看见。
     #[test]
     fn compaction_进行中与失败分开() {
-        let SseEvent::Snapshot { live, .. } = scenario("compaction") else { panic!("不是快照") };
+        let snapshot = scenario("compaction");
+        let live = snapshot.live;
         let live = live.expect("live");
         assert_eq!(live.compactions.len(), 1);
         assert_eq!(live.compactions[0].task_id, Some(80));
@@ -1664,7 +1685,8 @@ mod tests {
     /// `pi.reset` 的 `head` 是自己。客户端只读 `startEntryId` + `boundary`。
     #[test]
     fn context_边界按_reset_与_compaction_分档() {
-        let SseEvent::Snapshot { context, .. } = scenario("compaction") else { panic!("不是快照") };
+        let snapshot = scenario("compaction");
+        let context = snapshot.context;
         let context = context.expect("context");
         assert_eq!(context.start_entry_id, Some(10), "压缩的 head 是保留的第一条");
         let boundary = context.boundary.as_ref().unwrap();
@@ -1672,7 +1694,8 @@ mod tests {
         assert_eq!(boundary.entry_id, Some(20));
         assert_eq!(boundary.head, serde_json::json!(10));
 
-        let SseEvent::Snapshot { context, .. } = scenario("reset-handoff") else { panic!("不是快照") };
+        let snapshot = scenario("reset-handoff");
+        let context = snapshot.context;
         let context = context.expect("context");
         assert_eq!(context.start_entry_id, Some(12));
         assert_eq!(
@@ -1685,7 +1708,8 @@ mod tests {
     /// afterRun：run 已经答完、会话仍忙 —— `afterRun.tasks` 指到活着的后台任务。
     #[test]
     fn afterrun_的后台任务指得到() {
-        let SseEvent::Snapshot { live, tasks, .. } = scenario("afterrun") else { panic!("不是快照") };
+        let snapshot = scenario("afterrun");
+        let (live, tasks) = (snapshot.live, snapshot.tasks);
         let live = live.expect("live");
         let after_run = live.run.as_ref().unwrap().after_run.as_ref().expect("afterRun");
         assert_eq!(after_run.tasks, vec![701]);
@@ -1722,8 +1746,8 @@ mod tests {
         }
         sprinkle(&mut value);
         let frame: Frame = serde_json::from_value(value).expect("未知字段不该炸");
-        let SseEvent::Snapshot { live, .. } = frame.event else { panic!("不是快照") };
-        let live = live.expect("live");
+        let SseEvent::Snapshot(snapshot) = frame.event else { panic!("不是快照") };
+        let live = snapshot.live.expect("live");
         assert_eq!(live.tools[0].call_id, "call-1");
         // 未知字段原样收在 extra 里，不是丢掉。
         assert!(live.extra.contains_key("futureField"));

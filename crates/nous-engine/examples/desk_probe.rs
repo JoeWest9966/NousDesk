@@ -1074,18 +1074,11 @@ async fn main() {
         format!("{:?}", first.seq()),
     );
     // #79：完整基线的九件。老引擎少几件不算错（加法键），但**声明了就得真给**。
-    if let SseEvent::Snapshot {
-        session,
-        live,
-        tasks,
-        submissions,
-        documents,
-        signals,
-        context,
-        entries,
-        ..
-    } = &first.event
-    {
+    if let SseEvent::Snapshot(snapshot) = &first.event {
+        let (session, live) = (&snapshot.session, &snapshot.live);
+        let (tasks, submissions) = (&snapshot.tasks, &snapshot.submissions);
+        let (documents, signals) = (&snapshot.documents, &snapshot.signals);
+        let (context, entries) = (&snapshot.context, &snapshot.entries);
         assert_line(session.is_some(), "sse.snapshot.session", session.is_some());
         let _ = (live, tasks, submissions, documents, signals, context, entries);
         if let Some(agent) = caps.agent() {

@@ -83,7 +83,8 @@ pub use resource::{
 pub use sse::{
     Boundary, Change, Compaction, CompactionFailure, ContextBoundary, Deferred, DocumentValue,
     Envelope, Frame, Generation, Live, LiveGeneration, NestedTool, ResyncPolicy, Retry, Run,
-    RunFailure, SseError, SseEvent, Signal, SubmissionEntry, Task, TaskState, ToolSlot, Yield,
+    RunFailure, SseError, SseEvent, Signal, Snapshot, SubmissionEntry, Task, TaskState,
+    ToolSlot, Yield,
 };
 pub use triggers::TriggerClient;
 pub use upstream::{
