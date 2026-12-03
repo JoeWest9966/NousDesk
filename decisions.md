@@ -3146,3 +3146,66 @@ demo 交付物：`demo/upstream-diff/preview.html`（五个状态并排，字体
 （`ResourceState::scope` 的初始值一处改）；② 若将来词表要支持「批量改 / 排序」，
 那个得回到一页列表的形态（右键不适合批量），届时别在树上硬塞；③ 若引擎把
 `categories.json` 的语义改成「目录名」而不是自由文字，改名就不再是纯 UI 的事。
+
+## 2026-12-03 · Agent 契约承接：信封 + 完整快照 + `agent` 能力块（Desk#79 / Nous#156）
+
+**选了什么**：
+1. **SSE 帧带信封**：`nous-engine` 的 `sse::Frame` = 事件体 + `Envelope { sessionId, seq, seqFrom }`。
+   `EngineClient::events` 现在返回 `Stream<Item = Result<Frame, SseError>>`。
+2. **未知事件保留 type 与原始 payload**（`SseEvent::Other { type_name, payload }`），
+   并按 `CRITICAL_FAMILIES` / `CRITICAL_NAMES` 判定 `ResyncPolicy::Refetch` 或 `Ignore`。
+3. **完整快照强类型**（`sse::Snapshot` 九件，载荷装箱），`Live::ingest_frame` 把它整份存进
+   `SnapshotState`，作为**替换基线**（不是增量合并）。
+4. **`capabilities.agent` 强类型** + `Feature::AGENT` 九项 + `agent_gate`（唯一判定处）。
+5. **`CLIENT_CONTRACT` 1 → 2**。
+6. 只接 `POST /v1/tasks/{id}/signal`（`SignalClient`），审批 / steer / reset / compaction /
+   后台 abort 的方法**先不写** —— 声明是 `false`，写了也没有调用方。
+
+**为什么未知事件要分族而不是一律忽略**：`nous_wire` 的 `Unknown` 是 `#[serde(other)]` 单元
+变体，**不记得原 `type`**。后果是「引擎加了一个 `run_end`，Desk 当成噪音」—— 界面永远停在
+「正在生成」。分族之后保守方向明确：**判不出来就重拉**。重拉一份 `snapshot` 是几十 KB，
+猜错的代价是界面说谎。反向的坑也堵住了：`typing_indicator` 这类噪音不重拉，否则每来一条
+心跳就重连一次。
+
+**为什么快照载荷装箱**：`SseEvent::Snapshot` 光字段就有 1520 字节，而 `message_update` 只有
+几十字节。不装箱的话**每一帧**（含流式回答里每秒几十条增量）都得搬 1.5KB。clippy 的
+`large_enum_variant` 抓到了这条，不是提前想到的。
+
+**为什么快照是替换基线而不是合并**：重连之后如果合并，上一份基线里的死对象会留着 ——
+已经收场的 task 还在「活任务」里、已经投过的 signal 还挂着「等待中」。服务端每次给的是
+同一读事务里的全量，合并没有收益，只有残留风险。
+
+**为什么 `run` 没有独立 `runId`**：`#156` 钉的是 `pi.live.run.taskId`（generation 的那个任务）。
+客户端不发明第二个身份 —— 两套 id 迟早有不一致的一刻，那时候没人知道该信谁。
+
+**为什么 `agent` 的九项不进 `Feature::ALL`**：`ALL` 是「引擎模块 → 桌面页」对照表（插件页按
+它判「已登记 / 未登记」）。这九项没有自己的引擎模块（宿主都是 `Sessions`），硬塞进去会让
+插件页凭空多九行、`module_feature("Sessions")` 也开始抢一个不存在的模块名。所以单开
+`Feature::AGENT`，`agent_gate` 一并单开 —— 和 `Attachments` 的两半门是同一个先例。
+
+**为什么 `Compaction` 拿「任意一件为 true」当可用**：`{configure:false, manual:false, auto:false}`
+是个**对象**，truthy 会判成能用。三件里有一件能用（0.1.50 是 `configure`）这一项就算可用；
+每一件的细分值 UI 单独读（`agent.compaction().manual`），不是一刀切。
+
+**新旧矩阵**（`wire.md` 有完整的表）：旧 Desk × 新引擎会出「版本不匹配」横幅 —— 这是
+**有意的**，`#156` 明确说 `contract` 升到 2。真要长期共存，只能在引擎侧给旧客户端一个
+contract 1 的投影，那不在本票边界里。
+
+**夹具来源**：`crates/nous-engine/tests/fixtures/agent/*.json` 是 `nous-app 0.1.50`
+（build f555d43a，Nous main @ `#156` 合入之后）的 11 条 faux 场景**现抓首帧**，
+外加 `capabilities-agent.json`（`/v1/capabilities` 的 `agent` 键原文）。
+**不按 Desk 当前实现反向编造**：`nested.json` 里那两个嵌套槽 Desk 现在还画不出来
+（工具时间线归 Desk-A2 #81），夹具照抓。
+
+**反悔点**：
+1. **`CRITICAL_FAMILIES` 的前缀匹配总有漏网**（比如引擎哪天把事件叫 `evt.state`）。
+   反悔信号：真机上出现「界面停在旧状态、日志里有不认识的事件」——那时把这族加进表，
+   或者干脆改成「除白名单外一律 Refetch」。
+2. **`CLIENT_CONTRACT = 2` 会让旧 Desk 与新引擎互相报不匹配**。如果用户同时跑着两代
+   Desk，这条会变成噪音 —— 那时要么让引擎发 `contract` 的可协商清单，要么接受
+   「只支持同代」。
+3. **`SnapshotState` 现在只填不读**（读它的是 Desk-A1 #80）。如果 #80 最终需要的是
+   「增量事件也更新 `SnapshotState`」而不是「只换基线」，那这个结构要改成可增量应用 ——
+   届时 `ingest_into` 的非 `Snapshot` 分支也得写它。
+4. **`signal` 的 `duplicate` 当成功**。如果哪天引擎把 `duplicate` 的语义改成「版本冲突、
+   值没落进去」，这条要立刻反过来（那时 UI 会漏一次审批）。

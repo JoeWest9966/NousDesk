@@ -15,6 +15,11 @@ use nous_engine::resource::{pending_unit_count, Repo};
 use nous_engine::types::{CreateSession, Entries};
 use nous_engine::{ElementKind, EngineClient, EngineError, PinClient, PinError, StatsClient};
 
+/// Desk 认的合同主版本（探针只用来打诊断，判定在 `capability.rs`）。
+fn nousdesk_contract_hint() -> u32 {
+    2
+}
+
 fn assert_line(ok: bool, label: &str, detail: impl std::fmt::Display) {
     println!("ASSERT {} {} | {}", if ok { "OK" } else { "FAIL" }, label, detail);
     if !ok {
@@ -1081,24 +1086,40 @@ async fn main() {
         let (context, entries) = (&snapshot.context, &snapshot.entries);
         assert_line(session.is_some(), "sse.snapshot.session", session.is_some());
         let _ = (live, tasks, submissions, documents, signals, context, entries);
-        if let Some(agent) = caps.agent() {
-            if agent.snapshot_cut_is_seq() {
-                assert_line(
-                    first.seq().is_some(),
-                    "sse.snapshot.cut.seq",
-                    format!("{:?}", first.seq()),
-                );
+        match caps.agent() {
+            Some(agent) => {
+                if agent.snapshot_cut_is_seq() {
+                    assert_line(
+                        first.seq().is_some(),
+                        "sse.snapshot.cut.seq",
+                        format!("{:?}", first.seq()),
+                    );
+                } else {
+                    println!("SKIP sse.snapshot.cut.seq | 引擎没声明 agent.snapshot.cut == seq");
+                }
+                if agent
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.has("live"))
+                {
+                    assert_line(
+                        live.is_some(),
+                        "sse.snapshot.live",
+                        "引擎声明了 live 就必须给（空对象也算给）",
+                    );
+                } else {
+                    println!("SKIP sse.snapshot.live | 引擎没声明 agent.snapshot.fields 里有 live");
+                }
             }
-            if agent
-                .snapshot
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.has("live"))
-            {
-                assert_line(
-                    live.is_some(),
-                    "sse.snapshot.live",
-                    "引擎声明了 live 就必须给（空对象也算给）",
+            // 老引擎（没有 `agent` 块）：两条 SKIP，并且**明说**是引擎缺声明 ——
+            // 不是适配没做。`check-desk.sh` 会因此红，那是要的：本仓的合同是 2。
+            None => {
+                println!(
+                    "SKIP sse.snapshot.cut.seq | 引擎没有 capabilities.agent（engine {}，Desk 认 contract {}）",
+                    caps.server.version,
+                    nousdesk_contract_hint()
                 );
+                println!("SKIP sse.snapshot.live | 同上");
             }
         }
     }
