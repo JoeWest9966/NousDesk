@@ -3209,3 +3209,45 @@ contract 1 的投影，那不在本票边界里。
    届时 `ingest_into` 的非 `Snapshot` 分支也得写它。
 4. **`signal` 的 `duplicate` 当成功**。如果哪天引擎把 `duplicate` 的语义改成「版本冲突、
    值没落进去」，这条要立刻反过来（那时 UI 会漏一次审批）。
+
+## 2026-12-03（补）· #79 收尾：`pi.inbox` 强类型、usage 只透传、收窄 dead_code
+
+**1. `pi.inbox.items[]` 建强类型，形状取源码契约不取 faux 桩。**
+`crates/nous-engine/src/inbox.rs` 的 `InboxState`/`InboxItem` 照着
+`crates/Pi/Durable/src/harness/inbox.rs::InboxItem`（`#[serde(tag="mode")]` 内部标签枚举：
+`steer`/`followUp`/`write`，字段 `id`/`content`/`entry`/`onAbort`）建。**不**照
+`Nous/Server/src/scenarios.rs` 里那份 `{kind, submissionId, requestId}` 的场景手写桩 ——
+那份和真实 durable 序列化对不上（见「反悔点」第 5 条）。
+两条硬规矩写进类型：**队列顺序 = `items[]` 数组顺序**（`InboxState::queue()`），**按 `id` 关联
+submission**（`InboxState::resolve()`），**绝不用 `submissions` 的 id 升序自己推导队列顺序** ——
+steer/followUp 混排、abort `keep`/`withdraw` 之后 id 顺序和真实队列顺序会不一致。
+未知字段进 `extra` 透传，未知 `mode` 落 `InboxItem::Other{raw}` 不崩。
+
+**2. `pi.usage` / entry `model[].usage` 只透传，不建强类型。**
+这是**合规透传**，不是欠账：`snapshot.documents[].value` 与 `SnapshotEntry.model` 都是
+`Value`，引擎事实原样递给 UI；`/v1/stats/*` 才是用量投影，Desk 不从 `pi.usage` 自己算账单。
+强类型与统计语义等 Nous#152 的形状在产物里出现再处理。本票不猜一套 `Usage`。
+
+**3. 收窄 `#[allow(dead_code)]`：`SnapshotState` / `Drained` 不再整块豁免。**
+- 删掉真没人用的：`SnapshotState::arrived_signals` / `queued_submissions`；`Drained.resync`
+  字段（它和读流任务抢 `take_resync()`，留着会把重拉请求吞掉 —— 是 bug 不是死代码）。
+- 由 #80 接续消费的字段 / 方法，改成 `#[cfg_attr(not(test), expect(dead_code, reason="由 #80 消费"))]`。
+  **不是永久豁免**：#80 接上、字段真被读之后，`expect` 会变「未兑现的预期」报警，提醒摘掉。
+- 顺手删掉 `Live::resync_requested`（窥视口，`take_resync` 是唯一取用口）。
+
+**4. 九项门的「拦键盘 Action」尚无实例。** 九项都没有 UI 入口（归 #82/#84/#85/#86/#87），
+本票不为验证造假按钮；键盘拦截测试分别留在这几张后续票。
+
+**反悔点**：
+1. **`InboxItem` 形状只由源码契约支撑，没有产物夹具。** 真机会落 `pi.inbox` 的引擎出来后，
+   第一件事是抓一份真夹具用 `InboxState::from_value` 解一遍对表；形状若变（尤其 tag 从
+   `mode` 改成 `kind`），以真实产物为准改类型。
+2. **`resolve()` 按 `id` 线性找 submission。** inbox 里 item 数很少（十几个量级），线性够用；
+   真出现几百条再换索引。
+3. **`Other` 兜底可能掩盖契约漂移。** 如果日志里 steady 出现 `pi.inbox` 项落 `Other`，说明
+   引擎加了新 `mode` 或形状变了 —— 那时要么补 variant，要么确认它就是噪音。
+4. **`Drained.snapshot` 每次 `drain()` 都 clone 一份基线。** 现在没人读、但每 16ms 合帧都克隆
+   一次；#80 接上时若发现这是热点，改成 `Option::take()` 或按需快照。
+5. **场景桩 ≠ 真实契约（上游 bug 待修）。** `Nous/Server/src/scenarios.rs` 的 `steer-followup`
+   写的是 `{kind, submissionId, requestId}`，与 `harness/inbox.rs::InboxItem` 不符。已记入
+   `wire.md`「被上游阻塞」；Nous 修好前，`steer-followup.json` 的 `pi.inbox` 段不能当形状依据。

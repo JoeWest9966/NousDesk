@@ -189,6 +189,47 @@ body `{ content, requestId?, waitMs?, whenBusy? }`。
 `auto_retry_end` / `deferred_poll` / `tool_execution_end` / `compaction_start` / `compaction_end`。
 加事件不该让我们编译失败 —— 但**未知不等于没发生**，见下一条。
 
+#### `pi.inbox`：排队队列（#156 §6，Desk#79 承接强类型）
+
+`snapshot.documents[]` 里 `kind == "pi.inbox"` 的那份文档，`value` 是引擎的 `InboxState`：
+一个**有序**的排队项表。强类型在 `crates/nous-engine/src/inbox.rs`（`InboxState` / `InboxItem`）。
+
+形状的真相是引擎 `crates/Pi/Durable/src/harness/inbox.rs` 的 `InboxItem`（Nous#150 / D1，CLOSED），
+**内部标签枚举 `mode`**：
+
+```jsonc
+{ "items": [
+  { "mode": "steer",    "id": 51, "content": "插一句", "onAbort": "keep" },
+  { "mode": "followUp", "id": 52, "content": [{ "type": "text", "text": "追问" }] },
+  { "mode": "write",    "id": 53, "entry": { "kind": "pi.system", "data": {} } }
+] }
+```
+
+| 字段 | 含义 |
+|---|---|
+| `mode` | `steer`（插进当前 run 下一步）/ `followUp`（排到 run 之后）/ `write`（落一条 entry、不产生回答） |
+| `id` | **对应的 submission id**（`InboxItem::id()` 的语义）。`steer` / `followUp` / `write` 都有 |
+| `content` | `steer` / `followUp` 的用户输入（`UserInput`：字符串或段落数组，引擎侧也是 `Value`，原样透传） |
+| `entry` | `steer` / `followUp` 可选的 `{kind, data}`；`write` 必有的 EntryDraft 原文 |
+| `onAbort` | 只有 `steer` / `followUp`：`"keep"`（abort 时留着）/ `"withdraw"` 或缺席（撤掉） |
+
+**三条硬规矩（踩错就是队列顺序误判）**：
+
+1. **队列顺序 = `items[]` 数组顺序。** 客户端**不许**按 `submission.id` 升序自己重排。
+   steer / followUp 混合、abort `keep` / `withdraw` 之后，id 顺序与真实队列顺序会不一致
+   （`inbox.rs` 的 `queue_order_is_array_order_not_id_order` 就是这么钉的）。
+2. **item 与 submission 靠 `id` 关联**，不是下标、不是到达顺序（`InboxState::resolve`）。
+3. **未知字段原样透传**（每个结构体 `extra`）；**未知 `mode` 不崩**（落 `InboxItem::Other{raw}`）。
+   所以就算引擎将来加第 4 种 mode，也只会落 `Other`，不会把整条会话流打断。
+
+> ⚠ **被上游阻塞**：目前**没有任何已发产物能给出「填了内容的」`pi.inbox` 真实夹具**——
+> `nous-app 0.1.50`（build `f555d43a`）在这些 faux 场景里根本不写 `pi.inbox` 文档（真机验过：
+> 发 `followUp` 直接 `done`、库里没有 `pi.inbox` 记录），而 `Nous/Server/src/scenarios.rs` 的
+> `steer-followup` 场景手写了一份 `{kind, submissionId, requestId}` 的桩，**和上面的真实契约
+> （`mode` / `id` / `content`）对不上**。所以本强类型是按 `Pi/Durable/src/harness/inbox.rs`
+> 的**源码契约**建的（Nous#150 CLOSED），**不是**按已发产物验的；等 Nous 修好场景（或发出真会
+> 落 `pi.inbox` 的引擎）后补一份真夹具再回填。详见 `验证.md` 2026-12-03「被上游阻塞」。
+
 #### 未知事件：保留 type 与 payload，关键族触发权威重拉（Desk#79）
 
 `crates/nous-engine/src/sse.rs` 的 `SseEvent::Other { type_name, payload }` 保留**原始
@@ -808,6 +849,30 @@ GET  …/upstream/diff?name=&from=&to=  两个版本之间的文件级增删改�
 2，所以旧 Desk 会出横幅**。这是有意的：`#156` 明确说 `contract` 升到 2，旧客户端不该假装
 兼容。真要长期共存，只能在引擎侧给旧客户端一个 contract 1 的投影 —— 那不在本票边界里。
 
+### #79「契约承接」的依据（版本 / contract / 票据）
+
+这条票说的是「承接 Nous#156 的契约」，所以必须写清依据是哪一份，以及**哪些已被真产物确认、
+哪些还等上游**（`#156` 已 CLOSED，但契约里仍有未由产物覆盖的部分，不能写成「全部定稿」）：
+
+| 依据 | 值 | 怎么核的 |
+|---|---|---|
+| 引擎产物 | `nous-app 0.1.50`，`--version` = `nous-app 0.1.50 (build f555d43a, x86_64-unknown-linux-gnu)` | 远程开发机 `GET /v1/capabilities` / `GET /v1/_routes` / 11 条 faux 场景现抓 |
+| ⚠ build 来源 | `f555d43a` **不在** Nous 仓 `main` 的 tag 里（`v0.1.50` tag 是 `74f860d4`）。它是集成分支的构建 —— **运行时行为以这个二进制为准**，不以 tag 源码为准 | `git cat-file -t f555d43a` → 不存在 |
+| contract | `2`（`whenBusy` 加 `followUp` 别名、`agent` 是加法块、快照九件） | `caps.contract == 2`；`CLIENT_CONTRACT = 2` 对应 |
+| 契约总票 | Nous#156 **CLOSED**（2026-12-02）；D1 inbox Nous#150 **CLOSED** | `gh issue view` |
+| 源码契约（inbox） | `crates/Pi/Durable/src/harness/inbox.rs::InboxItem`（`mode` 标签枚举） | 直接读 `main` 源码；**未被任何产物验过**，见「被上游阻塞」 |
+
+**已由 0.1.50 真产物确认**：`capabilities.agent` 块逐字段（`agent_contract.rs` 对表）、
+`/v1/_routes` 191 条、SSE 信封（`sessionId` / `seq` / `seqFrom`）、快照九件与 `pi.live`
+缺席语义、11 条 faux 首帧、`signal` 端点在路由表里。
+
+**仍等上游（不在本票宣称「已定稿」）**：
+- **填了内容的 `pi.inbox` 真实夹具**：0.1.50 根本不写 `pi.inbox`，`scenarios.rs` 的场景桩形状
+  又与真实 `InboxItem` 不符 → 强类型按源码建，**未由产物验**（见 `#### pi.inbox` 那条）。
+- **`pi.usage` 强类型 / 统计语义**：当前只原样透传，等 Nous#152 的形状在产物里出现（见 `验证.md`）。
+- **审批 / steer / reset / handoff / compaction 的行为本体**：`capabilities` 里大多是 `false`，
+  门先按声明亮 / 灰；真跑通是 #133–#155 与 Desk-A3 之后的票。
+
 ### 夹具（真实，不是按 Desk 实现反向编的）
 
 `crates/nous-engine/tests/fixtures/agent/` 是 `nous-app 0.1.50` 的 11 条 faux 场景
@@ -821,7 +886,7 @@ GET  …/upstream/diff?name=&from=&to=  两个版本之间的文件级增删改�
 | `park.json` | `park` | 工具槽 `sleeping` / `waiting`；任务 `sleeping`（带 signal 键）与 `waiting`（`policy:any`） |
 | `approval.json` | `approval` | 审批门：等着的键、已到未消费的键、过期值（不进快照） |
 | `nested.json` | `nested` | 父工具 + 两个嵌套槽（`parentCallId` / `taskId` / `output` / `summary`） |
-| `steer-followup.json` | `steer-followup` | `pi.inbox` 的 steer / followUp 顺序、`run.inputs`、`submissions` 的 `requestId` |
+| `steer-followup.json` | `steer-followup` | `run.inputs`、`submissions` 的 `requestId`；**`pi.inbox` 那份是场景手写桩（`{kind,submissionId}`），与真实 `InboxItem` 契约不符 —— 别拿它当 `pi.inbox` 形状的依据（见上「被上游阻塞」）** |
 | `reset-handoff.json` | `reset-handoff` | `context.startEntryId` 落在 `pi.reset`，旧 entry 仍在 |
 | `compaction.json` | `compaction` | `live.compactions` / `compactionFailure` / `pi.compaction` 的 `firstKept` 边界 |
 | `recovered.json` | `recovered` | kill -9 之后**收尾的**现场：历史里只有一个 assistant 气泡，`generation` 已清 |
