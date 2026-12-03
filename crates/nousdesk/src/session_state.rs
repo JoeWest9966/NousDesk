@@ -761,6 +761,7 @@ mod tests {
     #[test]
     fn 空快照说明此刻没有正在生成的东西() {
         let mut state = SessionState::new(1);
+        let raw = include_str!("../../../crates/nous-engine/tests/fixtures/agent/multi-message.json");
         state.apply_snapshot(&fixture(raw));
         assert!(state.idle_snapshot);
         assert!(!state.streaming());
@@ -1173,8 +1174,11 @@ mod tests {
         );
         state.apply_event(&text_delta(0, "前半"), 1);
         state.apply_event(&text_delta(1, "后半"), 1);
-        let message = state.messages.last().unwrap();
-        assert_eq!(message.text(), "前半后半", "contentIndex 是权威顺序");
+        assert_eq!(
+            state.messages.last().unwrap().text(),
+            "前半后半",
+            "contentIndex 是权威顺序"
+        );
 
         // 思考块不进正文。
         state.apply_event(
@@ -1193,7 +1197,7 @@ mod tests {
             },
             1,
         );
-        assert_eq!(message.text(), "前半后半");
+        assert_eq!(state.messages.last().unwrap().text(), "前半后半");
 
         // `message` change 整条替换，以它为准。
         state.apply_event(
@@ -1208,7 +1212,7 @@ mod tests {
             },
             1,
         );
-        assert_eq!(message.text(), "最终正文");
+        assert_eq!(state.messages.last().unwrap().text(), "最终正文");
     }
 
     /// `fail_round`：4xx 发件失败等「这一轮没起来」——前台错误 + 收场（红条通道）。

@@ -906,6 +906,7 @@ mod tests {
                         task_id: Some(70),
                         after_run: Some(nous_engine::sse::AfterRun {
                             tasks: vec![701],
+                            ..Default::default()
                         }),
                         ..Default::default()
                     }),
