@@ -1279,16 +1279,18 @@ mod tests {
     /// 工具轮相位：有活工具槽 → Tools（判据 8 的 tools 相位）。
     #[test]
     fn 工具槽在场是_tools_相位() {
-        let mut live = nous_engine::Live::default();
-        live.run = Some(Run {
-            task_id: Some(70),
+        let live = nous_engine::Live {
+            run: Some(Run {
+                task_id: Some(70),
+                ..Default::default()
+            }),
+            tools: vec![nous_engine::sse::ToolSlot {
+                call_id: "call-1".into(),
+                status: Some("running".into()),
+                ..Default::default()
+            }],
             ..Default::default()
-        });
-        live.tools.push(nous_engine::sse::ToolSlot {
-            call_id: "call-1".into(),
-            status: Some("running".into()),
-            ..Default::default()
-        });
+        };
         let mut state = SessionState::new(1);
         state.apply_snapshot(&parse(snapshot(
             Some(live),
