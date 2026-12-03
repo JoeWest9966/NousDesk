@@ -452,6 +452,23 @@ pub fn agent_gate(caps: &Capabilities, feature: Feature) -> Gate<'_> {
     }
 }
 
+/// **判定分派的唯一一处**：agent 面走 [`agent_gate`]（读 `capabilities.agent`），
+/// 页面级走 [`gate`]（读模块 `enabled`）。
+///
+/// 为什么必须有这一处：`gate_for_path` / `dead_path_disabled_reason` / `endpoint_enabled`
+/// 都是按**路径**判的，而 `v1/tasks/{id}/signal` 归 `Feature::Signals` —— 那条能力的
+/// 声明不在模块 `enabled` 里。少了这次分派，`gate(caps, Signals)` 会去模块表里找一个
+/// 名叫 `Signals` 的模块（没有）→ 永远 `Gate::Unknown`，于是「引擎明明声明了 signals，
+/// 入口还是灰的」。（评审 2026-12-03 抓到的：分派写在 `Desktop::feature_gate` 里，
+/// 按路径那条却没有。）
+pub fn gate_feature(caps: &Capabilities, feature: Feature) -> Gate<'_> {
+    if feature.is_agent() {
+        agent_gate(caps, feature)
+    } else {
+        gate(caps, feature)
+    }
+}
+
 /// 把客户端发出的每条 `/v1/*` 路径映射到用户功能面。
 ///
 /// Desk#14：路径**不再手写第二份**。`dead_paths.rs` 的 `ENGINE_ROUTES` +
@@ -606,13 +623,7 @@ impl crate::app::Desktop {
     /// `#79`：agent 面九项走 [`agent_gate`]（读 `capabilities.agent`），页面级走
     /// [`gate`]（读模块 `enabled`）。两条分支都在这一处，UI 里不许再写第三处。
     pub(crate) fn feature_gate(&self, feature: Feature) -> Option<Gate<'_>> {
-        self.caps.as_ref().map(|caps| {
-            if feature.is_agent() {
-                agent_gate(caps, feature)
-            } else {
-                gate(caps, feature)
-            }
-        })
+        self.caps.as_ref().map(|caps| gate_feature(caps, feature))
     }
 
     /// 给渲染层的一句话：可用 → `None`；不可用 → 按 `code` 分支的人话。
@@ -688,7 +699,7 @@ pub fn dead_path_disabled_reason(caps: Option<&Capabilities>, path: &str) -> Opt
     let feature = ["GET", "POST", "PUT", "PATCH", "DELETE"]
         .into_iter()
         .find_map(|m| feature_for_path(m, path))?;
-    match gate(caps, feature) {
+    match gate_feature(caps, feature) {
         Gate::Enabled => None,
         Gate::Disabled { code, reason } => Some(disabled_text(code, &reason.message)),
         Gate::Unknown => Some(disabled_text(ReasonCode::Unknown, "服务端未声明这个功能")),
@@ -822,7 +833,7 @@ fn same_route(declared: &str, wanted: &str) -> bool {
 /// 调用前唯一守卫：查这张表 → 查 capability。
 pub fn gate_for_path<'a>(caps: &'a Capabilities, method: &str, path: &str) -> Gate<'a> {
     match feature_for_path(method, path) {
-        Some(feature) => gate(caps, feature),
+        Some(feature) => gate_feature(caps, feature),
         None => Gate::Unknown,
     }
 }
@@ -2078,6 +2089,42 @@ mod tests {
         assert_eq!(
             feature_for_path("GET", "/v1/sessions"),
             Some(Feature::Sessions)
+        );
+    }
+
+    /// 按**路径**判的那个入口也必须走 `agent_gate`：signal 那条路径归
+    /// `Feature::Signals`，而它的声明不在模块 `enabled` 里。少了分派的话，
+    /// `gate_for_path` / `dead_path_disabled_reason` / `endpoint_enabled` 三条
+    /// 全都会永远说「服务端未声明」—— 哪怕引擎明明白白声明了 `signals: true`。
+    #[test]
+    fn path_level_gates_dispatch_to_the_agent_block() {
+        let caps = caps_with_agent(serde_json::json!({
+            "signals": true,
+            "backgroundTasks": { "observe": true, "signal": true, "abort": false }
+        }));
+        // 直接按路径：引擎声明了 → 可用。
+        assert_eq!(
+            gate_for_path(&caps, "POST", "/v1/tasks/73/signal"),
+            Gate::Enabled,
+            "signal 路径该按 agent 块判，不是按模块 enabled 判"
+        );
+        assert_eq!(dead_path_disabled_reason(Some(&caps), "v1/tasks/73/signal"), None);
+        // 引擎没声明 → 灰 + 一句「服务端未声明这个功能」（不许自编理由）。
+        let caps = caps_with_agent(serde_json::json!({}));
+        assert_eq!(
+            gate_for_path(&caps, "POST", "/v1/tasks/73/signal"),
+            Gate::Unknown
+        );
+        assert_eq!(
+            dead_path_disabled_reason(Some(&caps), "v1/tasks/73/signal").as_deref(),
+            Some("服务端未声明这个功能（服务端未声明）"),
+            "理由仍然只从一条通道出去"
+        );
+        // 页面级那条路径没被这次分派带偏：`v1/sessions` 还是模块门。
+        assert_eq!(
+            gate_for_path(&caps, "GET", "/v1/sessions"),
+            Gate::Enabled,
+            "Sessions 模块开着（caps_with_agent 里就是 enabled）"
         );
     }
 
