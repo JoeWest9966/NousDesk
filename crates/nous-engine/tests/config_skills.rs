@@ -140,3 +140,43 @@ async fn empty_change_omits_skills_field() {
         "model 必须是 {{provider, modelId}} 对象：{body}"
     );
 }
+
+/// `ConfigPatch.model` 序列化成**引擎要的对象** `{provider, modelId}`，不是字符串。
+///
+/// 回归 bug：发字符串会被 `configure_session` 原样存成字符串，`/v1/sessions` 的
+/// `agent_state_query` 按对象取 `provider`/`modelId` → 读回 `null`，会话设置面板
+/// 「模型」页按当前 provider 过滤，右列永远空（点供应商挑不到模型）。
+#[test]
+fn config_patch_serializes_model_as_object_not_string() {
+    let patch = ConfigPatch {
+        model: Some(ModelRef::new("wb2api", "cn:hy4flash")),
+        ..Default::default()
+    };
+    let body = serde_json::to_value(&patch).unwrap();
+    assert_eq!(
+        body["model"],
+        serde_json::json!({ "provider": "wb2api", "modelId": "cn:hy4flash" }),
+        "model 必须是 {{provider, modelId}} 对象：{body}"
+    );
+    assert!(body["model"].is_object(), "model 不许序列化成字符串：{body}");
+}
+
+/// `SessionConfig.model` 读回：对象和字符串**都归一成** `\"provider/modelId\"`。
+///
+/// 修好后引擎回包是对象（契约形状）；老引擎 / 个别路径可能还是字符串。两条都不能让
+/// 整份回包解析失败 —— 面板拿 `SessionConfig` 覆盖本地会话，解析失败就等于这次改没生效。
+#[test]
+fn session_config_reads_model_object_and_string_alike() {
+    type SessionConfig = nous_engine::types::SessionConfig;
+
+    let from_object: SessionConfig =
+        serde_json::from_str(r#"{"model":{"provider":"wb2api","modelId":"cn:hy4flash"}}"#).unwrap();
+    assert_eq!(from_object.model.as_deref(), Some("wb2api/cn:hy4flash"), "对象要拼回字符串");
+
+    let from_string: SessionConfig =
+        serde_json::from_str(r#"{"model":"wb2api/cn:hy4flash"}"#).unwrap();
+    assert_eq!(from_string.model.as_deref(), Some("wb2api/cn:hy4flash"), "字符串原样收下");
+
+    let absent: SessionConfig = serde_json::from_str(r#"{}"#).unwrap();
+    assert_eq!(absent.model, None, "缺字段 / null 都是 None，不报错");
+}
