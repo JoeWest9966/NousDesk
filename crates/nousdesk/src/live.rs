@@ -510,6 +510,7 @@ mod tests {
 
     fn text_start(index: usize, text: &str) -> SseEvent {
         SseEvent::MessageUpdate {
+            message_id: None,
             changes: vec![Change::TextStart {
                 content_index: index,
                 block: Some(serde_json::json!({ "type": "text", "text": text })),
@@ -519,6 +520,7 @@ mod tests {
 
     fn text_delta(index: usize, delta: &str) -> SseEvent {
         SseEvent::MessageUpdate {
+            message_id: None,
             changes: vec![Change::TextDelta {
                 content_index: index,
                 delta: delta.into(),
@@ -598,6 +600,7 @@ mod tests {
 
         // 结束时引擎给整条正文 —— 以它为准。
         live.ingest(&SseEvent::MessageUpdate {
+            message_id: None,
             changes: vec![Change::Message {
                 message: Some(serde_json::json!({
                     "role": "assistant",
@@ -625,6 +628,7 @@ mod tests {
         let live = Live::new();
         live.ingest(&assistant_start());
         live.ingest(&SseEvent::MessageUpdate {
+            message_id: None,
             changes: vec![
                 Change::ThinkingStart {
                     content_index: 0,
