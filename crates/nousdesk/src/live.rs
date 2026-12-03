@@ -11,12 +11,22 @@
 //! - round 号（换轮 +1，迟到的旧轮事件由 reducer 丢弃）；
 //! - 工具卡正文累加 + 首帧时间戳 + **看不懂但会改关键状态的帧 → 权威重拉**。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use nous_engine::{Envelope, ResyncPolicy, SseEvent};
 
 use crate::session_state::{SessionState, UiNotices};
+
+/// 单张工具卡正文的上限（Desk-A11 / #90 判据 9：长输出不许把内存吃穿）。
+/// 超了之后不再累加、只记一次日志 —— 卡片显示「已截断」，真相在 entry 里。
+pub(crate) const MAX_TOOL_OUTPUT: usize = 256 * 1024;
+/// 一轮里最多攒几张工具卡。再多说明轮子疯了：记日志、不再开新卡
+/// （正文归历史，工具时间线见 Desk-A2）。
+pub(crate) const MAX_TOOL_RUNS: usize = 128;
+/// 去重窗口：一帧的身份留多久。流式回答每秒几十帧，2048 帧 ≈ 一两分钟 ——
+/// 够盖住任何「重放紧跟原帧」的窗口；再旧的重复帧本来就该被快照换掉了。
+pub(crate) const DEDUP_WINDOW: usize = 2048;
 
 /// 共享给 tokio 任务和 UI 的那份「这一轮的会话状态」。
 #[derive(Default)]
@@ -48,6 +58,16 @@ struct LiveState {
     ///
     /// `#79` 判据 4：**关键状态事件不能因为未知而被当成没有发生**。
     resync: Option<ResyncRequest>,
+    /// 吃进了几帧增量（快照除外）。Desk-A11 的性能账：帧率 + 去重命中数
+    /// 由 `app.rs` 每 60 秒打一行日志（判据：60 秒工具持续输出下记录帧数/内存）。
+    frames: u64,
+    /// 去重窗口里命中了几帧（同一份提交重放 = 逐字节相同的帧，#156）。
+    dupes: u64,
+    /// 嵌套工具的输出（`parentCallId` 有值的调用不开顶层卡片，但正文也不许静默丢 ——
+    /// 增量累加着，Desk-A2 时间线落地时直接读）。同样封顶。
+    nested: HashMap<String, NestedRun>,
+    /// 有界去重窗口（Desk-A11：重复帧按 durable id 锚去重）。
+    dedup: Dedup,
     /// 有没有新变化，UI 取走之后清掉。
     dirty: bool,
     /// `usage_changed` 事件到过（Desk-A8 / #87 判据 5）：UI 可据此软失效用量缓存
@@ -62,6 +82,15 @@ pub struct ToolRun {
     pub id: String,
     pub name: String,
     pub output: String,
+    /// 正文超上限后置位：不再累加，只记一次日志（截断可见，不静默丢）。
+    pub truncated: bool,
+}
+
+/// 嵌套工具的现场（不开顶层卡片，正文增量累加）。身份 = map 的键（callId）。
+#[derive(Debug, Clone, Default)]
+pub struct NestedRun {
+    pub output: String,
+    pub truncated: bool,
 }
 
 /// 一次权威快照。**整份替换**，不做增量合并（快照就是基线）。
@@ -126,6 +155,215 @@ pub struct ResyncRequest {
     pub seq: Option<i64>,
 }
 
+/// 一帧的去重身份（Desk-A11 / #90 判据 5：重复帧按 durable id 锚去重）。
+///
+/// `#156` 的铁律：**同一份提交重放 = 逐字节相同的帧**，所以身份 = 会话 + 提交序 +
+/// 事件类型 + 对象 id + 载荷指纹。不按到达顺序、不按正文（正文可能相同而提交不同）。
+///
+/// 为什么不能只拿 `(sessionId, seq)` 当键：一条提交可以产**多帧**（message_start +
+/// 若干 message_update + message_end 同 seq），只按 seq 去重会把同提交的后续帧
+/// 整条吞掉。对象 id + 载荷指纹把它们分开。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct FrameKey {
+    session: Option<i64>,
+    seq: Option<i64>,
+    seq_from: Option<i64>,
+    /// 事件的 `type` 字面量。
+    kind: String,
+    /// 对象 durable id（`messageId` / `entryId` / `submissionId` / `taskId` / `callId`…）。
+    /// 流式中还没有 id 的消息靠 seq + 载荷指纹分帧（见上）。
+    object: Option<String>,
+    /// 载荷指纹：区分同一提交里的多帧（delta 内容不同即不同帧）。
+    payload: serde_json::Value,
+}
+
+/// 有界去重窗口。满了从最旧的丢 —— 内存封顶，代价是「很久以前的重复帧」不再被
+/// 拦住（那时快照早就把基线换过一遍，重复帧拼上去也会被下一次快照纠正）。
+#[derive(Debug)]
+struct Dedup {
+    seen: HashSet<FrameKey>,
+    order: VecDeque<FrameKey>,
+    capacity: usize,
+}
+
+impl Default for Dedup {
+    fn default() -> Self {
+        Self {
+            seen: HashSet::new(),
+            order: VecDeque::new(),
+            capacity: DEDUP_WINDOW,
+        }
+    }
+}
+
+impl Dedup {
+    fn check_and_remember(&mut self, key: FrameKey) -> bool {
+        if !self.seen.insert(key.clone()) {
+            return true;
+        }
+        self.order.push_back(key);
+        if self.order.len() <= self.capacity {
+            return false;
+        }
+        if let Some(oldest) = self.order.pop_front() {
+            self.seen.remove(&oldest);
+        }
+        false
+    }
+}
+
+/// 这一帧的去重身份；`None` = 不去重（快照 —— 它是替换基线，且重放一份一模一样的
+/// 快照也可能是「重连后引擎没变」，丢了它 `run_settled` 这类通知就发不出去了）。
+fn frame_key(frame: &nous_engine::Frame) -> Option<FrameKey> {
+    if frame.is_snapshot() {
+        return None;
+    }
+    let envelope = frame.envelope;
+    let (kind, object, payload) = match &frame.event {
+        SseEvent::MessageStart { message, message_id } => (
+            "message_start".into(),
+            message_id.clone(),
+            message
+                .as_ref()
+                .map(|m| serde_json::json!({ "role": m.role }))
+                .unwrap_or(serde_json::Value::Null),
+        ),
+        SseEvent::MessageUpdate { changes, message_id } => (
+            "message_update".into(),
+            message_id.clone(),
+            serde_json::json!({ "changes": changes.iter().map(change_key).collect::<Vec<_>>() }),
+        ),
+        SseEvent::MessageEnd { entry, .. } => (
+            "message_end".into(),
+            entry.as_ref().and_then(entry_id_of),
+            entry_payload(entry),
+        ),
+        SseEvent::EntryAppended { entry } => (
+            "entry_appended".into(),
+            entry.as_ref().and_then(entry_id_of),
+            entry_payload(entry),
+        ),
+        SseEvent::Submission {
+            record,
+            submission_id,
+            request_id,
+        } => (
+            "submission".into(),
+            submission_id.as_ref().and_then(value_key),
+            serde_json::json!({
+                "record": {
+                    "status": record.as_ref().and_then(|r| r.status.clone()),
+                    "reason": record.as_ref().and_then(|r| r.reason.clone()),
+                    "detail": record.as_ref().and_then(|r| r.detail.clone()),
+                },
+                "requestId": request_id,
+            }),
+        ),
+        SseEvent::TaskFailed { message, task_id } => (
+            "task_failed".into(),
+            task_id.as_ref().and_then(value_key),
+            serde_json::json!({ "message": message }),
+        ),
+        SseEvent::ToolExecutionStart {
+            tool_call_id,
+            tool_name,
+            parent_call_id,
+        } => (
+            "tool_execution_start".into(),
+            Some(tool_call_id.clone()),
+            serde_json::json!({ "toolName": tool_name, "parentCallId": parent_call_id }),
+        ),
+        SseEvent::ToolExecutionUpdate { tool_call_id, output } => (
+            "tool_execution_update".into(),
+            Some(tool_call_id.clone()),
+            output.clone().unwrap_or(serde_json::Value::Null),
+        ),
+        SseEvent::Snapshot(_) => return None,
+        SseEvent::Other { type_name, payload } => (
+            type_name.clone(),
+            None,
+            payload.clone(),
+        ),
+    };
+    Some(FrameKey {
+        session: envelope.session_id,
+        seq: envelope.seq,
+        seq_from: envelope.seq_from,
+        kind,
+        object,
+        payload,
+    })
+}
+
+/// 一条 change 的指纹（与 `frame_key` 同一套规矩：内容不同即不同帧）。
+fn change_key(change: &nous_engine::Change) -> serde_json::Value {
+    match change {
+        nous_engine::Change::TextStart { content_index, block }
+        | nous_engine::Change::ThinkingStart { content_index, block }
+        | nous_engine::Change::ToolcallStart { content_index, block } => {
+            serde_json::json!({
+                "type": change.type_name(),
+                "contentIndex": content_index,
+                "block": block,
+            })
+        }
+        nous_engine::Change::TextDelta { content_index, delta }
+        | nous_engine::Change::ThinkingDelta { content_index, delta } => {
+            serde_json::json!({
+                "type": change.type_name(),
+                "contentIndex": content_index,
+                "delta": delta,
+            })
+        }
+        nous_engine::Change::ToolcallDelta { content_index, delta } => {
+            serde_json::json!({
+                "type": change.type_name(),
+                "contentIndex": content_index,
+                "delta": delta,
+            })
+        }
+        nous_engine::Change::Block { content_index, block } => serde_json::json!({
+            "type": change.type_name(),
+            "contentIndex": content_index,
+            "block": block,
+        }),
+        nous_engine::Change::Message { message } => {
+            serde_json::json!({ "type": change.type_name(), "message": message })
+        }
+        nous_engine::Change::Other { type_name, payload } => {
+            serde_json::json!({ "type": type_name, "payload": payload })
+        }
+    }
+}
+
+/// 事件里 durable id 的字符串形态（数字 / 字符串都收；其余不猜）。
+fn value_key(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        serde_json::Value::Null => Some("null".into()),
+        _ => None,
+    }
+}
+
+/// `message_end` / `entry_appended` 那条 entry 的指纹（kind + extra 原样）。
+fn entry_payload(entry: &Option<nous_engine::sse::KindEntry>) -> serde_json::Value {
+    let Some(entry) = entry else {
+        return serde_json::Value::Null;
+    };
+    let mut map = serde_json::Map::new();
+    map.insert("kind".into(), serde_json::Value::String(entry.kind.clone()));
+    for (key, value) in &entry.extra {
+        map.insert(key.clone(), value.clone());
+    }
+    serde_json::Value::Object(map)
+}
+
+/// `message_end` / `entry_appended` 那条 entry 的 durable id（id 落在 extra 里）。
+fn entry_id_of(entry: &nous_engine::sse::KindEntry) -> Option<String> {
+    entry.extra.get("id").and_then(value_key)
+}
+
 #[derive(Clone, Default)]
 pub struct Live(Arc<Mutex<LiveState>>);
 
@@ -152,9 +390,14 @@ impl Live {
         state.round += 1;
         state.state = SessionState::new(state.round);
         state.tools.clear();
+        state.nested.clear();
         // `#79`：**重拉请求必须清**。它是「上一条流」里某帧的身份（`sessionId` + `seq`），
         // 留着的话下一轮第一帧就会拿一条陈旧的请求去断流重连 —— 白断一次。
         state.resync = None;
+        // Desk-A11（#90）：**去重窗口同轮不清**。新一轮的 `message_start` 与上一轮
+        // 逐字节相同（流式中都还没有 id），不清窗口的话新轮第一条就被当重放丢掉，
+        // 界面永远停在旧轮的字上。旧轮的迟到帧由 round 号在 reducer 那边拦。
+        state.dedup = Dedup::default();
         // 换一轮不清时间：目录按天分组靠它，清了会闪回「更早」。
         // 也不清 `snapshot`：它是**最近一次权威基线**，清掉只会让读它的人（状态机）
         // 看不到任何事实。新一轮的 run 由随后的帧 + 下一次快照校正。
@@ -182,6 +425,39 @@ impl Live {
             );
             return;
         }
+        // 去重 / 重拉判定 / 搬运都在 `ingest_keyed`（`ingest` 裸事件那条共用）。
+        self.ingest_keyed(&mut state, frame);
+    }
+
+    /// 信封校验 + 去重 + 重拉判定之后的搬运（`ingest_frame` / `ingest` 共用）。
+    fn ingest_keyed(&self, state: &mut LiveState, frame: &nous_engine::Frame) {
+        // Desk-A11（#90）判据 5：重复帧按 durable id 锚去重 —— 同一份提交重放 =
+        // 逐字节相同的帧（#156），重放一个字都不能再吃一遍（字会翻倍、卡片会多一张）。
+        // 快照不去重：它是替换基线，重放一份一模一样的快照也可能只是「重连后引擎没变」。
+        //
+        // 例外是 `message_start`：onYield 的第二段与第一段逐字节相同（流式中两条都
+        // 还没有 id），但上一段**已定稿** = 新的一段，不是重放 —— 这时不丢（否则
+        // 第二段不开新气泡，字会拼进第一段）。**但身份照样记进窗口** —— 不记的话
+        // 这条之后的重放就再也对不上了。
+        let is_new_segment = matches!(&frame.event, SseEvent::MessageStart { .. })
+            && state.state.messages.last().is_none_or(|m| m.finalized);
+        if let Some(key) = frame_key(frame) {
+            let seen_before = state.dedup.check_and_remember(key.clone());
+            if seen_before && !is_new_segment {
+                state.dupes += 1;
+                log::debug!(
+                    "重复帧（type={} seq={:?} object={:?}）：丢弃",
+                    frame.event.type_name(),
+                    frame.seq(),
+                    key.object
+                );
+                return;
+            }
+        }
+        // 帧计数只记增量（快照是基线，不是流上的帧）。
+        if !frame.is_snapshot() {
+            state.frames += 1;
+        }
         // Desk-A8（#87）：`usage_changed` 只驱动软失效（`usage_dirty`），**不重连** ——
         // 它虽落在 `usage_` 关键族里，但账单屏软失效就够了，重连一次几十 KB 不值。
         let is_usage_changed = matches!(&frame.event, SseEvent::Other { type_name, .. } if type_name == "usage_changed");
@@ -202,12 +478,27 @@ impl Live {
             state.dirty = true;
             return;
         }
-        ingest_into(&mut state, &frame.event, frame.envelope);
+        ingest_into(state, &frame.event, frame.envelope);
     }
 
     /// 取走那条重拉请求（读流那只 tokio 任务用：它决定断开重连，取走之后不重复触发）。
     pub fn take_resync(&self) -> Option<ResyncRequest> {
         self.0.lock().unwrap().resync.take()
+    }
+
+    /// Desk-A11 的性能账（判据：60 秒工具持续输出下记录帧数 / 内存）。
+    /// 只读不取走 —— 每 60 秒打一行日志用，不触发任何请求。
+    pub fn stats(&self) -> LiveStats {
+        let state = self.0.lock().unwrap();
+        LiveStats {
+            frames: state.frames,
+            dupes_dropped: state.dupes,
+            tool_runs: state.tools.len(),
+            tool_bytes: state.tools.iter().map(|run| run.output.len()).sum(),
+            truncated: state.tools.iter().filter(|run| run.truncated).count(),
+            nested_runs: state.nested.len(),
+            nested_bytes: state.nested.values().map(|run| run.output.len()).sum(),
+        }
     }
 
     /// tokio 侧：吃一个事件（没有信封的老形状）。等价于 [`Self::ingest_frame`]。
@@ -220,22 +511,8 @@ impl Live {
     #[cfg_attr(not(test), expect(dead_code, reason = "裸事件入口：生产走 ingest_frame，单测用这条"))]
     pub fn ingest(&self, event: &SseEvent) {
         let mut state = self.0.lock().unwrap();
-        if event.resync_policy() == ResyncPolicy::Refetch
-            && !matches!(event, SseEvent::Other { type_name, .. } if type_name == "usage_changed")
-        {
-            log::warn!(
-                "看不懂的帧会改关键状态（type={}）：请求权威重拉",
-                event.type_name()
-            );
-            state.resync = Some(ResyncRequest {
-                event: event.type_name().to_string(),
-                session_id: None,
-                seq: None,
-            });
-            state.dirty = true;
-            return;
-        }
-        ingest_into(&mut state, event, Envelope::default());
+        let frame = nous_engine::Frame::new(event.clone());
+        self.ingest_keyed(&mut state, &frame);
     }
 
     /// 传输层断了（SSE 掉线 / 读超时 / 连不上）。**这不是「这一轮生成失败」**。
@@ -306,6 +583,25 @@ pub struct Drained {
     pub usage_dirty: bool,
 }
 
+/// Desk-A11（#90）的性能账：帧数 / 去重命中 / 工具卡内存。只读不取走。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LiveStats {
+    /// 吃进的增量帧数（快照除外）。
+    pub frames: u64,
+    /// 去重窗口命中的重复帧数。
+    pub dupes_dropped: u64,
+    /// 这一轮攒了几张工具卡。
+    pub tool_runs: usize,
+    /// 工具卡正文总字节（内存上限在 `MAX_TOOL_OUTPUT`）。
+    pub tool_bytes: usize,
+    /// 正文被截断的工具卡数。
+    pub truncated: usize,
+    /// 嵌套工具现场（不画卡，但正文增量累加着）。
+    pub nested_runs: usize,
+    /// 嵌套工具正文总字节。
+    pub nested_bytes: usize,
+}
+
 /// 真正的「帧 → 状态」搬运。**不碰 UI、不碰 IO。**
 ///
 /// 快照走 `SnapshotState`（整份基线交给状态机）；增量事件直接喂状态机。
@@ -326,10 +622,18 @@ fn ingest_into(state: &mut LiveState, event: &SseEvent, envelope: Envelope) {
                 return;
             }
             let name = tool_name.clone().unwrap_or_else(|| "工具".into());
+            if state.tools.len() >= MAX_TOOL_RUNS {
+                log::warn!(
+                    "工具卡超过 {MAX_TOOL_RUNS} 张（callId={tool_call_id}）：不再开新卡，\
+                     正文归历史（Desk-A11 判据 9：内存封顶）"
+                );
+                return;
+            }
             state.tools.push(ToolRun {
                 id: tool_call_id.clone(),
                 name,
                 output: String::new(),
+                truncated: false,
             });
             state.dirty = true;
         }
@@ -347,8 +651,35 @@ fn ingest_into(state: &mut LiveState, event: &SseEvent, envelope: Envelope) {
                 })
                 .unwrap_or_default();
             if let Some(run) = state.tools.iter_mut().find(|run| &run.id == tool_call_id) {
+                // Desk-A11（#90）判据 9：长输出封顶。超了不再累加、只记一次日志 ——
+                // 卡片显示「已截断」，真相在 entry 里；不封顶的话一张失控的工具卡
+                // 就能把内存吃穿（慢 UI 反压到引擎那侧已经由 SSE_UNSENT_LIMIT 管，
+                // 本地这份也得有顶）。
+                if run.truncated {
+                    return;
+                }
+                if run.output.len() + chunk.len() > MAX_TOOL_OUTPUT {
+                    run.truncated = true;
+                    log::warn!(
+                        "工具卡正文超过 {MAX_TOOL_OUTPUT} 字节（callId={tool_call_id}）：截断，\
+                         后续增量不再累加"
+                    );
+                    return;
+                }
                 run.output.push_str(&chunk);
                 state.dirty = true;
+            } else if state.nested.len() < MAX_TOOL_RUNS {
+                // 嵌套工具（`parentCallId` 有值）：不开顶层卡片，但正文增量累加 ——
+                // 静默丢的话三层 nested 的输出就再也对不上了（Desk-A2 落地时直接读）。
+                let run = state.nested.entry(tool_call_id.clone()).or_default();
+                if run.truncated {
+                    // 已经截过：不再累加。
+                } else if run.output.len() + chunk.len() > MAX_TOOL_OUTPUT {
+                    run.truncated = true;
+                    log::warn!("嵌套工具正文超过 {MAX_TOOL_OUTPUT} 字节（callId={tool_call_id}）：截断");
+                } else {
+                    run.output.push_str(&chunk);
+                }
             }
         }
         _ => {}
@@ -903,17 +1234,45 @@ mod tests {
     /// `task_failed` 带 `taskId`：归因按 taskId 做，不因为多了这个字段就丢掉消息。
     #[test]
     fn task_failed_带_taskId_照样归因() {
+        // Desk-A11（#90）起：归因前提是这条任务**在基线里**（快照的活任务表）。
+        // 先给一份带 701 的快照，再喂失败 —— 按后台记账。
         let live = Live::new();
+        feed(
+            &live,
+            snapshot(
+                Some(nous_engine::Live {
+                    run: Some(nous_engine::sse::Run {
+                        task_id: Some(70),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                vec![nous_engine::Task {
+                    id: 701,
+                    kind: Some("pi.afterRun".into()),
+                    ..Default::default()
+                }],
+                vec![],
+            ),
+            1,
+        );
         live.ingest(&SseEvent::TaskFailed {
             message: Some("后台任务炸了".into()),
             task_id: Some(serde_json::json!(701)),
         });
         let d = live.drain().expect("drain");
-        // 没有 run、没有任务表：不知道是谁的 → 按后台记账（不假装知道是谁挂了，
-        // 也不出红条 —— 旧行为是红条，但旧行为的前提是「task_failed 一定结束当前轮」）。
+        // 基线里是后台任务 → 按后台记账（不假装知道是谁挂了，不出红条）。
         assert!(d.notices.foreground_error.is_none());
         assert_eq!(d.notices.background_failures.len(), 1);
         assert_eq!(d.notices.background_failures[0].0, 701);
+
+        // 基线里**没有**这条任务（旧 task 的迟到事件）→ 整条丢弃，不许多后台账。
+        let live = Live::new();
+        live.ingest(&SseEvent::TaskFailed {
+            message: Some("没人见过的任务挂了".into()),
+            task_id: Some(serde_json::json!(999)),
+        });
+        assert!(live.drain().is_none(), "旧 task 的迟到事件连 dirty 都不该置");
     }
 
     /// 嵌套工具（`parentCallId`）不开顶层卡片，但也不静默丢。
@@ -1024,5 +1383,323 @@ mod tests {
         assert!(!d.notices.run_settled, "run 还在，不许提前 settle");
     }
 
+    // ── Desk-A11（#90）：重复帧 / seq 跳号 / 重同步 / 性能 ──────────────
 
+    /// 判据 5：同一份提交重放 = 逐字节相同的帧（#156）。重放的 message_update
+    /// 一个字都不能再吃一遍 —— 字会翻倍。
+    #[test]
+    fn 重放的_message_update_不多字() {
+        let live = Live::new();
+        live.ingest(&assistant_start());
+        let delta = text_delta(0, "你好");
+        feed(&live, delta.clone(), 5);
+        feed(&live, delta, 5);
+        let d = live.drain().expect("重放不该让 UI 白重绘");
+        assert_eq!(d.state.open_message().unwrap().text(), "你好", "重放一个字都不许多");
+        assert_eq!(live.stats().dupes_dropped, 1, "去重命中要记账");
+    }
+
+    /// 判据 5：重放的 message_start 不多开一条消息（否则 messages.len() == 2，
+    /// 第二条是空的幽灵气泡）。
+    #[test]
+    fn 重放的_message_start_不多卡() {
+        let live = Live::new();
+        live.ingest(&assistant_start());
+        live.ingest(&assistant_start());
+        let d = live.drain().expect("第二条 start 不该再 dirty");
+        assert_eq!(d.state.messages.len(), 1, "重放不多开消息");
+        assert_eq!(live.stats().frames, 1, "重放不计数");
+    }
+
+    /// onYield 两段回答各走各的：`message_start` 逐字节相同（流式中都没 id），
+    /// 但第一段已定稿 → 第二段**不去重**（否则第二段不开新气泡，字拼进第一段）。
+    #[test]
+    fn onYield_两段各自开气泡() {
+        let live = Live::new();
+        live.ingest(&assistant_start());
+        feed(&live, text_delta(0, "第一段"), 1);
+        live.ingest(&SseEvent::MessageEnd {
+            entry: Some(nous_engine::sse::KindEntry {
+                kind: "pi.assistant".into(),
+                extra: serde_json::from_str(r#"{"id":"e1"}"#).unwrap(),
+            }),
+            message_id: None,
+        });
+        let _ = live.drain();
+        // 第二段：逐字节相同的 start，但上一段已定稿 = 新的一段。
+        live.ingest(&assistant_start());
+        feed(&live, text_delta(0, "第二段"), 2);
+        live.ingest(&SseEvent::MessageEnd {
+            entry: Some(nous_engine::sse::KindEntry {
+                kind: "pi.assistant".into(),
+                extra: serde_json::from_str(r#"{"id":"e2"}"#).unwrap(),
+            }),
+            message_id: None,
+        });
+        let d = live.drain().expect("drain");
+        assert_eq!(d.state.messages.len(), 2, "两段各自一条");
+        assert_eq!(d.state.messages[0].text(), "第一段");
+        assert_eq!(d.state.messages[1].text(), "第二段");
+    }
+
+    /// 判据 5：同一提交里的**多帧**各自生效（只按 seq 去重会把它们整条吞掉）。
+    #[test]
+    fn 同一提交的多帧各自生效() {
+        let live = Live::new();
+        live.ingest(&assistant_start());
+        feed(&live, text_delta(0, "前半"), 5);
+        feed(&live, text_delta(0, "后半"), 5);
+        // 逐字节相同的那一帧才去重；内容不同即不同帧。
+        assert_eq!(live.drain().expect("drain").state.open_message().unwrap().text(), "前半后半");
+        assert_eq!(live.stats().frames, 3, "start + 两个不同 delta");
+        assert_eq!(live.stats().dupes_dropped, 0);
+    }
+
+    /// 不同提交、内容相同的帧各自生效 —— 去重键含 seq，不按正文去重。
+    #[test]
+    fn 不同提交的相同正文各自生效() {
+        let live = Live::new();
+        live.ingest(&assistant_start());
+        feed(&live, text_delta(0, "同一句"), 5);
+        feed(&live, text_delta(0, "同一句"), 6);
+        assert_eq!(
+            live.drain().expect("drain").state.open_message().unwrap().text(),
+            "同一句同一句",
+            "seq 不同 = 不同提交，字要累加"
+        );
+    }
+
+    /// 判据 5：重放的 submission 只归账一次（不多条、通知不重复）。
+    #[test]
+    fn 重放的_submission_只归账一次() {
+        let live = Live::new();
+        let event = SseEvent::Submission {
+            record: Some(nous_engine::sse::SubmissionRecord {
+                status: Some("placed".into()),
+                reason: None,
+                detail: None,
+            }),
+            submission_id: Some(serde_json::json!(51)),
+            request_id: Some("anchor".into()),
+        };
+        feed(&live, event.clone(), 3);
+        feed(&live, event, 3);
+        let d = live.drain().expect("drain");
+        assert_eq!(d.state.submissions.len(), 1, "重放不多条");
+        assert_eq!(d.state.submissions[0].request_id.as_deref(), Some("anchor"));
+    }
+
+    /// 判据 5：重放的工具帧不多卡、不多字。
+    #[test]
+    fn 重放的工具帧不多卡不多字() {
+        let live = Live::new();
+        live.ingest(&SseEvent::ToolExecutionStart {
+            tool_call_id: "t1".into(),
+            tool_name: Some("read".into()),
+            parent_call_id: None,
+        });
+        let update = SseEvent::ToolExecutionUpdate {
+            tool_call_id: "t1".into(),
+            output: Some(serde_json::json!({ "append": "第一段" })),
+        };
+        live.ingest(&update);
+        live.ingest(&update);
+        let d = live.drain().expect("drain");
+        assert_eq!(d.tools.len(), 1, "重放不多卡");
+        assert_eq!(d.tools[0].output, "第一段", "重放不多字");
+        assert_eq!(live.stats().dupes_dropped, 1);
+    }
+
+    /// 快照**不去重**：重连后引擎没变时一模一样的快照也可能是真的（替换基线 +
+    /// run_settled 这类通知就是从它算出来的）。丢了它 composer 会卡在「停止」。
+    #[test]
+    fn 快照不去重() {
+        let live = Live::new();
+        feed(
+            &live,
+            snapshot(
+                Some(nous_engine::Live {
+                    run: Some(nous_engine::sse::Run {
+                        task_id: Some(70),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                vec![],
+                vec![],
+            ),
+            1,
+        );
+        let _ = live.drain();
+        feed(
+            &live,
+            snapshot(
+                Some(nous_engine::Live {
+                    run: Some(nous_engine::sse::Run {
+                        task_id: Some(70),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                vec![],
+                vec![],
+            ),
+            1,
+        );
+        // 第二份一模一样的快照照样吃（不去重），状态照旧。
+        assert!(live.drain().is_some(), "一模一样的快照也当变化吃");
+        assert_eq!(live.stats().frames, 0, "快照不进帧计数");
+    }
+
+    /// 判据 2：`seq` 跳号不是丢帧（一条提交可以产 0 帧）。不许因为 1 → 5
+    /// 就当 gap 重同步，也不许丢字。
+    #[test]
+    fn seq_跳号不是丢帧() {
+        let live = Live::new();
+        live.ingest(&assistant_start());
+        feed(&live, text_delta(0, "一"), 1);
+        feed(&live, text_delta(0, "二"), 5);
+        feed(&live, text_delta(0, "三"), 6);
+        feed(&live, text_delta(0, "四"), 100);
+        let d = live.drain().expect("跳号不挡帧");
+        assert_eq!(d.state.open_message().unwrap().text(), "一二三四");
+        assert!(live.take_resync().is_none(), "跳号不许触发重拉");
+        assert_eq!(live.stats().frames, 5, "start + 四个 delta 都算帧");
+    }
+
+    /// 判据 3：断流重连拿到的快照**替换** reducer 基线 —— 之前拼的字不许留着，
+    /// 最终文本/工具/队列等于 snapshot（不继续拼）。
+    #[test]
+    fn 断流重连的快照替换基线不继续拼() {
+        let live = Live::new();
+        // 断线前的基线：run 在场、正文写了一半。
+        feed(
+            &live,
+            snapshot(
+                Some(nous_engine::Live {
+                    run: Some(nous_engine::sse::Run {
+                        task_id: Some(70),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                vec![],
+                vec![],
+            ),
+            1,
+        );
+        let _ = live.drain();
+        live.ingest(&assistant_start());
+        feed(&live, text_delta(0, "断线前拼的字"), 2);
+        let _ = live.drain();
+
+        // 重连：引擎先推一帧原子 snapshot（同一读事务的切点），说生成已收场、
+        // 最终正文以 entry 为准。旧基线的增量一个字都不许留着。
+        feed(
+            &live,
+            snapshot(
+                None,
+                vec![],
+                vec![nous_engine::SubmissionEntry {
+                    id: 51,
+                    status: Some("unanswered".into()),
+                    ..Default::default()
+                }],
+            ),
+            9,
+        );
+        let d = live.drain().expect("快照算变化");
+        assert!(d.state.run.is_none(), "新基线说 run 没了");
+        assert!(d.notices.run_settled, "run Some → None = 本轮收场");
+        // 旧基线的半截字留在内存消息里（onYield 多段不清），但**不许被快照改写 /
+        // 拼接** —— 最终正文以重拉回来的历史为准（run_settled 触发 UI 重拉）。
+        assert_eq!(d.state.messages[0].text(), "断线前拼的字", "旧基线的字不被快照拼接");
+        assert_eq!(
+            d.state.submissions[0].status,
+            crate::session_state::SubmissionStatus::Unanswered(
+                crate::session_state::UnansweredReason::Other
+            ),
+            "队列以快照为准"
+        );
+    }
+
+    /// 判据 5：旧连接的迟到帧（信封 sessionId 对不上）在去重**之前**就被丢 ——
+    /// 去重不是会话隔离的替代品。
+    #[test]
+    fn 旧会话的重复帧也不进() {
+        let live = Live::new();
+        live.bind_session(1);
+        let frame = || {
+            nous_engine::Frame::with_envelope(
+                assistant_start(),
+                nous_engine::Envelope {
+                    session_id: Some(2),
+                    seq: Some(1),
+                    seq_from: None,
+                },
+            )
+        };
+        live.ingest_frame(&frame());
+        live.ingest_frame(&frame());
+        assert!(live.drain().is_none(), "旧会话的帧一个字都不进");
+        assert_eq!(live.stats().frames, 0, "进都进不去，不计数");
+    }
+
+    /// 判据 9：工具卡正文超上限封顶 —— 不再累加、只记一次，内存有顶。
+    #[test]
+    fn 工具卡正文超上限封顶() {
+        let live = Live::new();
+        live.ingest(&SseEvent::ToolExecutionStart {
+            tool_call_id: "t1".into(),
+            tool_name: Some("read".into()),
+            parent_call_id: None,
+        });
+        let chunk = "x".repeat(1024);
+        for i in 0..(super::MAX_TOOL_OUTPUT / 1024 + 10) {
+            live.ingest(&SseEvent::ToolExecutionUpdate {
+                tool_call_id: "t1".into(),
+                // 每帧载荷带序号：逐字节相同才是重放，同正文多帧是正常增量。
+                output: Some(serde_json::json!({ "append": format!("{chunk}{i}") })),
+            });
+        }
+        let d = live.drain().expect("drain");
+        assert!(d.tools[0].truncated, "超限要置截断位");
+        assert!(
+            d.tools[0].output.len() > super::MAX_TOOL_OUTPUT - 4096,
+            "攒到上限附近（实测 {}）",
+            d.tools[0].output.len()
+        );
+        assert!(
+            d.tools[0].output.len() <= super::MAX_TOOL_OUTPUT,
+            "封顶后不再累加（实测 {}）",
+            d.tools[0].output.len()
+        );
+    }
+
+    /// 判据 8：1000 个 delta 一口气吃进来，16ms 合帧后**一次**取走 ——
+    /// 不按帧 notify（可解释的测量：吃帧 + 归账总耗时应远低一帧的预算）。
+    /// 断言「一次 drain 取走全部正文」+「吃帧耗时上界」两件事。
+    #[test]
+    fn 一千个增量合帧后一次取走且吃帧有上界() {
+        let live = Live::new();
+        live.ingest(&assistant_start());
+        let t0 = std::time::Instant::now();
+        for i in 0..1000 {
+            feed(&live, text_delta(0, "字"), i);
+        }
+        let elapsed = t0.elapsed();
+        let d = live.drain().expect("全部合进一次 drain");
+        assert_eq!(
+            d.state.open_message().unwrap().text().chars().count(),
+            1000,
+            "一次 drain 取走全部正文"
+        );
+        // 上界给得宽（CI 机器抖动）：每秒 10 万帧都绰绰有余 —— 这条钉的是
+        // 「O(n²) / 每帧一次锁争用」那类实现会红。
+        assert!(
+            elapsed.as_millis() < 500,
+            "1000 帧吃 + 归账应远低于一帧预算（实测 {elapsed:?}）"
+        );
+        assert_eq!(live.stats().frames, 1001, "start + 1000 个 delta");
+    }
 }

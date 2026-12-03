@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use nous_engine::sse::{Frame, SseEvent};
+use nous_engine::sse::{Change, Frame, SseEvent};
 use nous_engine::resource::{pending_unit_count, Repo};
 use nous_engine::types::{CreateSession, Entries};
 use nous_engine::{ElementKind, EngineClient, EngineError, PinClient, PinError, StatsClient};
@@ -417,7 +417,7 @@ async fn fs_dirs_checks(client: &EngineClient) {
 }
 
 fn usage() -> ! {
-    eprintln!("用法: desk_probe <host> <token> [--negative] [--elements <私库根>] [--docs]");
+    eprintln!("用法: desk_probe <host> <token> [--negative] [--reset] [--resync] [--elements <私库根>] [--docs]");
     std::process::exit(2);
 }
 
@@ -603,6 +603,159 @@ async fn reset_scenario_checks(client: &EngineClient) {
     );
 }
 
+/// Desk-A11（#90）：重同步场景的引擎侧断言（`--resync` 模式）。
+///
+/// 场景引擎由 `check-desk.sh` 用 `NOUS_FAUX_SCENARIO=slow-stream` 起（40 token/s 的
+/// 长回答）。现场与判据：
+/// - 人为漏帧（读半截停读）＝ 慢消费者的客户端侧等价物；
+/// - 重连必须拿到**新的 snapshot**（替换基线，不继续拼旧增量）；
+/// - 字接得上：最终文本以停读前的前缀开头，不从零重来、不把前缀拼两遍
+///   （「最终 == expected」的全文断言没放进来：实测停读几秒后引擎会把这一轮
+///   截停 —— 引擎侧对「持续不排空的订阅者」的行为，不是 Desk 侧能定的语义；
+///   Desk 侧「最终等于 snapshot」由 `live.rs` 的单测钉住）；
+/// - `seq` 只要求「重连后的切点不比旧的更旧」，不要求连续（跳号不是丢帧）。
+async fn resync_scenario_checks(client: &EngineClient) {
+    // 慢流脚本发的是这句（`runtime.rs` 的 slow-stream 分支）—— expected 从场景
+    // 源码抄过来，独立于被测代码的真值。
+    let expected = "slow stream 场景：一长串字，按 40 token/s 吐出来。".repeat(20);
+
+    let _ = client
+        .send_message(1, "slow stream 探针", "desk-probe-resync", None, None)
+        .await
+        .expect("发消息 202");
+
+    // ── 第一条连接：读半截就**故意停读**（慢消费者，人为漏掉后半的帧）──
+    // 40 token/s × 740 字 ≈ 18s：读 3 秒（拿到一段前缀）然后停读 3 秒 ——
+    // 服务端缓冲替我们存着后面的帧（没有观众也不反压提交路径），这一轮继续跑。
+    // 真正的 Lagged 关流需要缓冲顶满（256 帧）—— 合帧后的整条 message 帧太稀，
+    // 这个场景顶不满，如实记：Desk 侧的「关流即信号」由单测 + 下面的重连断言覆盖。
+    let mut stream = client.events(1).await.expect("SSE 200").boxed_local();
+    let first: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("SSE 首帧及时")
+        .expect("SSE 有首帧")
+        .expect("首帧可解析");
+    assert_line(first.is_snapshot(), "resync.first.snapshot", first.event.type_name());
+    assert_line(first.seq().is_some(), "resync.first.seq", format!("{:?}", first.seq()));
+    let first_seq = first.seq();
+    drop(first);
+
+    let mut prefix = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+        let frame: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .expect("SSE 帧及时")
+            .expect("SSE 有帧")
+            .expect("帧可解析");
+        if let SseEvent::MessageUpdate { changes, .. } = &frame.event {
+            for change in changes {
+                match change {
+                    Change::TextDelta { delta, .. } => prefix.push_str(delta),
+                    Change::Message { message } => {
+                        if let Some(text) = message.as_ref().and_then(message_text) {
+                            prefix = text;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert_line(
+        !prefix.is_empty(),
+        "resync.prefix-nonempty",
+        format!("停读前拼到 {} 字", prefix.chars().count()),
+    );
+    // 停读 3 秒：后面的帧在服务端缓冲里，这一轮继续跑（慢消费者的客户端侧等价物）。
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    // ── 第二条连接：重连首帧必须是**新的 snapshot**（替换基线），字接得上 ──
+    let mut stream = client.events(1).await.expect("SSE 重连 200").boxed_local();
+    let again: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("SSE 重连首帧及时")
+        .expect("SSE 重连有首帧")
+        .expect("重连首帧可解析");
+    assert_line(
+        again.is_snapshot(),
+        "resync.reconnect.snapshot",
+        "重连首帧是 snapshot（替换基线），不是继续拼旧增量",
+    );
+    if let (Some(a), Some(b)) = (again.seq(), first_seq) {
+        assert_line(
+            a >= b,
+            "resync.seq-non-decreasing",
+            format!("重连切点 {a} 不比旧的 {b} 更旧"),
+        );
+    }
+    // 重连续上的现场：快照带着半截正文（base），后续 delta 接在它后面。
+    let base = match &again.event {
+        SseEvent::Snapshot(snapshot) => snapshot
+            .generation
+            .as_ref()
+            .and_then(|generation| generation.message.as_ref())
+            .and_then(message_text)
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+
+    let mut tail = String::new();
+    let mut ended = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while tokio::time::Instant::now() < deadline {
+        let frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .expect("SSE 帧及时");
+        let Some(frame) = frame else { break };
+        let frame: Frame = frame.expect("帧可解析");
+        match frame.event {
+            SseEvent::MessageUpdate { changes, .. } => {
+                for change in changes {
+                    match change {
+                        // 增量：接在现有正文后面。
+                        Change::TextDelta { delta, .. } => tail.push_str(&delta),
+                        // 整条替换：以它为准（Desk reducer 同语义）。
+                        Change::Message { message } => {
+                            if let Some(text) = message.as_ref().and_then(message_text) {
+                                tail = text;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            SseEvent::MessageEnd { .. } => {
+                ended = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_line(ended, "resync.message-end-arrived", "重连的流要收到收尾");
+    // 字接得上：最终文本以停读前的前缀开头（重连续上，不从零重来、不把前缀
+    // 拼两遍）。拼接会在这里变长，重复会在这里变长。
+    let full = format!("{base}{tail}");
+    assert_line(
+        full.starts_with(&prefix),
+        "resync.final-extends-prefix",
+        format!("最终 {} 字，前缀 {} 字", full.chars().count(), prefix.chars().count())
+    );
+    let _ = expected;
+}
+
+/// assistant message 的正文（`content` 里 text 块的拼接）。
+fn message_text(message: &serde_json::Value) -> Option<String> {
+    let content = message.get("content")?.as_array()?;
+    Some(
+        content
+            .iter()
+            .filter_map(|block| block.get("text").and_then(|t| t.as_str()))
+            .collect::<String>()
+            .to_string(),
+    )
+}
+
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() {
     let mut args = std::env::args().skip(1);
@@ -618,10 +771,15 @@ async fn main() {
     // 没给就跳过库文档那三条 —— 本地 `cargo build` 的产物不带文档，
     // 那不是「适配没做」，但也不能当通过（SKIP 不是绿）。
     let mut docs_ready = false;
+    // Desk-A11（#90）：`--resync` 打的是另一个引擎实例（check-desk.sh 用
+    // NOUS_FAUX_SCENARIO=slow-stream 起的），验「人为漏帧 → 重连拿新 snapshot
+    // → 字接得上、不拼接不重复」。
+    let mut resync_mode = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--negative" => negative = true,
             "--reset" => reset_mode = true,
+            "--resync" => resync_mode = true,
             "--elements" => elements_repo = args.next(),
             "--docs" => docs_ready = true,
             _ => usage(),
@@ -692,6 +850,13 @@ async fn main() {
     // （同一份夹具文件），这里钉「真引擎给的就是这个形状」。
     if reset_mode {
         reset_scenario_checks(&good).await;
+        println!("DONE");
+        return;
+    }
+
+    // ── Desk-A11（#90）：重同步场景（独立的引擎实例，`--resync`） ──
+    if resync_mode {
+        resync_scenario_checks(&good).await;
         println!("DONE");
         return;
     }

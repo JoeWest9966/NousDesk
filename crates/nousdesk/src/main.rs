@@ -76,6 +76,7 @@ mod recent;
 mod rename_box;
 mod resource_write;
 mod resources;
+mod resync;
 mod retry;
 #[cfg(test)]
 mod resources_probe_tests;
