@@ -1705,10 +1705,12 @@ mod tests {
         fn sprinkle(value: &mut serde_json::Value) {
             match value {
                 serde_json::Value::Object(map) => {
-                    map.insert("futureField".into(), serde_json::json!({ "n": 1 }));
+                    // 先撒给现有子节点再插自己那一格 —— 反过来会把自己的新格再撒一遍，
+                    // 递归不收敛（栈溢出，不是解析失败）。
                     for (_, child) in map.iter_mut() {
                         sprinkle(child);
                     }
+                    map.insert("futureField".into(), serde_json::json!({ "n": 1 }));
                 }
                 serde_json::Value::Array(items) => {
                     for item in items {
