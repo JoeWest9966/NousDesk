@@ -158,7 +158,7 @@ body `{ content, requestId?, waitMs?, whenBusy? }`。
 | `session` | `GET /v1/sessions` 里那一条 | 同前 |
 | `generation.message` | 正在生成的半截消息（= `live.generation.message`） | 同前 |
 | `entries` | entry 历史，**新的在前**；唯一的时间源 | 同前 |
-| `live` | **完整 `pi.live`**：`run`（`taskId` / `inputs` / `turns` / `first` / `afterRun` / `yield`）、`generation`（`attempt` / `startedAt` / `message` / `retry` / `deferred`）、`tools`、`nestedTools`、`compactions`、`compactionFailure`、`runFailure` | 加法键 |
+| `live` | **完整 `pi.live`**：`run`（`taskId` / `inputs` / `turns` / `first` / `afterRun` / `yield`）、`generation`（`attempt` / `startedAt` / `message` / `retry` / `deferred`）、`tools`、`nestedTools`、`compactions`、`compactionFailure`、`runFailure`。**这一项缺席 = 这条会话没有 `pi.live` 文档**（空会话 / run 从没跑过），不是 `{}` —— 判据是「`pi.live` 文档在不在」，不是「声明了就必须有」（真机踩过，见 `坑.md`） | 加法键 |
 | `tasks` | 活的 `tasks` 记录（`status != "terminal"`），id 升序 | 加法键 |
 | `submissions` | 还没收场的提交（`queued` / `placed` / `unanswered`），**id 升序 = 队列顺序** | 加法键 |
 | `documents` | 会话作用域文档的当前值 `[{documentId, kind, key, value}]`（`pi.inbox` / `pi.agent` …） | 加法键 |

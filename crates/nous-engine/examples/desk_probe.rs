@@ -1102,10 +1102,14 @@ async fn main() {
                     .as_ref()
                     .is_some_and(|snapshot| snapshot.has("live"))
                 {
+                    // `live` 是**可选**的：会话没有 `pi.live` 文档时引擎给 `null`（空会话
+                    // 就是这种）。所以判据是「有没有 `live` 必须跟有没有 `pi.live` 文档一致」，
+                    // 不是「声明了就必须有」—— 后者在空会话上会误报。
+                    let has_live_doc = documents.iter().any(|document| document.kind == "pi.live");
                     assert_line(
-                        live.is_some(),
+                        live.is_some() == has_live_doc,
                         "sse.snapshot.live",
-                        "引擎声明了 live 就必须给（空对象也算给）",
+                        format!("live={} pi.live 文档={has_live_doc}", live.is_some()),
                     );
                 } else {
                     println!("SKIP sse.snapshot.live | 引擎没声明 agent.snapshot.fields 里有 live");

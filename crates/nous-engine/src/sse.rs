@@ -1721,6 +1721,40 @@ mod tests {
         assert_eq!(task.status(), Some("running"));
     }
 
+    /// `live` 的有无**跟着 `pi.live` 文档走**：文档在就有、不在就没有。
+    ///
+    /// 这条是真机踩出来的：空会话（从没跑过 run）的 `pi.live` 文档根本不存在，
+    /// 引擎给的是**缺席**（不是 `{}`）。所以「声明了 `snapshot.fields` 里有 live
+    /// 就必须给」是个假判据 —— 那一版会在空会话上误报。
+    #[test]
+    fn live_的有无跟着_pi_live_文档走() {
+        for name in [
+            "multi-message",
+            "afterrun",
+            "retry-poll-limit",
+            "park",
+            "approval",
+            "nested",
+            "steer-followup",
+            "reset-handoff",
+            "compaction",
+            "recovered",
+            "slow-stream",
+        ] {
+            let snapshot = scenario(name);
+            let has_doc = snapshot
+                .documents
+                .iter()
+                .any(|document| document.kind == "pi.live");
+            assert_eq!(
+                snapshot.live.is_some(),
+                has_doc,
+                "{name}：live={} 但 pi.live 文档={has_doc}",
+                snapshot.live.is_some()
+            );
+        }
+    }
+
     /// 未知附加字段不炸：给每份夹具的每个对象塞一个 `futureField`，解析照样通过。
     #[test]
     fn 未知附加字段不炸() {
