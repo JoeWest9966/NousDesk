@@ -1080,12 +1080,13 @@ async fn main() {
     );
     // #79：完整基线的九件。老引擎少几件不算错（加法键），但**声明了就得真给**。
     if let SseEvent::Snapshot(snapshot) = &first.event {
-        let (session, live) = (&snapshot.session, &snapshot.live);
-        let (tasks, submissions) = (&snapshot.tasks, &snapshot.submissions);
-        let (documents, signals) = (&snapshot.documents, &snapshot.signals);
-        let (context, entries) = (&snapshot.context, &snapshot.entries);
-        assert_line(session.is_some(), "sse.snapshot.session", session.is_some());
-        let _ = (live, tasks, submissions, documents, signals, context, entries);
+        assert_line(
+            snapshot.session.is_some(),
+            "sse.snapshot.session",
+            snapshot.session.is_some(),
+        );
+        // `session` 之外的部分**只按引擎声明去验**（`tasks` 为空到底是「没有活任务」还是
+        // 「引擎不给」这里分不出来 —— 空表不是证据）。判据在 `sse.rs` 的夹具测试里。
         match caps.agent() {
             Some(agent) => {
                 if agent.snapshot_cut_is_seq() {
@@ -1105,11 +1106,14 @@ async fn main() {
                     // `live` 是**可选**的：会话没有 `pi.live` 文档时引擎给 `null`（空会话
                     // 就是这种）。所以判据是「有没有 `live` 必须跟有没有 `pi.live` 文档一致」，
                     // 不是「声明了就必须有」—— 后者在空会话上会误报。
-                    let has_live_doc = documents.iter().any(|document| document.kind == "pi.live");
+                    let has_live_doc = snapshot
+                        .documents
+                        .iter()
+                        .any(|document| document.kind == "pi.live");
                     assert_line(
-                        live.is_some() == has_live_doc,
+                        snapshot.live.is_some() == has_live_doc,
                         "sse.snapshot.live",
-                        format!("live={} pi.live 文档={has_live_doc}", live.is_some()),
+                        format!("live={} pi.live 文档={has_live_doc}", snapshot.live.is_some()),
                     );
                 } else {
                     println!("SKIP sse.snapshot.live | 引擎没声明 agent.snapshot.fields 里有 live");
