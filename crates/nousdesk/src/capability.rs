@@ -23,6 +23,24 @@ pub enum Feature {
     Ext,
     /// 元素库（组 / 包）：一份 JSON 一个元素（旧面板 `k3skws` 块）。
     Elements,
+    /// `#79`：agent 面的九项能力（声明在 `/v1/capabilities` 的 `agent.features`）。
+    ///
+    /// 它们**不在** [`Feature::ALL`] 里，和 [`Feature::Attachments`] 同一个道理：
+    /// `ALL` 是「引擎模块 → 桌面页」的对照表（插件页按它判「已登记 / 未登记」），
+    /// 而这九项没有自己的引擎模块 —— 声明在 `agent` 块里，宿主模块都是 `Sessions`。
+    /// 硬塞进 `ALL` 会让插件页凭空多九行、`module_feature("Sessions")` 也开始抢一个
+    /// 不存在的模块名。
+    ///
+    /// 判定仍走 [`agent_gate`] 一处：**只读引擎声明，不靠 404 猜**。
+    Signals,
+    Approvals,
+    Steer,
+    FollowUp,
+    Reset,
+    Handoff,
+    Compaction,
+    NestedTools,
+    BackgroundTasks,
     /// 长粘贴的「转附件」（Desk#63）。
     ///
     /// **不在 [`Feature::ALL`] 里**：`ALL` 是「引擎模块 → 桌面页」的那张对照表
@@ -53,6 +71,27 @@ impl Feature {
             // Desk#73 已落活：这条探针进 `ENGINE_ROUTES`，真正的功能门仍是
             // `attachments_enabled()` 的两半（引擎声明 ∧ 客户端已接）。
             Self::Attachments => ("POST", "v1/resources"),
+            // `#79`：agent 面的九项。探针取**这条能力真正会打的端点**（不是模块名）：
+            // signal 投递 / 发消息 / 读流 / 写会话配置。它们同时在 `CLIENT_PATHS` 里，
+            // 所以「客户端认得但引擎没有」这条漂移检查也覆盖得到。
+            Self::Signals => ("POST", "v1/tasks/{id}/signal"),
+            // 审批门的投递也走 signal（`wire.md`：`app.approval` 那类键），
+            // 所以探针同一条 —— 只是门不同（`agent.features.approvals`）。
+            Self::Approvals => ("POST", "v1/tasks/{id}/signal"),
+            // steer / followUp 都是「忙的时候发一句」，端点就是发消息那一条。
+            Self::Steer => ("POST", "v1/sessions/{id}/messages"),
+            Self::FollowUp => ("POST", "v1/sessions/{id}/messages"),
+            // reset / handoff 现在**没有** `/v1` 入口（`agent.features.reset = false`）。
+            // 探针指向会承载它的那条写端点（发消息），门仍只看声明 —— 声明翻 `true`
+            // 之后这条探针就是真会打的地址。
+            Self::Reset => ("POST", "v1/sessions/{id}/messages"),
+            Self::Handoff => ("POST", "v1/sessions/{id}/messages"),
+            // 压缩：配置面在 `POST /v1/sessions/{id}/config`（`compaction.configure`），
+            // 手动 / 自动各有自己的子键。
+            Self::Compaction => ("POST", "v1/sessions/{id}/config"),
+            // 嵌套工具与后台任务都是「读得到」的能力：快照 + 流都在 events 这条上。
+            Self::NestedTools => ("GET", "v1/sessions/{id}/events"),
+            Self::BackgroundTasks => ("GET", "v1/sessions/{id}/events"),
         }
     }
 
@@ -73,6 +112,15 @@ impl Feature {
             Self::Ext => "扩展",
             Self::Elements => "元素库",
             Self::Attachments => "附件",
+            Self::Signals => "信号",
+            Self::Approvals => "审批",
+            Self::Steer => "插话",
+            Self::FollowUp => "追问排队",
+            Self::Reset => "重置上下文",
+            Self::Handoff => "交接",
+            Self::Compaction => "上下文压缩",
+            Self::NestedTools => "嵌套工具",
+            Self::BackgroundTasks => "后台任务",
         }
     }
 
@@ -126,6 +174,18 @@ impl Feature {
             // 这里写宿主模块名，只为注释/诊断对齐清单；`module_feature()` 只扫
             // `Feature::ALL`（附件不在里面），所以不会把 `Sessions` 抢掉。
             Self::Attachments => "Sessions",
+            // `#79`：这九项的声明住在 `capabilities.agent` 里，宿主模块都是 `Sessions`。
+            // 写它只为注释/诊断对齐清单（`module_feature()` 只扫 `Feature::ALL`，
+            // 它们不在里面，所以不会把 `Sessions` 抢掉）。
+            Self::Signals
+            | Self::Approvals
+            | Self::Steer
+            | Self::FollowUp
+            | Self::Reset
+            | Self::Handoff
+            | Self::Compaction
+            | Self::NestedTools
+            | Self::BackgroundTasks => "Sessions",
         }
     }
 
@@ -133,6 +193,21 @@ impl Feature {
     ///
     /// 例外只有一个：[`Feature::Attachments`] 不在表内 —— 它没有自己的引擎模块，
     /// 门也不是模块门（见那个变体的注释）。新增**页面**时必须同时进来。
+    /// `#79`：声明在 `capabilities.agent.features` 里的九项。
+    ///
+    /// **与 [`Feature::ALL`] 分开**：`ALL` 是页面级（模块门），这是能力级（`agent` 块）。
+    /// 新增一项时必须同时进这里 —— 否则 `agent_gate` 的 match 会先红（穷尽性检查）。
+    pub const AGENT: &'static [Feature] = &[
+        Self::Signals, Self::Approvals, Self::Steer, Self::FollowUp,
+        Self::Reset, Self::Handoff, Self::Compaction, Self::NestedTools,
+        Self::BackgroundTasks,
+    ];
+
+    /// 这一项是不是 agent 面（`agent.features` 声明的那九项）。
+    pub fn is_agent(self) -> bool {
+        Self::AGENT.contains(&self)
+    }
+
     pub const ALL: &'static [Feature] = &[
         Self::Sessions, Self::Presets, Self::Archive,
         Self::Combos, Self::Triggers, Self::Skills, Self::Prompts,
@@ -323,6 +398,60 @@ pub fn gate<'a>(caps: &'a Capabilities, feature: Feature) -> Gate<'a> {
     }
 }
 
+/// `#79`：agent 面九项的判定。**只读 `capabilities.agent`，不靠 404 猜。**
+///
+/// 三条规矩（`#79` 判据 3 + AGENTS「能力判定只有一处」）：
+///
+/// 1. **没有 `agent` 块 = 全部不可用**（老引擎）。不许把「没声明」猜成「大概能用」——
+///    那正是「按钮亮着、点下去 404」的老毛病。
+/// 2. **理由是引擎给的**：`agent` 块没声明某一项时，理由从**宿主模块**（`Sessions`）的
+///    `reason.message` 取；模块开着但能力没声明 → 统一那句「服务端未声明这个功能」。
+///    客户端**不编**「这个功能还没做」之类的话 —— 那是替引擎回答它没回答的问题。
+/// 3. **灰态同时拦点击与键盘 Action**：判定函数只有这一份，UI 两处都调它
+///    （`feature_enabled` 与 `disabled_reason` 是同一个结论的两种消费方式）。
+pub fn agent_gate(caps: &Capabilities, feature: Feature) -> Gate<'_> {
+    debug_assert!(feature.is_agent(), "{feature:?} 不是 agent 面，别走这条门");
+    // 模块门先过：`Sessions` 关着的时候，agent 能力一项都不该亮（它的端点全在 Sessions 行）。
+    let module = gate(caps, Feature::Sessions);
+    if !matches!(module, Gate::Enabled) {
+        return module;
+    }
+    let Some(agent) = caps.agent() else {
+        // 老引擎：没有 `agent` 块。理由走「服务端未声明」那条统一通道。
+        return Gate::Unknown;
+    };
+    let declared = match feature {
+        Feature::Signals => agent.features.signals,
+        Feature::Approvals => agent.features.approvals,
+        Feature::Steer => agent.features.steer,
+        Feature::FollowUp => agent.features.follow_up,
+        Feature::Reset => agent.features.reset,
+        Feature::Handoff => agent.features.handoff,
+        // 压缩是对象：**至少有一件可用**才算这一项可用（configure / manual / auto）。
+        // 拿对象当 truthy 会把 `{configure:false, manual:false, auto:false}` 判成能用。
+        Feature::Compaction => {
+            let compaction = agent.compaction();
+            Some(compaction.configure || compaction.manual || compaction.auto)
+        }
+        // 嵌套工具：快照里有就算「看得见」（事件那一半单独判，UI 要分开显示）。
+        Feature::NestedTools => Some(agent.nested_tools().snapshot),
+        // 后台任务：看得见 / 投得进 / 停得掉，三件里有一件能用就算这一项可用。
+        Feature::BackgroundTasks => {
+            let tasks = agent.background_tasks();
+            Some(tasks.observe || tasks.signal || tasks.abort)
+        }
+        other => {
+            debug_assert!(false, "{other:?} 不是 agent 面");
+            None
+        }
+    };
+    match declared {
+        Some(true) => Gate::Enabled,
+        // 声明了 `false`：引擎说「现在不行」。理由仍取模块的（模块开着 → `Unknown` 那句）。
+        Some(false) | None => Gate::Unknown,
+    }
+}
+
 /// 把客户端发出的每条 `/v1/*` 路径映射到用户功能面。
 ///
 /// Desk#14：路径**不再手写第二份**。`dead_paths.rs` 的 `ENGINE_ROUTES` +
@@ -399,6 +528,11 @@ pub fn feature_for_path(method: &str, path: &str) -> Option<Feature> {
     if path == "v1/resources" || path.starts_with("v1/resources/") {
         return Some(Feature::Attachments);
     }
+    // `#79`：signal 投递（审批 / park 唤醒）归**能力级**的 `Signals` 门，不归 `Sessions`
+    // 模块门 —— 「Sessions 装着」不等于「signal 投得进」（`wire.md` §5 的原话）。
+    if path == "v1/tasks" || path.starts_with("v1/tasks/") {
+        return Some(Feature::Signals);
+    }
     if path == "v1/selection" {
         return Some(Feature::Selection);
     }
@@ -468,8 +602,17 @@ pub fn route_drift(
 
 impl crate::app::Desktop {
     /// UI 取判定的**唯一入口**。没有能力表时一律 `Unknown`（= 不可用）。
+    ///
+    /// `#79`：agent 面九项走 [`agent_gate`]（读 `capabilities.agent`），页面级走
+    /// [`gate`]（读模块 `enabled`）。两条分支都在这一处，UI 里不许再写第三处。
     pub(crate) fn feature_gate(&self, feature: Feature) -> Option<Gate<'_>> {
-        self.caps.as_ref().map(|caps| gate(caps, feature))
+        self.caps.as_ref().map(|caps| {
+            if feature.is_agent() {
+                agent_gate(caps, feature)
+            } else {
+                gate(caps, feature)
+            }
+        })
     }
 
     /// 给渲染层的一句话：可用 → `None`；不可用 → 按 `code` 分支的人话。
@@ -510,13 +653,13 @@ impl crate::app::Desktop {
     }
 
     pub(crate) fn feature_enabled(&self, feature: Feature) -> bool {
-        let Some(caps) = self.caps.as_ref() else {
-            return false;
-        };
         // **按模块判**，不绕 `feature_for_path`：路径归属是「这条请求算谁的功能面」
         // （Desk#69 把 `v1/combos` 归给触发器，因为它是引用层的反向数据源），而入口能不能用
         // 是「这个模块在不在、开着没」。两件事不能互相顶替 —— 否则组合页会跟着触发器模块亮 / 灰。
-        matches!(gate(caps, feature), Gate::Enabled)
+        //
+        // `#79`：agent 面走 `agent_gate`（`capabilities.agent`），页面级走模块门。
+        // 两条都从 `feature_gate` 出去 —— 键盘 Action 与鼠标点击拿的是同一个结论。
+        matches!(self.feature_gate(feature), Some(Gate::Enabled))
     }
 
     /// 演示角标只认一个判定（[`is_demo_mode`]），device 在场时以它为准。
@@ -553,8 +696,13 @@ pub fn dead_path_disabled_reason(caps: Option<&Capabilities>, path: &str) -> Opt
 }
 
 /// 本客户端认的合同主版本。**只有这一处**：横幅上的「客户端 contract N」也从这里取，
-/// 别在 UI 里再写一个 1 —— 涨版本时改一处，另一处忘改就是自欺的横幅。
-pub const CLIENT_CONTRACT: u32 = 1;
+/// 别在 UI 里再写一个 —— 涨版本时改一处，另一处忘改就是自欺的横幅。
+///
+/// `#79`：`1 → 2`。`#156` 把 `contract` 升到 2（`whenBusy` 加了 `followUp` 别名、
+/// `agent` 是加法块、快照多了 `live`/`tasks`/`submissions`/`documents`/`signals`/`context`）。
+/// 旧引擎报 1 时界面出「版本不匹配」横幅 —— 那是**对的**：新 Desk 读的这几件老引擎给不了，
+/// 假装兼容就是让状态机拿空基线跑。反过来的方向（旧 Desk × 新引擎）见 `wire.md` 的矩阵。
+pub const CLIENT_CONTRACT: u32 = 2;
 
 /// 「转附件」这一条门**要两半**（Desk#63 · demo 08-B）：
 ///
@@ -685,7 +833,7 @@ mod tests {
 
     fn caps() -> Capabilities {
         serde_json::from_value(serde_json::json!({
-            "contract": 1,
+            "contract": 2,
             "server": { "name": "nous", "version": "0.1.0" },
             "modules": [
                 { "name": "sessions", "enabled": true, "endpoints": [] },
@@ -813,13 +961,27 @@ mod tests {
             (Feature::Ext, "扩展"),
             (Feature::Stats, "数据监控"),
             (Feature::Elements, "元素库"),
+            (Feature::Attachments, "附件"),
+            (Feature::Signals, "信号"),
+            (Feature::Approvals, "审批"),
+            (Feature::Steer, "插话"),
+            (Feature::FollowUp, "追问排队"),
+            (Feature::Reset, "重置上下文"),
+            (Feature::Handoff, "交接"),
+            (Feature::Compaction, "上下文压缩"),
+            (Feature::NestedTools, "嵌套工具"),
+            (Feature::BackgroundTasks, "后台任务"),
         ];
         assert_eq!(
             all.len(),
-            Feature::ALL.len(),
-            "Feature::ALL 与这里的清单不一致（新增变体时两边同时补）"
+            Feature::ALL.len() + Feature::AGENT.len() + 1,
+            "Feature::ALL（页面级）+ Feature::AGENT（能力级）+ Attachments 与这里的清单不一致"
         );
-        assert_eq!(all.len(), 12, "#18 的 10 个 Feature + #12 的 Stats + 元素库（documents 已下线，Desk 不登记）");
+        assert_eq!(
+            all.len(),
+            22,
+            "12 个页面级 + 9 个 agent 能力级（#79）+ 附件（Desk#73）"
+        );
         // engine 恢复分支多出的 `env` 没有 Desk 入口，不在 Feature 里；
         // 插件页照实列出所有模块，未登记的显式标注。
         for (feature, label) in all {
@@ -1004,7 +1166,7 @@ mod tests {
     #[test]
     fn element_core_and_trigger_core_do_not_steal_each_others_gate() {
         let caps: Capabilities = serde_json::from_value(serde_json::json!({
-            "contract": 1,
+            "contract": 2,
             "server": { "name": "nous", "version": "0.1.40" },
             "modules": [
                 // 故意的逆序：先元素库、后触发器（清单顺序不该决定归属）。
@@ -1038,7 +1200,7 @@ mod tests {
     #[test]
     fn elements_page_opens_against_the_current_engine_manifest() {
         let caps: Capabilities = serde_json::from_value(serde_json::json!({
-            "contract": 1,
+            "contract": 2,
             "server": { "name": "nous", "version": "0.1.43" },
             "modules": [
                 { "name": "sessions", "enabled": true, "endpoints": ["GET /v1/sessions"] },
@@ -1175,7 +1337,7 @@ mod tests {
         );
         // 引用层走的是触发器模块：触发器开着 → 引用层不灰（combos 拉不到就降级）。
         let enabled: Capabilities = serde_json::from_value(serde_json::json!({
-            "contract": 1,
+            "contract": 2,
             "server": { "name": "nous", "version": "0.1.0" },
             "modules": [{ "name": "Trigger_Core", "enabled": true, "endpoints": [] }],
             "runtime": { "provider": { "configured": false, "kind": "real", "message": "没凭证" } }
@@ -1221,7 +1383,7 @@ mod tests {
     #[test]
     fn endpoint_match_understands_path_parameters() {
         let caps: Capabilities = serde_json::from_value(serde_json::json!({
-            "contract": 1,
+            "contract": 2,
             "server": { "name": "nous", "version": "0.1.10" },
             "modules": [
                 { "name": "Nous_Extend", "enabled": true, "endpoints": ["GET /v1/repos/:repo/archive"] },
@@ -1271,7 +1433,7 @@ mod tests {
         assert_eq!(gate_for_path(&c, "PUT", "/v1/default"), Gate::Unknown);
 
         let c2: Capabilities = serde_json::from_value(serde_json::json!({
-            "contract": 1,
+            "contract": 2,
             "server": { "name": "nous", "version": "0.1.3" },
             "modules": [{ "name": "device", "enabled": false,
                 "reason": { "code": "not_implemented", "message": "模型编目还没接" } }],
@@ -1290,7 +1452,7 @@ mod tests {
     #[test]
     fn dead_path_reason_is_server_message_verbatim() {
         let c: Capabilities = serde_json::from_value(serde_json::json!({
-            "contract": 1,
+            "contract": 2,
             "server": { "name": "nous", "version": "0.1.3" },
             "modules": [
                 { "name": "archive", "enabled": false,
@@ -1322,7 +1484,7 @@ mod tests {
         // 目标引擎 faux caps 的形状：skills/prompts enabled 但只声明 GET list；
         // ext disabled 且给了 reason。triggers 工程面已落活，不再进这张表。
         let caps: Capabilities = serde_json::from_value(serde_json::json!({
-            "contract": 1,
+            "contract": 2,
             "server": { "name": "nous", "version": "0.1.3" },
             "modules": [
                 { "name": "Skill", "enabled": true, "endpoints": ["GET /v1/skills"] },
@@ -1362,7 +1524,7 @@ mod tests {
     #[test]
     fn endpoint_gate_checks_module_and_endpoint_declaration() {
         let old: Capabilities = serde_json::from_value(serde_json::json!({
-            "contract": 1,
+            "contract": 2,
             "server": { "name": "nous", "version": "0.1.3" },
             "modules": [{ "name": "device", "enabled": true,
                 "endpoints": ["GET /v1/models", "GET /v1/device"] }],
@@ -1371,7 +1533,7 @@ mod tests {
         assert!(!endpoint_enabled(&old, "PUT", "/v1/default"), "老引擎没声明这条写端点");
 
         let new: Capabilities = serde_json::from_value(serde_json::json!({
-            "contract": 1,
+            "contract": 2,
             "server": { "name": "nous", "version": "0.1.3" },
             "modules": [{ "name": "device", "enabled": true,
                 "endpoints": ["GET /v1/models", "PUT /v1/default"] }],
@@ -1637,7 +1799,7 @@ mod tests {
     #[test]
     fn attachments_gate_needs_both_the_engine_and_the_client() {
         let declared: Capabilities = serde_json::from_value(serde_json::json!({
-            "contract": 1,
+            "contract": 2,
             "server": { "name": "nous", "version": "9.9.9" },
             "modules": [],
             "runtime": { "provider": { "configured": true } },
@@ -1712,5 +1874,225 @@ mod tests {
             !src.contains("attach_disabled_reason"),
             "第二个人口还在：理由与判定都该走 `disabled_reason()`"
         );
+    }
+
+    // ── #79：agent 面的能力门 ─────────────────────────────────────────
+
+    /// 带 `agent` 块的 capabilities。`features` 可以整块替换成别的样子。
+    fn caps_with_agent(features: serde_json::Value) -> Capabilities {
+        serde_json::from_value(serde_json::json!({
+            "contract": 2,
+            "server": { "name": "nous", "version": "0.1.50" },
+            "modules": [{ "name": "Sessions", "enabled": true, "endpoints": [] }],
+            "runtime": { "provider": { "configured": true, "kind": "real" } },
+            "agent": {
+                "contract": 2,
+                "snapshot": { "cut": "seq", "fields": ["session", "live", "tasks"] },
+                "events": {
+                    "identity": ["sessionId", "seq", "taskId", "callId"],
+                    "runIdentity": "live.run.taskId",
+                    "seq": { "last": "seq", "first": "seqFrom", "gapsAreLossless": true },
+                    "slowConsumer": "disconnect"
+                },
+                "features": features,
+                "whenBusy": {
+                    "accepted": ["queue", "interrupt", "followUp"],
+                    "aliases": { "followUp": "queue" },
+                    "unsupported": ["steer", "reject"]
+                }
+            }
+        }))
+        .unwrap()
+    }
+
+    /// 引擎报的那份 `agent` 块（`#156` 的 0.1.50 现抓值）。逐格判：声明 `true` 的亮，
+    /// 声明 `false` 的灰 —— **一个都不许靠「模块开着」蒙过去**。
+    #[test]
+    fn agent_gate_follows_the_declaration_not_the_module() {
+        let caps = caps_with_agent(serde_json::json!({
+            "signals": true,
+            "approvals": false,
+            "steer": false,
+            "followUp": true,
+            "reset": false,
+            "handoff": false,
+            "compaction": { "configure": true, "manual": false, "auto": false, "triggers": [] },
+            "nestedTools": { "snapshot": true, "events": false },
+            "backgroundTasks": { "observe": true, "signal": true, "abort": false }
+        }));
+        for (feature, expected) in [
+            (Feature::Signals, true),
+            (Feature::Approvals, false),
+            (Feature::Steer, false),
+            (Feature::FollowUp, true),
+            (Feature::Reset, false),
+            (Feature::Handoff, false),
+            (Feature::Compaction, true), // configure=true 就算这一项可用
+            (Feature::NestedTools, true), // snapshot=true
+            (Feature::BackgroundTasks, true), // observe/signal
+        ] {
+            let gate = agent_gate(&caps, feature);
+            assert_eq!(
+                matches!(gate, Gate::Enabled),
+                expected,
+                "{feature:?} 该{}（声明是这份，模块开着不算数）",
+                if expected { "亮" } else { "灰" }
+            );
+        }
+    }
+
+    /// 压缩对象**不许当 truthy**：三件全 false 就是不可用。
+    #[test]
+    fn compaction_object_is_not_truthy() {
+        let caps = caps_with_agent(serde_json::json!({
+            "compaction": { "configure": false, "manual": false, "auto": false, "triggers": [] }
+        }));
+        assert_eq!(agent_gate(&caps, Feature::Compaction), Gate::Unknown);
+        // 手动那一件单独翻成 true 就够（不必 configure）。
+        let caps = caps_with_agent(serde_json::json!({
+            "compaction": { "configure": false, "manual": true, "auto": false, "triggers": ["manual"] }
+        }));
+        assert_eq!(agent_gate(&caps, Feature::Compaction), Gate::Enabled);
+    }
+
+    /// 嵌套工具的 `events` 与 `snapshot` 是两件事：只有 snapshot 时「看得见」成立，
+    /// 事件那一半仍不可用（`nested_tools().events == false`）。
+    #[test]
+    fn nested_tools_split_snapshot_and_events() {
+        let caps = caps_with_agent(serde_json::json!({
+            "nestedTools": { "snapshot": true, "events": false }
+        }));
+        assert_eq!(agent_gate(&caps, Feature::NestedTools), Gate::Enabled);
+        let agent = caps.agent().expect("agent 块");
+        assert!(agent.nested_tools().snapshot);
+        assert!(!agent.nested_tools().events, "事件那一半还没接，不许说能用");
+    }
+
+    /// 老引擎没有 `agent` 块：**九项全部不可用**（不许猜成「大概能用」）。
+    #[test]
+    fn missing_agent_block_disables_everything() {
+        let caps: Capabilities = serde_json::from_value(serde_json::json!({
+            "contract": 1,
+            "server": { "name": "nous", "version": "0.1.21" },
+            "modules": [{ "name": "Sessions", "enabled": true, "endpoints": [] }],
+            "runtime": { "provider": { "configured": true } }
+        }))
+        .unwrap();
+        assert!(caps.agent().is_none(), "老引擎没有这一块");
+        for feature in Feature::AGENT {
+            assert_eq!(
+                agent_gate(&caps, *feature),
+                Gate::Unknown,
+                "{feature:?} 在没有 agent 块时必须不可用"
+            );
+        }
+    }
+
+    /// `Sessions` 模块关着时，agent 能力一项都不该亮 —— 它的端点全在 Sessions 行。
+    #[test]
+    fn sessions_module_off_greys_every_agent_feature() {
+        let caps: Capabilities = serde_json::from_value(serde_json::json!({
+            "contract": 2,
+            "server": { "name": "nous", "version": "0.1.50" },
+            "modules": [{
+                "name": "Sessions", "enabled": false,
+                "reason": { "code": "frozen", "message": "会话模块已冻结" }
+            }],
+            "runtime": { "provider": { "configured": true } },
+            "agent": { "features": { "signals": true, "followUp": true } }
+        }))
+        .unwrap();
+        for feature in Feature::AGENT {
+            match agent_gate(&caps, *feature) {
+                Gate::Disabled { code, reason } => {
+                    assert_eq!(code, ReasonCode::Frozen, "{feature:?}");
+                    assert_eq!(reason.message, "会话模块已冻结", "理由取自模块声明原文");
+                }
+                other => panic!("{feature:?} 该跟着 Sessions 灰掉，实际 {other:?}"),
+            }
+        }
+    }
+
+    /// 删掉一条声明，对应入口必须变灰（#79 判据：**声明是唯一开关**）。
+    #[test]
+    fn deleting_a_declaration_greys_the_entry() {
+        let full = serde_json::json!({ "signals": true });
+        assert_eq!(
+            agent_gate(&caps_with_agent(full), Feature::Signals),
+            Gate::Enabled
+        );
+        // 删掉整条声明。
+        let gone = serde_json::json!({});
+        assert_eq!(
+            agent_gate(&caps_with_agent(gone), Feature::Signals),
+            Gate::Unknown,
+            "声明删了就灰 —— 不许「大概还在」"
+        );
+    }
+
+    /// `whenBusy` 的三个清单都是封闭的：`followUp` 是别名，`steer` / `reject` 明确不支持。
+    #[test]
+    fn when_busy_lists_are_closed() {
+        let caps = caps_with_agent(serde_json::json!({ "signals": true }));
+        let agent = caps.agent().expect("agent 块");
+        for accepted in ["queue", "interrupt", "followUp"] {
+            assert!(agent.accepts_when_busy(accepted), "{accepted} 该收");
+        }
+        assert_eq!(agent.when_busy_alias("followUp"), Some("queue"));
+        let when_busy = agent.when_busy.as_ref().unwrap();
+        assert!(when_busy.is_unsupported("steer"));
+        assert!(when_busy.is_unsupported("reject"));
+        assert!(!when_busy.is_unsupported("followUp"));
+    }
+
+    /// 快照切点 / 慢消费者策略：两个判据各一条，别让「引擎没声明」被读成「是」。
+    #[test]
+    fn snapshot_cut_and_slow_consumer_follow_the_declaration() {
+        let caps = caps_with_agent(serde_json::json!({ "signals": true }));
+        let agent = caps.agent().expect("agent 块");
+        assert!(agent.snapshot_cut_is_seq());
+        assert!(agent.slow_consumer_disconnects());
+        // 老引擎没有这两条 → false（不是「默认是」）。
+        let absent = nous_engine::AgentCapabilities::absent();
+        assert!(!absent.snapshot_cut_is_seq());
+        assert!(!absent.slow_consumer_disconnects());
+        assert!(!absent.signals(), "没声明就是不可用");
+    }
+
+    /// `v1/tasks/{id}/signal` 归**能力级**的 `Signals` 门，不归 `Sessions` 模块门。
+    #[test]
+    fn signal_paths_belong_to_the_signals_feature() {
+        assert_eq!(
+            feature_for_path("POST", "/v1/tasks/{id}/signal"),
+            Some(Feature::Signals)
+        );
+        assert_eq!(
+            feature_for_path("POST", "/v1/tasks/73/signal"),
+            Some(Feature::Signals),
+            "拼好的具体路径也得归 Signals"
+        );
+        // 会话面没被顺手带走。
+        assert_eq!(
+            feature_for_path("GET", "/v1/sessions"),
+            Some(Feature::Sessions)
+        );
+    }
+
+    /// `Feature::AGENT` 与 `Feature::ALL` 互不重叠：页面级与能力级是两层，混在一起
+    /// 插件页会凭空多九行、`module_feature` 也会开始抢 `Sessions`。
+    #[test]
+    fn agent_features_are_not_page_features() {
+        assert_eq!(Feature::AGENT.len(), 9);
+        for feature in Feature::AGENT {
+            assert!(feature.is_agent(), "{feature:?} 该算 agent 面");
+            assert!(
+                !Feature::ALL.contains(feature),
+                "{feature:?} 不该进 Feature::ALL（那是页面级）"
+            );
+        }
+        assert!(!Feature::Sessions.is_agent());
+        assert!(!Feature::Attachments.is_agent(), "附件是两半门，不是 agent 面");
+        // 没有 `agent` 面的模块名能骗过 `module_feature`。
+        assert_eq!(module_feature("Sessions"), Some(Feature::Sessions));
     }
 }

@@ -3954,7 +3954,9 @@ impl Desktop {
                         };
                         while let Some(item) = stream.next().await {
                             match item {
-                                Ok(event) => live.ingest(&event),
+                                // `#79`：带信封的帧（`sessionId` + `seq`）走 `ingest_frame`，
+                                // 它同时决定「这条看不懂的帧要不要权威重拉」。
+                                Ok(frame) => live.ingest_frame(&frame),
                                 // 读超时 / 连接被 reset：传输层。
                                 Err(e) => return Some(e.to_string()),
                             }

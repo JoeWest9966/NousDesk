@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use nous_engine::sse::SseEvent;
+use nous_engine::sse::{Frame, SseEvent};
 use nous_engine::resource::{pending_unit_count, Repo};
 use nous_engine::types::{CreateSession, Entries};
 use nous_engine::{ElementKind, EngineClient, EngineError, PinClient, PinError, StatsClient};
@@ -1055,16 +1055,60 @@ async fn main() {
 
     // ── SSE：先订阅、等 snapshot，再发消息 ──────────────────────────
     let mut stream = good.events(id).await.expect("SSE 200").boxed_local();
-    let first = tokio::time::timeout(Duration::from_secs(5), stream.next())
+    let first: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
         .await
         .expect("SSE 首帧及时")
         .expect("SSE 有首帧")
         .expect("首帧可解析");
+    assert_line(first.is_snapshot(), "sse.snapshot", first.event.type_name());
+    // #79 / #156：首帧的信封（`sessionId` + `seq`）是快照的**切点**。没有它就没法跟
+    // 后续帧对账 —— 「快照到 N、另一个 GET 读到 N+10」那种事会安静地发生。
     assert_line(
-        matches!(first, SseEvent::Snapshot { .. }),
-        "sse.snapshot",
-        format!("{first:?}").chars().take(80).collect::<String>(),
+        first.session_id() == Some(id),
+        "sse.snapshot.envelope.session",
+        format!("{:?}", first.session_id()),
     );
+    assert_line(
+        first.seq().is_some(),
+        "sse.snapshot.envelope.seq",
+        format!("{:?}", first.seq()),
+    );
+    // #79：完整基线的九件。老引擎少几件不算错（加法键），但**声明了就得真给**。
+    if let SseEvent::Snapshot {
+        session,
+        live,
+        tasks,
+        submissions,
+        documents,
+        signals,
+        context,
+        entries,
+        ..
+    } = &first.event
+    {
+        assert_line(session.is_some(), "sse.snapshot.session", session.is_some());
+        let _ = (live, tasks, submissions, documents, signals, context, entries);
+        if let Some(agent) = caps.agent() {
+            if agent.snapshot_cut_is_seq() {
+                assert_line(
+                    first.seq().is_some(),
+                    "sse.snapshot.cut.seq",
+                    format!("{:?}", first.seq()),
+                );
+            }
+            if agent
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.has("live"))
+            {
+                assert_line(
+                    live.is_some(),
+                    "sse.snapshot.live",
+                    "引擎声明了 live 就必须给（空对象也算给）",
+                );
+            }
+        }
+    }
 
     let submission = good
         .send_message(id, "ping", "desk-probe-1")
@@ -1084,8 +1128,16 @@ async fn main() {
             .await
             .expect("SSE 帧及时");
         let Some(frame) = frame else { break };
-        let frame = frame.expect("SSE 帧可解析");
-        match frame {
+        let frame: Frame = frame.expect("SSE 帧可解析");
+        // #79：后续帧也带信封。会话 id 必须与订阅的那条一致（串会话 = 最坏的一种错）。
+        if let Some(session) = frame.session_id() {
+            assert_line(
+                session == id,
+                "sse.frame.session",
+                format!("{session} == {id}"),
+            );
+        }
+        match frame.event {
             SseEvent::MessageStart { .. } => starts += 1,
             SseEvent::EntryAppended { entry } => {
                 appended += 1;

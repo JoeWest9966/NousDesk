@@ -15,6 +15,7 @@
 //!
 //! 不认业务规则，不碰 GPUI。UI 层要 16ms 合帧，那归 UI 层。
 
+pub mod agent;
 pub mod auth;
 pub mod capabilities;
 pub mod client;
@@ -31,9 +32,12 @@ pub mod types;
 pub mod upstream;
 
 pub use capabilities::{
-    Capabilities, GraphEdge, GraphNodeInfo, Module, ModuleGraph, Provider, Reason, ReasonCode, Runtime,
-    Server,
+    AgentCapabilities, AgentExtensions, AgentFeatures, BackgroundTasksCapabilities, Capabilities,
+    CompactionCapabilities, EventCapabilities, GraphEdge, GraphNodeInfo, Module, ModuleGraph,
+    NestedToolsCapabilities, Provider, Reason, ReasonCode, Runtime, SeqCapabilities, Server,
+    SnapshotCapabilities, WhenBusy,
 };
+pub use agent::{SignalClient, SignalError, SignalReceipt, SignalResult, signal_paths, SIGNAL_PATHS};
 
 /// `GET /v1/_routes` 的回包。未知字段原样收在 `extra`；死路径不靠它做功能判定。
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -76,7 +80,11 @@ pub use resource::{
     NewSkill, Repo, RepoHistory, RepoPending, RepoPendingUnit, RepoStatus, ResourceFile,
     ResourceFileEntry, ResourceFiles, ResourceRef, RollbackResult, SaveFile, REPO_LEVEL_NAMES,
 };
-pub use sse::{Change, SseError, SseEvent};
+pub use sse::{
+    Boundary, Change, Compaction, CompactionFailure, ContextBoundary, Deferred, DocumentValue,
+    Envelope, Frame, Generation, Live, LiveGeneration, NestedTool, ResyncPolicy, Retry, Run,
+    RunFailure, SseError, SseEvent, Signal, SubmissionEntry, Task, TaskState, ToolSlot, Yield,
+};
 pub use triggers::TriggerClient;
 pub use upstream::{
     AdoptResult, CheckCache, Compared, ComparedFile, Preview, PreviewHome, Source, SourceVersion,
