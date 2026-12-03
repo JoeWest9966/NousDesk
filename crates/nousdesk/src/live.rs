@@ -77,6 +77,9 @@ pub struct ToolRun {
 pub struct SnapshotState {
     /// 快照的切点（`sessionId` + `seq`）。之后的帧 `seq` 只会更大（不保证 +1）。
     pub envelope: Envelope,
+    /// 快照 entries 窗口（新的在前）：Desk-A7 的压缩摘要判定读它（`pi.compaction`
+    /// 在不在窗口里 = 失败清不清）。
+    pub entries: Vec<nous_engine::sse::SnapshotEntry>,
     /// 正在生成的半截消息（= `live.generation.message`）。
     pub generation: Option<nous_engine::sse::Generation>,
     /// 完整 `pi.live`。
@@ -373,6 +376,7 @@ fn ingest_into(state: &mut LiveState, event: &SseEvent, envelope: Envelope) {
             // 重连之后会留下上一份基线里的死对象（已经收场的 task / 已经投过的 signal）。
             let baseline = SnapshotState {
                 envelope,
+                entries: entries.clone(),
                 generation: generation.clone(),
                 live: live.clone().unwrap_or_default(),
                 tasks: tasks.clone(),

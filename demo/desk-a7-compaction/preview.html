@@ -1,0 +1,400 @@
+<!doctype html>
+<!-- Desk-A7（#86）：Compaction 状态、配置与手动入口 —— 外观 demo。
+     微信骨架（右栏聊天 640px + 底部输入卡；设置面板走会话设置页签）+ Tesla 设计语言
+     （黑白灰、一个强调色、大留白、短直动效）。真字号真栏宽：聊天 640px、状态条 12px、
+     设置 12.5px、token 数等宽。字体走系统几何无衬线（Inter 回退栈），不引外网。
+
+     四块新可见 UI，每块给两案并排：
+     1. 压缩状态条：方案 A —— 聊天区顶部贴一条 pill（三触发器 / attempt / 退避）；
+        方案 B —— 不常驻条，摘要落地才出「上下文分隔线」。
+     2. pi.compaction 摘要 entry：方案 A —— 居中细分隔线卡（不是气泡）；
+        方案 B —— 普通 muted 小字行。
+     3. 手动入口：输入卡工具行「压缩…」键（灰态 = 引擎未声明 manual；亮态 = 已声明）。
+     4. 设置面板：会话压缩设置（生效值展示 + 三个 token 数 + modelOverrides 表）；
+        全局区块灰（无全局设置端点，不假装已保存）。 -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Desk-A7 Compaction · preview</title>
+<style>
+  :root{
+    --bg:#f5f5f7; --chat:#ffffff; --card:#ffffff; --line:#e8e8eb;
+    --text:#1c1c1e; --muted:#8e8e93; --accent:#0a7cff; --accent-soft:#e8f1ff;
+    --warn:#b25000; --warn-soft:#fff4e5; --danger:#d70015; --danger-soft:#ffecec;
+    --ok:#0a7cff; --mono:"SF Mono","JetBrains Mono",Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+       font-family:"Inter","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+       -webkit-font-smoothing:antialiased}
+  .wrap{max-width:1060px;margin:0 auto;padding:28px 20px 60px}
+  h1{font-size:17px;font-weight:600;letter-spacing:.2px;margin:0 0 4px}
+  .sub{font-size:12px;color:var(--muted);margin:0 0 22px}
+  .sub b{color:var(--text);font-weight:600}
+  .cols{display:flex;gap:22px;align-items:flex-start;flex-wrap:wrap}
+  .col{flex:1 1 340px;min-width:320px}
+  .col > h2{font-size:13px;font-weight:600;margin:0 0 3px}
+  .col > .cap{font-size:11px;color:var(--muted);margin:0 0 12px;line-height:1.5}
+  .col > .cap b{color:var(--text);font-weight:600}
+  hr.sep{border:0;border-top:1px solid var(--line);margin:26px 0 18px}
+  /* ── 聊天区：微信骨架的右栏，640 真宽 ── */
+  .chat{width:640px;max-width:100%;background:var(--chat);border:1px solid var(--line);
+        border-radius:12px;overflow:hidden}
+  .scroll{height:230px;overflow-y:auto;display:flex;flex-direction:column;
+          justify-content:flex-end;padding:0 0 8px}
+  .bub{max-width:78%;padding:9px 12px;border-radius:12px;font-size:13px;
+       line-height:1.55;margin:10px 14px;white-space:pre-wrap}
+  .user{align-self:flex-end;background:#e9f0ff;color:#0b1f3a;border-bottom-right-radius:4px}
+  .asst{align-self:flex-start;background:#f2f2f4;color:var(--text);border-bottom-left-radius:4px}
+  /* ── 案 A：压缩状态条（聊天区顶部贴一条） ── */
+  .cstrip{display:none;align-items:center;gap:8px;flex-wrap:wrap;
+          padding:7px 12px;border-bottom:1px solid var(--line);
+          background:#fafafa;font-size:12px}
+  .cstrip.on{display:flex}
+  .cstrip .tag{font-size:10px;padding:2px 7px;border-radius:4px;background:var(--accent-soft);
+        color:#084fc4;font-weight:500}
+  .cstrip .tag.thr{background:#eef7ee;color:#1a7a1a}
+  .cstrip .tag.ovf{background:var(--warn-soft);color:var(--warn)}
+  .cstrip .tag.man{background:#f2f2f4;color:var(--text)}
+  .cstrip .meta{font-size:11px;color:var(--muted)}
+  .cstrip .meta b{color:var(--text);font-family:var(--mono);font-weight:500}
+  /* 细环 spinner：12px，不脉动 */
+  .spin{display:inline-block;width:11px;height:11px;border:1.5px solid var(--line);
+        border-top-color:var(--accent);border-radius:50%;animation:sp .8s linear infinite;
+        vertical-align:-1px;margin-right:5px}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  /* ── 案 B：上下文分隔条（摘要落地才出） ── */
+  .divider{display:none;margin:12px 14px;padding:8px 12px;border-top:1px solid var(--line);
+           border-bottom:1px solid var(--line);font-size:11px;color:var(--muted);
+           background:#fafafa;border-radius:8px}
+  .divider.on{display:block}
+  .divider b{color:var(--text);font-weight:500}
+  /* ── pi.compaction 摘要 entry ── */
+  .sumA{margin:14px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;
+        background:#fafafa;font-size:12px;line-height:1.6}
+  .sumA .k{font-size:10px;color:var(--muted);letter-spacing:.4px;margin-bottom:5px}
+  .sumA .k b{color:var(--accent);font-weight:600}
+  .sumA .body{color:var(--text);white-space:pre-wrap}
+  .sumA .foot{font-size:10px;color:var(--muted);margin-top:6px;font-family:var(--mono)}
+  .sumB{margin:10px 14px;font-size:11px;color:var(--muted);text-align:center;
+        border-top:1px solid var(--line);border-bottom:1px solid var(--line);
+        padding:6px 0}
+  /* ── 失败呈现：阻塞阈值压缩失败时，那条提交以 unanswered + model_error 结算，
+        原文「Compaction failed: …」在提交上（复用现有红条形态） ── */
+  .bar{display:flex;align-items:center;gap:8px;background:var(--danger-soft);
+       border-top:1px solid #ffd9dc;padding:8px 12px;font-size:12px;color:#8f0010}
+  .bar .x{color:#8f0010;cursor:pointer;flex-shrink:0;font-size:14px}
+  .bar code{font-family:var(--mono);font-size:11px}
+  /* ── 输入卡 ── */
+  .composer{padding:8px 10px 10px;border-top:1px solid var(--line);background:var(--card)}
+  .viewport{min-height:40px;max-height:96px;overflow-y:auto;padding:10px 12px 4px;
+            font-size:12.5px;color:var(--text)}
+  .viewport .ph{color:#b7b7be}
+  .row{display:flex;align-items:center;gap:8px;padding:6px 4px 0}
+  .btn{font-size:12px;padding:6px 14px;border-radius:8px;cursor:pointer;
+       border:1px solid var(--line);background:#fff;color:var(--text);
+       font-family:inherit;line-height:1;white-space:nowrap}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  .btn[disabled]{opacity:.45;cursor:default}
+  .btn.compact{border-color:var(--line);background:#fafafa}
+  .grow{flex:1}
+  .note{font-size:10.5px;color:var(--muted);padding:4px 12px 0}
+  /* 手动压缩次级面板（带 instructions） */
+  .sheet{display:none;padding:10px 12px;border-top:1px solid var(--line);background:#fafafa}
+  .sheet.on{display:block}
+  .sheet label{font-size:11px;color:var(--muted);display:block;margin-bottom:5px}
+  .sheet textarea{width:100%;min-height:52px;border:1px solid var(--line);border-radius:8px;
+        padding:8px 10px;font-size:12px;font-family:inherit;resize:vertical}
+  .sheet .acts{display:flex;gap:8px;margin-top:8px;justify-content:flex-end}
+  /* ── 设置面板 ── */
+  .panel{width:420px;max-width:100%;background:var(--card);border:1px solid var(--line);
+         border-radius:12px;padding:16px 18px}
+  .panel h3{font-size:13px;font-weight:600;margin:0 0 2px}
+  .panel .path{font-size:10.5px;color:var(--muted);font-family:var(--mono);margin:0 0 14px}
+  .sec{margin-bottom:16px}
+  .sec > .h{font-size:11px;font-weight:600;color:var(--muted);letter-spacing:.4px;
+        margin-bottom:8px;display:flex;align-items:center;gap:6px}
+  .lock{font-size:10px;padding:2px 6px;border-radius:4px;background:#f2f2f4;color:var(--muted)}
+  .kv{display:flex;justify-content:space-between;align-items:center;font-size:12px;
+        padding:6px 0;border-bottom:1px solid var(--line)}
+  .kv:last-child{border-bottom:0}
+  .kv .v{font-family:var(--mono);font-size:11.5px;color:var(--text)}
+  .kv .v.off{color:var(--muted)}
+  .hint{font-size:10.5px;color:var(--muted);line-height:1.55;margin-top:6px}
+  .hint b{color:var(--text);font-weight:500}
+  table.ovr{width:100%;border-collapse:collapse;font-size:11.5px;margin-top:6px}
+  table.ovr th{text-align:left;font-weight:500;color:var(--muted);font-size:10.5px;
+        border-bottom:1px solid var(--line);padding:4px 6px}
+  table.ovr td{padding:5px 6px;border-bottom:1px solid var(--line);
+        font-family:var(--mono);font-size:11px}
+  table.ovr tr:last-child td{border-bottom:0}
+  .num{width:64px;border:1px solid var(--line);border-radius:6px;padding:4px 6px;
+       font-size:11.5px;font-family:var(--mono)}
+  .num[disabled]{background:#f5f5f7;color:#b7b7be}
+  .switch{position:relative;width:30px;height:17px;border-radius:9px;background:#e8e8eb;
+       cursor:pointer;flex-shrink:0;transition:background .15s}
+  .switch.on{background:var(--accent)}
+  .switch::after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;
+       border-radius:50%;background:#fff;transition:left .15s}
+  .switch.on::after{left:15px}
+  .rowline{display:flex;justify-content:space-between;align-items:center;font-size:12px;padding:7px 0}
+  .glob{opacity:.55}
+  .glob .lock{background:var(--warn-soft);color:var(--warn)}
+  /* 结局切换器（demo 交互） */
+  .tabs{display:flex;gap:6px;margin:0 0 12px;flex-wrap:wrap}
+  .tabs button{font-size:11px;padding:4px 10px;border-radius:6px;border:1px solid var(--line);
+       background:#fff;cursor:pointer;font-family:inherit}
+  .tabs button.on{background:var(--text);border-color:var(--text);color:#fff}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Desk-A7 · Compaction 状态、配置与手动入口</h1>
+  <p class="sub">微信骨架 + Tesla 设计语言。真字号真栏宽：聊天区 <b>640px</b>、状态条 12px、
+     设置 12.5px、token 数等宽。三触发器（手动 / 阈值 / 溢出）与四类结局
+     （成功 / 失败 / 取消 / stale）都要看得见 —— 不画一个旋转图标了事。</p>
+
+  <div class="tabs">
+    <button data-outcome="run">进行中 · 阈值</button>
+    <button data-outcome="run-ovf">进行中 · 溢出重试</button>
+    <button data-outcome="run-man">进行中 · 手动</button>
+    <button data-outcome="ok">成功 · 摘要落地</button>
+    <button data-outcome="fail">失败 · 阻塞阈值</button>
+    <button data-outcome="cancel">取消 · Esc</button>
+    <button data-outcome="stale">stale · 切最远者生效</button>
+  </div>
+
+  <div class="cols">
+    <div class="col">
+      <h2>案 A · 状态条常驻（聊天区顶部一条 pill）</h2>
+      <p class="cap">压缩在场就贴一条：触发器 + attempt + task；退避有就带退避。
+         摘要落地整条撤掉。失败不画在这条上 —— 走那条提交的 unanswered 原文。</p>
+      <div class="chat">
+        <div class="cstrip" id="stripA">
+          <span class="spin"></span>
+          <span class="tag" id="tagA">阈值压缩</span>
+          <span class="meta">attempt <b id="attA">1</b> · task <b id="taskA">80</b></span>
+          <span class="meta" id="retryA" style="display:none">下次重试 <b>12:00:03</b> · <span id="errA"></span></span>
+        </div>
+        <div class="scroll" id="scrollA"></div>
+        <div class="composer">
+          <div class="viewport"><span class="ph">给这条会话发消息…</span></div>
+          <div class="row">
+            <button class="btn compact" id="btnA" disabled>压缩…</button>
+            <span class="grow"></span>
+            <button class="btn primary">发送</button>
+          </div>
+          <div class="note">手动入口灰态：引擎未声明 <code>manual</code>（端点归插件，今天没挂路由）。声明后这颗键点亮。</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col">
+      <h2>案 B · 不常驻（摘要落地才出上下文分隔条）</h2>
+      <p class="cap">进行中的压缩不占版面（引擎在忙，界面少噪音）；摘要落地出一条
+         分隔线：压掉了多少、从哪条 entry 起保留。失败同样走提交原文。</p>
+      <div class="chat">
+        <div class="scroll" id="scrollB"></div>
+        <div class="composer">
+          <div class="viewport"><span class="ph">给这条会话发消息…</span></div>
+          <div class="row">
+            <button class="btn compact" disabled>压缩…</button>
+            <span class="grow"></span>
+            <button class="btn primary">发送</button>
+          </div>
+          <div class="sheet" id="sheetB">
+            <label>压缩说明（可选，引擎按它选摘要范围）</label>
+            <textarea placeholder="例如：只保留架构决策，删掉过程讨论"></textarea>
+            <div class="acts">
+              <button class="btn">取消</button>
+              <button class="btn primary">放置压缩</button>
+            </div>
+          </div>
+          <div class="note">手动入口（亮态示意）：点开次级面板带 instructions；空闲立即放置、忙时下一回合边界放置。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <hr class="sep">
+  <div class="cols">
+    <div class="col">
+      <h2>pi.compaction 摘要 entry · 案 A · 居中卡</h2>
+      <p class="cap">上下文事件，不冒充普通 assistant 回答：带「上下文压缩」标头 +
+         firstKept 脚注（保留从哪条 entry 起）。目录与导出同形态。</p>
+      <div class="chat"><div class="scroll" style="justify-content:flex-start">
+        <div class="bub user">这轮聊的是旧架构迁移，先把背景铺一遍……（长会话 40 条）</div>
+        <div class="bub asst">背景收到。我的方案分三步……</div>
+        <div class="sumA">
+          <div class="k">上下文压缩 · <b>阈值触发</b> · 摘要 1,204 tokens</div>
+          <div class="body">旧会话要点：迁移分三步（数据层 → API 层 → UI 层）；数据层已完成 80%；
+API 层尚未动工；UI 层等 API 稳定。争论点：是否先切流。</div>
+          <div class="foot">保留自 entry #312 起 · 原 40 条 → 现见 12 条</div>
+        </div>
+        <div class="bub user">那 API 层什么时候动工？</div>
+      </div></div>
+    </div>
+    <div class="col">
+      <h2>pi.compaction 摘要 entry · 案 B · muted 小字行</h2>
+      <p class="cap">更安静：一条细分隔线小字。信息少一档（firstKept 缩进脚注），
+         但更不打断阅读。</p>
+      <div class="chat"><div class="scroll" style="justify-content:flex-start">
+        <div class="bub user">这轮聊的是旧架构迁移，先把背景铺一遍……（长会话 40 条）</div>
+        <div class="bub asst">背景收到。我的方案分三步……</div>
+        <div class="sumB">— 上下文压缩（阈值）· 摘要 1,204 tokens · 保留自 #312 —</div>
+        <div class="bub user">那 API 层什么时候动工？</div>
+      </div></div>
+    </div>
+  </div>
+
+  <hr class="sep">
+  <div class="cols">
+    <div class="col">
+      <h2>压缩设置 · 会话（<code>configure</code> 已声明：能写）</h2>
+      <p class="cap">只展示引擎<b>生效值</b>（四层取值引擎算好，Desk 不重写规则）；
+         改一项发整值（引擎整块覆盖）。回包覆盖本地。</p>
+      <div class="panel">
+        <h3>压缩</h3>
+        <p class="path">POST /v1/sessions/:id/config · compaction</p>
+        <div class="sec">
+          <div class="h">会话生效值 <span class="lock">引擎四层取值</span></div>
+          <div class="rowline">
+            <span>自动压缩</span>
+            <span class="switch on" id="swEnabled"></span>
+          </div>
+          <div class="kv"><span>保留余量 reserveTokens</span><span class="v">8,000</span></div>
+          <div class="kv"><span>原样保留 keepRecentTokens</span><span class="v">2,000</span></div>
+          <div class="kv"><span>后台阈值 backgroundTokens</span><span class="v">50,000</span></div>
+          <p class="hint">token 数 / 阈值判断全在引擎：Desk 不算「当前上下文该不该压」。
+           非整数 / 负数由引擎按 400 拒。</p>
+        </div>
+        <div class="sec">
+          <div class="h">每模型覆盖 modelOverrides <span class="lock">按 provider/modelId 精确匹配</span></div>
+          <table class="ovr">
+            <tr><th>模型</th><th>enabled</th><th>reserve</th><th>keepRecent</th><th>background</th></tr>
+            <tr><td>faux/echo</td><td>开</td><td>4,000</td><td>1,000</td><td>20,000</td></tr>
+            <tr><td>volc-ark/deepseek-v3</td><td>—</td><td>12,000</td><td>3,000</td><td>0</td></tr>
+          </table>
+          <p class="hint">32k 与 1M 窗口不共用一套数；换模型后阈值变化只从引擎读。</p>
+        </div>
+        <div class="sec">
+          <div class="h">改一项（整值发，回包覆盖）</div>
+          <div class="rowline"><span>reserveTokens</span>
+            <input class="num" type="text" value="8000"></div>
+          <div class="rowline"><span>keepRecentTokens</span>
+            <input class="num" type="text" value="2000"></div>
+          <div class="rowline"><span>backgroundTokens</span>
+            <input class="num" type="text" value="50000"></div>
+          <div class="rowline" style="margin-top:10px">
+            <button class="btn primary">保存（回包覆盖本地）</button></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col">
+      <h2>压缩设置 · 全局 <span class="lock" style="background:var(--warn-soft);color:var(--warn)">灰：无全局设置端点</span></h2>
+      <p class="cap">真引擎 <code>/v1/_routes</code> 复核过：只有 <code>:id/config</code> 一条，
+         没有全局设置端点 —— 全局区块灰掉，不假装已保存。</p>
+      <div class="panel glob">
+        <h3>全局压缩设置</h3>
+        <p class="path">无端点</p>
+        <div class="sec">
+          <div class="h">全局生效值</div>
+          <div class="kv"><span>自动压缩</span><span class="v off">—</span></div>
+          <div class="kv"><span>保留余量</span><span class="v off">—</span></div>
+          <div class="kv"><span>原样保留</span><span class="v off">—</span></div>
+          <div class="kv"><span>后台阈值</span><span class="v off">—</span></div>
+        </div>
+        <div class="rowline" style="margin-top:12px">
+          <button class="btn" disabled>保存全局设置</button></div>
+        <p class="hint">引擎补全局端点并声明后这一区点亮；会话的 <code>enabled:false</code>
+           胜过全局 override 那条规则由引擎判，Desk 不重写。</p>
+      </div>
+
+      <div class="panel" style="margin-top:16px">
+        <h3>手动压缩入口</h3>
+        <p class="path">能力门 · compaction.manual</p>
+        <div class="sec">
+          <div class="rowline">
+            <span>手动压缩（可带 instructions）</span>
+            <button class="btn" disabled>压缩…</button>
+          </div>
+          <p class="hint">灰态理由：服务端未声明这个功能（端点归插件，今天没挂路由）。
+             忙时下一回合边界放置、Esc 取消 —— 语义按引擎。</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  // 结局切换器：同一份聊天区内容按四类结局重画（案 A / 案 B 并排）
+  var outcomes = {
+    "run":     {tag:"阈值压缩", cls:"thr", att:1, task:80, retry:false, bars:false,
+                extra:"<div class='bub user'>帮我把这个月的讨论整理成决策记录……</div>"},
+    "run-ovf": {tag:"溢出压缩", cls:"ovf", att:2, task:81, retry:true,
+                err:"context too long", bars:false,
+                extra:"<div class='bub user'>继续刚才那份迁移方案……</div>"},
+    "run-man": {tag:"手动压缩", cls:"man", att:1, task:95, retry:false, bars:false,
+                extra:"<div class='bub user'>先压一下再继续</div>"},
+    "ok":      {tag:null, cls:"", att:0, task:0, retry:false, bars:false, strip:false,
+                divider:"上下文压缩完成 · 阈值触发 · 保留自 entry #312",
+                extra:"<div class='bub user'>那 API 层什么时候动工？</div>"},
+    "fail":    {tag:null, cls:"", att:0, task:0, retry:false, bars:true, strip:false,
+                extra:"<div class='bub user'>继续刚才那份迁移方案……</div>"},
+    "cancel":  {tag:null, cls:"", att:0, task:0, retry:false, bars:false, strip:false,
+                extra:"<div class='bub user'>先压一下再继续</div>"},
+    "stale":   {tag:null, cls:"", att:0, task:0, retry:false, bars:false, strip:false,
+                extra:"<div class='bub user'>帮我把这个月的讨论整理成决策记录……</div>"}
+  };
+  function render(outcome) {
+    var o = outcomes[outcome];
+    // 案 A
+    var stripA = document.getElementById("stripA");
+    stripA.classList.toggle("on", !!o.tag);
+    if (o.tag) {
+      document.getElementById("tagA").textContent = o.tag;
+      document.getElementById("tagA").className = "tag " + o.cls;
+      document.getElementById("attA").textContent = o.att;
+      document.getElementById("taskA").textContent = o.task;
+      document.getElementById("retryA").style.display = o.retry ? "" : "none";
+      if (o.retry) document.getElementById("errA").textContent = o.err;
+    }
+    var scrollA = document.getElementById("scrollA");
+    scrollA.innerHTML = o.extra +
+      (o.divider ? "<div class='divider on'><b>上下文压缩完成</b> · " +
+        o.divider.replace(/^.*· /, "") + "</div>" : "");
+    // 案 B
+    var scrollB = document.getElementById("scrollB");
+    scrollB.innerHTML = o.extra +
+      (o.divider ? "<div class='divider on'><b>" + o.divider.split("·")[0].trim() +
+        "</b> · " + o.divider.split("·").slice(1).join("·").trim() + "</div>" : "");
+    // 失败：阻塞阈值压缩失败 → 那条提交 unanswered + model_error，原文照抄
+    var chatA = document.getElementById("stripA").parentNode;
+    var bars = chatA.querySelector(".bar");
+    if (o.bars) {
+      if (!bars) {
+        bars = document.createElement("div");
+        bars.className = "bar";
+        bars.innerHTML = "<span>上一轮没答上来：<code>Compaction failed: context too long</code>" +
+          "（unanswered · model_error，引擎原文）</span><span class='x'>×</span>";
+        chatA.insertBefore(bars, document.querySelector("#scrollA").nextSibling);
+      }
+    } else if (bars) bars.remove();
+  }
+  document.querySelectorAll(".tabs button").forEach(function(btn){
+    btn.addEventListener("click", function(){
+      document.querySelectorAll(".tabs button").forEach(function(b){b.classList.remove("on")});
+      btn.classList.add("on");
+      render(btn.dataset.outcome);
+    });
+  });
+  render("run");
+  document.querySelector(".tabs button").classList.add("on");
+  // 手动入口次级面板（案 B 的示意交互）
+  document.getElementById("btnA").addEventListener("click", function(){
+    document.getElementById("sheetB").classList.toggle("on");
+  });
+</script>
+</body>
+</html>

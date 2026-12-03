@@ -85,6 +85,7 @@ mod search;
 mod session_nav;
 mod stop_state;
 mod session_state;
+mod compaction_state;
 mod settings;
 mod sound;
 mod slash;
