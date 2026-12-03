@@ -92,16 +92,19 @@ pub struct SnapshotState {
 impl SnapshotState {
     /// run 还在跑吗（`pi.live.run` 有值）。**这不是「正在生成一条消息」** ——
     /// afterRun / onYield 的时候 run 在跑、消息已经收尾了。
+    #[cfg_attr(not(test), expect(dead_code, reason = "Desk-A2 / 审批门查询"))]
     pub fn run_active(&self) -> bool {
         self.live.run.is_some()
     }
 
     /// run 的身份（= generation 的那个任务）。
+    #[cfg_attr(not(test), expect(dead_code, reason = "Desk-A2 查询"))]
     pub fn run_id(&self) -> Option<i64> {
         self.live.run_id()
     }
 
     /// 这条会话此刻在等哪些 signal（`arrived:false` 的那些）。
+    #[cfg_attr(not(test), expect(dead_code, reason = "审批 / park 在 Desk-A4 / A5 消费"))]
     pub fn waiting_signals(&self) -> impl Iterator<Item = &nous_engine::Signal> {
         self.signals.iter().filter(|signal| !signal.arrived)
     }
@@ -162,15 +165,15 @@ impl Live {
     pub fn ingest_frame(&self, frame: &nous_engine::Frame) {
         let mut state = self.0.lock().unwrap();
         // 切会话之后旧会话的回包（重连竞态 / 重放帧）：身份对不上就整条丢弃。
-        if let Some(bound) = state.session {
-            if frame.session_id() != Some(bound) {
-                log::debug!(
-                    "不属于当前会话的帧（session {:?} != {bound}，type={}）：丢弃",
-                    frame.session_id(),
-                    frame.event.type_name()
-                );
-                return;
-            }
+        if let Some(bound) = state.session
+            && frame.session_id() != Some(bound)
+        {
+            log::debug!(
+                "不属于当前会话的帧（session {:?} != {bound}，type={}）：丢弃",
+                frame.session_id(),
+                frame.event.type_name()
+            );
+            return;
         }
         // 关键状态被一条我们看不懂的帧动过 → 让 UI 权威重拉（`#79` 判据 4）。
         // 认识的帧不走这里：它们已经落进强类型，消费方自己会处理。

@@ -93,8 +93,6 @@ pub enum GenerationPhase {
     Deferred,
     /// 回答已落、afterRun 任务还在跑（run 在场 + afterRun 任务活跃 + 无生成现场）。
     AfterRun,
-    /// run 收场（只在 `run_settled` 的那一帧短暂可见）。
-    Terminal,
 }
 
 /// run 维度的现场。**身份是 `live.run.taskId`**（没有单独的 runId）。
@@ -238,6 +236,7 @@ impl SessionState {
     }
 
     /// 这一轮的 round 号（`Live` 拿去和迟到事件比对）。
+    #[cfg_attr(not(test), expect(dead_code, reason = "Live 侧比对 + Desk-A2/A4 查询"))]
     pub fn round(&self) -> u64 {
         self.round
     }
@@ -251,6 +250,10 @@ impl SessionState {
     ///
     /// afterRun 期间（答已落、后台任务在跑）不算前台生成 —— 输入区回到能发的样子
     /// （旧 Desk 在 `message_end` 就恢复发了，那对 onYield 是错的，对 afterRun 恰好对）。
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "app 侧合成 streaming 门 + Desk-A2/A4 查询")
+    )]
     pub fn streaming(&self) -> bool {
         match self.run.as_ref() {
             Some(run) => run.phase != GenerationPhase::AfterRun,
@@ -259,11 +262,13 @@ impl SessionState {
     }
 
     /// 正在生成的消息（未定稿的那条；没有就是 None）。
+    #[cfg_attr(not(test), expect(dead_code, reason = "app 侧与 Desk-A2 查询"))]
     pub fn open_message(&self) -> Option<&MessageState> {
         self.messages.iter().rev().find(|m| !m.finalized)
     }
 
     /// 本轮已定稿的消息正文（onYield 的每一段各一条，顺序 = 到达顺序）。
+    #[cfg_attr(not(test), expect(dead_code, reason = "Desk-A2 历史对照查询"))]
     pub fn finalized_texts(&self) -> Vec<String> {
         self.messages
             .iter()
@@ -373,7 +378,8 @@ impl SessionState {
                 // 没开过消息（订阅前它就开始了）：补一条。
                 _ => self.messages.push(MessageState {
                     blocks: HashMap::from([(0, text)]),
-                    ..Default::default()
+                    entry_id: None,
+                    finalized: false,
                 }),
             }
         }
@@ -445,11 +451,9 @@ impl SessionState {
                                 .insert(*content_index, block_text(block).unwrap_or_default());
                         }
                         nous_engine::Change::Message { message: whole } => {
-                            if let Some(whole_message) = whole.as_ref() {
-                                if let Some(text) = message_text(whole_message) {
-                                    message.blocks.clear();
-                                    message.blocks.insert(0, text);
-                                }
+                            if let Some(text) = whole.as_ref().and_then(message_text) {
+                                message.blocks.clear();
+                                message.blocks.insert(0, text);
                             }
                         }
                         // 未知 change 只可能是正文/思考块增量：真相在 entry 里，
@@ -593,6 +597,7 @@ impl SessionState {
     }
 
     /// 这一轮此刻有没有前台错误（红条）。通知走 `UiNotices`，这条给恢复后查询。
+    #[cfg_attr(not(test), expect(dead_code, reason = "恢复后查询"))]
     pub fn foreground_error(&self) -> Option<String> {
         self.notices.foreground_error.clone()
     }
@@ -657,11 +662,14 @@ fn message_text(message: &serde_json::Value) -> Option<String> {
     }
     let content = message.get("content")?.as_array()?;
     let mut out = String::new();
-    for block in content {
-        if block.get("type").and_then(|t| t.as_str()) == Some("text") {
-            if let Some(text) = block.get("text").and_then(|t| t.as_str()) {
-                out.push_str(text);
-            }
+    for block in content
+        .iter()
+        .filter(|block| {
+            block.get("type").and_then(|t| t.as_str()) == Some("text")
+        })
+    {
+        if let Some(text) = block.get("text").and_then(|t| t.as_str()) {
+            out.push_str(text);
         }
     }
     Some(out)
