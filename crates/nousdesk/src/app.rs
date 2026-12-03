@@ -3913,6 +3913,10 @@ impl Desktop {
         self.link = Link::Offline;
         self.link_flash = None;
         let live = self.live_state.clone();
+        // `#79`：看不懂但会改关键状态的帧，冷却窗口跨重连共用一份 —— 每次重连都重置的话，
+        // 引擎每次都发那种帧就会变成重连风暴。`(seq, 上次重连时刻)`。
+        let resync_gate: std::sync::Arc<std::sync::Mutex<Option<(i64, std::time::Instant)>>> =
+            Default::default();
 
         // 读流：断了就退避重连，直到这个会话不再被选中。
         cx.spawn(async move |this, cx| {
@@ -3939,6 +3943,7 @@ impl Desktop {
                 let task = {
                     let engine = engine.clone();
                     let live = live.clone();
+                    let resync_gate = resync_gate.clone();
                     h.spawn(async move {
                         use futures_util::StreamExt as _;
                         let t0 = std::time::Instant::now();
@@ -3952,11 +3957,51 @@ impl Desktop {
                                 return Some(e.to_string());
                             }
                         };
+                        // `#79`：看不懂但会改关键状态的帧 → **断开这条流**，让外面那条
+                        // 重连循环拿一份新 `snapshot`（替换基线）。不在这里自己重连：
+                        // 两条读循环共用一份 `Live` 会把正文灌两遍。
+                        //
+                        // 冷却 3 秒 + 「同一条 seq 只认一次」：引擎若每次提交都发一条我们
+                        // 不认识的 `run_*`，不冷却就是 10 次/秒的重连风暴。
                         while let Some(item) = stream.next().await {
                             match item {
-                                // `#79`：带信封的帧（`sessionId` + `seq`）走 `ingest_frame`，
-                                // 它同时决定「这条看不懂的帧要不要权威重拉」。
-                                Ok(frame) => live.ingest_frame(&frame),
+                                // 带信封的帧（`sessionId` + `seq`）。
+                                Ok(frame) => {
+                                    live.ingest_frame(&frame);
+                                    // 取走（不是窥视）：重连之后不该被同一条请求再踢一次。
+                                    if let Some(request) = live.take_resync() {
+                                        let seq = request.seq.unwrap_or(-1);
+                                        let now = std::time::Instant::now();
+                                        let stale = {
+                                            let mut gate = resync_gate.lock().unwrap();
+                                            let stale = gate.is_some_and(|(last_seq, at)| {
+                                                last_seq == seq
+                                                    && now.duration_since(at)
+                                                        < std::time::Duration::from_secs(3)
+                                            });
+                                            if !stale {
+                                                *gate = Some((seq, now));
+                                            }
+                                            stale
+                                        };
+                                        if !stale {
+                                            log::warn!(
+                                                "看不懂的帧会改关键状态（{} seq={:?}）：断开重连拿新快照",
+                                                request.event,
+                                                request.seq
+                                            );
+                                            return Some(format!(
+                                                "需要重同步（{}）：主动重连",
+                                                request.event
+                                            ));
+                                        }
+                                        log::debug!(
+                                            "重同步请求（{} seq={:?}）在冷却窗口内，跳过",
+                                            request.event,
+                                            request.seq
+                                        );
+                                    }
+                                }
                                 // 读超时 / 连接被 reset：传输层。
                                 Err(e) => return Some(e.to_string()),
                             }

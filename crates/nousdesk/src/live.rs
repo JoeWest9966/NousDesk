@@ -180,6 +180,16 @@ impl Live {
         ingest_into(&mut state, &frame.event, frame.envelope);
     }
 
+    /// 有没有一条「会改关键状态、但我们看不懂」的帧在等重拉（**只看，不取走**）。
+    pub fn resync_requested(&self) -> Option<ResyncRequest> {
+        self.0.lock().unwrap().resync.clone()
+    }
+
+    /// 取走那条重拉请求（读流那只 tokio 任务用：它决定断开重连，取走之后不重复触发）。
+    pub fn take_resync(&self) -> Option<ResyncRequest> {
+        self.0.lock().unwrap().resync.take()
+    }
+
     /// tokio 侧：吃一个事件（没有信封的老形状）。等价于 [`Self::ingest_frame`]。
     ///
     /// 老引擎不带 `sessionId` / `seq` 时走这条：身份是 `None`，行为一字不变

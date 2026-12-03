@@ -161,7 +161,7 @@ body `{ content, requestId?, waitMs?, whenBusy? }`。
 | `live` | **完整 `pi.live`**：`run`（`taskId` / `inputs` / `turns` / `first` / `afterRun` / `yield`）、`generation`（`attempt` / `startedAt` / `message` / `retry` / `deferred`）、`tools`、`nestedTools`、`compactions`、`compactionFailure`、`runFailure`。**这一项缺席 = 这条会话没有 `pi.live` 文档**（空会话 / run 从没跑过），不是 `{}` —— 判据是「`pi.live` 文档在不在」，不是「声明了就必须有」（真机踩过，见 `坑.md`） | 加法键 |
 | `tasks` | 活的 `tasks` 记录（`status != "terminal"`），id 升序 | 加法键 |
 | `submissions` | 还没收场的提交（`queued` / `placed` / `unanswered`），**id 升序 = 队列顺序** | 加法键 |
-| `documents` | 会话作用域文档的当前值 `[{documentId, kind, key, value}]`（`pi.inbox` / `pi.agent` …） | 加法键 |
+| `documents` | 会话作用域文档的当前值 `[{documentId, kind, key, value}]`：`pi.inbox`（队列）/ `pi.agent`（设置）/ `pi.live` / **`pi.usage`（用量账本）** …。`value` 是**引擎原文**，客户端不解释它的业务含义；`/v1/stats/*` 才是用量投影，Desk 不从 `pi.usage` 自己算账单 | 加法键 |
 | `signals` | 还没消费 / 没过期的等待键：`{taskId, signal, version?, key, deadline?, arrived}`。`arrived:true` = 值已到、任务还没消费（early signal） | 加法键 |
 | `context` | 当前上下文起点：`{startEntryId, boundary:{entryId, kind, head}}`。`pi.reset` 的 `head` 是自己；`pi.compaction` 的 `head` 是第一条保留的 entry（库里渲染成 `parent`）；两者都没有 = `startEntryId:null`（从第一条起） | 加法键 |
 
