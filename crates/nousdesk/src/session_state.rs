@@ -191,7 +191,7 @@ pub struct TaskState {
 }
 
 /// 会话的实时状态。**以 session 为归属**（一份 `Live` 一条会话，切会话换 `Live`）。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SessionState {
     /// 本轮 round 号。`Live::reset_round` +1；迟于本轮的事件一律丢弃。
     round: u64,
@@ -281,7 +281,7 @@ impl SessionState {
                 id: task.id,
                 kind: task.kind.clone(),
                 background: task.background,
-                status: task.status(),
+                status: task.status().cloned(),
                 failed: None,
             })
             .collect();
@@ -437,8 +437,8 @@ impl SessionState {
                                 .blocks
                                 .insert(*content_index, block_text(block).unwrap_or_default());
                         }
-                        nous_engine::Change::Message { message } => {
-                            if let Some(text) = message_text(message) {
+                        nous_engine::Change::Message { message: whole } => {
+                            if let Some(text) = message_text(whole) {
                                 message.blocks.clear();
                                 message.blocks.insert(0, text);
                             }
@@ -521,7 +521,7 @@ impl SessionState {
                 true
             }
             SseEvent::TaskFailed { message, task_id } => {
-                self.attribute_failure(task_id, message.as_deref().unwrap_or("任务挂了"));
+                self.attribute_failure(task_id.as_ref(), message.as_deref().unwrap_or("任务挂了"));
                 true
             }
             // 别的标签页加的东西：历史重拉会带上，不在这里塞 entry。
@@ -612,7 +612,9 @@ fn derive_phase(
     if generating {
         return GenerationPhase::Streaming;
     }
-    if live.run.as_ref().is_some_and(|run| !run.after_run.is_empty()) {
+    if live.run.as_ref().is_some_and(|run| {
+        run.after_run.as_ref().is_some_and(|after| !after.tasks.is_empty())
+    }) {
         return GenerationPhase::AfterRun;
     }
     GenerationPhase::Prepare
@@ -695,7 +697,7 @@ fn upsert_submission(
 mod tests {
     use super::*;
     use nous_engine::sse::Run;
-    use nous_engine::{Change, SseEvent};
+    use nous_engine::{Change, Envelope, SseEvent};
 
     /// 最小快照构造器（`#79` 之后九个字段；测试只填关心的那几个）。
     fn snapshot(
@@ -1281,6 +1283,7 @@ mod tests {
         };
         SnapshotState {
             envelope: Envelope::default(),
+            generation: snap.generation.clone(),
             live: snap.live.clone().unwrap_or_default(),
             tasks: snap.tasks.clone(),
             submissions: snap.submissions.clone(),

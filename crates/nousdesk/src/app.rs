@@ -6352,14 +6352,14 @@ impl Desktop {
             if text.is_empty() {
                 continue;
             }
-            out.push(self.live_bubble(&text, cx));
+            out.push(self.live_bubble(&text));
         }
         out
     }
 
     /// 正在生成的那条助手消息的气泡：跟 `bubble` 同一个样子（同一套间距 / 圆角 /
     /// 底色），只是文字还在长。抽出来是因为 onYield 会一次画多条。
-    fn live_bubble(&self, text: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn live_bubble(&self, text: &str) -> AnyElement {
         div()
             .flex()
             .justify_start()

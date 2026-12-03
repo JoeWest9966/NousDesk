@@ -73,6 +73,8 @@ pub struct ToolRun {
 pub struct SnapshotState {
     /// 快照的切点（`sessionId` + `seq`）。之后的帧 `seq` 只会更大（不保证 +1）。
     pub envelope: Envelope,
+    /// 正在生成的半截消息（= `live.generation.message`）。
+    pub generation: Option<nous_engine::sse::Generation>,
     /// 完整 `pi.live`。
     pub live: nous_engine::Live,
     /// 活的 `tasks`（`status != "terminal"`），id 升序。
@@ -294,7 +296,7 @@ fn ingest_into(state: &mut LiveState, event: &SseEvent, envelope: Envelope) {
     match event {
         SseEvent::Snapshot(snapshot) => {
             let entries = &snapshot.entries;
-            let (live, tasks) = (&snapshot.live, &snapshot.tasks);
+            let (generation, live, tasks) = (&snapshot.generation, &snapshot.live, &snapshot.tasks);
             let (submissions, documents) = (&snapshot.submissions, &snapshot.documents);
             let (signals, context) = (&snapshot.signals, &snapshot.context);
             // 快照里的全量历史带着 `model[].timestamp`。只取时间，不取正文 ——
@@ -302,7 +304,7 @@ fn ingest_into(state: &mut LiveState, event: &SseEvent, envelope: Envelope) {
             let mut times = HashMap::new();
             for e in entries {
                 if let Some(ts) = e.timestamp() {
-                    times.insert(crate::session_nav::entry_key(&e.key()), ts);
+                    times.insert(crate::session_nav::entry_key(&e.id), ts);
                 }
             }
             if !times.is_empty() || !state.snapshot_seen {
@@ -314,6 +316,7 @@ fn ingest_into(state: &mut LiveState, event: &SseEvent, envelope: Envelope) {
             // 重连之后会留下上一份基线里的死对象（已经收场的 task / 已经投过的 signal）。
             let baseline = SnapshotState {
                 envelope,
+                generation: generation.clone(),
                 live: live.clone().unwrap_or_default(),
                 tasks: tasks.clone(),
                 submissions: submissions.clone(),
