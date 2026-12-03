@@ -611,8 +611,7 @@ impl SessionState {
                 true
             }
             SseEvent::TaskFailed { message, task_id } => {
-                self.attribute_failure(task_id.as_ref(), message.as_deref().unwrap_or("任务挂了"));
-                true
+                self.attribute_failure(task_id.as_ref(), message.as_deref().unwrap_or("任务挂了"))
             }
             // 别的标签页加的东西：历史重拉会带上，不在这里塞 entry。
             SseEvent::EntryAppended { .. } => false,
@@ -648,10 +647,15 @@ impl SessionState {
     /// - 别的任务（afterRun / compaction / 后台工具）挂了 → 只记这条任务，
     ///   **不许 retroactively 把已答的 submission 改成失败**；
     /// - 没有 taskId（老引擎）→ 按前台（改动前的行为，不假装知道是谁挂了）。
-    pub fn attribute_failure(&mut self, task_id: Option<&serde_json::Value>, message: &str) {
+    ///
+    /// Desk-A11（#90）判据 5：带 `taskId`、既不是 generation 任务、也不在活任务表里的
+    /// `task_failed` = **旧 task 的迟到事件**（任务在快照切点前就终态了，#156 的替换基线
+    /// 里已经没有它）—— 不许写进新状态（不多一条后台失败账、不动前台）。
+    /// 返回这一条有没有改状态（`false` = 整条丢弃）。
+    pub fn attribute_failure(&mut self, task_id: Option<&serde_json::Value>, message: &str) -> bool {
         let Some(id) = task_id.and_then(value_as_i64) else {
             self.notices.foreground_error = Some(format!("生成失败：{message}"));
-            return;
+            return true;
         };
         let is_generation = self
             .run
@@ -671,21 +675,27 @@ impl SessionState {
                 if let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) {
                     task.failed = Some(message.to_string());
                 }
-                return;
+                return true;
             }
             // 前台这一轮结算（红条 + composer 恢复发）：旧 Desk 里 task_failed
             // 也是「done」，不能只出红条不收场 —— 否则 composer 永远停在「停止」。
             self.notices.foreground_error = Some(format!("生成失败：{message}"));
             self.notices.run_settled = true;
             self.notices.answered = self.messages.iter().any(|m| m.finalized);
-            return;
+            return true;
         }
         if let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) {
             task.failed = Some(message.to_string());
         } else {
-            log::debug!("task_failed 的 taskId={id} 不在活任务表里（快照没带它）");
+            // Desk-A11（#90）判据 5：活任务表里没有、又不是 generation 任务 ——
+            // 旧 task 的迟到事件，整条丢弃（不多后台账、不动前台）。
+            log::debug!(
+                "task_failed 的 taskId={id} 不在活任务表里（旧 task 的迟到事件）：丢弃"
+            );
+            return false;
         }
         self.notices.background_failures.push((id, message.to_string()));
+        true
     }
 
     /// 这一轮此刻有没有前台错误（红条）。通知走 `UiNotices`，这条给恢复后查询。
@@ -1209,6 +1219,48 @@ mod tests {
             state.take_notices().foreground_error.as_deref(),
             Some("生成失败：炸了")
         );
+    }
+
+    /// Desk-A11（#90）判据 5：旧 task 的迟到事件（活任务表里没有、又不是 generation
+    /// 任务）不许写进新状态 —— 不多一条后台失败账、不动前台。
+    #[test]
+    fn 旧task的迟到失败事件丢弃() {
+        let mut state = SessionState::new(1);
+        // 基线里只有 generation 任务（70）。
+        state.apply_snapshot(&parse(snapshot(run_of(70), vec![], vec![], None)));
+        // 一个**不在基线里**的旧 task 报失败：整条丢弃。
+        let applied = state.apply_event(
+            &SseEvent::TaskFailed {
+                message: Some("旧任务的迟到失败".into()),
+                task_id: Some(serde_json::json!(999)),
+            },
+            1,
+        );
+        assert!(!applied, "旧 task 的迟到事件不改状态");
+        let notices = state.take_notices();
+        assert!(notices.background_failures.is_empty(), "不多后台账");
+        assert!(notices.foreground_error.is_none(), "不动前台");
+        // 基线里的后台任务照旧归因（去重不是把真失败也吞了）。
+        let mut with_task = SessionState::new(1);
+        with_task.apply_snapshot(&parse(snapshot(
+            run_of(70),
+            vec![nous_engine::Task {
+                id: 701,
+                kind: Some("pi.afterRun".into()),
+                ..Default::default()
+            }],
+            vec![],
+            None,
+        )));
+        assert!(with_task.apply_event(
+            &SseEvent::TaskFailed {
+                message: Some("hook 炸了".into()),
+                task_id: Some(serde_json::json!(701)),
+            },
+            1,
+        ));
+        let notices = with_task.take_notices();
+        assert_eq!(notices.background_failures.len(), 1, "基线里的任务照旧归因");
     }
 
     /// unanswered 按 reason 分语义：turn_limit / reset / abort / model_error /

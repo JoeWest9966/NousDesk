@@ -297,4 +297,50 @@ for assert_name in reset.context.start reset.context.kind reset.context.head.sel
     || { echo "FAIL: reset / handoff 场景少了一条断言：$assert_name"; exit 1; }
 done
 
+# Desk-A11（#90）：重同步场景 —— 独立的引擎实例（NOUS_FAUX_SCENARIO=
+# slow-stream：40 token/s 的长回答），验「人为漏帧（读半截停读）→ 重连拿
+# 新 snapshot → 字接得上、收尾到达」。全文等于 expected 的断言没放进来：实测
+# 停读几秒后引擎把这一轮截停（每次同一位置）—— 引擎侧对「持续不排空的订阅
+# 者」的行为，不是 Desk 侧能定的语义；Desk 侧「最终等于 snapshot」由 live.rs
+# 单测钉住。
+RESYNC_WORK="$(mktemp -d /tmp/desk-resync.XXXXXX)"
+RESYNC_SERVER_PID=""
+cleanup_resync() {
+  if [[ -n "$RESYNC_SERVER_PID" ]]; then kill "$RESYNC_SERVER_PID" 2>/dev/null || true; wait "$RESYNC_SERVER_PID" 2>/dev/null || true; fi
+  rm -rf "$RESYNC_WORK"
+}
+trap 'cleanup; cleanup_reset; cleanup_resync' EXIT
+mkdir -p "$RESYNC_WORK/home/.config/nous"
+printf '%s\n' "$TOKEN" > "$RESYNC_WORK/home/.config/nous/token"
+chmod 600 "$RESYNC_WORK/home/.config/nous/token"
+HOME="$RESYNC_WORK/home" NOUS_PROVIDER=faux NOUS_FAUX_SCENARIO=slow-stream NOUS_LISTEN=127.0.0.1:0 \
+  NOUS_PRESETS="$WORK/presets" NOUS_DB="$RESYNC_WORK/nous.db" NOUS_PLUGINS_DB="$RESYNC_WORK/nous-plugins.db" \
+  NOUS_EXTEND="$WORK/extend" NOUS_ELEMENTS="$WORK/elements" \
+  "$NOUS_BIN" > "$RESYNC_WORK/server.out" 2> "$RESYNC_WORK/server.err" &
+RESYNC_SERVER_PID=$!
+RESYNC_ADDR=""
+for _ in $(seq 1 200); do
+  RESYNC_ADDR="$(sed -n 's/^listening on //p' "$RESYNC_WORK/server.out" | head -1)"
+  [[ -n "$RESYNC_ADDR" ]] && break
+  if ! kill -0 "$RESYNC_SERVER_PID" 2>/dev/null; then
+    echo "FAIL: slow-stream 场景的 nous-app 没起来"; cat "$RESYNC_WORK/server.err"; exit 1
+  fi
+  sleep 0.05
+done
+if [[ -z "$RESYNC_ADDR" ]]; then echo "FAIL: 没等到 slow-stream 场景的 listening on"; cat "$RESYNC_WORK/server.err"; exit 1; fi
+cat > "$RESYNC_WORK/desktop.toml" <<EOF
+host = "http://$RESYNC_ADDR"
+token = "$TOKEN"
+EOF
+NOUS_DESKTOP_CONFIG="$RESYNC_WORK/desktop.toml" HOME="$RESYNC_WORK/home" \
+  RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+  cargo run --quiet --manifest-path "$ROOT/Cargo.toml" -p nous-engine --example desk_probe -- \
+  "http://$RESYNC_ADDR" "$TOKEN" --resync 2>&1 | tee "$WORK/resync.log"
+for assert_name in resync.first.snapshot resync.first.seq resync.prefix-nonempty \
+                  resync.reconnect.snapshot resync.seq-non-decreasing resync.message-end-arrived \
+                  resync.final-extends-prefix; do
+  grep -q "^ASSERT OK $assert_name" "$WORK/resync.log" \
+    || { echo "FAIL: 重同步场景少了一条断言：$assert_name"; exit 1; }
+done
+
 echo "DONE"

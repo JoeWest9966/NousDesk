@@ -795,6 +795,32 @@ pub struct Desktop {
     pub(crate) triggers: crate::triggers::State,
 }
 
+/// 读流那只 tokio 任务的收尾原因（Desk-A11 / #90 把「传输断」与「重同步断」分开）。
+#[derive(Debug)]
+enum ReadOutcome {
+    /// 传输层断了（网络 / reset / 连不上）。
+    Transport(String),
+    /// JSON 解析错误：一帧看不懂。**断流重连拿新 snapshot**，不保留已知不完整的
+    /// 状态（判据 6）；与传输层分开记 —— 传输是网络的事，解析错是协议漂了。
+    Parse(String),
+    /// 看不懂但会改关键状态的帧 → 主动断流重连（判据 3/4）。
+    Resync(String),
+}
+
+impl ReadOutcome {
+    fn is_resync(&self) -> bool {
+        matches!(self, Self::Resync(_))
+    }
+}
+
+impl std::fmt::Display for ReadOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Transport(why) | Self::Parse(why) | Self::Resync(why) => why.fmt(f),
+        }
+    }
+}
+
 impl Desktop {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         // 多行：3~8 行自动长高（最少 3 行：空框也占 3 行高，跟微信的写字区一样），
@@ -2433,6 +2459,22 @@ impl Desktop {
                     Some(Ok(entries)) => {
                         // 引擎给的新的在前，聊天区要旧的在上。
                         this.entries = entries.items.into_iter().rev().collect();
+                        // Desk-A11（#90）判据 7：历史整份替换时，**未 durable 的乐观气泡
+                        // 不许被吞掉** —— 正在跑的轮子里本地插的那条（id=null）还没落
+                        // 引擎账，整份替换不能把它抹掉（重连 / 重拉历史中途它还在飞）；
+                        // 已 durable 的话引擎回包里带真 id，重插的永远是 null，不存在
+                        // 重复插入。轮子收场后的那次重拉不在这个分支里（乐观账已清）。
+                        if this.run_live || this.streaming {
+                            for text in this.optimistic.values() {
+                                this.entries.push(nous_engine::types::Entry {
+                                    id: serde_json::Value::Null,
+                                    kind: "pi.user".into(),
+                                    text: Some(text.clone()),
+                                    parent: None,
+                                    extra: Default::default(),
+                                });
+                            }
+                        }
                         // D4：气泡卡片的 bytes/mime 真相在 `GET /v1/resources/:id`。
                         // entries 到手后再按正文里的引用补元数据（缓存命中不重复拉）。
                         this.load_resource_refs(cx);
@@ -4055,10 +4097,11 @@ impl Desktop {
         self.link = Link::Offline;
         self.link_flash = None;
         let live = self.live_state.clone();
-        // `#79`：看不懂但会改关键状态的帧，冷却窗口跨重连共用一份 —— 每次重连都重置的话，
-        // 引擎每次都发那种帧就会变成重连风暴。`(seq, 上次重连时刻)`。
-        let resync_gate: std::sync::Arc<std::sync::Mutex<Option<(i64, std::time::Instant)>>> =
-            Default::default();
+        // `#79` → Desk-A11（#90）：看不懂但会改关键状态的帧，冷却窗口跨重连共用一份 ——
+        // 每次重连都重置的话，引擎每次都发那种帧就会变成重连风暴。
+        // 纯判定结构（冷却 3 秒 + 同一条 seq 只认一次）拎在 `resync.rs` 里钉单元测试。
+        let resync_gate: std::sync::Arc<std::sync::Mutex<crate::resync::ResyncGate>> =
+            std::sync::Arc::new(std::sync::Mutex::new(crate::resync::ResyncGate::new()));
 
         // 读流：断了就退避重连，直到这个会话不再被选中。
         cx.spawn(async move |this, cx| {
@@ -4096,15 +4139,16 @@ impl Desktop {
                             }
                             Err(e) => {
                                 let _ = up_tx.send(None);
-                                return Some(e.to_string());
+                                return Some(ReadOutcome::Transport(e.to_string()));
                             }
                         };
                         // `#79`：看不懂但会改关键状态的帧 → **断开这条流**，让外面那条
                         // 重连循环拿一份新 `snapshot`（替换基线）。不在这里自己重连：
                         // 两条读循环共用一份 `Live` 会把正文灌两遍。
                         //
-                        // 冷却 3 秒 + 「同一条 seq 只认一次」：引擎若每次提交都发一条我们
-                        // 不认识的 `run_*`，不冷却就是 10 次/秒的重连风暴。
+                        // 冷却 3 秒 + 「同一条 seq 只认一次」（`resync.rs` 的纯状态机）：
+                        // 引擎若每次提交都发一条我们不认识的 `run_*`，不冷却就是 10 次/秒
+                        // 的重连风暴。
                         while let Some(item) = stream.next().await {
                             match item {
                                 // 带信封的帧（`sessionId` + `seq`）。
@@ -4114,40 +4158,41 @@ impl Desktop {
                                     if let Some(request) = live.take_resync() {
                                         let seq = request.seq.unwrap_or(-1);
                                         let now = std::time::Instant::now();
-                                        let stale = {
-                                            let mut gate = resync_gate.lock().unwrap();
-                                            let stale = gate.is_some_and(|(last_seq, at)| {
-                                                last_seq == seq
-                                                    && now.duration_since(at)
-                                                        < std::time::Duration::from_secs(3)
-                                            });
-                                            if !stale {
-                                                *gate = Some((seq, now));
-                                            }
-                                            stale
-                                        };
-                                        if !stale {
+                                        let stale = resync_gate
+                                            .lock()
+                                            .unwrap()
+                                            .should_trigger(seq, now);
+                                        if stale {
+                                            log::debug!(
+                                                "重同步请求（{} seq={:?}）在冷却窗口内，跳过",
+                                                request.event,
+                                                request.seq
+                                            );
+                                        } else {
                                             log::warn!(
                                                 "看不懂的帧会改关键状态（{} seq={:?}）：断开重连拿新快照",
                                                 request.event,
                                                 request.seq
                                             );
-                                            return Some(format!(
+                                            return Some(ReadOutcome::Resync(format!(
                                                 "需要重同步（{}）：主动重连",
                                                 request.event
-                                            ));
+                                            )));
                                         }
-                                        log::debug!(
-                                            "重同步请求（{} seq={:?}）在冷却窗口内，跳过",
-                                            request.event,
-                                            request.seq
-                                        );
                                     }
                                 }
+                                // JSON 解析错误（Desk-A11 判据 6）：一帧看不懂 → 断流重连拿
+                                // 新 snapshot，**不保留已知不完整的状态**。与传输层分开记：
+                                // 传输是网络的事，解析错是协议漂了，两个日志要能分辨。
+                                Err(nous_engine::SseError::Parse(msg)) => {
+                                    return Some(ReadOutcome::Parse(msg));
+                                }
                                 // 读超时 / 连接被 reset：传输层。
-                                Err(e) => return Some(e.to_string()),
+                                Err(e) => return Some(ReadOutcome::Transport(e.to_string())),
                             }
                         }
+                        // 流正常结束（服务端关流 —— 慢消费者 `Lagged` 也走这条：#156
+                        // 之后「关流本身就是信号」）。重连拿新 `snapshot`，不猜缺了哪帧。
                         None
                     })
                 };
@@ -4167,8 +4212,9 @@ impl Desktop {
 
                 // ── ② 等这只任务收尾（连不上的话它立刻就回来了）──
                 match task.await {
-                    Ok(None) => log::info!("SSE 结束：会话 {id}"),
-                    Ok(Some(why)) => {
+                    Ok(None) => log::info!("SSE 结束：会话 {id}（重连拿新 snapshot）"),
+                    Ok(Some(outcome)) => {
+                        let why = outcome.to_string();
                         if opened.is_some() {
                             log::warn!("SSE 中断：{id}：{why}");
                         } else {
@@ -4176,6 +4222,19 @@ impl Desktop {
                         }
                         // 传输层的事，不是这一轮生成失败（不出红条、不放错误音）。
                         live.note_transport(&why);
+                        // Desk-A11（#90）判据 4：重同步触发的断流**立即**重连 ——
+                        // 引擎是主动关的（看不懂的关键帧），等退避只是白等；
+                        // 状态条上的倒计时照样给连接态反馈（`link_down` 下面走）。
+                        if outcome.is_resync()
+                            && this
+                                .update(cx, |this, cx| {
+                                    this.retry_link_now(cx);
+                                    true
+                                })
+                                .unwrap_or(false)
+                        {
+                            log::info!("重同步断流：倒计时掐到 0，下一片就去连");
+                        }
                     }
                     Err(e) => {
                         // tokio 那边的任务没跑完（runtime 在退）：同样不算生成失败。
@@ -4209,6 +4268,8 @@ impl Desktop {
             // 收到过「此刻没在生成」的快照。上游报错时失败事件可能早于我们订阅，
             // 之后这条流只剩一个空 snapshot —— 不设上限就会永远停在「停止」。
             let mut idle_snapshot = false;
+            // Desk-A11（#90）判据：60 秒工具持续输出下记录帧数 / 内存（可解释的测量）。
+            let mut last_perf_log = std::time::Instant::now();
             loop {
                 Timer::after(Duration::from_millis(16)).await;
                 let alive = this
@@ -4216,6 +4277,22 @@ impl Desktop {
                     .unwrap_or(false);
                 if !alive {
                     break;
+                }
+                // 每 60 秒一行性能账：帧数 / 去重命中 / 工具卡内存。静止时也打 ——
+                // 「一帧都没有」本身就是证据（没流量 vs 有流量要能分辨）。
+                if last_perf_log.elapsed() >= Duration::from_secs(60) {
+                    let stats = live.stats();
+                    log::info!(
+                        "PERF SSE 会话 {id} · 60s 帧 {}（去重 {}）· 工具卡 {} 张 / {} 字节（截断 {}）· 嵌套 {} 个 / {} 字节",
+                        stats.frames,
+                        stats.dupes_dropped,
+                        stats.tool_runs,
+                        stats.tool_bytes,
+                        stats.truncated,
+                        stats.nested_runs,
+                        stats.nested_bytes
+                    );
+                    last_perf_log = std::time::Instant::now();
                 }
                 let drained = live.drain();
                 let mut reload = false;
