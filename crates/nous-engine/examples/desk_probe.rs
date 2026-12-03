@@ -1146,7 +1146,7 @@ async fn main() {
                     entry.as_ref().and_then(|e| e.extra.get("reason"))
                 );
             }
-            SseEvent::MessageEnd { entry } => {
+            SseEvent::MessageEnd { entry, .. } => {
                 ends += 1;
                 done_reason = entry
                     .as_ref()
