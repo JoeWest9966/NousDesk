@@ -143,7 +143,10 @@ impl UnansweredReason {
             Self::Reset
         } else if text.contains("abort") {
             Self::Abort
-        } else if text.contains("model") || text.contains("error") {
+        } else if text.contains("model")
+            || text.contains("error")
+            || text.contains("provider")
+        {
             Self::ModelError
         } else {
             Self::Other
@@ -779,7 +782,7 @@ mod tests {
         assert!(state.streaming(), "park 期间 run 还活着，前台生成没结束");
         assert_eq!(state.run.as_ref().unwrap().task_id, Some(70));
         assert_eq!(state.tasks.len(), 2);
-        assert_eq!(state.signals.len(), 2, "等待键带着走");
+        assert_eq!(state.signals.len(), 1, "等待键带着走（park 等 ci.done）");
     }
 
     /// afterRun 夹具：回答已落、后台任务在跑 —— run 在场 + afterRun 任务活跃。
@@ -1107,14 +1110,27 @@ mod tests {
         )));
         state.apply_event(&assistant_start(), 1);
         state.apply_event(&text_delta(0, "写了一半"), 1);
+        // 这条消息定稿了（重连发生在回答之后）
+        state.apply_event(&assistant_end("e-half"), 1);
         assert_eq!(
             state.run.as_ref().unwrap().phase,
             GenerationPhase::Streaming
         );
 
         // 杀引擎、重连：最新 snapshot 说 run 收场了、afterRun 任务在跑。
+        // （消息已定稿，所以相位落 AfterRun 而不是 Streaming —— 状态等于最新快照。）
         state.apply_snapshot(&parse(snapshot(
-            run_of(70),
+            Some(nous_engine::Live {
+                run: Some(Run {
+                    task_id: Some(70),
+                    after_run: Some(nous_engine::sse::AfterRun {
+                        tasks: vec![701],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
             vec![nous_engine::Task {
                 id: 701,
                 kind: Some("pi.afterRun".into()),
@@ -1255,6 +1271,10 @@ mod tests {
     #[test]
     fn 工具槽在场是_tools_相位() {
         let mut live = nous_engine::Live::default();
+        live.run = Some(Run {
+            task_id: Some(70),
+            ..Default::default()
+        });
         live.tools.push(nous_engine::sse::ToolSlot {
             call_id: "call-1".into(),
             status: Some("running".into()),
@@ -1274,9 +1294,23 @@ mod tests {
     }
 
     /// 吃一份真实夹具（`nous-app 0.1.50` 现抓的 snapshot 帧）。
+    /// 走 `Frame` 剥信封 —— `SseEvent` 的反序列化会把 `sessionId` / `seq` 剥掉，
+    /// 信封是基线的一部分（`SnapshotState::envelope`），必须留着。
     fn fixture(raw: &str) -> SnapshotState {
-        let event: SseEvent = serde_json::from_str(raw).expect("夹具是合法 JSON");
-        snapshot_state_of(event)
+        let frame: nous_engine::Frame = serde_json::from_str(raw).expect("夹具是合法 JSON");
+        let SseEvent::Snapshot(snap) = frame.event else {
+            panic!("这条测试只喂 snapshot")
+        };
+        SnapshotState {
+            envelope: frame.envelope,
+            generation: snap.generation.clone(),
+            live: snap.live.clone().unwrap_or_default(),
+            tasks: snap.tasks.clone(),
+            submissions: snap.submissions.clone(),
+            documents: snap.documents.clone(),
+            signals: snap.signals.clone(),
+            context: snap.context.clone(),
+        }
     }
 
     fn parse(event: SseEvent) -> SnapshotState {

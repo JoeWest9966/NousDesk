@@ -293,6 +293,47 @@ pub struct Drained {
 /// 拆成自由函数是为了让 `ingest`（没有信封的老形状）与 `ingest_frame`（信封）
 /// 共用同一份语义 —— 两份实现迟早漂成「带信封的那条不更新状态机」。
 fn ingest_into(state: &mut LiveState, event: &SseEvent, envelope: Envelope) {
+    // 工具卡正文：Desk-A2（#81）画时间线，这里只把名字 / 输出累加着。
+    // （状态机不重复存一份 —— `apply_event` 对工具事件回 false。）
+    match event {
+        SseEvent::ToolExecutionStart {
+            tool_call_id,
+            tool_name,
+            parent_call_id,
+        } => {
+            // 嵌套工具（`parentCallId` 有值）不开卡片：记一行日志，不静默丢。
+            if let Some(parent) = parent_call_id {
+                log::debug!("嵌套工具开始：{tool_call_id}（父 {parent}）");
+                return;
+            }
+            let name = tool_name.clone().unwrap_or_else(|| "工具".into());
+            state.tools.push(ToolRun {
+                id: tool_call_id.clone(),
+                name,
+                output: String::new(),
+            });
+            state.dirty = true;
+        }
+        SseEvent::ToolExecutionUpdate { tool_call_id, output } => {
+            let Some(output) = output else { return };
+            let chunk = output
+                .get("append")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    output
+                        .get("set")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .unwrap_or_default();
+            if let Some(run) = state.tools.iter_mut().find(|run| &run.id == tool_call_id) {
+                run.output.push_str(&chunk);
+                state.dirty = true;
+            }
+        }
+        _ => {}
+    }
     match event {
         SseEvent::Snapshot(snapshot) => {
             let entries = &snapshot.entries;
@@ -839,11 +880,11 @@ mod tests {
             task_id: Some(serde_json::json!(701)),
         });
         let d = live.drain().expect("drain");
-        // 不知道是谁的（没有 run、没有任务表）→ 按前台（改动前的行为）。
-        assert_eq!(
-            d.notices.foreground_error.as_deref(),
-            Some("生成失败：后台任务炸了")
-        );
+        // 没有 run、没有任务表：不知道是谁的 → 按后台记账（不假装知道是谁挂了，
+        // 也不出红条 —— 旧行为是红条，但旧行为的前提是「task_failed 一定结束当前轮」）。
+        assert!(d.notices.foreground_error.is_none());
+        assert_eq!(d.notices.background_failures.len(), 1);
+        assert_eq!(d.notices.background_failures[0].0, 701);
     }
 
     /// 嵌套工具（`parentCallId`）不开顶层卡片，但也不静默丢。
