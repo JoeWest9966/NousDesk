@@ -17,7 +17,7 @@
 //! `{kind, submissionId, requestId}` 的桩，和本条真实契约（`mode` / `id` / `content`）对不上。
 //! 见 `wire.md`「`pi.inbox`」与 `验证.md` 2026-12-03 的「被上游阻塞」那条 —— 以真实契约为准。
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::sse::{DocumentValue, SubmissionEntry};
