@@ -198,6 +198,13 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("GET", "v1/repos/skills/upstream/files"),
     ("POST", "v1/repos/skills/upstream/preview"),
     ("GET", "v1/repos/skills/upstream/states"),
+    // 订阅源头像 / 版本标签 / 轻量 check / 版本间 diff（Desk#30 / #34 / #75）。
+    // 引擎那条路由是 `{repo}` 模板，这里按客户端真会打的仓名（只有 skills）登记。
+    // 0.1.50 的真产物里这四条都在（`/v1/repos/:repo/upstream/...`）。
+    ("GET", "v1/repos/skills/upstream/avatar"),
+    ("GET", "v1/repos/skills/upstream/{id}/tags"),
+    ("GET", "v1/repos/skills/upstream/{id}/check"),
+    ("GET", "v1/repos/skills/upstream/diff"),
     ("POST", "v1/repos/skills/upstream/copy"),
     ("POST", "v1/repos/skills/upstream/adopt"),
     ("POST", "v1/repos/skills/upstream/purge"),
