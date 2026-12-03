@@ -1091,7 +1091,8 @@ mod tests {
     #[test]
     fn 快照是替换基线_杀引擎重连状态等于最新() {
         let mut state = SessionState::new(1);
-        // 跑的中间：run 在场、消息写了一半。
+        // 跑的中间：run 在场、消息写了一半（重连时我们没见过 message_start ——
+        // 快照的 generation.message 会补一条 open message）。
         state.apply_snapshot(&parse(snapshot(
             run_of(70),
             vec![nous_engine::Task {
@@ -1108,14 +1109,14 @@ mod tests {
                 ..Default::default()
             }),
         )));
-        state.apply_event(&assistant_start(), 1);
-        state.apply_event(&text_delta(0, "写了一半"), 1);
-        // 这条消息定稿了（重连发生在回答之后）
-        state.apply_event(&assistant_end("e-half"), 1);
         assert_eq!(
             state.run.as_ref().unwrap().phase,
-            GenerationPhase::Streaming
+            GenerationPhase::Streaming,
+            "重连时快照带着半截消息"
         );
+        // 接着收增量、定稿。
+        state.apply_event(&text_delta(0, "，接着写"), 1);
+        state.apply_event(&assistant_end("e-half"), 1);
 
         // 杀引擎、重连：最新 snapshot 说 run 收场了、afterRun 任务在跑。
         // （消息已定稿，所以相位落 AfterRun 而不是 Streaming —— 状态等于最新快照。）
