@@ -34,8 +34,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::StatefulInteractiveElement as _;
 use gpui_kit::*;
 use nous_engine::types::{
-    ExtCategories, Extensions, ProbeOut, ProbeStep, Prompt, Prompts, RepoArchive, RepoVariants, Skill,
-    Skills, TrashList,
+    ExtCategories, ExtItem, Extensions, ProbeOut, ProbeStep, Prompt, Prompts, RepoArchive,
+    RepoVariants, Skill, Skills, TrashList,
 };
 use nous_engine::PROBE_STEPS;
 use nous_engine::{ellipsis_middle, pending_unit_count, Repo, RepoPending, RepoStatus};
@@ -243,6 +243,16 @@ pub(crate) struct ExtRow {
     /// 以前把换代当档位（legacy 压过 core），于是真机上「内置 0 条、待重写 4 条」——
     /// 看着像引擎没带核心扩展，其实带了两件事：内置于它，待重写于它们。
     pub(crate) legacy: bool,
+    /// 引擎给的原始 `state`（`running` / `crashed` / `disabled` / …）：**进程层**的事实，
+    /// 与「定义已发布且兼容」正交（Desk-A9 判据 2/3）。客户端不翻译它，渲染层自己挑。
+    pub(crate) state: Option<String>,
+    /// 这条清单声明的协议版本（`items[].protocol`，未知字段本来就在 `extra` 里）。
+    /// `None` = 没声明 —— 不据此判兼容（那走 capability.rs 的单点）。
+    pub(crate) protocol: Option<u32>,
+    /// `items[].loaded`：清单读进来并装载过（≠ 进程现在活着）。
+    pub(crate) loaded: bool,
+    /// `items[].pid`：进程层观测。`None` = 没跑起来。
+    pub(crate) pid: Option<i64>,
 }
 
 impl ExtRow {
@@ -296,6 +306,10 @@ pub(crate) enum ExtKind {
     /// 这档不是「坏了」——是**换代**：装 / 卸都救不了，只能按 `nous-ext-sdk` 重写。
     /// 把它涂成「加载失败」会让人反复点「重装」，每点一次都是同一个错。
     Legacy,
+    /// 协议不兼容：内核已升到 PROTOCOL 4，这条扩展还声明 3 —— **需重编**，
+    /// 不能假装 hooks 可用（Desk-A9 判据 1）。判定在 capability.rs 单点，
+    /// 这里只消费结论。
+    Rebuild,
 }
 
 impl ExtKind {
@@ -308,6 +322,7 @@ impl ExtKind {
             Self::Variant => "变体",
             Self::Archived => "已归档",
             Self::Legacy => "待重写（旧 JS）",
+            Self::Rebuild => "需重编（协议不兼容）",
         }
     }
 
@@ -315,6 +330,8 @@ impl ExtKind {
         match self {
             Self::On => t().p.accent,
             Self::Failed | Self::Legacy => t().p.danger,
+            // 需重编不是「坏了」：amber（有路可走），不拿 danger 吓人。
+            Self::Rebuild => t().p.warn,
             _ => t().p.muted,
         }
     }
@@ -783,6 +800,10 @@ impl<'a> ExtView<'a> {
                 kind: ExtKind::Variant,
                 legacy: false,
                 draft: None,
+                state: None,
+                protocol: None,
+                loaded: false,
+                pid: None,
             })
             .collect()
     }
@@ -800,20 +821,33 @@ impl<'a> ExtView<'a> {
                 kind: ExtKind::Archived,
                 legacy: false,
                 draft: None,
+                state: None,
+                protocol: None,
+                loaded: false,
+                pid: None,
             })
             .collect()
     }
 }
 
-pub(crate) fn ext_rows(src: ExtView<'_>, cat: Option<&str>, q: &str) -> Vec<ExtRow> {
+pub(crate) fn ext_rows(
+    src: ExtView<'_>,
+    caps: Option<&nous_engine::Capabilities>,
+    cat: Option<&str>,
+    q: &str,
+) -> Vec<ExtRow> {
     let exts = src.exts;
     let mut out = Vec::new();
     if !exts.items.is_empty() {
         for item in &exts.items {
             // 判档顺序有讲究：**核心先判** —— 引擎自带的就该在「内置」里，
             // 哪怕它装的是老 JS（那是 chip 上的一句「待重写」，不是另一个档）。
-            // 然后才是换代 / 清单不合法 / 进程在不在。
+            // 然后才是换代 / 清单不合法 / 协议不兼容 / 进程在不在。
             let legacy = item.kind == "legacy-js";
+            // 判据 1 的判定只在 capability.rs 一处：没连上引擎（caps=None）
+            // 就**不判** —— 不拿「没 caps」猜成兼容。
+            let rebuild = caps
+                .and_then(|caps| crate::capability::extension_rebuild_reason(caps, item));
             let kind = if item.core {
                 ExtKind::Builtin
             } else if legacy {
@@ -824,6 +858,9 @@ pub(crate) fn ext_rows(src: ExtView<'_>, cat: Option<&str>, q: &str) -> Vec<ExtR
                 ExtKind::Off
             } else if item.kind == "invalid" {
                 ExtKind::Failed
+            } else if rebuild.is_some() {
+                // PROTOCOL 3 扩展在只支持 4 的内核上：显示需重编，不假装 hooks 可用。
+                ExtKind::Rebuild
             } else if item.state.as_deref() == Some("running") {
                 ExtKind::On
             } else {
@@ -832,12 +869,23 @@ pub(crate) fn ext_rows(src: ExtView<'_>, cat: Option<&str>, q: &str) -> Vec<ExtR
             out.push(ExtRow {
                 name: item.name.clone(),
                 // 清单不合法时没有 summary，引擎给的 error 才是人能看懂的那句话。
-                summary: item.summary.clone().or_else(|| item.error.clone()),
+                // 需重编时把 capability.rs 那句人话垫上（唯一出口，UI 不自己拼）。
+                summary: item
+                    .summary
+                    .clone()
+                    .or_else(|| item.error.clone())
+                    .or_else(|| rebuild.clone()),
                 // 新形状里 category 是一个字符串（清单里就是 Option<String>）。
                 category: item.category.clone().into_iter().collect(),
                 kind,
                 legacy,
                 draft: item.draft,
+                // 进程层与定义层分开留着：判据 2 —— 不能只凭 pid 存在或
+                // state=running 宣称 hook 已生效，也不能拿 crashed 冒充「没发布」。
+                state: item.state.clone(),
+                protocol: crate::capability::extension_protocol_of_item(item),
+                loaded: item.loaded,
+                pid: item.pid,
             });
         }
         out.extend(src.variant_rows());
@@ -864,6 +912,10 @@ pub(crate) fn ext_rows(src: ExtView<'_>, cat: Option<&str>, q: &str) -> Vec<ExtR
             kind,
             legacy: false,
             draft: None,
+            state: None,
+            protocol: None,
+            loaded: false,
+            pid: None,
         });
     }
     for name in &exts.builtin {
@@ -874,6 +926,10 @@ pub(crate) fn ext_rows(src: ExtView<'_>, cat: Option<&str>, q: &str) -> Vec<ExtR
             kind: ExtKind::Builtin,
             legacy: false,
             draft: None,
+            state: None,
+            protocol: None,
+            loaded: false,
+            pid: None,
         });
     }
     for (family, variants) in &exts.variants {
@@ -905,6 +961,10 @@ pub(crate) fn ext_rows(src: ExtView<'_>, cat: Option<&str>, q: &str) -> Vec<ExtR
                 kind: if failed { ExtKind::Failed } else { ExtKind::Variant },
                 legacy: false,
                 draft: None,
+                state: None,
+                protocol: None,
+                loaded: false,
+                pid: None,
             });
         }
     }
@@ -916,6 +976,10 @@ pub(crate) fn ext_rows(src: ExtView<'_>, cat: Option<&str>, q: &str) -> Vec<ExtR
             kind: ExtKind::Archived,
             legacy: false,
             draft: None,
+            state: None,
+            protocol: None,
+            loaded: false,
+            pid: None,
         });
     }
     filter_ext_row(out, cat, q)
@@ -1141,7 +1205,12 @@ impl Desktop {
             Section::Extensions => self
                 .resources
                 .ext_view()
-                .map(|v| ext_rows(v, cat, "").into_iter().map(|x| x.name).collect())
+                .map(|v| {
+                    ext_rows(v, self.caps.as_ref(), cat, "")
+                        .into_iter()
+                        .map(|x| x.name)
+                        .collect()
+                })
                 .unwrap_or_default(),
         }
     }
@@ -2890,7 +2959,7 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
         }
         Section::Extensions => {
             if let Some(view) = r.ext_view() {
-                let base = ext_rows(view, cat, if searching { "" } else { &q });
+                let base = ext_rows(view, desk.caps.as_ref(), cat, if searching { "" } else { &q });
                 visible.extend(base.iter().map(|row| row.name.clone()));
                 let rows = ext_search::merge_rows(base, |row| {
                     sv.probe(&[&row.name, row.summary.as_deref().unwrap_or("")])
@@ -2971,7 +3040,7 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
         // 能勾的那批**要带档位**（`row_selectable` 按 `ExtKind` 判），所以这里仍走
         // `ext_selectable` —— 上面那份 `visible` 只有名字，拿它过滤会把「内置 / 变体
         // 不可勾」判错。空态与批量候选集复用 `visible` 已经省掉了那一份克隆。
-        let selectable = ext_selectable(r, cat, &q);
+        let selectable = ext_selectable(r, desk.caps.as_ref(), cat, &q);
         if r.batch.mode {
             list = list.child(crate::ext_batch::select_bar(desk, selectable, cx));
         }
@@ -2989,11 +3058,16 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
 ///
 /// 口径跟列表完全一致：先按同一套 `ext_rows` 摊平，再按 `row_selectable` 过滤 ——
 /// 另算一遍就会出现「全选勾上的比看得见的多一条」。
-pub(crate) fn ext_selectable(r: &ResourceState, cat: Option<&str>, q: &str) -> std::collections::BTreeSet<String> {
+pub(crate) fn ext_selectable(
+    r: &ResourceState,
+    caps: Option<&nous_engine::Capabilities>,
+    cat: Option<&str>,
+    q: &str,
+) -> std::collections::BTreeSet<String> {
     let Some(view) = r.ext_view() else {
         return Default::default();
     };
-    ext_rows(view, cat, q)
+    ext_rows(view, caps, cat, q)
         .into_iter()
         .filter(|row| crate::ext_batch::row_selectable(&row.name, row.kind))
         .map(|row| row.name)
@@ -3331,7 +3405,7 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     // 已归档（在 `.archive/`）和旧 JS 插件点进去只会 404，所以先算档位再决定挂不挂。
     let ext_row = if kind == Kind::Ext {
         r.ext_view()
-            .and_then(|v| ext_rows(v, None, "").into_iter().find(|x| x.name == name))
+            .and_then(|v| ext_rows(v, desk.caps.as_ref(), None, "").into_iter().find(|x| x.name == name))
     } else {
         None
     };
@@ -3715,11 +3789,16 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
             }
         }
         Selected::Ext(name) => {
+            // 行与清单条目一起取：能力块要同时用行（state / pid）与条目
+            // （protocol 判定走 capability.rs 单点，条目是它的入参）。
             let found = r.ext_view().and_then(|view| {
-                let row = ext_rows(view, None, "");
-                row.into_iter().find(|x| &x.name == name)
+                let item = view.exts.items.iter().find(|x| &x.name == name)?;
+                let row = ext_rows(view, desk.caps.as_ref(), None, "")
+                    .into_iter()
+                    .find(|x| &x.name == name)?;
+                Some((row, item.clone()))
             });
-            if let Some(e) = found {
+            if let Some((e, item)) = found {
                 let cats = if e.category.is_empty() {
                     "未分类".to_string()
                 } else {
@@ -3731,6 +3810,9 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                     // 于是「类别 启用中」—— 类别是清单里的分类，档位是盘上的状态，两回事。
                     .child(detail_kv("归属", e.kind.label()))
                     .child(detail_kv("摘要", e.summary.as_deref().unwrap_or("—")));
+                // Desk-A9（demo/ext-registry 方案 A）：能力 / 协议块 —— 进程层（state / pid）
+                // 与定义层（protocol / 兼容）并排，判据 2：不拿「进程活着」冒充「定义已发布且兼容」。
+                body = body.child(ext_capability_block(&e, &item, desk.caps.as_ref()));
                 // 装 / 卸 / 归档是三件不同的事，按钮分开摆；核心三条卸载会被引擎 403 挡回来。
                 if e.kind == ExtKind::Archived {
                     body = body.child(note_line("在 .archive/ 里 —— 别人也看不见。「恢复」把它搬回仓库并提交，「真删」会一起提交删掉。"));
@@ -3908,6 +3990,108 @@ fn hit_code_page(
 ///
 /// 跑中只有转圈 + 已用秒数：引擎一次回话，不摆逐帧进度。结果是原文逐行画，
 /// 末行红 / 绿合计；非 2xx（比如 409 同名在跑）只画一句红字原文。
+/// 引擎 `state` 字面量 → 人话。认不出的**原样显示**（熔断这类引擎自造词不该被客户端吞掉）。
+fn ext_state_label(state: Option<&str>) -> String {
+    match state {
+        Some("running") => "运行中".to_string(),
+        Some("crashed") => "已崩溃".to_string(),
+        Some("disabled") => "已禁用".to_string(),
+        // 认不出的原样：客户端不编词，引擎说什么显示什么。
+        Some(other) => other.to_string(),
+        None => "—".to_string(),
+    }
+}
+
+/// Desk-A9 判据 2/3：详情里的「能力 / 协议」块（demo/ext-registry 方案 A 定稿）。
+///
+/// 两块事实并排，谁也不冒充谁：
+/// - **进程层**：`state` / pid（引擎 `items[]` 的运行时观测）；
+/// - **定义层**：协议版本 + 兼容结论（判定只在 capability.rs 单点，这里只渲染）。
+///
+/// 三种结论横幅：需重编（amber）、进程故障（danger）、已发布且兼容（accent）。
+/// 文案不混「所有功能不可用」—— gate 扩展 fail-closed 只影响工具、section 扩展
+/// 只影响段（判据 6），所以进程故障时也不说「全完了」。
+fn ext_capability_block(
+    e: &ExtRow,
+    item: &ExtItem,
+    caps: Option<&nous_engine::Capabilities>,
+) -> AnyElement {
+    let skin = t();
+    let kernel = caps.and_then(crate::capability::extension_protocol);
+    let compat = caps.and_then(|c| crate::capability::extension_protocol_compatible(c, item));
+    let protocol = e
+        .protocol
+        .map(|p| format!("PROTOCOL {p}"))
+        .unwrap_or_else(|| "未声明".to_string());
+    let kernel = match kernel {
+        Some(k) => format!("PROTOCOL {k}"),
+        None => "未声明".to_string(),
+    };
+    let compat_text = match compat {
+        Some(true) => "同代".to_string(),
+        Some(false) => "不兼容 —— 需重编".to_string(),
+        // 有一边没声明：不猜，不写结论（demo 与判据 1 同口径）。
+        None => "—（引擎没声明，不猜）".to_string(),
+    };
+    let mut rows: Vec<(&str, String)> = vec![
+        ("协议", format!("{protocol}（内核 {kernel}）")),
+        ("兼容", compat_text.clone()),
+        ("状态", ext_state_label(e.state.as_deref())),
+        (
+            "进程",
+            match e.pid {
+                Some(pid) => format!("pid {pid}（活着）"),
+                None => "无 pid（没跑起来）".to_string(),
+            },
+        ),
+        (
+            "装载",
+            if e.loaded { "清单已装载".to_string() } else { "没装载".to_string() },
+        ),
+    ];
+    let mut element = div()
+        .flex()
+        .flex_col()
+        .gap(skin.d(3.))
+        .child(
+            div()
+                .text_size(skin.fs(9.5))
+                .text_color(rgb(skin.p.muted))
+                .child("能力 / 协议"),
+        );
+    for (k, v) in &rows {
+        element = element.child(detail_kv(k, v));
+    }
+    // 结论横幅：三种，各说各的（不混成一句「不可用」）。
+    if e.kind == ExtKind::Rebuild {
+        return element.child(note_line(
+            "协议不兼容：这条扩展声明 PROTOCOL 3、内核只支持 4 —— hooks / tasks / sections \
+             不会生效，装得再好也跑不了。按 nous-ext-sdk 重编后重载注册表（capabilities \
+             重探，不重启 Desk）。",
+        )).into_any_element();
+    }
+    if e.kind == ExtKind::Failed
+        && e.state.as_deref().is_some()
+        && e.loaded
+        && !e.legacy
+    {
+        return element
+            .child(note_line(
+                "进程层故障：定义已发布且协议兼容，但这一轮没跑起来 —— gate 类扩展 \
+                 fail-closed 拦工具，section 类只影响段，不拖死整轮。错误原文见清单 error。",
+            ))
+            .into_any_element();
+    }
+    if e.kind == ExtKind::On {
+        return element
+            .child(note_line(
+                "定义已发布且兼容：进程运行中 —— hooks / sections 按声明生效。",
+            ))
+            .into_any_element();
+    }
+    element.into_any_element()
+}
+
 fn render_ext_probe_card(
     desk: &Desktop,
     name: &str,

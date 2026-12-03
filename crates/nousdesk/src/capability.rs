@@ -4,7 +4,7 @@
 //! 入口就灰掉。这里不碰 HTTP、不碰 GPUI —— 纯函数 + 一张路径映射表。
 
 use nous_engine::Capabilities;
-use nous_engine::types::Device;
+use nous_engine::types::{Device, ExtItem};
 use nous_engine::{Module, Reason, ReasonCode};
 
 /// 用户能看见的功能面。名字按 Nous #47 的清单名（注意是 `Ext`，不是 `Extensions`）。
@@ -828,6 +828,74 @@ fn same_route(declared: &str, wanted: &str) -> bool {
     declared.iter().zip(wanted.iter()).all(|(d, w)| {
         (d.starts_with('{') && d.ends_with('}') && d.len() > 2 && !w.is_empty()) || d == w
     })
+}
+
+/// `#145`（Desk-A9）：内核**声明**的扩展协议版本（`agent.extensions.protocol`）。
+///
+/// `None` = 引擎没声明 —— **不许猜**（和九项能力同一规矩：没声明 ≠ 大概能用）。
+/// `Some(3)` = 内核还在 PROTOCOL 3；`Some(4)` = 已升到 4。
+pub fn extension_protocol(caps: &Capabilities) -> Option<u32> {
+    caps.agent()?.extensions_protocol()
+}
+
+/// 一条扩展清单声明的协议版本（`ExtItem.extra["protocol"]`，未知字段本来就收在
+/// `extra` 里 —— 不为此改引擎类型）。`None` = 这条没声明。
+pub(crate) fn extension_protocol_of_item(item: &ExtItem) -> Option<u32> {
+    item.extra
+        .get("protocol")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+}
+
+/// 内核支不支持这一条扩展的协议版本（Desk-A9 判据 1）。
+///
+/// 三态，**不许把 `None` 猜成任何一边**：
+///
+/// - `Some(true)`：版本一致（或两边都没声明 —— 无法判时不判，界面不挂「需重编」）。
+/// - `Some(false)`：内核只支持 4、这条是 3 —— **需重编**，不能假装 hooks 可用。
+/// - `None`：有一边没声明（内核没报 `agent.extensions.protocol`，或这条清单没写
+///   `protocol`）—— 不猜。
+pub fn extension_protocol_compatible(
+    caps: &Capabilities,
+    item: &ExtItem,
+) -> Option<bool> {
+    match (extension_protocol(caps), extension_protocol_of_item(item)) {
+        // PROTOCOL 4 是**不兼容升级**（#145：已装扩展需重编）—— 内核只支持自己那一版，
+        // 不向下兼容。相等才算同代；内核 4 + 条目 3 = 需重编。
+        (Some(kernel), Some(item)) => Some(kernel == item),
+        // 两边都声明了才能判「不兼容」。少一边就不判。
+        _ => None,
+    }
+}
+
+/// 判据 1 那句人话的**唯一出口**：需重编时给一行，说清是哪一边差在哪。
+/// 不用它判兼容性（那走 [`extension_protocol_compatible`]）—— 文案只显示、不判。
+pub fn extension_rebuild_reason(caps: &Capabilities, item: &ExtItem) -> Option<String> {
+    match extension_protocol_compatible(caps, item) {
+        Some(false) => Some(format!(
+            "协议不兼容：这条扩展声明 PROTOCOL {}，内核只支持 {} —— 需重编后重装",
+            extension_protocol_of_item(item)?,
+            extension_protocol(caps)?
+        )),
+        _ => None,
+    }
+}
+
+/// `agent.extensions.registryRefresh`：注册表什么时候刷新（引擎声明 `"reload"`）。
+/// `None` = 没声明 Desk 不据此猜刷新时机（装 / 卸 / reload 之后照常重探 caps
+/// —— 那是一次 GET，不依赖这份声明）。
+pub fn extension_registry_refresh(caps: &Capabilities) -> Option<String> {
+    caps.agent()?.registry_refresh()
+}
+
+/// `agent.extensions.reload` / `probe` 声明了没有（装 / 卸后要不要喊 reload、
+/// 探针端点在不在 —— 声明是**加法键**，缺省即否）。
+pub fn extensions_reload_declared(caps: &Capabilities) -> bool {
+    caps.agent().is_some_and(|agent| agent.extensions_reload())
+}
+
+pub fn extensions_probe_declared(caps: &Capabilities) -> bool {
+    caps.agent().is_some_and(|agent| agent.extensions_probe())
 }
 
 /// 调用前唯一守卫：查这张表 → 查 capability。
@@ -2144,5 +2212,116 @@ mod tests {
         assert!(!Feature::Attachments.is_agent(), "附件是两半门，不是 agent 面");
         // 没有 `agent` 面的模块名能骗过 `module_feature`。
         assert_eq!(module_feature("Sessions"), Some(Feature::Sessions));
+    }
+
+    /// 整份 `agent` 块（含 `extensions`）的 caps 工厂：`caps_with_agent` 只换 features，
+    /// Desk-A9 的 `agent.extensions` 消费口要单独造一份。
+    fn caps_with_agent_block(agent: serde_json::Value) -> Capabilities {
+        serde_json::from_value(serde_json::json!({
+            "contract": 2,
+            "server": { "name": "nous", "version": "0.1.50" },
+            "modules": [{ "name": "Sessions", "enabled": true, "endpoints": [] }],
+            "runtime": { "provider": { "configured": true, "kind": "real" } },
+            "agent": agent,
+        }))
+        .unwrap()
+    }
+
+    fn item(name: &str, protocol: Option<u32>) -> ExtItem {
+        let mut extra = std::collections::HashMap::new();
+        if let Some(p) = protocol {
+            extra.insert("protocol".to_string(), serde_json::json!(p));
+        }
+        ExtItem {
+            name: name.to_string(),
+            version: String::new(),
+            kind: "native".to_string(),
+            category: None,
+            summary: None,
+            loaded: true,
+            core: false,
+            pid: None,
+            state: Some("running".to_string()),
+            error: None,
+            draft: None,
+            extra,
+        }
+    }
+
+    /// Desk-A9 判据 1：PROTOCOL 3 扩展在只支持 4 的内核上**显示需重编**，
+    /// 不能假装 hooks 可用；两边都声明了才判，缺一边不猜。
+    #[test]
+    fn protocol_three_extension_on_kernel_four_needs_rebuild() {
+        let caps = caps_with_agent_block(serde_json::json!({
+            "contract": 2,
+            "extensions": {
+                "protocol": 4,
+                "stateDocument": "pi.ext",
+                "reload": true,
+                "probe": true,
+                "registryRefresh": "reload"
+            }
+        }));
+        assert_eq!(extension_protocol(&caps), Some(4));
+        // 判据 1 的正样本：内核 4、扩展 3 → 需重编。
+        assert_eq!(
+            extension_protocol_compatible(&caps, &item("weather", Some(3))),
+            Some(false)
+        );
+        assert!(extension_rebuild_reason(&caps, &item("weather", Some(3))).is_some());
+        // 同代：4 对 4 → 不用重编。
+        assert_eq!(
+            extension_protocol_compatible(&caps, &item("nous", Some(4))),
+            Some(true)
+        );
+        assert_eq!(extension_rebuild_reason(&caps, &item("nous", Some(4))), None);
+        // 扩展自己没声明协议：不判（不许拿「没写」猜成 3）。
+        assert_eq!(
+            extension_protocol_compatible(&caps, &item("silent", None)),
+            None
+        );
+        assert_eq!(extension_rebuild_reason(&caps, &item("silent", None)), None);
+    }
+
+    /// 内核没声明协议版本（老引擎 / 加法键还没给）：一律 `None` —— 兼容、不兼容
+    /// 都不说。判据 7 的另一半：「老协议探针结果不误报新能力通过」。
+    #[test]
+    fn undeclared_kernel_protocol_is_never_guessed() {
+        let caps = caps_with_agent_block(serde_json::json!({}));
+        assert_eq!(extension_protocol(&caps), None);
+        for item_protocol in [Some(3), Some(4)] {
+            assert_eq!(
+                extension_protocol_compatible(&caps, &item("weather", item_protocol)),
+                None,
+                "内核没声明时，扩展声明 {:?} 也不猜",
+                item_protocol
+            );
+        }
+        // 声明面：registryRefresh / reload / probe 缺省即否。
+        assert_eq!(extension_registry_refresh(&caps), None);
+        assert!(!extensions_reload_declared(&caps));
+        assert!(!extensions_probe_declared(&caps));
+    }
+
+    /// `agent.extensions` 的声明面照单全收（`registryRefresh` 是字符串，其余是布尔）。
+    #[test]
+    fn agent_extensions_declarations_are_read_verbatim() {
+        let caps = caps_with_agent_block(serde_json::json!({
+            "extensions": {
+                "protocol": 4,
+                "stateDocument": "pi.ext",
+                "reload": true,
+                "probe": false,
+                "registryRefresh": "reload",
+                "future": "x"
+            }
+        }));
+        assert_eq!(extension_protocol(&caps), Some(4));
+        assert_eq!(
+            extension_registry_refresh(&caps),
+            Some("reload".to_string())
+        );
+        assert!(extensions_reload_declared(&caps));
+        assert!(!extensions_probe_declared(&caps));
     }
 }

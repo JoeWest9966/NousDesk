@@ -1901,6 +1901,32 @@ impl Desktop {
         .detach();
     }
 
+    /// Desk-A9 判据 4：注册表发布（装 / 卸 / reload）之后**重探 capabilities**。
+    ///
+    /// 为什么不重启 Desk：`toggle_module` 那条路已经证明「写穿后重拉 caps →
+    /// 圆点 / 汇总 / 筛选从这一份对齐」是通的；扩展注册表同理 —— `agent.extensions`
+    /// 随注册表发布变化（`agent.extensions.registryRefresh` 声明的就是这件事）。
+    /// 判定**仍然只在 capability.rs 单点**：这里只做「把新 caps 换上去」，
+    /// 按钮 / 键盘 Action 下一帧自动按新 caps 判，不需重启、不另存一份。
+    ///
+    /// 失败只记日志：caps 还是上一份，界面照旧（跟没探过一样），不拿旧值充新值。
+    pub(crate) fn refresh_capabilities(&mut self, cx: &mut Context<Self>) {
+        let Some(engine) = self.engine.clone() else { return };
+        let Some(h) = crate::TOKIO.get().cloned() else { return };
+        cx.spawn(async move |this, cx| {
+            let got = h.spawn(async move { engine.capabilities().await }).await;
+            let _ = this.update(cx, |this, cx| match got {
+                Ok(Ok(caps)) => {
+                    this.caps = Some(caps);
+                    cx.notify();
+                }
+                Ok(Err(e)) => log::warn!("重探 capabilities 失败：{e}（沿用上一份）"),
+                Err(e) => log::warn!("重探 capabilities 任务挂了：{e}（沿用上一份）"),
+            });
+        })
+        .detach();
+    }
+
     /// 设置页「默认模型」那一行的数据源。**只信引擎**：能力门说 Device 不可用就不拉
     /// （老引擎没有 `PUT /v1/default`，不能猜）；拿失败就留 `None`，UI 给一句人话。
     fn load_default_models(&mut self, cx: &mut Context<Self>) {

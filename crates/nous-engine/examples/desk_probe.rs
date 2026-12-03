@@ -1255,6 +1255,51 @@ async fn main() {
         variants.family("extend").count(),
     );
 
+    // ── Desk-A9 判据 7：扩展只读探针 ────────────────────────────────
+    //
+    // 种子里的 native-one 没有 artifacts/（探针临时源码根），所以探针**必然**停在
+    // spawn —— 这正是要钉的两件事：**失败原文照登**（detail 是引擎原话）与
+    // **失败即停**（invoke / teardown 不出现）。全绿（引擎哪天把 spawn 修好）
+    // 不算红：那时 handshake 步在不在只报 INFO —— 通道本身（步骤名透传）
+    // 由 `ProbeStep.step` 的 String 保证，Desk 不翻译它。
+    let probe = good.probe("native-one").await;
+    match &probe {
+        Ok(out) => {
+            assert_line(
+                !out.steps.is_empty(),
+                "ext.probe.reachable",
+                format!("{} 步", out.steps.len()),
+            );
+            let fail_idx = out.steps.iter().position(|s| !s.ok);
+            match fail_idx {
+                Some(idx) => {
+                    assert_line(
+                        out.steps.len() == idx + 1,
+                "ext.probe.failure_stops_early",
+                        format!("第 {} 步失败后共 {} 步（invoke / teardown 不该出现）", idx + 1, out.steps.len()),
+                    );
+                    assert_line(
+                        !out.steps[idx].detail.is_empty(),
+                        "ext.probe.failure_detail_verbatim",
+                        format!("第 {} 步：{}", idx + 1, out.steps[idx].detail.chars().take(120).collect::<String>()),
+                    );
+                }
+                None => println!(
+                    "INFO ext.probe.all_green | {} 步全绿（handshake 出现：{}）",
+                    out.steps.len(),
+                    out.steps.iter().any(|s| s.step == "handshake"),
+                ),
+            }
+        }
+        // 非 2xx（如 legacy-js 的「TS 时代装不了」）也算「失败原文可见」——
+        // 探针端点活着，只是这条扩展过不了第一关。
+        Err(e) => assert_line(
+            !e.to_string().is_empty(),
+            "ext.probe.reachable",
+            e.to_string().chars().take(120).collect::<String>(),
+        ),
+    }
+
     // ── 底部仓片：#23 的三条判据 ──────────────────────────────────────
     //
     // `scripts/check-desk.sh` 把 `$WORK/extend` 做成一个 git 仓：分支 `feat/probe`

@@ -547,6 +547,8 @@ impl Desktop {
                         cx,
                     );
                 }
+                // Desk-A9 判据 4：恢复 = 注册表发布，重探 capabilities 让入口开关同步。
+                this.refresh_capabilities(cx);
                 cx.notify();
                 let _ = window;
             });
