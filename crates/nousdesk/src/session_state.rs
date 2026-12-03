@@ -226,6 +226,8 @@ pub struct SessionState {
     pub signals: Vec<Signal>,
     /// 当前上下文起点与 reset / compaction 边界。
     pub context: Option<nous_engine::ContextBoundary>,
+    /// 压缩观察（Desk-A7 / #86）：进行中 / 失败 / 边界。只观察，不发起不结算。
+    compaction: crate::compaction_state::CompactionState,
     /// 最近一次快照的切点（诊断与去重用）。
     pub last_seq: Option<i64>,
     /// 快照说「此刻没有 run、没有正在生成的消息」。看门狗只认这一条。
@@ -245,10 +247,27 @@ impl SessionState {
             inbox: None,
             signals: Vec::new(),
             context: None,
+            compaction: crate::compaction_state::CompactionState::new(),
             last_seq: None,
             idle_snapshot: false,
             notices: UiNotices::default(),
         }
+    }
+
+    /// 压缩观察的当前视图（Desk-A7 / #86）。UI 只读这一份：
+    /// 进行中的三触发器 + 失败原文 + 边界。
+    pub fn compaction(&self) -> &crate::compaction_state::CompactionView {
+        self.compaction.view()
+    }
+
+    /// 历史加载时递一条摘要 entry（Desk-A7 / #86）：快照窗口没覆盖到摘要时
+    /// 补清失败用。更新只增不减。
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "app.rs 历史加载接线（demo 定案后消费）")
+    )]
+    pub fn observe_compaction_summary(&mut self, entry_id: i64) {
+        self.compaction.observe_summary_entry(entry_id);
     }
 
     /// 这一轮的 round 号（`Live` 拿去和迟到事件比对）。
@@ -312,6 +331,14 @@ impl SessionState {
             .collect();
         self.signals = snap.signals.clone();
         self.context = snap.context.clone();
+        // Desk-A7（#86）：压缩观察整份归账（快照替换基线；失败清掉只发生在
+        // 见过摘要之后 —— 旧帧不能复活已清的失败）。
+        self.compaction.apply_snapshot(
+            &snap.live.compactions,
+            snap.live.compaction_failure.as_ref(),
+            snap.context.as_ref(),
+            &snap.entries,
+        );
         self.inbox = snap
             .documents
             .iter()
@@ -849,6 +876,108 @@ mod tests {
             }),
             ..Default::default()
         })
+    }
+
+    /// Desk-A7（#86）：压缩夹具 —— 进行中的阈值压缩 + overflow 失败记录 +
+    /// `pi.compaction` 的 firstKept 边界，三样都归进压缩观察。
+    #[test]
+    fn 压缩夹具三样都归账() {
+        let raw = include_str!("../../../crates/nous-engine/tests/fixtures/agent/compaction.json");
+        let mut state = SessionState::new(1);
+        state.apply_snapshot(&fixture(raw));
+        let compaction = state.compaction();
+        assert!(compaction.is_running(), "阈值压缩在跑");
+        assert_eq!(compaction.runs[0].trigger, crate::compaction_state::Trigger::Threshold);
+        assert_eq!(compaction.runs[0].task_id, Some(80));
+        // 边界：`pi.compaction` 的 head 是第一条保留的 entry（10），不是摘要自己。
+        assert_eq!(
+            compaction
+                .boundary
+                .as_ref()
+                .unwrap()
+                .boundary
+                .as_ref()
+                .unwrap()
+                .head,
+            serde_json::json!(10)
+        );
+        // 夹具的 entries 里已有摘要（id=20）→ 失败清掉（见下一条断言）。
+        assert_eq!(compaction.last_summary_entry, Some(20));
+    }
+
+    /// Desk-A7（#86）：**失败保留**——快照带 `compactionFailure` 而窗口里没有摘要
+    /// entry（摘要还没产生 / 不在这个切点窗口里）：失败原样保留。
+    #[test]
+    fn 失败在摘要产生前原样保留() {
+        let mut state = SessionState::new(1);
+        let snap = SnapshotState {
+            live: nous_engine::Live {
+                compactions: vec![nous_engine::sse::Compaction {
+                    task_id: Some(90),
+                    trigger: Some("threshold".into()),
+                    attempt: Some(1),
+                    blocking: Some(true),
+                    ..Default::default()
+                }],
+                compaction_failure: Some(nous_engine::sse::CompactionFailure {
+                    task_id: Some(90),
+                    trigger: Some("threshold".into()),
+                    error: Some("context too long".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        state.apply_snapshot(&snap);
+        let compaction = state.compaction();
+        assert!(compaction.is_running());
+        let failure = compaction.failure.as_ref().expect("失败保留到摘要产生");
+        assert_eq!(failure.error.as_deref(), Some("context too long"));
+        // 阻塞失败的人话：照抄引擎，Desk 不加自己的话。
+        assert_eq!(
+            compaction.blocking_failure_text().as_deref(),
+            Some("阈值压缩失败：context too long")
+        );
+    }
+
+    /// Desk-A7（#86）：摘要 entry 落地后失败清掉。
+    #[test]
+    fn 摘要落地后失败清掉() {
+        let mut state = SessionState::new(1);
+        // 失败在跑、没有摘要。
+        let failed = SnapshotState {
+            live: nous_engine::Live {
+                compaction_failure: Some(nous_engine::sse::CompactionFailure {
+                    task_id: Some(81),
+                    trigger: Some("overflow".into()),
+                    error: Some("context too long".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        state.apply_snapshot(&failed);
+        assert!(state.compaction().failure.is_some(), "先有失败");
+
+        // 摘要 entry 落地（快照窗口里有 `pi.compaction` id=20）。
+        let summarized = SnapshotState {
+            entries: vec![nous_engine::sse::SnapshotEntry {
+                id: serde_json::json!(20),
+                kind: "pi.compaction".into(),
+                model: Vec::new(),
+                extra: std::collections::HashMap::new(),
+            }],
+            ..Default::default()
+        };
+        state.apply_snapshot(&summarized);
+        assert!(state.compaction().failure.is_none(), "摘要产生 → 失败清掉");
+        assert_eq!(state.compaction().last_summary_entry, Some(20));
+
+        // 重放的旧帧还带失败：不许复活（旧结果不覆盖新切点）。
+        state.apply_snapshot(&failed);
+        assert!(state.compaction().failure.is_none(), "旧帧不能复活已清的失败");
     }
 
     /// 空会话快照 = 此刻没有 run、没有正在生成（idle 判据的起点）。
@@ -1588,6 +1717,7 @@ mod tests {
         };
         SnapshotState {
             envelope: frame.envelope,
+            entries: snap.entries.clone(),
             generation: snap.generation.clone(),
             live: snap.live.clone().unwrap_or_default(),
             tasks: snap.tasks.clone(),
@@ -1609,6 +1739,7 @@ mod tests {
         };
         SnapshotState {
             envelope: Envelope::default(),
+            entries: snap.entries.clone(),
             generation: snap.generation.clone(),
             live: snap.live.clone().unwrap_or_default(),
             tasks: snap.tasks.clone(),

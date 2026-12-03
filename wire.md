@@ -264,6 +264,34 @@ body `{ content, requestId?, waitMs?, whenBusy?, onAbort? }`。
 同时 `Live::ingest_into` 置 `usage_dirty` 软失效 —— UI 下次打开账单屏时重拉，
 不随 token 每个 delta 拉全量或重建六屏（Desk-A8 判据 5）。
 
+#### `pi.compaction`：压缩的观察面（Desk-A7 / #86，spec §8.7 / D2 #151 已落）
+
+Desk 对压缩**只观察、不发起、不结算**。三样事实全在快照里（加法键）：
+
+- **`live.compactions[]`**（数组，缺席 = 没有压缩在跑）：每一项
+  `{ taskId, trigger (manual|threshold|overflow), blocking, attempt, retry? }`，
+  `retry` 是 `{ at, error }`（下一次摘要尝试前的退避）。`blocking: true` =
+  有一次生成在等它（阻塞阈值压缩：失败 = 生成失败，**不发请求**）。
+- **`live.compactionFailure`**（对象，缺席 = 没有失败）：`{ taskId, trigger, error }`，
+  **保留最近一次失败直到有一次压缩产出摘要**。阻塞失败时那条生成以
+  `unanswered` + `model_error` + detail `Compaction failed: <error>` 结算 ——
+  原文在提交上，Desk 不重写、不另起一条红条。
+- **`entries` 里的 `pi.compaction` entry**：摘要。`kind = "pi.compaction"`，
+  `head` 是第一条原样保留的 entry id（数字），`data.reason` 是触发器。
+  entry 不可变、压缩**不删 entry**；按 entry id 界的读取在压缩前后不变。
+  Desk 把它当**上下文事件**呈现（不是普通 assistant 回答）。
+
+四条 Desk 侧纪律（判据）：
+
+1. **快照整份替换**：进行中的运行与失败记录跟着快照换；`last_summary_entry`
+   只增不减 —— 重放 / 迟到的旧帧不可能把已清的失败复活（旧结果不覆盖新切点）。
+2. **失败清掉只发生在见过摘要之后**（快照 entries 窗口里的 `pi.compaction`，
+   历史加载 `GET /v1/entries` 递进来的补刀）。
+3. **取消与 stale 不由 Desk 区分**：两者都是「运行离场且无摘要」，引擎判定
+   （切得最远者生效）；Desk 只呈现「没了」，不猜是哪一种。
+4. **溢出 → 压缩 → 自动重试一次由引擎负责**：Desk 不把这串套进普通消息重试，
+   不产生第二次尝试。
+
 #### 未知事件：保留 type 与 payload，关键族触发权威重拉（Desk#79）
 
 `crates/nous-engine/src/sse.rs` 的 `SseEvent::Other { type_name, payload }` 保留**原始
@@ -345,6 +373,29 @@ body `{ content, requestId?, waitMs?, whenBusy?, onAbort? }`。
 - **范围由引擎回答**：普通 abort 打会话里所有活任务（含 run.afterRun 列的）；
   显式后台任务 abort 是另一个动作（`backgroundTasks.abort` 声明，Nous main
   现为 `false`，端点还没有 —— Desk 侧查询已备，入口等引擎接线）。
+
+### POST /v1/sessions/:id/config
+
+逐键覆盖会话配置。**Desk-A7（#86）新增依赖：`compaction` 键**（会话自己的压缩
+设置，spec §8.7 / D2 #151；`capabilities.agent.features.compaction.configure == true`
+才写，真引擎已通）：
+
+```
+{ enabled?, reserveTokens?, keepRecentTokens?, backgroundTokens?,
+  modelOverrides?: { "provider/modelId": { enabled?, reserveTokens?, keepRecentTokens?, backgroundTokens? } } }
+```
+
+- **整值替换，不是逐键合并**（真引擎验过：第二次只发 `modelOverrides` 时，上一份的
+  `enabled` / `reserveTokens` 整块消失）。改一项就把上一次回包的生效值整个带上。
+- **回包是生效值**（`{ id, compaction: {…} }`）：四层取值（会话 modelOverrides →
+  全局 modelOverrides → 会话字段 → 全局设置；同层会话胜全局，例外是会话
+  `enabled:false` 胜过全局 override）全由引擎算，Desk 只展示生效值、不重写规则。
+- **校验全在引擎**：`reserveTokens` / `keepRecentTokens` / `backgroundTokens` 必须
+  非负整数，给小数 / 负数整份 patch 按 400 拒（Desk 不预校验、不猜）。
+- **没有全局设置端点**（真引擎 `/v1/_routes` 复核：只有 `:id/config` 一条）——
+  设置页全局区块按「无端点」灰掉，不假装已保存。
+- 换模型后阈值变化只从引擎读（modelOverrides 按 `"provider/modelId"` 精确匹配，
+  32k 与 1M 窗口不共用一套数）。
 
 ### GET /v1/device
 

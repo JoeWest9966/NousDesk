@@ -1266,6 +1266,9 @@ pub struct SessionConfig {
     pub machine: Option<String>,
     #[serde(default)]
     pub extensions: Vec<String>,
+    /// 生效的压缩设置（回包原样回；没配过 / 老引擎 = `None`）。
+    #[serde(default)]
+    pub compaction: Option<CompactionSettings>,
 }
 
 /// `skills` / `extensions` 的**相对改法**：只增删差集，不是把完整数组写回去。
@@ -1325,6 +1328,40 @@ pub struct ConfigPatch {
     pub cwd: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub read_only: Option<bool>,
+    /// 会话自己的压缩设置（Desk-A7 / #86，spec §8.7 D2 #151）。
+    /// **整值替换**，不是逐键合并：真引擎验过第二次只发 `modelOverrides` 时
+    /// 上一份的 `enabled` / `reserveTokens` 整块消失。要改一项就把上一次回包
+    /// 的生效值整个带上（差集由调用方算，引擎只做覆盖）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compaction: Option<CompactionSettings>,
+}
+
+/// `POST /v1/sessions/:id/config` 的 `compaction` 值（会话自己的压缩设置）。
+///
+/// 请求与回包同形：请求是「这次写什么」，回包是「生效值」。没给的键缺席
+/// （不是 `null`、不是 0）—— 老引擎整块缺席时解析成 `None`。
+///
+/// **校验与阈值判断全在引擎**（非整数 / 负数 token → 400，四层取值按
+/// 会话 modelOverrides → 全局 modelOverrides → 会话字段 → 全局设置）；
+/// Desk 只转发与展示生效值，不在这里算「当前上下文该不该压」。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactionSettings {
+    /// 关掉自动压缩（会话的 `enabled: false` 胜过全局的 model override）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// 超过 `contextWindow - reserveTokens` 下一请求等一次压缩。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve_tokens: Option<i64>,
+    /// 最近多少 token 原样保留。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_recent_tokens: Option<i64>,
+    /// 低于阈值这么多时后台起压缩；0 关闭。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_tokens: Option<i64>,
+    /// 按 `"provider/modelId"` **精确匹配**的每模型预算表（32k 与 1M 不共用一套数）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_overrides: Option<std::collections::HashMap<String, CompactionSettings>>,
 }
 
 /// `GET /v1/machines`。会话跑在哪台机器上，`null` = 本机。
