@@ -50,6 +50,10 @@ pub struct LiveState {
     ///
     /// `#79` 判据 4：**关键状态事件不能因为未知而被当成没有发生**。
     resync: Option<ResyncRequest>,
+    /// `usage_changed` 事件到过（Desk-A8 / #87 判据 5）：UI 可据此软失效用量缓存
+    /// （账单屏下次打开时重拉），**不随 token 每个 delta 拉全量或重建六屏**。
+    /// 只在 drain 时递给 UI，不主动触发请求。
+    usage_dirty: bool,
 }
 
 /// 一次工具调用。`output` 是引擎 `append`/`set` 累起来的。
@@ -266,6 +270,7 @@ impl Live {
                 None
             },
             snapshot: state.snapshot.clone(),
+            usage_dirty: state.usage_dirty,
         })
     }
 }
@@ -285,6 +290,9 @@ pub struct Drained {
     /// 最近一次权威快照（`#79`）。UI 只在它变了的时候整份替换本地状态。
     #[cfg_attr(not(test), expect(dead_code, reason = "由 #80 消费"))]
     pub snapshot: Option<SnapshotState>,
+    /// `usage_changed` 事件到过（Desk-A8 / #87 判据 5）。UI 据此软失效用量缓存，
+    /// 不主动拉全量、不重建六屏。
+    pub usage_dirty: bool,
 }
 
 /// 真正的「事件 → 内存状态」搬运。**不碰 UI、不碰 IO。**
@@ -485,6 +493,13 @@ fn ingest_into(state: &mut LiveState, event: &SseEvent, envelope: Envelope) {
             // 这里不自己往 `entries` 里塞（那是 UI 线程的状态，ingest 不许碰）。
         }
         SseEvent::Other { type_name, payload } => {
+            // `usage_changed`：用量文档变了。软失效 —— UI 下次打开账单屏时重拉，
+            // 不随每个 token delta 拉全量（判据 5）。
+            if type_name == "usage_changed" {
+                state.usage_dirty = true;
+                state.dirty = true;
+                return;
+            }
             // 关键的那些已经在 `ingest_frame` 里换成 `ResyncRequest` 了；到这里的是噪音。
             log::debug!("不认识的事件（忽略）：{type_name} {}", payload);
         }
@@ -998,5 +1013,29 @@ mod tests {
         let d = live.drain().expect("drain");
         assert_eq!(d.tools.len(), 1);
         assert_eq!(d.tools[0].id, "call-1");
+    }
+
+    /// Desk-A8（#87）判据 5：`usage_changed` 只驱动软失效（`usage_dirty`），
+    /// 不拉全量、不重建六屏。UI 下次打开账单屏时重拉即可。
+    #[test]
+    fn usage_changed_只软失效不拉全量() {
+        let live = Live::new();
+        // `usage_changed` 走 `Other`（sse.rs 没为它单开变体 —— 它不改正文/工具状态）。
+        live.ingest(&SseEvent::Other {
+            type_name: "usage_changed".into(),
+            payload: serde_json::json!({}),
+        });
+        let d = live.drain().expect("usage_changed 算一次变化");
+        assert!(d.usage_dirty, "UI 该知道用量文档变了");
+        // 取走之后清掉：不重复触发。
+        assert!(live.drain().is_none(), "取走后不该再给");
+
+        // 不认识的噪音事件不设 usage_dirty。
+        let live = Live::new();
+        live.ingest(&SseEvent::Other {
+            type_name: "typing_indicator".into(),
+            payload: serde_json::json!({}),
+        });
+        assert!(live.drain().is_none(), "噪音帧不改状态也不该让 UI 重绘");
     }
 }

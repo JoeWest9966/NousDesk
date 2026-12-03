@@ -31,6 +31,7 @@ pub mod sse;
 pub mod triggers;
 pub mod types;
 pub mod upstream;
+pub mod usage;
 
 /// 路径段编码（RFC 3986 的 unreserved 集合，其余一律 `%XX`）。
 ///
@@ -94,6 +95,7 @@ pub use elements::{
 };
 pub use types::{ProbeOut, ProbeStep, PROBE_STEPS};
 pub use inbox::{InboxItem, InboxState, QueuedInput, QueuedSubmission, QueuedWrite, INBOX_KIND};
+pub use usage::{UsageDocument, USAGE_KIND, entry_usage, model_key};
 pub use pins::{PinClient, PinError, pin_paths};
 pub use resource::{
     ellipsis_middle, is_repo_level_file, pending_unit_count, HistoryItem, NewExtension, NewPrompt,
