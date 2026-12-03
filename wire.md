@@ -235,6 +235,28 @@ body `{ content, requestId?, waitMs?, whenBusy? }`。
 > 的**源码契约**建的（Nous#150 CLOSED），**不是**按已发产物验的；等 Nous 修好场景（或发出真会
 > 落 `pi.inbox` 的引擎）后补一份真夹具再回填。详见 `验证.md` 2026-12-03「被上游阻塞」。
 
+#### `pi.usage`：会话的用量账本（Desk-A8 / #87，Nous#152 / D3 已落）
+
+`snapshot.documents[]` 里 `kind == "pi.usage"` 的那份文档，`value` 是引擎的用量账本：
+
+```jsonc
+{ "models": { "provider/modelId": Usage }, "tools": { "toolName": Usage } }
+```
+
+- `models` 收 assistant entry 与压缩摘要（后者没有 entry）的 `usage`，按 `provider/modelId` 归桶；
+- `tools` 收工具结果（含嵌套调用）的 `usage`，按工具名归桶（工具的花费没有模型身份）。
+
+强类型在 `crates/nous-engine/src/usage.rs`（`UsageDocument`）。三条硬规矩：
+
+1. **桶值是 `Value` 不定长**：provider 可能多给 `imageOutput` 之类计数器，解成定长结构
+   会静默丢掉没见过的键（上游 `usage.ts` 的 `addUsage` 就是逐键累加）。
+2. **桶键是 durable 身份**：`provider/modelId` 与工具名，不是数组下标。
+3. **未知字段原样留着**（`extra`），`deny_unknown_fields` 一律不用。
+
+`usage_changed` 事件（`CRITICAL_FAMILIES` 前缀 `usage_`）触发权威重拉（同未知事件族），
+同时 `Live::ingest_into` 置 `usage_dirty` 软失效 —— UI 下次打开账单屏时重拉，
+不随 token 每个 delta 拉全量或重建六屏（Desk-A8 判据 5）。
+
 #### 未知事件：保留 type 与 payload，关键族触发权威重拉（Desk#79）
 
 `crates/nous-engine/src/sse.rs` 的 `SseEvent::Other { type_name, payload }` 保留**原始
@@ -874,7 +896,9 @@ GET  …/upstream/diff?name=&from=&to=  两个版本之间的文件级增删改�
 **仍等上游（不在本票宣称「已定稿」）**：
 - **填了内容的 `pi.inbox` 真实夹具**：0.1.50 根本不写 `pi.inbox`，`scenarios.rs` 的场景桩形状
   又与真实 `InboxItem` 不符 → 强类型按源码建，**未由产物验**（见 `#### pi.inbox` 那条）。
-- **`pi.usage` 强类型 / 统计语义**：当前只原样透传，等 Nous#152 的形状在产物里出现（见 `验证.md`）。
+- **`pi.usage` 强类型**：Desk-A8（#87）已承接强类型（`crates/nous-engine/src/usage.rs` 的
+  `UsageDocument`：`{models: {provider/modelId: Usage}, tools: {toolName: Usage}}`）。
+  统计语义（`/v1/stats/*` 投影）仍以引擎为准，Desk 不从文档自己算账单。
 - **审批 / steer / reset / handoff / compaction 的行为本体**：`capabilities` 里大多是 `false`，
   门先按声明亮 / 灰；真跑通是 #133–#155 与 Desk-A3 之后的票。
 

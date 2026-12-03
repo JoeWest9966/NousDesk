@@ -212,7 +212,7 @@ impl Reading {
             "db" | "wal" | "docs" => Screen::Overview,
             "entries" | "convs" => Screen::Convs,
             "tokens" | "cache" => Screen::Cost,
-            "waiting" | "stuck" => Screen::Health,
+            "waiting" | "stuck" | "sleeping" => Screen::Health,
             "archive" => Screen::Archive,
             _ => Screen::Overview,
         }
@@ -343,6 +343,7 @@ pub fn readings(s: Snapshot<'_>, archive: Option<&ArchiveGens>) -> Vec<Reading> 
 
         let unanswered = health.map(|h| h.submissions.unanswered.len()).unwrap_or(0);
         let stuck = health.map(|h| h.tasks.stuck.len()).unwrap_or(0);
+        let sleeping = health.map(|h| h.tasks.sleeping).unwrap_or(0);
         let docs = health.map(|h| h.documents.revisions).unwrap_or(0);
         let base = health.map(|h| h.documents.base).unwrap_or(0);
         let delta = health.map(|h| h.documents.delta).unwrap_or(0);
@@ -505,6 +506,25 @@ pub fn readings(s: Snapshot<'_>, archive: Option<&ArchiveGens>) -> Vec<Reading> 
                     missing.clone()
                 },
                 frac: if stuck > 0 { 1. } else { 0. },
+                dots: None,
+            },
+            Reading {
+                key: "sleeping",
+                label: "睡着的任务",
+                value: if health.is_some() {
+                    fmt_num(sleeping)
+                } else {
+                    missing.clone()
+                },
+                unit: "个",
+                note: if health.is_some() && sleeping == 0 {
+                    "没有在等的".to_string()
+                } else if health.is_some() {
+                    "等在 signal 上（不是卡住）".to_string()
+                } else {
+                    missing.clone()
+                },
+                frac: (sleeping as f32 / 30.).min(1.),
                 dots: None,
             },
             Reading {
@@ -1834,6 +1854,69 @@ impl Desktop {
                 .into_any_element()
         }).collect();
 
+        // Desk-A8（#87）判据 7：回放页关联 usage。嵌套调用无普通 entry —— 用量只在
+        // `pi.usage` 文档里（tools 桶），不靠缺 entry 把它的用量丢掉。
+        let usage_doc = nous_engine::UsageDocument::from_documents(
+            &r.documents
+                .iter()
+                .map(|doc| {
+                    let kind = doc.get("kind").and_then(serde_json::Value::as_str).unwrap_or("");
+                    let value = doc.get("value").cloned().unwrap_or(serde_json::Value::Null);
+                    let document_id = doc.get("documentId").and_then(serde_json::Value::as_i64);
+                    let key = doc.get("key").cloned().unwrap_or(serde_json::Value::Null);
+                    nous_engine::sse::DocumentValue {
+                        document_id,
+                        kind: kind.to_string(),
+                        key,
+                        value,
+                        extra: Default::default(),
+                    }
+                })
+                .collect::<Vec<_>>(),
+        );
+
+        // 汇总 usage：两个桶的 totalTokens 之和。
+        fn sum_tokens(bucket: &std::collections::BTreeMap<String, serde_json::Value>) -> i64 {
+            bucket
+                .values()
+                .map(|v| {
+                    v.get("totalTokens").and_then(serde_json::Value::as_i64).unwrap_or(0)
+                })
+                .sum()
+        }
+        let (model_tokens, tool_tokens) = match &usage_doc {
+            Some(doc) => (sum_tokens(&doc.models), sum_tokens(&doc.tools)),
+            None => (0, 0),
+        };
+        let usage_rows: Vec<AnyElement> = match &usage_doc {
+            Some(doc) if !doc.is_empty() => {
+                let mut rows: Vec<AnyElement> = Vec::new();
+                for (key, usage) in doc.models.iter().collect::<Vec<_>>() {
+                    rows.push(div()
+                        .flex().items_center().gap(t().d(8.))
+                        .py(t().d(2.))
+                        .child(div().w(t().d(120.)).flex_none().text_size(t().fs(9.5)).text_color(rgb(t().p.muted)).child(key.clone()))
+                        .child(div().text_size(t().fs(9.5)).text_color(rgb(t().p.text_2)).child(
+                            format!("{} tok · ${:.4}",
+                                fmt_num(usage.get("totalTokens").and_then(serde_json::Value::as_i64).unwrap_or(0)),
+                                usage.get("cost").and_then(|c| c.get("total")).and_then(serde_json::Value::as_f64).unwrap_or(0.))))
+                        .into_any_element());
+                }
+                for (key, usage) in doc.tools.iter().collect::<Vec<_>>() {
+                    rows.push(div()
+                        .flex().items_center().gap(t().d(8.))
+                        .py(t().d(2.))
+                        .child(div().w(t().d(120.)).flex_none().text_size(t().fs(9.5)).text_color(rgb(t().p.warn)).child(format!("tool: {}", key)))
+                        .child(div().text_size(t().fs(9.5)).text_color(rgb(t().p.text_2)).child(
+                            format!("{} tok",
+                                fmt_num(usage.get("totalTokens").and_then(serde_json::Value::as_i64).unwrap_or(0)))))
+                        .into_any_element());
+                }
+                rows
+            }
+            _ => Vec::new(),
+        };
+
         div()
             .flex()
             .flex_col()
@@ -1861,6 +1944,19 @@ impl Desktop {
                             .child(format!("· {} tasks", r.tasks.len()))
                             .child(format!("· {} docs", r.documents.len()))
                             .child(format!("· {} prompt 条", r.prompt.messages.len())),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_size(t().fs(9.5))
+                            .text_color(rgb(t().p.muted))
+                            .child(if usage_doc.is_some() && (model_tokens + tool_tokens) > 0 {
+                                format!("{} 模型 · {} 工具 tok", fmt_num(model_tokens), fmt_num(tool_tokens))
+                            } else if usage_doc.is_some() {
+                                "用量已迁移 · 无数据".to_string()
+                            } else {
+                                "无用量文档".to_string()
+                            }),
                     ),
             )
             .child(
@@ -1870,6 +1966,9 @@ impl Desktop {
                     .children(entries),
             )
             .child(section("这条会话的任务", slowest_tasks, false))
+            .when(!usage_rows.is_empty(), |el| {
+                el.child(section("用量（pi.usage 文档）", usage_rows, false))
+            })
             .into_any_element()
     }
 }
@@ -1883,6 +1982,20 @@ impl Desktop {
         };
         let totals = &c.totals;
         let hit = totals.cache_hit();
+
+        // Desk-A8（#87）判据 4：既有管理账保留只读、新账不回填时，UI 明示迁移边界 ——
+        // 不把旧+新衔接缺口画成「消费为 0」。信号：有会话 entry 但用量全零（pi.usage
+        // 文档还没建 / 没记过账），且账本 note 没自己说清楚。
+        let convs_have_entries = self
+            .console
+            .convs
+            .as_ref()
+            .map(|c| c.totals.entries > 0)
+            .unwrap_or(false);
+        let migration_boundary = totals.tokens == 0
+            && totals.entries == 0
+            && convs_have_entries
+            && c.note.is_empty();
 
         let mut bar = div().flex().h(t().d(8.)).w_full().rounded(t().r(3.)).overflow_hidden();
         for (v, color) in [
@@ -1956,6 +2069,14 @@ impl Desktop {
             .child(section("按天", days, false))
             .child(section("按模型", models, false))
             .child(section("按会话（前 12）", convs, false))
+            .when(migration_boundary, |el| {
+                el.child(
+                    div()
+                        .text_size(t().fs(9.5))
+                        .text_color(rgb(t().p.warn))
+                        .child("用量数据从迁移起算：更早的会话用量未回填（既有管理账保留只读）。当前总量为 0 不代表没有消费。".to_string()),
+                )
+            })
             .when(!c.note.is_empty(), |el| {
                 el.child(
                     div()

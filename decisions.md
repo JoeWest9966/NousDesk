@@ -3289,3 +3289,17 @@ connection 归 `nous_engine::link`（不存第二份）；run 身份 = `live.run
    应该画在它自己的卡片上 —— 届时把 `UiNotices::background_failures` 接到那里。
 4. **abort / reset 的 unanswered 不出红条**，只结算轮 + 记日志。若真人验下来用户
    觉得「点了没反应」，再补一个中性提示条（那是外观，要先出 demo）。
+## Desk-A8（#87）：Usage、数据监控与迁移边界
+
+**pi.usage 强类型**（`crates/nous-engine/src/usage.rs`）：`{models: {provider/modelId: Usage}, tools: {toolName: Usage}}`。
+桶值是 `Value` 不定长（provider 多给 `imageOutput` 之类计数器不丢），桶键是 durable 身份（`provider/modelId` 与工具名），未知字段原样留 `extra`。协议层只递事实不算账单——`/v1/stats/*` 才是用量投影。
+
+**usage_changed 软失效**（`live.rs`）：事件触发权威重拉（`CRITICAL_FAMILIES` 前缀 `usage_`），同时置 `usage_dirty`——UI 下次打开账单屏时重拉，不随 token 每个 delta 拉全量或重建六屏（判据 5）。
+
+**迁移边界**（`data_console.rs` 账单屏）：旧管理账保留只读、新账不回填时，有会话 entry 但用量全零 → 显示「用量数据从迁移起算」而不是「消费为 0」（判据 4）。
+
+**sleeping 口径**（`console.rs` + `data_console.rs`）：`StatsHealthTasks` 加 `sleeping` 字段。sleeping 是等在 signal 上，不是 stuck（引擎 `STUCK_MS=10min`，sleeping 不计入 stuck）。拉片加「睡着的任务」读数。
+
+**回放用量关联**（`data_console.rs` 回放屏）：从 `documents[]` 里取 `pi.usage` 文档，嵌套调用无普通 entry 时用量在 tools 桶——不靠缺 entry 把它的用量丢掉（判据 7）。
+
+**stats usage 夹具**：`kernel_stats/stats_usage.json` 新增，`kernel_stats_shapes.rs` 加解析断言（rows 的和回到 totals）。

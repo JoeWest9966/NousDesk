@@ -1,10 +1,11 @@
 # kernel_stats · 数据监控室明细端点的真实输出夹具
 
-这五份 JSON 是**内核真跑出来的**，不是人手写的形状样本：
+这六份 JSON 是**内核真跑出来的**，不是人手写的形状样本：
 
 | 文件 | 端点 | 对应 Desk 结构体 |
 |---|---|---|
 | `stats_overview.json` | `GET /v1/stats/overview` | `StatsOverview`（解剖屏） |
+| `stats_usage.json` | `GET /v1/stats/usage` | `StatsUsage`（用量屏） |
 | `stats_conversations.json` | `GET /v1/stats/conversations` | `StatsConvs`（会话树屏） |
 | `stats_conversation.json` | `GET /v1/stats/conversation/:id` | `StatsReplay`（回放屏） |
 | `stats_cost.json` | `GET /v1/stats/cost` | `StatsCost`（账单屏） |

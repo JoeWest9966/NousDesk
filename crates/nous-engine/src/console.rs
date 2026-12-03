@@ -511,6 +511,9 @@ pub struct StatsHealthTasks {
     #[serde(default)] pub total: i64,
     #[serde(default, rename = "byStatus")] pub by_status: Vec<StatsStatusBucket>,
     #[serde(default)] pub stuck: Vec<Value>,
+    /// `sleeping` 状态的任务数（**不是 stuck**：sleeping 是等在 signal 上，引擎自己的
+    /// deadline 说了算）。Desk 只画数字，不判「卡住」—— 那是引擎的口径（STUCK_MS=10min）。
+    #[serde(default)] pub sleeping: i64,
     #[serde(default, rename = "avgMs")] pub avg_ms: i64,
     #[serde(default)] pub p95: i64,
     #[serde(default)] pub slowest: Vec<StatsTask>,
