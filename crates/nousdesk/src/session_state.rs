@@ -357,8 +357,7 @@ impl SessionState {
         }
 
         // ── 重连续写：快照带着半截消息就以它为准（改动前的救命语义）──
-        if let Some(text) = generation_message
-            .and_then(message_text)
+        if let Some(text) = generation_message.and_then(message_text)
             && !text.is_empty()
         {
             match self.messages.last_mut() {
@@ -442,9 +441,11 @@ impl SessionState {
                                 .insert(*content_index, block_text(block).unwrap_or_default());
                         }
                         nous_engine::Change::Message { message: whole } => {
-                            if let Some(text) = message_text(whole) {
-                                message.blocks.clear();
-                                message.blocks.insert(0, text);
+                            if let Some(whole_message) = whole.as_ref() {
+                                if let Some(text) = message_text(whole_message) {
+                                    message.blocks.clear();
+                                    message.blocks.insert(0, text);
+                                }
                             }
                         }
                         // 未知 change 只可能是正文/思考块增量：真相在 entry 里，
@@ -646,8 +647,7 @@ fn block_text(block: &Option<serde_json::Value>) -> Option<String> {
 }
 
 /// 整条 assistant message 的正文（`content` 是块数组）。
-fn message_text(message: &Option<serde_json::Value>) -> Option<String> {
-    let message = message.as_ref()?;
+fn message_text(message: &serde_json::Value) -> Option<String> {
     if message.get("role").and_then(|r| r.as_str()) != Some("assistant") {
         return None;
     }
