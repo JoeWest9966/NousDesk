@@ -4,6 +4,35 @@
 
 ---
 
+## 2026-12-04 · Desk-A5（#84）停止与后台任务控制 —— 逻辑层落地 + UI 待 demo 定案
+
+**选了什么**（已落，不涉外观）：
+1. 停止状态机单列 `crates/nousdesk/src/stop_state.rs`（纯，可离线验）：可停止 /
+   请求中 / 收尾中（abortRequested）/ 已停止 / 失败。**回执（200/409）不是终态
+   证据** —— Ok 与 Conflict 都只推进到「等证据」，唯一能写「已停止」的是 durable
+   证据（快照 `live.run` 缺席）。重复点击不重复发请求；失败期间再点 = 重试。
+2. `stop_generation` 不再请求前清现场：半截正文与工具卡保留（停止不是清空聊天），
+   收场交 `run_settled` 那条通道（历史以引擎为准重拉）；失败走红条
+   （`TurnError::Stop`），重试 = 原样再发一次 abort，引擎幂等顶住重复，Desk
+   不自造业务字段。
+3. 预期停止不出红条：`UnansweredReason` 认 `user_cancel` / `aborted` /
+   `interrupted`；generation 任务带 `abortRequested` 挂掉也按预期停止结算
+   （证据 durable，重启后不翻红）。
+4. 撤回排队输入凭 submissionId 撤乐观气泡（`optimistic` 账，durable id 关联，
+   不靠正文匹配）；`keep` 的项留在队列里，下一轮被答时历史整份替换，不重复气泡。
+5. 显式后台任务停止单独判 `backgroundTasks.abort`（`capability.rs`）——
+   observe / signal 亮着不代表能停；部署引擎现为 `false`，查询先备，入口等
+   demo + 引擎接线。普通 Stop 不跨 ownership 边界（范围引擎回答，Desk 不遍历
+   父子任务算级联）。
+
+**为什么**：旧 `stop_generation` 请求前就置 `streaming=false`、失败只写日志、
+随后立刻重拉历史 —— durable abort（慢 afterTool / afterRun 延长真实停止时间）
+落地后全不成立；且 `user_cancel` 被画成「没答上来」红条。
+
+**反悔点**：① 停止按钮的「正在收尾」等可见状态与后台任务面板入口是外观 ——
+`demo/desk-a5-stop/preview.html` 已交，等用户挑，选完才动 `composer.rs` 渲染；
+② 若引擎把 409 的语义改成「有活但拒绝」，`classify_err` 的 Conflict 一支要跟着改。
+
 ## 2026-12-09 · Desk#73 评审修复：回包追加不覆盖 / 切会话作废上传 / 气泡卡片是渲染层认正文
 
 **D1**：上传那一两秒里输入框仍可编辑，回包把「原文 + 引用」**追加**在当前内容后

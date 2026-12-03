@@ -326,6 +326,26 @@ body `{ content, requestId?, waitMs?, whenBusy?, onAbort? }`。
 
 返回 `{ status: "aborted" }`。当前这轮生成停下。
 
+**Desk-A5（#84）摸清的 durable 语义**（Nous main 源码 + 真产物探针，2026-12-04）：
+
+- **回执不是终态证据**。`abort` 只在 durable 侧提交 `abortRequested` 标记 +
+  终态 entry（`pi.assistant`，`reason: "user_cancel"`，`stopReason: "aborted"`，
+  正文 = 已落库的半截回答并清掉 `pi.live.generation`）+ 把未收敛 submission 结算成
+  `unanswered` / `user_cancel`。慢 afterTool / afterRun 会延长真实停止时间 ——
+  **只有 run / task 的 durable 终态（快照 `live.run` 缺席、任务离场）才写「已停止」**。
+- **409 = 那一刻没有活任务**（引擎直读任务表：`tasks` 空且无 queued/placed 的
+  input submission）。它是 durable 证据（没有活工作可停），不是失败；重发拿同一个
+  答案。注意竞态：`session.cancellation.cancel()` 先于检查落锤 —— 409 回来时
+  在飞的那一轮可能**已经被取消**（实测：task_failed「Request was aborted」随后到）。
+  所以 409 与 200 都只推进到「等证据」，不宣称成功。
+- **幂等**：已有终态 entry 时重放回第一次的回执（逐字节相等），不报错。
+- **撤回排队输入**：会话级 abort 撤回 `onAbort != keep` 的排队项（inbox 数组
+  里消失），`keep` 的留着下一轮答 —— Desk 凭 submission 的 `unanswered` +
+  `user_cancel` 撤乐观气泡，不凭正文匹配。
+- **范围由引擎回答**：普通 abort 打会话里所有活任务（含 run.afterRun 列的）；
+  显式后台任务 abort 是另一个动作（`backgroundTasks.abort` 声明，Nous main
+  现为 `false`，端点还没有 —— Desk 侧查询已备，入口等引擎接线）。
+
 ### GET /v1/device
 
 `{ self, origin, node, startedAt, model, faux, data, catalog, available }`。
