@@ -31,6 +31,24 @@ pub mod triggers;
 pub mod types;
 pub mod upstream;
 
+/// 路径段编码（RFC 3986 的 unreserved 集合，其余一律 `%XX`）。
+///
+/// **只有这一份**：`client.rs` / `triggers.rs` / `agent.rs` 三处曾经各写一遍
+/// （其中两处还漏了 `~`）—— 同一个字符在不同端点上编出两种地址，是那种要抓包才看得出
+/// 来的错。`~` 是 unreserved，编成 `%7E` 虽然合法但没必要。
+pub(crate) fn urlencoding(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char)
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
 pub use capabilities::{
     AgentCapabilities, AgentExtensions, AgentFeatures, BackgroundTasksCapabilities, Capabilities,
     CompactionCapabilities, EventCapabilities, GraphEdge, GraphNodeInfo, Module, ModuleGraph,
@@ -92,3 +110,20 @@ pub use upstream::{
     Sources, States, SkillState, Tree, TreeItem, UpstreamClient, UpstreamError, UpstreamFile, UpstreamOverview,
     UpstreamStatus, upstream_paths, UPSTREAM_PATHS, REPO as UPSTREAM_REPO,
 };
+
+#[cfg(test)]
+mod urlencoding_tests {
+    use super::urlencoding;
+
+    /// unreserved 原样过，其余一律 `%XX`；`~` 是 unreserved（以前两处实现漏了它，
+    /// 同一个名字在两个端点上编出两种地址）。
+    #[test]
+    fn unreserved_passes_through_and_the_rest_is_escaped() {
+        assert_eq!(urlencoding("abcXYZ019-_.~"), "abcXYZ019-_.~");
+        assert_eq!(urlencoding("a b"), "a%20b");
+        assert_eq!(urlencoding("会话"), "%E4%BC%9A%E8%AF%9D");
+        assert_eq!(urlencoding("a/b"), "a%2Fb", "路径段里的 / 必须编掉，不然穿越了");
+        assert_eq!(urlencoding("a?b#c"), "a%3Fb%23c");
+        assert_eq!(urlencoding(""), "");
+    }
+}

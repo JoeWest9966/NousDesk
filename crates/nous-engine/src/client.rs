@@ -10,6 +10,7 @@ use url::Url;
 
 use crate::capabilities::{Capabilities, ModuleGraph};
 use crate::sse::{Frame, SseError};
+use crate::urlencoding;
 use crate::elements::{
     ElementFile, ElementKind, ElementList, ElementPush, ElementReceipt, Elements,
 };
@@ -1870,18 +1871,6 @@ const RESOURCES: &str = "v1/resources";
 /// 元素库的单条路径。`id` 就是文件名，但仍编码：不对未来形状设限，也防 `/` 穿越。
 fn element_url(kind: ElementKind, id: &str) -> String {
     format!("{ELEMENTS}/{}/{}", kind.dir(), urlencoding(id))
-}
-
-/// 最保守的一层：非 `[A-Za-z0-9._-]` 全部百分号编码。
-fn urlencoding(segment: &str) -> String {
-    let mut out = String::with_capacity(segment.len());
-    for b in segment.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-' => out.push(b as char),
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
 }
 
 /// 写请求体：`{ fields, base?, requestId? }`。空值不出现（服务端按缺省处理）。

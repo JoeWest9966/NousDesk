@@ -22,6 +22,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+use crate::urlencoding;
+
 #[derive(Debug, thiserror::Error)]
 pub enum SignalError {
     #[error("网络：{0}")]
@@ -209,20 +211,6 @@ impl SignalClient {
             result: None,
         })
     }
-}
-
-/// 路径段编码。任务 id 是数字或字符串 id，但别赌它永远不含特殊字符。
-fn urlencoding(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.as_bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(*byte as char)
-            }
-            other => out.push_str(&format!("%{other:02X}")),
-        }
-    }
-    out
 }
 
 /// `SignalClient` 会发出的路径模板（`Desk#14` 的路由自检必须把它算进客户端路径表）。

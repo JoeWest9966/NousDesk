@@ -13,6 +13,7 @@ use std::time::Duration;
 use serde::Serialize;
 use url::Url;
 
+use crate::urlencoding;
 use crate::EngineError;
 
 /// 触发器参数声明。`type` 是封闭词表：epoch / number / string / text / boolean / select。
@@ -925,20 +926,6 @@ impl TriggerClient {
             .await?;
         self.json(resp).await
     }
-}
-
-/// n8qkkj 的 query 参数只收名字 / 路径，自己转一下够用（不引 url 的 form 编码）。
-fn urlencoding(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for b in value.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
 }
 
 #[cfg(test)]
