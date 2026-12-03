@@ -116,12 +116,11 @@ nous-app 0.1.50 (build 51fa761b, x86_64-unknown-linux-musl)
   `connect()` 全量重连。**模块启停会连带能力变化** —— 这是现有唯一一条
   「capabilities 变化后 UI 同步」的路径，可作为 reload 后重探 caps 的先例。
 
-## 4. 遗留项 / 卡点
+## 4. 遗留项 / 卡点（2026-12-04 更新）
 
-1. **产物与 wire.md 不同 build**：`51fa761b` 无 `agent` 块（contract 1），
-   check-desk.sh 在它上面红（`sse.snapshot.envelope.session` FAIL）。要么找到
-   `f555d43a` 产物重跑，要么接受「这份产物上 agent 相关断言 SKIP/FAIL 属预期」并
-   写进验证.md。**父会话定**。
+1. ~~产物与 wire.md 不同 build~~ **已定夺（父会话）**：验收一律用
+   `/workspace/bin/nous-app-main`（build `be6fb49d`，含 #156 信封 + `agent` 块，contract 2）；
+   release tag 产物（`51fa761b`）不用于验收。坑已记入 `坑.md` 2026-12-04 那条。
 2. `pi.ext` 真实夹具没拿到（空会话 + ssh 被掐）。按 #145 票体契约建强类型，
    真夹具待上游（同 pi.inbox 的「被上游阻塞」做法）。
 3. native-one 的 spawn 失败原因没探到底（缺 hash 之后仍 crashed）。
