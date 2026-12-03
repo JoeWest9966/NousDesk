@@ -247,7 +247,7 @@ mod tests {
                 "modelId": "m",
                 "usage": usage(2, 3, 0.5),
             })],
-            ..Default::default()
+            extra: Default::default(),
         };
         assert_eq!(entry_usage(&entry).and_then(|u| u.get("totalTokens").cloned()), Some(serde_json::json!(5)));
         // 没有 usage → None。
@@ -255,7 +255,7 @@ mod tests {
             id: serde_json::json!(10),
             kind: "pi.assistant".into(),
             model: vec![serde_json::json!({ "role": "assistant" })],
-            ..Default::default()
+            extra: Default::default(),
         };
         assert!(entry_usage(&bare).is_none());
     }
