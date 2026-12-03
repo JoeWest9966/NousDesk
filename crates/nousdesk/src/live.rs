@@ -64,6 +64,11 @@ pub struct ToolRun {
 ///
 /// 每一件都来自 `wire.md` §「首帧 snapshot」的表；缺的键在 `SseEvent` 里是
 /// `None` / 空表，所以这里没有「有没有这一件」的二义：老引擎没有 = 空。
+// `#79` 的边界是「承接契约，不写状态机」：这一份基线现在只由 `ingest_frame` 填、
+// 由 `Drained` 递给 UI 线程，真正读它的状态机是 Desk-A1 #80（run / submission /
+// connection 分家）与 Desk-A2 #81（工具时间线）。在那之前这几个读口没有调用点 ——
+// 留着是为了 #80 一行接上，而不是让人重新从 `pi.live` 的裸 `Value` 里摸。
+#[allow(dead_code)]
 #[derive(Debug, Clone, Default)]
 pub struct SnapshotState {
     /// 快照的切点（`sessionId` + `seq`）。之后的帧 `seq` 只会更大（不保证 +1）。
@@ -82,6 +87,7 @@ pub struct SnapshotState {
     pub context: Option<nous_engine::ContextBoundary>,
 }
 
+#[allow(dead_code)]
 impl SnapshotState {
     /// run 还在跑吗（`pi.live.run` 有值）。**这不是「正在生成一条消息」** ——
     /// afterRun / onYield 的时候 run 在跑、消息已经收尾了。
@@ -95,9 +101,6 @@ impl SnapshotState {
     }
 
     /// 这条会话此刻在等哪些 signal（`arrived:false` 的那些）。
-    ///
-    /// #79 只把这一份接进来；读它的是 Desk-A1 #80 的状态机（「等待中」那个态）。
-    #[allow(dead_code)]
     pub fn waiting_signals(&self) -> impl Iterator<Item = &nous_engine::Signal> {
         self.signals.iter().filter(|signal| !signal.arrived)
     }
@@ -181,6 +184,10 @@ impl Live {
     ///
     /// 老引擎不带 `sessionId` / `seq` 时走这条：身份是 `None`，行为一字不变
     /// （`wire.md` 的「新旧矩阵」：旧引擎缺信封不许让新 Desk 坏掉）。
+    ///
+    /// 生产路径现在都走 [`Self::ingest_frame`]（`EngineClient::events` 给的就是带信封的
+    /// `Frame`）；这条留给「手上只有一个裸事件」的调用方与单测。
+    #[allow(dead_code)]
     pub fn ingest(&self, event: &SseEvent) {
         let mut state = self.0.lock().unwrap();
         if event.resync_policy() == ResyncPolicy::Refetch {
@@ -252,6 +259,9 @@ impl Live {
     }
 }
 
+// `#79`：这一份是「协议层 → UI 线程」的交接形状。`snapshot` / `resync` 两个字段
+// 现在只有单测在读，真正的消费方是 Desk-A1 #80 的状态机（与 Desk-A11 #90 的重同步）。
+#[allow(dead_code)]
 pub struct Drained {
     pub text: String,
     pub done: bool,

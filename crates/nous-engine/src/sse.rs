@@ -227,9 +227,9 @@ impl SseEvent {
         match self {
             SseEvent::Other { type_name, .. } => {
                 let name = type_name.to_ascii_lowercase();
-                if CRITICAL_FAMILIES.iter().any(|family| name.starts_with(family)) {
-                    ResyncPolicy::Refetch
-                } else if CRITICAL_NAMES.contains(&name.as_str()) {
+                let critical = CRITICAL_FAMILIES.iter().any(|family| name.starts_with(family))
+                    || CRITICAL_NAMES.contains(&name.as_str());
+                if critical {
                     ResyncPolicy::Refetch
                 } else {
                     ResyncPolicy::Ignore
