@@ -179,9 +179,12 @@ impl Live {
             );
             return;
         }
+        // Desk-A8（#87）：`usage_changed` 只驱动软失效（`usage_dirty`），**不重连** ——
+        // 它虽落在 `usage_` 关键族里，但账单屏软失效就够了，重连一次几十 KB 不值。
+        let is_usage_changed = matches!(&frame.event, SseEvent::Other { type_name, .. } if type_name == "usage_changed");
         // 关键状态被一条我们看不懂的帧动过 → 让 UI 权威重拉（`#79` 判据 4）。
         // 认识的帧不走这里：它们已经落进强类型，消费方自己会处理。
-        if frame.resync_policy() == ResyncPolicy::Refetch {
+        if frame.resync_policy() == ResyncPolicy::Refetch && !is_usage_changed {
             log::warn!(
                 "看不懂的帧会改关键状态（type={} session={:?} seq={:?}）：请求权威重拉",
                 frame.event.type_name(),
@@ -214,7 +217,9 @@ impl Live {
     #[cfg_attr(not(test), expect(dead_code, reason = "裸事件入口：生产走 ingest_frame，单测用这条"))]
     pub fn ingest(&self, event: &SseEvent) {
         let mut state = self.0.lock().unwrap();
-        if event.resync_policy() == ResyncPolicy::Refetch {
+        if event.resync_policy() == ResyncPolicy::Refetch
+            && !matches!(event, SseEvent::Other { type_name, .. } if type_name == "usage_changed")
+        {
             log::warn!(
                 "看不懂的帧会改关键状态（type={}）：请求权威重拉",
                 event.type_name()
