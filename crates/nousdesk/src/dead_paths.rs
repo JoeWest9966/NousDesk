@@ -126,6 +126,9 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("GET", "v1/sessions/{id}/entries"),
     ("POST", "v1/sessions/{id}/messages"),
     ("GET", "v1/sessions/{id}/events"),
+    // #79 / Nous#139（B2）：signal 投递。审批门与 park 唤醒都走这一条；门是
+    // `capabilities.agent.features.signals`（`Feature::Signals`），不是 Sessions 模块。
+    ("POST", "v1/tasks/{id}/signal"),
     ("POST", "v1/sessions/{id}/abort"),
     ("POST", "v1/sessions/{id}/fork"),
     ("POST", "v1/sessions/{id}/rename"),
@@ -301,8 +304,18 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
 
 /// 协议层实际拼出的路径模板（不含白名单），用于判据 1 的自动扫描。
 /// 由 `nous-engine` 提供，UI 只读。
-pub fn engine_call_paths() -> &'static [(&'static str, &'static str)] {
+/// 协议层会打出去的全部路径：`EngineClient` 那张表 + 各自独立的小客户端
+/// （置顶 / signal / 上游 / stats）。**只这一处**：任何测试都不许再自己拼一遍
+/// —— 拼漏一条，那条死调用就能从哨兵底下走过去。
+pub fn engine_call_paths() -> Vec<(&'static str, &'static str)> {
     nous_engine::client_paths()
+        .iter()
+        .chain(nous_engine::stats_paths())
+        .chain(nous_engine::pin_paths())
+        .chain(nous_engine::signal_paths())
+        .chain(nous_engine::upstream_paths())
+        .copied()
+        .collect()
 }
 
 #[cfg(test)]
@@ -406,7 +419,7 @@ mod tests {
     #[test]
     fn every_engine_call_path_is_either_live_or_whitelisted() {
         let mut leaked = Vec::new();
-        for &(method, path) in engine_call_paths().iter().chain(nous_engine::stats_paths()) {
+        for &(method, path) in engine_call_paths().iter() {
             let normalized = crate::capability::normalize_path(path);
             if ENGINE_ROUTES.iter().any(|(m, p)| *m == method && *p == normalized) {
                 continue;
@@ -515,36 +528,18 @@ mod tests {
         assert!(!captured.is_empty(), "夹具缺 _captured_at");
         assert!(!version.is_empty(), "夹具缺 _engine_version");
         // 数字改一次就要问一次「为什么」：这条断言是防「夹具被悄悄裁掉一半」的。
-        // 2026-11-28：并入 /v1/{skills,prompts}/duplicate 2 条（内核 feat/skill-prompt-duplicate）。
-        // 2026-12-03：并入 POST …/upstream/preview 与 GET …/upstream/states（170 → 172）。
-        // 2026-12-04：并入 POST …/upstream/purge（Nous#100，172 → 173，Desk#31 换地址 / #29 删订阅）。
-        // 2026-12-04：并入触发器历史 / 回滚 2 条（Desk#36 + 内核 Nous#107，173 → 175），手加。
-        // 2026-12-04：并入清单校验 1 条（Desk#66 + 内核 Nous#115，175 → 176），手加。
-        // 2026-12-04：并入试跑 1 条（Desk#40 + 内核 Nous#108，176 → 177），手加。
-        // 2026-12-04：并入 GET …/trigger-projects/{{name}}/preflight（Desk#69 + 内核 Nous#117，177 → 178）。
-        // 2026-12-05：并入 Desk#42 的 GET /v1/extensions/refs 与 Desk#43 / Nous#111 的 POST /v1/extensions/probe（手加）。
-        // 2026-12-06：并入 GET …/upstream/avatar（订阅源头像代理，Desk#30）。
-        // 2026-12-07：并入 GET …/upstream/{id}/tags 与 {id}/check（内核 #104 版本管理，Desk#34）。
-        // 2026-12-08：main 合入 feat/trigger-history —— 两侧手加端点取并集（178 ∪ 180 → 183）。
-        // 2026-12-08：origin/main 再并入 `POST /v1/repos/extend/rollback`（Desk#67 + 内核 Nous#116，手加），
-        //             183 ∪ 179 → 184；与 `Cargo.lock` 之外唯一真相 routes.json 的 `route_count` 一致。
-        // 2026-12-08：并入 Nous#123 / Desk#73 附件三条，184 → 187；
-        // 2026-12-09 D4（评审）：`/content` 无调用点从夹具移除，187 → 186，手加待真产物复核。
-        // 2026-12-01：并入 `GET /v1/repos/:repo/upstream/diff`（Desk#75 + 内核 Nous#125，186 → 187），手加。
+        // 2026-12-03：**整份按 0.1.50 真产物重抓**（Desk#79 / Nous#156 落地之后），
+        // 187 → 191。此前 18 条是手加的（每一条都带「等真产物复核」的欠账），这一次
+        // 全部由真产物取代，欠账结清。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            187,
-            "0.1.21 真路由器整份重抓 167 条；\
-             2026-12-02 并入 Nous#95 的 POST /v1/modules/{{name}}/enabled（Desk#25，手加，合并部署后复核，168）；\
-             main 并入 skills/prompts 的 duplicate 2 条（169/170）；\
-             2026-12-03 并入上游 preview / states（170 → 172），再并入 purge（172 → 173），手加；\
-             2026-12-04 并入触发器历史 / 回滚 2 条（173 → 175），再并入 validate（→ 176）、test（→ 177）、\
-             preflight（→ 178）；\
-             2026-12-05 再并入 extensions/refs 与 extensions/probe（→ 180），手加；\
-             2026-12-06/07 并入 upstream/avatar（→ 181）与 upstream/{{id}}/tags、{{id}}/check（→ 183），手加；\
-             2026-12-05 main 侧并入 extend/rollback（→ 184 的并集里那条），手加；\
-             2026-12-08 并入附件三条（→ 187），2026-12-09 移除无调用点的 /content（→ 186），手加；\
-             2026-12-01 并入 upstream/diff（→ 187），手加，等 Nous#125 真产物复核"
+            191,
+            "0.1.50（build f555d43a）现抓整份 191 条：\
+             187（上一版，含 18 条手加）→ 191，新增 \
+             `POST /v1/tasks/:id/signal`（Nous#139 B2，Desk#79 接的第一条 signal 端点）、\
+             `GET /v1/models/elements`、`GET /v1/resources/:id/content`、\
+             `PUT /v1/providers/:id/secret`。\
+             路径参数统一成 `:id` 形态（旧夹具里手加的那几条是 `{{id}}`）"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }
@@ -576,12 +571,7 @@ mod tests {
     fn live_client_paths_are_in_routes_fixture() {
         let engine = fixture_engine_paths();
         let mut leaked = Vec::new();
-        for &(method, path) in engine_call_paths()
-            .iter()
-            .chain(nous_engine::stats_paths())
-            .chain(nous_engine::pin_paths())
-            .chain(nous_engine::upstream_paths())
-        {
+        for &(method, path) in engine_call_paths().iter() {
             let key = format!("{} {}", method, crate::capability::normalize_path(path));
             let is_dead = DEAD_PATHS.iter().any(|e| {
                 e.method == method && e.path == crate::capability::normalize_path(path)
@@ -598,12 +588,7 @@ mod tests {
     fn paths_absent_from_fixture_are_in_dead_paths() {
         let engine = fixture_engine_paths();
         let mut unaccounted = Vec::new();
-        for &(method, path) in engine_call_paths()
-            .iter()
-            .chain(nous_engine::stats_paths())
-            .chain(nous_engine::pin_paths())
-            .chain(nous_engine::upstream_paths())
-        {
+        for &(method, path) in engine_call_paths().iter() {
             let key = format!("{} {}", method, crate::capability::normalize_path(path));
             if engine.contains(&key) {
                 continue;
@@ -624,12 +609,7 @@ mod tests {
         let raw = include_str!("../../nous-engine/tests/fixtures/routes.json");
         let fixture: serde_json::Value = serde_json::from_str(raw).unwrap();
         let mut known = std::collections::BTreeSet::new();
-        for &(method, path) in engine_call_paths()
-            .iter()
-            .chain(nous_engine::stats_paths())
-            .chain(nous_engine::pin_paths())
-            .chain(nous_engine::upstream_paths())
-        {
+        for &(method, path) in engine_call_paths().iter() {
             known.insert(format!(
                 "{} {}",
                 method,
@@ -805,10 +785,8 @@ mod source_literal_audit {
         let fixture_paths: Vec<String> = fixture["routes"].as_array().unwrap().iter()
             .map(|r| crate::capability::normalize_path(r["path"].as_str().unwrap()))
             .collect();
-        let client_paths: Vec<String> = nous_engine::client_paths().iter()
-            .chain(nous_engine::stats_paths().iter())
-            .chain(nous_engine::pin_paths().iter())
-            .chain(nous_engine::upstream_paths().iter())
+        let client_paths: Vec<String> = super::engine_call_paths()
+            .iter()
             .map(|(_, p)| crate::capability::normalize_path(p))
             .collect();
         let dead_paths: Vec<String> = super::DEAD_PATHS.iter()
@@ -891,10 +869,22 @@ mod source_literal_audit {
                         } else {
                             None
                         };
+                        // `format!("v1/tasks/{}/signal", id)` 里的 `{}` 归一成 `{op}`，
+                        // 而客户端清单登记的是具名模板（`v1/tasks/{id}/signal`）。两边
+                        // 都是「一段路径参数」，所以 `{op}` 按**任意**占位符匹配。
+                        let anonymous_match = |template: &str| {
+                            template.split('/').count() == expanded.split('/').count()
+                                && template.split('/').zip(expanded.split('/')).all(|(a, b)| {
+                                    a == b
+                                        || (b == "{op}" && a.starts_with('{') && a.ends_with('}'))
+                                })
+                        };
                         let known = fixture_paths.contains(&expanded)
                             || dead_paths.contains(&expanded)
                             || client_paths.iter().any(|p| {
-                                p == &expanded || p.strip_prefix(&expanded).is_some_and(|t| t.starts_with('/'))
+                                p == &expanded
+                                    || anonymous_match(p)
+                                    || p.strip_prefix(&expanded).is_some_and(|t| t.starts_with('/'))
                             })
                             || family.as_ref().is_some_and(|template| {
                                 // `{tail}` 是路径末段的泛化模板：账本里按字面精确匹配。

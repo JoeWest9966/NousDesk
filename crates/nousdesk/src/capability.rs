@@ -1574,8 +1574,11 @@ mod tests {
     #[test]
     fn contract_major_mismatch_is_not_guessed() {
         let c = caps();
-        assert!(!contract_mismatch(&c, 1));
-        assert!(contract_mismatch(&c, 2));
+        // `#79`：客户端认的合同主版本是 2（`#156` 的 agent 块 + 快照九件）。
+        assert_eq!(CLIENT_CONTRACT, 2, "客户端合同版本只在 `CLIENT_CONTRACT` 一处");
+        assert!(!contract_mismatch(&c, 2));
+        assert!(contract_mismatch(&c, 1), "旧引擎报 1 必须出横幅，不猜、不降级");
+        assert!(contract_mismatch(&c, 3));
     }
 
     /// Desk#11 判据 3：presets 路径都归到 `Feature::Presets`，一条不多一条不少。

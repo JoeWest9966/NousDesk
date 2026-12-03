@@ -1,62 +1,372 @@
 {
-  "_captured_at": "2026-12-08",
-  "_engine_version": "0.1.21 + Nous#123",
+  "_captured_at": "2026-12-03",
+  "_engine_version": "0.1.50 + Nous#156",
   "_provenance": {
-    "source": "GET /v1/_routes（`router(AppState::with_source(fake))` 现抓，0.1.21 元素库带锁）",
+    "source": "GET /v1/_routes（nous-app 0.1.50 faux 引擎现抓，整份覆盖）",
     "repo": "JoeWest9966/Nous",
     "branch": "feat/elements-lock",
-    "commit": "feat/elements-lock 5467dcb 之后（0.1.21 + 元素库 /lock）",
-    "host": "远程开发机 cnb.space（临时库 /tmp/eng-store，不是 j1900）",
-    "environment": "faux 引擎 + /workspace/elements-fixture 私库（非 j1900 真数据）",
-    "route_count": 187,
-    "module_count": 15,
-    "patched": "2026-11-22：在 0.1.15 的 139 条上并入触发器工程面 13 条（Nous#95，139 → 152）。2026-11-23：并入 0.1.16 的垃圾站两条（GET /v1/extensions/trash、POST /v1/extensions/trash/purge，152 → 154）。 2026-11-23：元素库七条按真产物核对（154 → 161）；与直接抓 0.1.20 的 `_routes` 逐条相等。 2026-11-23：元素库加锁 `POST /v1/elements/{kind}/{id}/lock`（161 → 162），整份按真路由器重抓，不是手改一条。 2026-11-24：并入插件 README 端点 `GET /v1/plugins/{name}/readme`（内核 docs/plugin-readme 分支，162 → 163）。**这一条是手加的**：j1900 还没部署带该端点的产物，部署后要用真引擎 `/v1/_routes` 复核。 2026-11-27：并入内核 `AboutME_ModuleRelationshipNetwork` 的 `GET /v1/modules/graph`（163 → 164），同样**手加**、同样等部署后复核。 2026-11-24：并入触发器排序面两条（GET/PUT /v1/trigger-projects/order，164 → 166），来自内核 feat/trigger-order，尚未在 j1900 上现抓 —— 上线后重抓整份覆盖这一条。 2026-12-03：并入 `POST /v1/repos/{repo}/upstream/preview`（订前看货，Desk feat/skill-github + 内核 feat/upstream-preview），168 → 169，**手加**（本机没跑真引擎抓 `_routes`，落主线前用真产物复核）。 2026-12-03：并入 `GET /v1/repos/{repo}/upstream/states`（逐条口径，同票），169 → 170，**手加**。2026-12-03：并入上游 preview + states 两条（Desk feat/skill-github + 内核 feat/upstream-preview，170 → 172），**手加**。2026-12-04：并入内核 #100 的 `POST /v1/repos/{repo}/upstream/purge`（Desk#31 换地址时重置旧镜像 / Desk#29 删订阅，172 → 173），**手加**（内核 main 已合 #100，落主线前用真产物 `/v1/_routes` 复核）。 2026-12-04：并入触发器发布历史 / 一键回滚两条（`GET /v1/trigger-projects/history`、`POST /v1/trigger-projects/rollback`，173 → 175），**手加**：Desk feat/trigger-history 手加，等真引擎 `_routes` 复核（内核半边 Nous#107 未部署，本机没跑真引擎）。 2026-12-04：并入清单校验 `POST /v1/trigger-projects/validate`（175 → 176，Desk#66 + 内核 Nous#115），**手加**：内核 feat/trigger-validate 已声明这条（`crates/Trigger/Core/src/routes.rs` 的 `validate_sits_next_to_publish` 测试钉了它），本机没跑真引擎抓 `_routes`，落主线前用真产物复核。 2026-12-04：并入试跑 `POST /v1/trigger-projects/test`（176 → 177，Desk#40 + 内核 Nous#108），**手加**：内核 #108 已合进内核集成分支（`POST /v1/trigger-projects/test`，body `{name, event, params}`），本机没跑真引擎抓 `_routes`，等真产物复核。 2026-12-04：并入 `GET /v1/trigger-projects/{name}/preflight`（Desk#69 + 内核 Nous#117，177 → 178），**手加**：内核分支已声明这条（`crates/Trigger/Core/src/routes.rs` 的 `preflight_is_a_read_only_get_beside_publish`），本机没跑真引擎抓 `_routes`，落主线前用真产物复核。 2026-12-05：并入 Desk#43 / Nous#111 的 `POST /v1/extensions/probe`（只读五步探针，178 → 179），**手加**，等真产物复核：内核分支还没部署，上线后抓 `/v1/_routes` 对一遍。 2026-12-05：并入 `GET /v1/extensions/refs`（Desk#42 引用扫描，179 → 180），**手加**，等 Nous#110 真产物复核。 2026-11-30：j1900 部署 v0.1.46（sha8=cdc8d910）后按真产物 `/v1/_routes` 复核 —— `GET /v1/extensions/refs` 与 `POST /v1/extensions/probe` 均在册（真产物 182 条 / Extend 17 条），两条手加项结清；`draft` 字段同场验过（nous=1 / prompts=1 / skills=2）。  2026-12-06：并入 `GET /v1/repos/{repo}/upstream/avatar`（订阅源头像代理，Desk#30），173 → 174，**手加**（内核落主线后用真产物复核）。 2026-12-07：并入内核 #104 的 `GET /v1/repos/{repo}/upstream/{id}/tags` 与 `{id}/check`（版本管理 Desk#34，174 → 176），**手加**（内核 #104 已合入 Nous main；部署后用真产物 `/v1/_routes` 复核）。 2026-12-08：main 合入 feat/trigger-history（#30/#34 与 #36/#37/#40/#41/#65/#66/#69/#71 同场）——两侧手加端点取并集：触发器 5 条（history / rollback / validate / test / preflight）+ 上游 avatar / tags / check 3 条+ extensions refs / probe 2 条（178 ∪ 180 → 183）。**手加**：落主线前用真产物 `/v1/_routes` 复核，真产物若仍只有 182 条，说明内核那半边（Nous#107/#108/#115/#117）没部署。 2026-12-08：origin/main 再并入 `POST /v1/repos/extend/rollback`（Desk#67 + 内核 Nous#116，手加）；两侧取并集 183 ∪ 179 → 184，等真产物 `/v1/_routes` 复核。 2026-12-05：并入 Desk#67 / Nous#116 的 `POST /v1/repos/extend/rollback`（扩展回滚，178 → 179，**手加**，等 Nous#116 真产物复核；同票 `GET /v1/repos/:repo/history` 走夹具既有 `{repo}` 模板，不另加行）。 2026-12-08：并入 Nous#123 / Desk#73 的附件三条（`POST /v1/resources`、`GET /v1/resources/:id`、`GET /v1/resources/:id/content`，184 → 187，**手加**：内核 feat/resources-123 分支 5 个提交已实现、模块名 `Sessions`、路径 `:id` 形态按夹具既有写法，落主线前用真产物 `/v1/_routes` 复核）。 2026-12-09：移除 `GET /v1/resources/:id/content`（Desk#73 评审 D4：客户端没有调用点，不登记；夹具 187 → 186） 2026-12-01：并入 Desk#75 / 内核 Nous#125 的 `GET /v1/repos/:repo/upstream/diff`（版本之间 diff，186 → 187，**手加**，等 Nous#125 真产物 `/v1/_routes` 复核）。"
+    "commit": "0.1.50 build f555d43a（Nous main @ #156 合入之后）",
+    "host": "远程开发机 cnb.space（/workspace/fixtures-capture，临时库）",
+    "environment": "faux 引擎（NOUS_PROVIDER=faux）+ 空库，非 j1900 真数据",
+    "route_count": 191,
+    "module_count": 16,
+    "patched": "2026-11-22：在 0.1.15 的 139 条上并入触发器工程面 13 条（Nous#95，139 → 152）。2026-11-23：并入 0.1.16 的垃圾站两条（GET /v1/extensions/trash、POST /v1/extensions/trash/purge，152 → 154）。 2026-11-23：元素库七条按真产物核对（154 → 161）；与直接抓 0.1.20 的 `_routes` 逐条相等。 2026-11-23：元素库加锁 `POST /v1/elements/{kind}/{id}/lock`（161 → 162），整份按真路由器重抓，不是手改一条。 2026-11-24：并入插件 README 端点 `GET /v1/plugins/{name}/readme`（内核 docs/plugin-readme 分支，162 → 163）。**这一条是手加的**：j1900 还没部署带该端点的产物，部署后要用真引擎 `/v1/_routes` 复核。 2026-11-27：并入内核 `AboutME_ModuleRelationshipNetwork` 的 `GET /v1/modules/graph`（163 → 164），同样**手加**、同样等部署后复核。 2026-11-24：并入触发器排序面两条（GET/PUT /v1/trigger-projects/order，164 → 166），来自内核 feat/trigger-order，尚未在 j1900 上现抓 —— 上线后重抓整份覆盖这一条。 2026-12-03：并入 `POST /v1/repos/{repo}/upstream/preview`（订前看货，Desk feat/skill-github + 内核 feat/upstream-preview），168 → 169，**手加**（本机没跑真引擎抓 `_routes`，落主线前用真产物复核）。 2026-12-03：并入 `GET /v1/repos/{repo}/upstream/states`（逐条口径，同票），169 → 170，**手加**。2026-12-03：并入上游 preview + states 两条（Desk feat/skill-github + 内核 feat/upstream-preview，170 → 172），**手加**。2026-12-04：并入内核 #100 的 `POST /v1/repos/{repo}/upstream/purge`（Desk#31 换地址时重置旧镜像 / Desk#29 删订阅，172 → 173），**手加**（内核 main 已合 #100，落主线前用真产物 `/v1/_routes` 复核）。 2026-12-04：并入触发器发布历史 / 一键回滚两条（`GET /v1/trigger-projects/history`、`POST /v1/trigger-projects/rollback`，173 → 175），**手加**：Desk feat/trigger-history 手加，等真引擎 `_routes` 复核（内核半边 Nous#107 未部署，本机没跑真引擎）。 2026-12-04：并入清单校验 `POST /v1/trigger-projects/validate`（175 → 176，Desk#66 + 内核 Nous#115），**手加**：内核 feat/trigger-validate 已声明这条（`crates/Trigger/Core/src/routes.rs` 的 `validate_sits_next_to_publish` 测试钉了它），本机没跑真引擎抓 `_routes`，落主线前用真产物复核。 2026-12-04：并入试跑 `POST /v1/trigger-projects/test`（176 → 177，Desk#40 + 内核 Nous#108），**手加**：内核 #108 已合进内核集成分支（`POST /v1/trigger-projects/test`，body `{name, event, params}`），本机没跑真引擎抓 `_routes`，等真产物复核。 2026-12-04：并入 `GET /v1/trigger-projects/{name}/preflight`（Desk#69 + 内核 Nous#117，177 → 178），**手加**：内核分支已声明这条（`crates/Trigger/Core/src/routes.rs` 的 `preflight_is_a_read_only_get_beside_publish`），本机没跑真引擎抓 `_routes`，落主线前用真产物复核。 2026-12-05：并入 Desk#43 / Nous#111 的 `POST /v1/extensions/probe`（只读五步探针，178 → 179），**手加**，等真产物复核：内核分支还没部署，上线后抓 `/v1/_routes` 对一遍。 2026-12-05：并入 `GET /v1/extensions/refs`（Desk#42 引用扫描，179 → 180），**手加**，等 Nous#110 真产物复核。 2026-11-30：j1900 部署 v0.1.46（sha8=cdc8d910）后按真产物 `/v1/_routes` 复核 —— `GET /v1/extensions/refs` 与 `POST /v1/extensions/probe` 均在册（真产物 182 条 / Extend 17 条），两条手加项结清；`draft` 字段同场验过（nous=1 / prompts=1 / skills=2）。  2026-12-06：并入 `GET /v1/repos/{repo}/upstream/avatar`（订阅源头像代理，Desk#30），173 → 174，**手加**（内核落主线后用真产物复核）。 2026-12-07：并入内核 #104 的 `GET /v1/repos/{repo}/upstream/{id}/tags` 与 `{id}/check`（版本管理 Desk#34，174 → 176），**手加**（内核 #104 已合入 Nous main；部署后用真产物 `/v1/_routes` 复核）。 2026-12-08：main 合入 feat/trigger-history（#30/#34 与 #36/#37/#40/#41/#65/#66/#69/#71 同场）——两侧手加端点取并集：触发器 5 条（history / rollback / validate / test / preflight）+ 上游 avatar / tags / check 3 条+ extensions refs / probe 2 条（178 ∪ 180 → 183）。**手加**：落主线前用真产物 `/v1/_routes` 复核，真产物若仍只有 182 条，说明内核那半边（Nous#107/#108/#115/#117）没部署。 2026-12-08：origin/main 再并入 `POST /v1/repos/extend/rollback`（Desk#67 + 内核 Nous#116，手加）；两侧取并集 183 ∪ 179 → 184，等真产物 `/v1/_routes` 复核。 2026-12-05：并入 Desk#67 / Nous#116 的 `POST /v1/repos/extend/rollback`（扩展回滚，178 → 179，**手加**，等 Nous#116 真产物复核；同票 `GET /v1/repos/:repo/history` 走夹具既有 `{repo}` 模板，不另加行）。 2026-12-08：并入 Nous#123 / Desk#73 的附件三条（`POST /v1/resources`、`GET /v1/resources/:id`、`GET /v1/resources/:id/content`，184 → 187，**手加**：内核 feat/resources-123 分支 5 个提交已实现、模块名 `Sessions`、路径 `:id` 形态按夹具既有写法，落主线前用真产物 `/v1/_routes` 复核）。 2026-12-09：移除 `GET /v1/resources/:id/content`（Desk#73 评审 D4：客户端没有调用点，不登记；夹具 187 → 186） 2026-12-01：并入 Desk#75 / 内核 Nous#125 的 `GET /v1/repos/:repo/upstream/diff`（版本之间 diff，186 → 187，**手加**，等 Nous#125 真产物 `/v1/_routes` 复核）。 2026-12-03：**整份按 0.1.50 真产物重抓**（Desk#79 / Nous#156 落地之后）：187 → 191，新增 `POST /v1/tasks/:id/signal`（#139 B2）、`GET /v1/models/elements`、`GET /v1/resources/:id/content`、`PUT /v1/providers/:id/secret`；路径参数统一成 `:id` 形态（旧夹具是手加的 `{id}`）。此后不再逐条手加 —— 手加的 18 条全部由真产物取代。"
   },
   "routes": [
     {
-      "module": "combos",
-      "method": "GET",
-      "path": "/v1/combos/:section"
-    },
-    {
-      "module": "combos",
-      "method": "PATCH",
-      "path": "/v1/combos/:section/:name"
-    },
-    {
-      "module": "combos",
+      "module": "Sessions",
       "method": "POST",
-      "path": "/v1/combos/{section}/{name}/fire"
+      "path": "/v1/sessions/:id/messages"
     },
     {
-      "module": "combos",
-      "method": "POST",
-      "path": "/v1/presets/Ultimate-Template/launch"
-    },
-    {
-      "module": "sessions",
-      "method": "GET",
-      "path": "/v1/sessions"
-    },
-    {
-      "module": "sessions",
-      "method": "GET",
-      "path": "/v1/unread"
-    },
-    {
-      "module": "sessions",
-      "method": "GET",
-      "path": "/v1/origins"
-    },
-    {
-      "module": "sessions",
-      "method": "POST",
-      "path": "/v1/read/:id"
-    },
-    {
-      "module": "device",
+      "module": "Device",
       "method": "GET",
       "path": "/v1/machines"
+    },
+    {
+      "module": "Device",
+      "method": "GET",
+      "path": "/v1/models"
+    },
+    {
+      "module": "Device",
+      "method": "PUT",
+      "path": "/v1/default"
+    },
+    {
+      "module": "Device",
+      "method": "POST",
+      "path": "/v1/catalog/refresh"
+    },
+    {
+      "module": "Device",
+      "method": "POST",
+      "path": "/v1/modules/:name/enabled"
+    },
+    {
+      "module": "Device",
+      "method": "GET",
+      "path": "/v1/device"
+    },
+    {
+      "module": "Device",
+      "method": "GET",
+      "path": "/v1/capabilities"
+    },
+    {
+      "module": "Device",
+      "method": "GET",
+      "path": "/v1/_routes"
+    },
+    {
+      "module": "Device",
+      "method": "GET",
+      "path": "/v1/openapi.json"
+    },
+    {
+      "module": "Device",
+      "method": "GET",
+      "path": "/v1/plugins/:name/readme"
+    },
+    {
+      "module": "Models",
+      "method": "GET",
+      "path": "/v1/models/elements"
+    },
+    {
+      "module": "Models",
+      "method": "PUT",
+      "path": "/v1/providers/:id/secret"
+    },
+    {
+      "module": "Data_DataManager",
+      "method": "GET",
+      "path": "/v1/stats/usage"
+    },
+    {
+      "module": "Data_DataManager",
+      "method": "GET",
+      "path": "/v1/stats/tasks"
+    },
+    {
+      "module": "Data_DataManager",
+      "method": "GET",
+      "path": "/v1/stats/db"
+    },
+    {
+      "module": "Data_DataManager",
+      "method": "GET",
+      "path": "/v1/stats/overview"
+    },
+    {
+      "module": "Data_DataManager",
+      "method": "GET",
+      "path": "/v1/stats/conversations"
+    },
+    {
+      "module": "Data_DataManager",
+      "method": "GET",
+      "path": "/v1/stats/conversation/:id"
+    },
+    {
+      "module": "Data_DataManager",
+      "method": "GET",
+      "path": "/v1/stats/cost"
+    },
+    {
+      "module": "Data_DataManager",
+      "method": "GET",
+      "path": "/v1/stats/health"
+    },
+    {
+      "module": "Data_Archive",
+      "method": "POST",
+      "path": "/v1/sessions/:id/archive"
+    },
+    {
+      "module": "Data_Archive",
+      "method": "GET",
+      "path": "/v1/archive"
+    },
+    {
+      "module": "Data_Archive",
+      "method": "POST",
+      "path": "/v1/archive/:id/restore"
+    },
+    {
+      "module": "Element_Core",
+      "method": "GET",
+      "path": "/v1/elements"
+    },
+    {
+      "module": "Element_Core",
+      "method": "GET",
+      "path": "/v1/elements/:kind"
+    },
+    {
+      "module": "Element_Core",
+      "method": "POST",
+      "path": "/v1/elements/:kind"
+    },
+    {
+      "module": "Element_Core",
+      "method": "GET",
+      "path": "/v1/elements/:kind/:id"
+    },
+    {
+      "module": "Element_Core",
+      "method": "PUT",
+      "path": "/v1/elements/:kind/:id"
+    },
+    {
+      "module": "Element_Core",
+      "method": "DELETE",
+      "path": "/v1/elements/:kind/:id"
+    },
+    {
+      "module": "Element_Core",
+      "method": "POST",
+      "path": "/v1/elements/:kind/:id/lock"
+    },
+    {
+      "module": "Element_Core",
+      "method": "POST",
+      "path": "/v1/elements/push"
+    },
+    {
+      "module": "Presets",
+      "method": "GET",
+      "path": "/v1/presets"
+    },
+    {
+      "module": "Presets",
+      "method": "GET",
+      "path": "/v1/presets/model"
+    },
+    {
+      "module": "Presets",
+      "method": "GET",
+      "path": "/v1/presets/:section"
+    },
+    {
+      "module": "Presets-Admin",
+      "method": "GET",
+      "path": "/v1/presets/:section/order"
+    },
+    {
+      "module": "Presets",
+      "method": "PUT",
+      "path": "/v1/presets/:section/order"
+    },
+    {
+      "module": "Presets",
+      "method": "GET",
+      "path": "/v1/presets/:section/categories"
+    },
+    {
+      "module": "Presets-Admin",
+      "method": "POST",
+      "path": "/v1/presets/:section/categories"
+    },
+    {
+      "module": "Presets-Admin",
+      "method": "POST",
+      "path": "/v1/presets/:section/category"
+    },
+    {
+      "module": "Presets-Admin",
+      "method": "POST",
+      "path": "/v1/presets/:section/create"
+    },
+    {
+      "module": "Presets-Admin",
+      "method": "POST",
+      "path": "/v1/presets/:section/rename"
+    },
+    {
+      "module": "Presets-Admin",
+      "method": "POST",
+      "path": "/v1/presets/:section/archive"
+    },
+    {
+      "module": "Presets-Admin",
+      "method": "POST",
+      "path": "/v1/presets/:section/restore"
+    },
+    {
+      "module": "Presets-Admin",
+      "method": "POST",
+      "path": "/v1/presets/:section/purge"
+    },
+    {
+      "module": "Presets-Admin",
+      "method": "GET",
+      "path": "/v1/presets/:section/validate"
+    },
+    {
+      "module": "Presets-Admin",
+      "method": "POST",
+      "path": "/v1/presets/:section/validate"
+    },
+    {
+      "module": "Presets-Admin",
+      "method": "GET",
+      "path": "/v1/presets/:section/resolve"
+    },
+    {
+      "module": "Presets-Admin",
+      "method": "POST",
+      "path": "/v1/presets/:section/resolve"
+    },
+    {
+      "module": "Presets-Admin",
+      "method": "GET",
+      "path": "/v1/presets/:section/files"
+    },
+    {
+      "module": "Presets-Admin",
+      "method": "GET",
+      "path": "/v1/presets/:section/file"
+    },
+    {
+      "module": "Presets-Admin",
+      "method": "PUT",
+      "path": "/v1/presets/:section/file"
+    },
+    {
+      "module": "Presets-Admin",
+      "method": "GET",
+      "path": "/v1/presets/:section/pending"
+    },
+    {
+      "module": "Presets-Admin",
+      "method": "POST",
+      "path": "/v1/presets/:section/sync"
+    },
+    {
+      "module": "Presets-Admin",
+      "method": "POST",
+      "path": "/v1/presets/:section/publish"
+    },
+    {
+      "module": "Presets-Admin",
+      "method": "POST",
+      "path": "/v1/presets/:section/reload"
+    },
+    {
+      "module": "Presets",
+      "method": "GET",
+      "path": "/v1/presets/:section/:name"
+    },
+    {
+      "module": "Presets",
+      "method": "PUT",
+      "path": "/v1/presets/:section/:name"
+    },
+    {
+      "module": "Presets",
+      "method": "PATCH",
+      "path": "/v1/presets/:section/:name"
+    },
+    {
+      "module": "Presets",
+      "method": "DELETE",
+      "path": "/v1/presets/:section/:name"
+    },
+    {
+      "module": "Presets",
+      "method": "POST",
+      "path": "/v1/presets/:section/:name/copy"
+    },
+    {
+      "module": "Presets",
+      "method": "GET",
+      "path": "/v1/presets/:section/:name/revisions"
+    },
+    {
+      "module": "Presets",
+      "method": "GET",
+      "path": "/v1/presets/:section/:name/revisions/:n"
+    },
+    {
+      "module": "Presets",
+      "method": "POST",
+      "path": "/v1/presets/:section/:name/rollback"
+    },
+    {
+      "module": "Skill",
+      "method": "GET",
+      "path": "/v1/skills"
+    },
+    {
+      "module": "Skill",
+      "method": "GET",
+      "path": "/v1/skills/files"
+    },
+    {
+      "module": "Skill",
+      "method": "GET",
+      "path": "/v1/skills/file"
+    },
+    {
+      "module": "Skill",
+      "method": "PUT",
+      "path": "/v1/skills/file"
+    },
+    {
+      "module": "Skill",
+      "method": "POST",
+      "path": "/v1/skills/create"
+    },
+    {
+      "module": "Skill",
+      "method": "POST",
+      "path": "/v1/skills/publish"
+    },
+    {
+      "module": "Skill",
+      "method": "POST",
+      "path": "/v1/skills/duplicate"
     },
     {
       "module": "env",
@@ -64,247 +374,419 @@
       "path": "/v1/fs/dirs"
     },
     {
-      "module": "repo",
+      "module": "Combos",
+      "method": "GET",
+      "path": "/v1/combos/:section"
+    },
+    {
+      "module": "Combos",
+      "method": "PATCH",
+      "path": "/v1/combos/:section/:name"
+    },
+    {
+      "module": "Combos",
+      "method": "POST",
+      "path": "/v1/combos/:section/:name/fire"
+    },
+    {
+      "module": "Combos",
+      "method": "POST",
+      "path": "/v1/presets/Ultimate-Template/launch"
+    },
+    {
+      "module": "Prompts",
+      "method": "GET",
+      "path": "/v1/prompts"
+    },
+    {
+      "module": "Prompts",
+      "method": "GET",
+      "path": "/v1/prompts/files"
+    },
+    {
+      "module": "Prompts",
+      "method": "GET",
+      "path": "/v1/prompts/file"
+    },
+    {
+      "module": "Prompts",
+      "method": "PUT",
+      "path": "/v1/prompts/file"
+    },
+    {
+      "module": "Prompts",
+      "method": "POST",
+      "path": "/v1/prompts/create"
+    },
+    {
+      "module": "Prompts",
+      "method": "POST",
+      "path": "/v1/prompts/publish"
+    },
+    {
+      "module": "Prompts",
+      "method": "POST",
+      "path": "/v1/prompts/duplicate"
+    },
+    {
+      "module": "Extend",
+      "method": "GET",
+      "path": "/v1/extensions"
+    },
+    {
+      "module": "Extend",
+      "method": "GET",
+      "path": "/v1/extensions/refs"
+    },
+    {
+      "module": "Extend",
+      "method": "POST",
+      "path": "/v1/extensions/reload"
+    },
+    {
+      "module": "Extend",
+      "method": "POST",
+      "path": "/v1/extensions/probe"
+    },
+    {
+      "module": "Extend",
+      "method": "GET",
+      "path": "/v1/extensions/files"
+    },
+    {
+      "module": "Extend",
+      "method": "GET",
+      "path": "/v1/extensions/file"
+    },
+    {
+      "module": "Extend",
+      "method": "PUT",
+      "path": "/v1/extensions/file"
+    },
+    {
+      "module": "Extend",
+      "method": "POST",
+      "path": "/v1/extensions/publish"
+    },
+    {
+      "module": "Extend",
+      "method": "POST",
+      "path": "/v1/extensions/create"
+    },
+    {
+      "module": "Extend",
+      "method": "POST",
+      "path": "/v1/extensions/duplicate"
+    },
+    {
+      "module": "Extend",
+      "method": "POST",
+      "path": "/v1/extensions/install"
+    },
+    {
+      "module": "Extend",
+      "method": "POST",
+      "path": "/v1/extensions/uninstall"
+    },
+    {
+      "module": "Extend",
+      "method": "GET",
+      "path": "/v1/extensions/categories"
+    },
+    {
+      "module": "Extend",
+      "method": "POST",
+      "path": "/v1/extensions/categories"
+    },
+    {
+      "module": "Extend",
+      "method": "POST",
+      "path": "/v1/extensions/category"
+    },
+    {
+      "module": "Extend",
+      "method": "GET",
+      "path": "/v1/extensions/trash"
+    },
+    {
+      "module": "Extend",
+      "method": "POST",
+      "path": "/v1/extensions/trash/purge"
+    },
+    {
+      "module": "Repo",
       "method": "GET",
       "path": "/v1/repos/:repo/status"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "GET",
       "path": "/v1/repos/:repo/pending"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "GET",
       "path": "/v1/repos/:repo/pending/diff"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "GET",
       "path": "/v1/repos/:repo/pending/commit"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "GET",
       "path": "/v1/repos/:repo/history"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "GET",
       "path": "/v1/repos/:repo/history/diff"
     },
     {
-      "module": "repo",
-      "method": "POST",
-      "path": "/v1/repos/:repo/commit"
-    },
-    {
-      "module": "repo",
+      "module": "Repo",
       "method": "POST",
       "path": "/v1/repos/:repo/rollback"
     },
     {
-      "module": "repo",
+      "module": "Repo",
+      "method": "POST",
+      "path": "/v1/repos/:repo/commit"
+    },
+    {
+      "module": "Repo",
       "method": "GET",
       "path": "/v1/repos/:repo/archive"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "POST",
       "path": "/v1/repos/:repo/archive"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "POST",
       "path": "/v1/repos/:repo/restore"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "POST",
       "path": "/v1/repos/:repo/purge"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "GET",
       "path": "/v1/repos/:repo/variants"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "POST",
       "path": "/v1/repos/:repo/variants/bind"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "POST",
       "path": "/v1/repos/:repo/variants/unbind"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "POST",
       "path": "/v1/repos/:repo/variants/branch"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "POST",
       "path": "/v1/repos/:repo/variants/publish"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "POST",
       "path": "/v1/repos/:repo/variants/prune"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "GET",
       "path": "/v1/repos/:repo/variants/usage"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "GET",
       "path": "/v1/repos/:repo/sources"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "POST",
       "path": "/v1/repos/:repo/sources"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "GET",
       "path": "/v1/repos/:repo/upstream"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "POST",
       "path": "/v1/repos/:repo/upstream/refresh"
     },
     {
-      "method": "POST",
-      "path": "/v1/repos/:repo/upstream/preview"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/repos/:repo/upstream/states"
-    },
-    {
-      "module": "repo",
-      "method": "GET",
-      "path": "/v1/repos/:repo/upstream/avatar"
-    },
-    {
-      "module": "repo",
+      "module": "Repo",
       "method": "POST",
       "path": "/v1/repos/:repo/upstream/pin"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "POST",
       "path": "/v1/repos/:repo/upstream/check"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "POST",
       "path": "/v1/repos/:repo/upstream/sync"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "GET",
       "path": "/v1/repos/:repo/upstream/tree"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "GET",
       "path": "/v1/repos/:repo/upstream/file"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "GET",
       "path": "/v1/repos/:repo/upstream/files"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "GET",
       "path": "/v1/repos/:repo/upstream/diff"
     },
     {
-      "module": "repo",
+      "module": "Repo",
+      "method": "POST",
+      "path": "/v1/repos/:repo/upstream/preview"
+    },
+    {
+      "module": "Repo",
+      "method": "GET",
+      "path": "/v1/repos/:repo/upstream/states"
+    },
+    {
+      "module": "Repo",
       "method": "POST",
       "path": "/v1/repos/:repo/upstream/copy"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "POST",
       "path": "/v1/repos/:repo/upstream/adopt"
     },
     {
-      "module": "repo",
+      "module": "Repo",
       "method": "POST",
       "path": "/v1/repos/:repo/upstream/purge"
     },
     {
-      "module": "device",
+      "module": "Repo",
       "method": "GET",
-      "path": "/v1/models"
+      "path": "/v1/repos/:repo/upstream/avatar"
     },
     {
-      "module": "device",
-      "method": "PUT",
-      "path": "/v1/default"
+      "module": "Repo",
+      "method": "GET",
+      "path": "/v1/repos/:repo/upstream/:id/tags"
     },
     {
-      "module": "device",
-      "method": "POST",
-      "path": "/v1/catalog/refresh"
+      "module": "Repo",
+      "method": "GET",
+      "path": "/v1/repos/:repo/upstream/:id/check"
     },
     {
-      "module": "sessions",
+      "module": "Sessions",
+      "method": "GET",
+      "path": "/v1/sessions"
+    },
+    {
+      "module": "Sessions",
       "method": "POST",
       "path": "/v1/sessions"
     },
     {
-      "module": "sessions",
+      "module": "Sessions",
       "method": "GET",
       "path": "/v1/sessions/:id/entries"
     },
     {
-      "module": "sessions",
-      "method": "POST",
-      "path": "/v1/sessions/:id/messages"
-    },
-    {
-      "module": "sessions",
+      "module": "Sessions",
       "method": "GET",
       "path": "/v1/sessions/:id/events"
     },
     {
-      "module": "sessions",
+      "module": "Sessions",
       "method": "POST",
       "path": "/v1/sessions/:id/abort"
     },
     {
-      "module": "sessions",
+      "module": "Sessions",
       "method": "POST",
       "path": "/v1/sessions/:id/fork"
     },
     {
-      "module": "sessions",
+      "module": "Sessions",
       "method": "POST",
       "path": "/v1/sessions/:id/rename"
     },
     {
-      "module": "sessions",
+      "module": "Sessions",
       "method": "POST",
       "path": "/v1/sessions/:id/pin"
     },
     {
-      "module": "sessions",
+      "module": "Sessions",
       "method": "POST",
       "path": "/v1/sessions/:id/config"
     },
     {
-      "module": "sessions",
+      "module": "Sessions",
+      "method": "POST",
+      "path": "/v1/tasks/:id/signal"
+    },
+    {
+      "module": "Sessions",
       "method": "POST",
       "path": "/v1/sessions/:id/purge"
+    },
+    {
+      "module": "Sessions",
+      "method": "GET",
+      "path": "/v1/unread"
+    },
+    {
+      "module": "Sessions",
+      "method": "GET",
+      "path": "/v1/origins"
+    },
+    {
+      "module": "Sessions",
+      "method": "POST",
+      "path": "/v1/read/:id"
+    },
+    {
+      "module": "Sessions",
+      "method": "GET",
+      "path": "/v1/selection"
+    },
+    {
+      "module": "Sessions",
+      "method": "POST",
+      "path": "/v1/selection"
+    },
+    {
+      "module": "Sessions",
+      "method": "GET",
+      "path": "/v1/search"
     },
     {
       "module": "Sessions",
@@ -317,634 +799,174 @@
       "path": "/v1/resources/:id"
     },
     {
-      "module": "archive",
-      "method": "POST",
-      "path": "/v1/sessions/:id/archive"
-    },
-    {
-      "module": "archive",
+      "module": "Sessions",
       "method": "GET",
-      "path": "/v1/archive"
+      "path": "/v1/resources/:id/content"
     },
     {
-      "module": "archive",
-      "method": "POST",
-      "path": "/v1/archive/{id}/restore"
-    },
-    {
-      "module": "sessions",
-      "method": "GET",
-      "path": "/v1/selection"
-    },
-    {
-      "module": "sessions",
-      "method": "POST",
-      "path": "/v1/selection"
-    },
-    {
-      "module": "device",
-      "method": "GET",
-      "path": "/v1/device"
-    },
-    {
-      "module": "skills",
-      "method": "GET",
-      "path": "/v1/skills"
-    },
-    {
-      "module": "skills",
-      "method": "GET",
-      "path": "/v1/skills/files"
-    },
-    {
-      "module": "skills",
-      "method": "GET",
-      "path": "/v1/skills/file"
-    },
-    {
-      "module": "skills",
-      "method": "PUT",
-      "path": "/v1/skills/file"
-    },
-    {
-      "module": "skills",
-      "method": "POST",
-      "path": "/v1/skills/create"
-    },
-    {
-      "module": "skills",
-      "method": "POST",
-      "path": "/v1/skills/publish"
-    },
-    {
-      "module": "skills",
-      "method": "POST",
-      "path": "/v1/skills/duplicate"
-    },
-    {
-      "module": "prompts",
-      "method": "GET",
-      "path": "/v1/prompts/files"
-    },
-    {
-      "module": "prompts",
-      "method": "GET",
-      "path": "/v1/prompts/file"
-    },
-    {
-      "module": "prompts",
-      "method": "PUT",
-      "path": "/v1/prompts/file"
-    },
-    {
-      "module": "prompts",
-      "method": "POST",
-      "path": "/v1/prompts/create"
-    },
-    {
-      "module": "prompts",
-      "method": "POST",
-      "path": "/v1/prompts/publish"
-    },
-    {
-      "module": "prompts",
-      "method": "POST",
-      "path": "/v1/prompts/duplicate"
-    },
-    {
-      "module": "ext",
-      "method": "GET",
-      "path": "/v1/extensions/files"
-    },
-    {
-      "module": "ext",
-      "method": "GET",
-      "path": "/v1/extensions/file"
-    },
-    {
-      "module": "ext",
-      "method": "PUT",
-      "path": "/v1/extensions/file"
-    },
-    {
-      "module": "ext",
-      "method": "POST",
-      "path": "/v1/extensions/publish"
-    },
-    {
-      "module": "prompts",
-      "method": "GET",
-      "path": "/v1/prompts"
-    },
-    {
-      "module": "ext",
-      "method": "GET",
-      "path": "/v1/extensions"
-    },
-    {
-      "module": "ext",
-      "method": "POST",
-      "path": "/v1/extensions/reload"
-    },
-    {
-      "module": "ext",
-      "method": "POST",
-      "path": "/v1/extensions/create"
-    },
-    {
-      "module": "ext",
-      "method": "POST",
-      "path": "/v1/extensions/duplicate"
-    },
-    {
-      "module": "ext",
-      "method": "POST",
-      "path": "/v1/extensions/install"
-    },
-    {
-      "module": "ext",
-      "method": "POST",
-      "path": "/v1/extensions/uninstall"
-    },
-    {
-      "module": "ext",
-      "method": "GET",
-      "path": "/v1/extensions/categories"
-    },
-    {
-      "module": "ext",
-      "method": "POST",
-      "path": "/v1/extensions/categories"
-    },
-    {
-      "module": "ext",
-      "method": "GET",
-      "path": "/v1/extensions/trash"
-    },
-    {
-      "module": "ext",
-      "method": "POST",
-      "path": "/v1/extensions/trash/purge"
-    },
-    {
-      "module": "ext",
-      "method": "POST",
-      "path": "/v1/extensions/category"
-    },
-    {
-      "module": "ext",
-      "method": "POST",
-      "path": "/v1/extensions/probe"
-    },
-    {
-      "module": "ext",
-      "method": "GET",
-      "path": "/v1/extensions/refs"
-    },
-    {
-      "module": "sessions",
-      "method": "GET",
-      "path": "/v1/search"
-    },
-    {
-      "module": "triggers",
+      "module": "Trigger_Core",
       "method": "GET",
       "path": "/v1/triggers"
     },
     {
-      "module": "triggers",
+      "module": "Trigger_Core",
       "method": "POST",
       "path": "/v1/triggers"
     },
     {
-      "module": "triggers",
+      "module": "Trigger_Core",
       "method": "GET",
       "path": "/v1/triggers/categories"
     },
     {
-      "module": "triggers",
+      "module": "Trigger_Core",
       "method": "POST",
       "path": "/v1/triggers/category"
     },
     {
-      "module": "triggers",
-      "method": "POST",
-      "path": "/v1/triggers/{code}/archive"
-    },
-    {
-      "module": "triggers",
-      "method": "POST",
-      "path": "/v1/triggers/{code}/restore"
-    },
-    {
-      "module": "triggers",
-      "method": "POST",
-      "path": "/v1/triggers/{code}/purge"
-    },
-    {
-      "module": "triggers",
-      "method": "POST",
-      "path": "/v1/triggers/{code}/fire"
-    },
-    {
-      "module": "triggers",
-      "method": "GET",
-      "path": "/v1/triggers/{code}/fires"
-    },
-    {
-      "module": "triggers",
+      "module": "Trigger_Core",
       "method": "PATCH",
-      "path": "/v1/triggers/{code}"
+      "path": "/v1/triggers/:code"
     },
     {
-      "module": "triggers",
+      "module": "Trigger_Core",
       "method": "PUT",
-      "path": "/v1/triggers/{code}"
+      "path": "/v1/triggers/:code"
     },
     {
-      "module": "triggers",
+      "module": "Trigger_Core",
+      "method": "POST",
+      "path": "/v1/triggers/:code/archive"
+    },
+    {
+      "module": "Trigger_Core",
+      "method": "POST",
+      "path": "/v1/triggers/:code/restore"
+    },
+    {
+      "module": "Trigger_Core",
+      "method": "POST",
+      "path": "/v1/triggers/:code/purge"
+    },
+    {
+      "module": "Trigger_Core",
+      "method": "POST",
+      "path": "/v1/triggers/:code/fire"
+    },
+    {
+      "module": "Trigger_Core",
+      "method": "GET",
+      "path": "/v1/triggers/:code/fires"
+    },
+    {
+      "module": "Trigger_Core",
       "method": "GET",
       "path": "/v1/trigger-projects"
     },
     {
-      "module": "triggers",
+      "module": "Trigger_Core",
       "method": "GET",
       "path": "/v1/trigger-projects/files"
     },
     {
-      "module": "triggers",
+      "module": "Trigger_Core",
       "method": "GET",
       "path": "/v1/trigger-projects/file"
     },
     {
-      "module": "triggers",
+      "module": "Trigger_Core",
       "method": "PUT",
       "path": "/v1/trigger-projects/file"
     },
     {
-      "module": "triggers",
+      "module": "Trigger_Core",
       "method": "POST",
       "path": "/v1/trigger-projects/create"
     },
     {
-      "module": "triggers",
+      "module": "Trigger_Core",
       "method": "POST",
       "path": "/v1/trigger-projects/publish"
     },
     {
-      "module": "triggers",
+      "module": "Trigger_Core",
       "method": "POST",
       "path": "/v1/trigger-projects/validate"
     },
     {
-      "module": "triggers",
-      "method": "POST",
-      "path": "/v1/trigger-projects/test"
-    },
-    {
-      "module": "triggers",
-      "method": "POST",
-      "path": "/v1/trigger-projects/archive"
-    },
-    {
-      "module": "triggers",
-      "method": "POST",
-      "path": "/v1/trigger-projects/restore"
-    },
-    {
-      "module": "triggers",
-      "method": "POST",
-      "path": "/v1/trigger-projects/purge"
-    },
-    {
-      "module": "triggers",
-      "method": "GET",
-      "path": "/v1/trigger-projects/categories"
-    },
-    {
-      "module": "triggers",
-      "method": "POST",
-      "path": "/v1/trigger-projects/categories"
-    },
-    {
-      "module": "triggers",
-      "method": "POST",
-      "path": "/v1/trigger-projects/category"
-    },
-    {
-      "module": "triggers",
-      "method": "GET",
-      "path": "/v1/trigger-projects/order"
-    },
-    {
-      "module": "triggers",
-      "method": "PUT",
-      "path": "/v1/trigger-projects/order"
-    },
-    {
-      "module": "triggers",
-      "method": "POST",
-      "path": "/v1/trigger-projects/sync"
-    },
-    {
-      "module": "triggers",
+      "module": "Trigger_Core",
       "method": "GET",
       "path": "/v1/trigger-projects/history"
     },
     {
-      "module": "triggers",
+      "module": "Trigger_Core",
       "method": "POST",
       "path": "/v1/trigger-projects/rollback"
     },
     {
-      "module": "triggers",
+      "module": "Trigger_Core",
       "method": "GET",
-      "path": "/v1/trigger-projects/{name}/preflight"
+      "path": "/v1/trigger-projects/:name/preflight"
     },
     {
-      "module": "device",
-      "method": "GET",
-      "path": "/v1/capabilities"
+      "module": "Trigger_Core",
+      "method": "POST",
+      "path": "/v1/trigger-projects/test"
     },
     {
-      "module": "stats",
-      "method": "GET",
-      "path": "/v1/stats/usage"
+      "module": "Trigger_Core",
+      "method": "POST",
+      "path": "/v1/trigger-projects/archive"
     },
     {
-      "module": "stats",
-      "method": "GET",
-      "path": "/v1/stats/tasks"
+      "module": "Trigger_Core",
+      "method": "POST",
+      "path": "/v1/trigger-projects/restore"
     },
     {
-      "module": "stats",
-      "method": "GET",
-      "path": "/v1/stats/db"
+      "module": "Trigger_Core",
+      "method": "POST",
+      "path": "/v1/trigger-projects/purge"
     },
     {
-      "module": "stats",
+      "module": "Trigger_Core",
       "method": "GET",
-      "path": "/v1/stats/overview"
+      "path": "/v1/trigger-projects/categories"
     },
     {
-      "module": "stats",
-      "method": "GET",
-      "path": "/v1/stats/conversations"
+      "module": "Trigger_Core",
+      "method": "POST",
+      "path": "/v1/trigger-projects/categories"
     },
     {
-      "module": "stats",
-      "method": "GET",
-      "path": "/v1/stats/conversation/:id"
+      "module": "Trigger_Core",
+      "method": "POST",
+      "path": "/v1/trigger-projects/category"
     },
     {
-      "module": "stats",
+      "module": "Trigger_Core",
       "method": "GET",
-      "path": "/v1/stats/cost"
+      "path": "/v1/trigger-projects/order"
     },
     {
-      "module": "stats",
-      "method": "GET",
-      "path": "/v1/stats/health"
-    },
-    {
-      "module": "device",
-      "method": "GET",
-      "path": "/v1/openapi.json"
-    },
-    {
-      "module": "presets",
-      "method": "GET",
-      "path": "/v1/presets"
-    },
-    {
-      "module": "presets",
-      "method": "GET",
-      "path": "/v1/presets/model"
-    },
-    {
-      "module": "presets",
-      "method": "GET",
-      "path": "/v1/presets/{section}"
-    },
-    {
-      "module": "presets",
+      "module": "Trigger_Core",
       "method": "PUT",
-      "path": "/v1/presets/{section}/order"
+      "path": "/v1/trigger-projects/order"
     },
     {
-      "module": "presets",
-      "method": "GET",
-      "path": "/v1/presets/{section}/categories"
-    },
-    {
-      "module": "presets",
-      "method": "GET",
-      "path": "/v1/presets/{section}/{name}"
-    },
-    {
-      "module": "presets",
-      "method": "PUT",
-      "path": "/v1/presets/{section}/{name}"
-    },
-    {
-      "module": "presets",
-      "method": "PATCH",
-      "path": "/v1/presets/{section}/{name}"
-    },
-    {
-      "module": "presets",
-      "method": "DELETE",
-      "path": "/v1/presets/{section}/{name}"
-    },
-    {
-      "module": "presets",
+      "module": "Trigger_Core",
       "method": "POST",
-      "path": "/v1/presets/{section}/{name}/copy"
+      "path": "/v1/trigger-projects/sync"
     },
     {
-      "module": "presets",
-      "method": "GET",
-      "path": "/v1/presets/{section}/{name}/revisions"
-    },
-    {
-      "module": "presets",
-      "method": "GET",
-      "path": "/v1/presets/{section}/{name}/revisions/{n}"
-    },
-    {
-      "module": "presets",
-      "method": "POST",
-      "path": "/v1/presets/{section}/{name}/rollback"
-    },
-    {
-      "module": "presets-admin",
-      "method": "GET",
-      "path": "/v1/presets/{section}/order"
-    },
-    {
-      "module": "presets-admin",
-      "method": "POST",
-      "path": "/v1/presets/{section}/categories"
-    },
-    {
-      "module": "presets-admin",
-      "method": "POST",
-      "path": "/v1/presets/{section}/category"
-    },
-    {
-      "module": "presets-admin",
-      "method": "POST",
-      "path": "/v1/presets/{section}/create"
-    },
-    {
-      "module": "presets-admin",
-      "method": "POST",
-      "path": "/v1/presets/{section}/rename"
-    },
-    {
-      "module": "presets-admin",
-      "method": "POST",
-      "path": "/v1/presets/{section}/archive"
-    },
-    {
-      "module": "presets-admin",
-      "method": "POST",
-      "path": "/v1/presets/{section}/restore"
-    },
-    {
-      "module": "presets-admin",
-      "method": "POST",
-      "path": "/v1/presets/{section}/purge"
-    },
-    {
-      "module": "presets-admin",
-      "method": "GET",
-      "path": "/v1/presets/{section}/validate"
-    },
-    {
-      "module": "presets-admin",
-      "method": "POST",
-      "path": "/v1/presets/{section}/validate"
-    },
-    {
-      "module": "presets-admin",
-      "method": "GET",
-      "path": "/v1/presets/{section}/resolve"
-    },
-    {
-      "module": "presets-admin",
-      "method": "POST",
-      "path": "/v1/presets/{section}/resolve"
-    },
-    {
-      "module": "presets-admin",
-      "method": "GET",
-      "path": "/v1/presets/{section}/files"
-    },
-    {
-      "module": "presets-admin",
-      "method": "GET",
-      "path": "/v1/presets/{section}/file"
-    },
-    {
-      "module": "presets-admin",
-      "method": "PUT",
-      "path": "/v1/presets/{section}/file"
-    },
-    {
-      "module": "presets-admin",
-      "method": "GET",
-      "path": "/v1/presets/{section}/pending"
-    },
-    {
-      "module": "presets-admin",
-      "method": "POST",
-      "path": "/v1/presets/{section}/sync"
-    },
-    {
-      "module": "presets-admin",
-      "method": "POST",
-      "path": "/v1/presets/{section}/publish"
-    },
-    {
-      "module": "presets-admin",
-      "method": "POST",
-      "path": "/v1/presets/{section}/reload"
-    },
-    {
-      "module": "elements",
-      "method": "GET",
-      "path": "/v1/elements"
-    },
-    {
-      "module": "elements",
-      "method": "GET",
-      "path": "/v1/elements/{kind}"
-    },
-    {
-      "module": "elements",
-      "method": "GET",
-      "path": "/v1/elements/{kind}/{id}"
-    },
-    {
-      "module": "elements",
-      "method": "PUT",
-      "path": "/v1/elements/{kind}/{id}"
-    },
-    {
-      "module": "elements",
-      "method": "POST",
-      "path": "/v1/elements/{kind}"
-    },
-    {
-      "module": "elements",
-      "method": "DELETE",
-      "path": "/v1/elements/{kind}/{id}"
-    },
-    {
-      "module": "elements",
-      "method": "POST",
-      "path": "/v1/elements/{kind}/{id}/lock"
-    },
-    {
-      "module": "elements",
-      "method": "POST",
-      "path": "/v1/elements/push"
-    },
-    {
-      "module": "device",
-      "method": "GET",
-      "path": "/v1/_routes"
-    },
-    {
-      "module": "server",
-      "method": "GET",
-      "path": "/v1/plugins/{name}/readme"
-    },
-    {
-      "module": "AboutME_ModuleRelationshipNetwork",
+      "module": "About_Modules",
       "method": "GET",
       "path": "/v1/modules/graph"
     },
     {
-      "module": "AboutME_ModuleRelationshipNetwork",
+      "module": "About_Modules",
       "method": "GET",
       "path": "/v1/modules/updates"
-    },
-    {
-      "module": "server",
-      "method": "POST",
-      "path": "/v1/modules/{name}/enabled"
-    },
-    {
-      "module": "Repo",
-      "method": "GET",
-      "path": "/v1/repos/{repo}/upstream/{id}/tags"
-    },
-    {
-      "module": "Repo",
-      "method": "GET",
-      "path": "/v1/repos/{repo}/upstream/{id}/check"
     }
   ]
 }
