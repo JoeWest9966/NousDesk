@@ -47,6 +47,10 @@ pub struct UiNotices {
     pub foreground_error: Option<String>,
     /// 后台任务失败（afterRun / compaction / 后台工具）：只记账，**不动前台**。
     pub background_failures: Vec<(i64, String)>,
+    /// Desk-A5（#84）：这一帧里被 abort 撤回的排队输入（`onAbort: withdraw`）。
+    /// UI 凭 submissionId 撤掉对应的乐观气泡 —— `keep` 的项不在这张单里，
+    /// 留在队列里下一轮被答（历史整份替换，不重复气泡）。
+    pub submission_withdrawn: Vec<i64>,
 }
 
 /// 一条 assistant message 的现场。**一条 submission/run 可以有多条**（onYield
@@ -124,6 +128,10 @@ pub enum UnansweredReason {
     /// `reset`：会话上下文被重置（handoff），这一轮没答完。
     Reset,
     /// `abort`：被中止（含用户按停止）。按预期处理，不出红条。
+    ///
+    /// Desk-A5（#84）：引擎的归因字面量有三种 —— `user_cancel`（durable 取消
+    /// 的正式 reason）、`aborted` / `interrupted`（工具被中断、abort 的另一种
+    /// 措辞）。**全是预期停止**，一律不出「模型失败」红条与错误音。
     Abort,
     /// `model_error`：模型 / 生成失败。真故障。
     ModelError,
@@ -139,7 +147,11 @@ impl UnansweredReason {
             Self::TurnLimit
         } else if text.contains("reset") {
             Self::Reset
-        } else if text.contains("abort") {
+        } else if text.contains("abort")
+            || text.contains("user_cancel")
+            || text.contains("interrupted")
+        {
+            // `user_cancel`（durable 取消）/ `aborted` / `interrupted`：预期停止。
             Self::Abort
         } else if text.contains("model")
             || text.contains("error")
@@ -187,6 +199,10 @@ pub struct TaskState {
     pub kind: Option<String>,
     pub background: Option<bool>,
     pub status: Option<String>,
+    /// `abortRequested`（durable 取消标记，全库唯一写点在引擎）。
+    /// Desk-A5：收尾中的证据 —— 重启 / 重连后从快照恢复同一个停止过程
+    /// 靠它；generation 任务带它挂掉 = 预期停止（不出红条）。
+    pub abort_requested: bool,
     /// `task_failed` 归因到这条任务时写上（不动前台 submission）。
     pub failed: Option<String>,
 }
@@ -290,6 +306,7 @@ impl SessionState {
                 kind: task.kind.clone(),
                 background: task.background,
                 status: task.status().map(|s| s.to_string()),
+                abort_requested: task.abort_requested.unwrap_or(false),
                 failed: None,
             })
             .collect();
@@ -510,6 +527,14 @@ impl SessionState {
                             .any(|message| message.finalized);
                         if reason.is_error() {
                             self.notices.foreground_error = Some(reason.human_text().to_string());
+                        } else {
+                            // 判据 9：预期停止（abort / user_cancel）不出红条；
+                            // 但撤回的那条排队输入要记账 —— UI 撤乐观气泡。
+                            if matches!(reason, UnansweredReason::Abort)
+                                && let Some(id) = id
+                            {
+                                self.notices.submission_withdrawn.push(id);
+                            }
                         }
                         if let Some(id) = id {
                             upsert_submission(
@@ -581,6 +606,21 @@ impl SessionState {
             .as_ref()
             .is_some_and(|run| run.task_id == Some(id));
         if is_generation {
+            // Desk-A5：这个任务带 `abortRequested`（durable 取消已送达）——
+            // generation 任务挂掉是**预期停止**（用户按了停止），不是模型故障：
+            // 结算这一轮、不出红条、不进后台失败账（判据 9）。
+            if self
+                .tasks
+                .iter()
+                .any(|task| task.id == id && task.abort_requested)
+            {
+                self.notices.run_settled = true;
+                self.notices.answered = self.messages.iter().any(|m| m.finalized);
+                if let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) {
+                    task.failed = Some(message.to_string());
+                }
+                return;
+            }
             // 前台这一轮结算（红条 + composer 恢复发）：旧 Desk 里 task_failed
             // 也是「done」，不能只出红条不收场 —— 否则 composer 永远停在「停止」。
             self.notices.foreground_error = Some(format!("生成失败：{message}"));
@@ -600,6 +640,17 @@ impl SessionState {
     #[expect(dead_code, reason = "恢复后查询")]
     pub fn foreground_error(&self) -> Option<String> {
         self.notices.foreground_error.clone()
+    }
+
+    /// Desk-A5（#84）：停止过程的 durable 证据 —— `(run 还在场, 有没有任务带
+    /// `abortRequested`)`。`stop_state.rs` 那台纯状态机的唯一事实来源：
+    /// 重连 / Desk 重启 / 引擎重启后从快照恢复**同一个**停止过程（判据 6），
+    /// 不凭本地布尔宣称成功（判据：Stop 请求发出后杀引擎）。
+    pub fn stop_evidence(&self) -> (bool, bool) {
+        (
+            self.run.is_some(),
+            self.tasks.iter().any(|task| task.abort_requested),
+        )
     }
 
     /// 按 durable id 查一条 submission（Desk-A4：不再用单一 `pending` 代表全部）。
@@ -1050,6 +1101,101 @@ mod tests {
         assert!(!UnansweredReason::Reset.is_error());
         assert!(UnansweredReason::ModelError.is_error());
         assert!(UnansweredReason::TurnLimit.is_error(), "用户要知道");
+    }
+
+    /// Desk-A5（#84）判据 9：`user_cancel` / `aborted` / `interrupted` 是**预期停止**
+    /// —— 不出「模型失败」红条、不响错误音。durable 取消的正式归因是 `user_cancel`；
+    /// `aborted` / `interrupted` 是工具中断与 abort 的另一种措辞。
+    #[test]
+    fn user_cancel与aborted与interrupted_按预期停止分类() {
+        for reason in ["user_cancel", "aborted", "interrupted", "user aborted", "User_Cancel"] {
+            assert_eq!(
+                UnansweredReason::classify(reason),
+                UnansweredReason::Abort,
+                "{reason} 是预期停止，不出红条"
+            );
+            assert!(!UnansweredReason::classify(reason).is_error());
+        }
+        // 真故障照旧红。
+        assert_eq!(
+            UnansweredReason::classify("model_error"),
+            UnansweredReason::ModelError
+        );
+        assert_eq!(UnansweredReason::classify("provider 500"), UnansweredReason::ModelError);
+    }
+
+    /// Desk-A5（#84）：generation 任务带 `abortRequested` 挂掉 = 预期停止 ——
+    /// 结算这一轮、不出红条、不进后台失败账（用户按了停止，不是模型故障）。
+    /// Desk 重启后（本地 `user_stopped` 布尔没了）同样不出红条：证据在 durable
+    /// 任务记录里，不在本机布尔。
+    #[test]
+    fn generation任务带abortRequested挂掉是预期停止() {
+        let mut state = SessionState::new(1);
+        state.apply_snapshot(&parse(snapshot(
+            run_of(70),
+            vec![nous_engine::Task {
+                id: 70,
+                kind: Some("pi.generation".into()),
+                abort_requested: Some(true),
+                ..Default::default()
+            }],
+            vec![],
+            Some(nous_engine::sse::Generation {
+                message: Some(serde_json::json!({
+                    "role": "assistant",
+                    "content": [{ "type": "text", "text": "写了一半" }]
+                })),
+                ..Default::default()
+            }),
+        )));
+        state.apply_event(&assistant_end("e-half"), 1);
+
+        state.apply_event(
+            &SseEvent::TaskFailed {
+                message: Some("任务 70 失败：Request was aborted".into()),
+                task_id: Some(serde_json::json!(70)),
+            },
+            1,
+        );
+        let notices = state.take_notices();
+        assert!(notices.foreground_error.is_none(), "预期停止不许红条");
+        assert!(notices.run_settled, "generation 任务终态 = 本轮结算（composer 恢复发）");
+        assert!(notices.background_failures.is_empty(), "不进后台账");
+        assert_eq!(
+            state.tasks[0].failed.as_deref(),
+            Some("任务 70 失败：Request was aborted")
+        );
+    }
+
+    /// Desk-A5（#84）：停止的 durable 证据 —— 快照里任务带 `abortRequested` +
+    /// run 还在场 = 收尾中；run 不在场 = 已停止。重连 / Desk 重启 / 引擎重启
+    /// 都从这一份证据恢复同一个停止过程。
+    #[test]
+    fn 停止证据从快照恢复() {
+        let mut state = SessionState::new(1);
+        state.apply_snapshot(&parse(snapshot(
+            run_of(70),
+            vec![nous_engine::Task {
+                id: 70,
+                kind: Some("pi.generation".into()),
+                abort_requested: Some(true),
+                ..Default::default()
+            }],
+            vec![],
+            None,
+        )));
+        assert_eq!(state.stop_evidence(), (true, true), "收尾中");
+
+        // 引擎重启后 run 收场：终态证据。
+        state.apply_snapshot(&parse(snapshot(None, vec![], vec![], None)));
+        assert_eq!(state.stop_evidence(), (false, false), "run 不在场 = 已停止");
+
+        // park 夹具那样的任务没有 abortRequested：证据说「没在停止」。
+        let mut park = SessionState::new(1);
+        park.apply_snapshot(&fixture(
+            include_str!("../../../crates/nous-engine/tests/fixtures/agent/park.json"),
+        ));
+        assert_eq!(park.stop_evidence(), (true, false));
     }
 
     /// submission 事件按 durable submissionId 关联（不用数组下标 / 到达顺序）。

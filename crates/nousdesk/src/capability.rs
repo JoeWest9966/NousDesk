@@ -452,6 +452,25 @@ pub fn agent_gate(caps: &Capabilities, feature: Feature) -> Gate<'_> {
     }
 }
 
+/// Desk-A5（#84）：**显式停止后台任务**单独判 —— `backgroundTasks.abort` 这一件。
+///
+/// 普通 Stop 是会话级 abort（范围由引擎回答，Desk 不遍历父子任务自己算级联）；
+/// 显式后台停止是**另一个有明确对象的动作**，必须引擎单独声明才存在。
+/// 三件（observe / signal / abort）是分开的值：observe / signal 亮着**不代表**
+/// abort 亮着（`Feature::BackgroundTasks` 的整项门是「有一件能用」，拿它当
+/// truthy 会把「看得见但停不掉」说成能停）。
+///
+/// 今天部署引擎 `abort: false` —— 查询存在是为了引擎翻成 true 时 Desk 不需要
+/// 再动判定层；UI 入口（后台任务面板那颗「停止」）等 demo 定案 + 引擎接线后接。
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "后台任务面板入口（demo/desk-a5-stop 定案 + 引擎声明后消费）")
+)]
+pub fn background_tasks_abort_enabled(caps: &Capabilities) -> bool {
+    caps.agent()
+        .is_some_and(|agent| agent.background_tasks().abort)
+}
+
 /// **判定分派的唯一一处**：agent 面走 [`agent_gate`]（读 `capabilities.agent`），
 /// 页面级走 [`gate`]（读模块 `enabled`）。
 ///
@@ -1919,6 +1938,17 @@ mod tests {
         .unwrap()
     }
 
+    /// 没有 `agent` 块的 capabilities（老引擎形状：一律不可用，不猜）。
+    fn caps_without_agent() -> Capabilities {
+        serde_json::from_value(serde_json::json!({
+            "contract": 2,
+            "server": { "name": "nous", "version": "0.1.50" },
+            "modules": [{ "name": "Sessions", "enabled": true, "endpoints": [] }],
+            "runtime": { "provider": { "configured": true, "kind": "real" } },
+        }))
+        .unwrap()
+    }
+
     /// 引擎报的那份 `agent` 块（`#156` 的 0.1.50 现抓值）。逐格判：声明 `true` 的亮，
     /// 声明 `false` 的灰 —— **一个都不许靠「模块开着」蒙过去**。
     #[test]
@@ -1953,6 +1983,31 @@ mod tests {
                 if expected { "亮" } else { "灰" }
             );
         }
+    }
+
+    /// Desk-A5（#84）：显式后台停止单独判 `backgroundTasks.abort` —— observe /
+    /// signal 亮着**不代表**能停（三件是分开的值，整项门不许当 truthy）；
+    /// 没有 `agent` 块（老引擎）一律 false，不猜。
+    #[test]
+    fn background_tasks_abort_is_its_own_switch() {
+        let caps = caps_with_agent(serde_json::json!({
+            "backgroundTasks": { "observe": true, "signal": true, "abort": false }
+        }));
+        assert!(!background_tasks_abort_enabled(&caps), "看得见 / 投得进 ≠ 停得掉");
+        assert!(matches!(
+            agent_gate(&caps, Feature::BackgroundTasks),
+            Gate::Enabled
+        ), "整项门照旧（有一件能用）");
+
+        let caps = caps_with_agent(serde_json::json!({
+            "backgroundTasks": { "observe": true, "signal": true, "abort": true }
+        }));
+        assert!(background_tasks_abort_enabled(&caps), "abort 单独亮了");
+
+        let caps = caps_with_agent(serde_json::json!({}));
+        assert!(!background_tasks_abort_enabled(&caps), "没声明 = 不行，不猜");
+        // 老引擎（没有 agent 块）：`agent()` 是 None → 一律 false。
+        assert!(!background_tasks_abort_enabled(&caps_without_agent()));
     }
 
     /// 压缩对象**不许当 truthy**：三件全 false 就是不可用。

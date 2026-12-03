@@ -1187,6 +1187,114 @@ async fn main() {
     assert_line(appended > 0, "sse.entry_appended", appended);
     assert_line(ends > 0, "sse.message_end", ends);
 
+    // ── Desk-A5（#84）：停止契约 —— 停止是请求，回执不是终态证据 ──────
+    // faux 的生成是瞬时的：abort 落在收尾窗口，两种回执形状都可能（200 幂等
+    // 回放 / 409 无活可停）。钉的是「不是 5xx」+「轮子收敛（durable 终态）」：
+    // submission 收敛成 unanswered（abort 归因）或正常答完，entry 历史里
+    // 用户消息在、assistant 终态 entry 的 reason 是 done / user_cancel。
+    let stop_id = good
+        .create(&CreateSession {
+            name: Some("desk-probe-stop".into()),
+            model: Some(serde_json::json!({
+                "provider": "faux",
+                "modelId": "echo",
+            })),
+            template: Some(None),
+            ..Default::default()
+        })
+        .await
+        .expect("建停止探针会话 201")
+        .id;
+    let _stop_submission = good
+        .send_message(stop_id, "stop me", "desk-probe-stop", None, None)
+        .await
+        .expect("停止会话发消息 202");
+    let stop_status = match good.abort(stop_id).await {
+        Ok(_) => 200,
+        Err(EngineError::Engine { status, .. }) => status,
+        Err(other) => {
+            println!("ASSERT FAIL stop.receipt | 停止回执不是 200/409：{other:?}");
+            std::process::exit(1);
+        }
+    };
+    assert_line(
+        stop_status == 200 || stop_status == 409,
+        "stop.receipt",
+        format!("HTTP {stop_status}（200 = 送达，409 = 那一刻没活 —— 都不是失败）"),
+    );
+
+    // durable 终态证据：轮子收敛 —— submission 变 unanswered（abort 归因）
+    // 或从活跃清单里消失（答完了）。SSE 快照轮询，最多 10 秒。
+    let mut settled = false;
+    let mut reason = "未收敛".to_string();
+    let stop_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut stop_stream = good.events(stop_id).await.expect("SSE 200").boxed_local();
+    while tokio::time::Instant::now() < stop_deadline && !settled {
+        let frame = tokio::time::timeout(Duration::from_secs(5), stop_stream.next())
+            .await
+            .expect("SSE 帧及时");
+        let Some(frame) = frame else { break };
+        let frame: Frame = frame.expect("SSE 帧可解析");
+        match frame.event {
+            SseEvent::Snapshot(snapshot) => {
+                let Some(sub) = snapshot
+                    .submissions
+                    .iter()
+                    .find(|s| s.request_id.as_deref() == Some("desk-probe-stop"))
+                else {
+                    // 活跃清单里没有了 = 答完了（answered 不进快照）。
+                    settled = true;
+                    reason = "answered".into();
+                    continue;
+                };
+                reason = sub.status.clone().unwrap_or_default();
+                settled =
+                    !matches!(sub.status.as_deref(), Some("queued") | Some("placed"));
+            }
+            SseEvent::Submission { record, .. } if record.as_ref().is_some_and(|r| {
+                r.status.as_deref() == Some("unanswered")
+            }) => {
+                settled = true;
+                reason = "unanswered".into();
+            }
+            _ => {}
+        }
+    }
+    assert_line(settled, "stop.settled", format!("submission 收敛：{reason}"));
+
+    // 历史：用户消息在（停止不清聊天）；assistant 终态 entry 的 reason
+    // ∈ {done, user_cancel}（瞬时答完 / durable abort 归因）。
+    let stop_entries = good.entries(stop_id).await.expect("停止会话历史可读");
+    assert_line(
+        stop_entries
+            .items
+            .iter()
+            .any(|e| e.kind == "pi.user"),
+        "stop.user-entry-kept",
+        "停止不清聊天：用户消息保留",
+    );
+    let terminal_reason = stop_entries
+        .items
+        .iter()
+        .rev()
+        .find(|e| e.kind == "pi.assistant")
+        .and_then(|e| {
+            e.extra
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        });
+    assert_line(
+        terminal_reason.as_deref() == Some("done")
+            || terminal_reason.as_deref() == Some("user_cancel")
+            || terminal_reason.is_none(),
+        "stop.terminal-reason",
+        format!(
+            "{terminal_reason:?}（done = 瞬时答完；user_cancel = durable abort 归因；\
+             none = 竞态形状 —— abort 早于首个输出，本来就没有终态 entry）"
+        ),
+    );
+
     // ── 历史里必须有一条 reason=done 的 assistant entry ─────────────
     let mut found = false;
     let mut last = Vec::new();

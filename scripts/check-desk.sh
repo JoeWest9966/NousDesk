@@ -239,7 +239,8 @@ done
 # - `sse.snapshot.cut.seq` / `.live` 掉了 → 引擎声明了快照九件却没真给。
 for assert_name in sse.snapshot sse.snapshot.envelope.session sse.snapshot.envelope.seq \
                   sse.snapshot.session sse.snapshot.cut.seq sse.snapshot.live \
-                  sse.frame.session sse.message_start sse.entry_appended sse.message_end; do
+                  sse.frame.session sse.message_start sse.entry_appended sse.message_end \
+                  stop.receipt stop.settled stop.user-entry-kept stop.terminal-reason; do
   grep -q "^ASSERT OK $assert_name" "$WORK/positive.log" \
     || { echo "FAIL: SSE 信封 / 快照基线少了一条断言：$assert_name"; \
          echo "      （若是 SKIP：引擎没有 capabilities.agent —— Desk 认 contract 2，换新引擎再跑）"; \
