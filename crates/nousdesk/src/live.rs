@@ -292,6 +292,7 @@ pub struct Drained {
     pub snapshot: Option<SnapshotState>,
     /// `usage_changed` 事件到过（Desk-A8 / #87 判据 5）。UI 据此软失效用量缓存，
     /// 不主动拉全量、不重建六屏。
+    #[cfg_attr(not(test), expect(dead_code, reason = "由 #80 消费"))]
     pub usage_dirty: bool,
 }
 

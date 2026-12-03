@@ -22,7 +22,6 @@
 
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
 use serde_json::Value;
 
 /// `pi.usage` 文档的 `kind`（`wire.md` §「首帧 snapshot」的 documents 表）。
