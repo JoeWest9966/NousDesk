@@ -1400,7 +1400,13 @@ body { padding: 20px 0 90px; }
 .main.p11 { position: relative; }
 .hchip.ok { color: var(--ok); border-color: var(--line); }
 .hchip.bad { color: var(--danger); border-color: var(--line); }
-.p11-more { background: transparent; border: 0; cursor: pointer; font-size: 13px; }
+.p11-more { height: 24px; padding: 0 9px; font-size: .72em; color: var(--text2); cursor: pointer; }
+.p11-more .kbd7 { font-family: MonoFallback, monospace; font-size: .92em; color: var(--faint);
+  border: 1px solid var(--line); border-radius: 3px; padding: 0 3px; }
+.main.p11 .cbody { position: relative; }
+.p11-scrim { position: absolute; inset: 0; z-index: 6; background: rgba(0,0,0,.13); cursor: pointer; }
+.p11-scrim[hidden] { display: none; }
+.p11-sover { font-size: .62em; color: var(--muted); margin-left: auto; white-space: nowrap; }
 
 .p11-scope { flex: none; margin: 0 calc(16px * var(--den)) 6px; }
 .p11-sum { width: 100%; display: flex; align-items: center; gap: 6px; font: inherit;
@@ -2883,7 +2889,7 @@ RUN abort.settling…</div></div></div>
     </div>
     <div class="cover"><span class="cov"><b>✓</b> 五态</span><span class="cov"><b>✓</b> 可点击</span><span class="cov"><b>✓</b> 范围折叠</span><span class="cov"><b>✓</b> 二级台账</span><span class="cov"><b>✓</b> withdraw/keep</span></div>
   </div>
-  <p class="scalehint">默认皮 · 1280×800 · 停止键 104px（原发送位）· 范围折叠默认收起 = 只多一行（约 34px）· 台账 424×424 右滑、不盖输入区 · 失败卡 540px 只在失败时出现</p>
+  <p class="scalehint">默认皮 · 1280×800 · 停止键 104px（原发送位）· 台账入口在聊天区顶栏「运行台账 ⌘.」· 范围折叠默认收起 = 只多一行（约 34px）· 两者都是点栏外即收起 · 失败卡 540px 只在失败时出现</p>
   <div class="p11-ctl" id="p11-ctl">
     <span class="t">评审控制</span>
     <button type="button" data-p11="stop">■ 停止</button>
@@ -2932,7 +2938,7 @@ RUN abort.settling…</div></div></div>
             <span class="cs">run 70 · seq 1483</span>
             <span class="grow"></span>
             <span class="hchip" id="p11-chip"><span class="sdot warn"></span><span id="p11-chiptx">可停止 · 0:52</span></span>
-            <button type="button" class="hicon p11-more" data-p11="ledger" title="运行台账（⌘.）" aria-label="运行台账">⋯</button>
+            <button type="button" class="hbtn p11-more" data-p11="ledger" title="运行台账（⌘.）">运行台账<span class="kbd7">⌘.</span></button>
           </div>
           <div class="cbody" id="p11-body">
             <div class="msg me"><div class="mav">我</div><div class="bub">跑一遍 check-desk，把 abort 那几条也验了。慢 afterRun 也算上。</div></div>
@@ -2945,6 +2951,7 @@ RUN abort.settling · 等 task 701 hooks…</div></div></div>
               <div class="p11-qi" id="p11-q-kp"><span class="mode">steer</span><span class="b">顺便看一眼 409 那条</span><span class="badge keep">keep</span><span class="res" hidden>保留 · 下一轮作答，不重复气泡</span></div>
             </div>
             <div class="p11-ev" id="p11-ev" hidden><span class="sdot ok"></span><span>run 70 离场 · <code>pi.assistant</code> 已落库（<code>user_cancel</code>）· 回执 200 只代表送达</span></div>
+            <div class="p11-scrim" id="p11-scrim" hidden aria-hidden="true"></div>
           </div>
           <div class="p11-scope">
             <button type="button" class="p11-sum" id="p11-sum" aria-expanded="false" aria-controls="p11-groups">
@@ -3013,7 +3020,7 @@ RUN abort.settling · 等 task 701 hooks…</div></div></div>
           </div>
           <div class="p11-sheet" id="p11-sheet" hidden>
             <div class="p11-shead">
-              <div><div class="t">运行台账</div><div class="s">#84 当前会话 · 只读 · seq 1483</div></div>
+              <div><div class="t">运行台账</div><div class="s">#84 当前会话 · 只读 · seq 1483 · <b>点外面或 Esc 收起</b></div></div>
               <button type="button" class="p11-x" data-p11="ledger" aria-label="关闭台账">✕</button>
             </div>
             <div class="p11-sbody">
@@ -3044,8 +3051,8 @@ RUN abort.settling · 等 task 701 hooks…</div></div></div>
       <h3>信息架构 / 位置</h3>
       <ul>
         <li>停止键在输入卡右下（原「发送」位，微信肌肉记忆）；五态只换这一颗键的文案与配色。</li>
-        <li>键上方一行范围摘要，点开才是 09 的三段归属 + 排队输入；收起时只占一行（≈34px），展开上限 296px 并在内部滚动。</li>
-        <li>台账是 <code>⌘.</code> / 顶栏 <code>⋯</code> 的二级视图，不占页签、不抢常驻空间；右滑也只盖聊天，停止键仍在原位可见。</li>
+        <li>键上方一行范围摘要，点开才是 09 的三段归属 + 排队输入；收起时只占一行（≈34px），展开上限 296px 并在内部滚动，点这一栏以外任意处收起。</li>
+        <li>台账入口在聊天区顶栏右侧「运行台账 ⌘.」（不做页签、不常驻）；点台账外面（聊天区遮罩）/ 点输入区 / 按 Esc 都收起，不用去戳右上那颗 ✕。</li>
         <li>失败卡只在 failed 这一态接管，两个选择：原样再发 / 让它跑完。</li>
       </ul>
       <h3>代价</h3>
@@ -3727,38 +3734,48 @@ document.addEventListener('keydown', (e) => {
     byId('p11-sum').setAttribute('aria-expanded', String(on));
   }
   function ledgerOpen() { return !byId('p11-sheet').hidden; }
-  function toggleLedger() { byId('p11-sheet').hidden = ledgerOpen(); }
+  function openLedger() { byId('p11-sheet').hidden = false; byId('p11-scrim').hidden = false; }
+  function closeLedger() { byId('p11-sheet').hidden = true; byId('p11-scrim').hidden = true; }
+  function toggleLedger() { if (ledgerOpen()) closeLedger(); else openLedger(); }
   function resetAll() {
     clearTimers();
     clearTimeout(flashT);
     failNext = false; armBtn(false);
     setExpanded(false);
-    byId('p11-sheet').hidden = true;
+    closeLedger();
     elapsed = 0;
     go('idle');
   }
 
   document.addEventListener('click', function (e) {
-    var t = e.target.closest('[data-p11]');
-    if (t && t.closest('#p11')) {
-      var a = t.getAttribute('data-p11');
+    var inP11 = !!e.target.closest('#p11');
+    var act = inP11 ? e.target.closest('[data-p11]') : null;
+    var isLedgerBtn = !!(act && act.getAttribute('data-p11') === 'ledger');
+    var inSheet = !!(inP11 && e.target.closest('#p11-sheet'));
+
+    /* 点「栏外」收起，再做这一下的动作：不用去戳 ✕，也不吞掉这次点击 */
+    if (ledgerOpen() && !inSheet && !isLedgerBtn) closeLedger();
+    if (expanded && inP11 && !e.target.closest('#p11-scope')) setExpanded(false);
+
+    if (!inP11) return;
+    if (e.target.closest('#p11-key')) { startStop(); return; }
+    if (e.target.closest('#p11-sum')) { setExpanded(!expanded); return; }
+    if (act) {
+      var a = act.getAttribute('data-p11');
       if (a === 'stop') startStop();
       else if (a === 'fail') { failNext = !failNext; armBtn(failNext); }
       else if (a === 'fast') fastForward();
       else if (a === 'ledger') toggleLedger();
       else if (a === 'reset') resetAll();
-      else if (a === 'retry') { failNext = false; armBtn(false); byId('p11-sheet').hidden = true; startStop(); }
-      else if (a === 'letrun') { byId('p11-sheet').hidden = true; go('continuing'); }
-      return;
+      else if (a === 'retry') { failNext = false; armBtn(false); closeLedger(); startStop(); }
+      else if (a === 'letrun') { closeLedger(); go('continuing'); }
     }
-    if (e.target.closest('#p11-key')) { startStop(); return; }
-    if (e.target.closest('#p11-sum')) setExpanded(!expanded);
   });
 
   document.addEventListener('keydown', function (e) {
     if (!shell.offsetParent) return;
     if ((e.metaKey || e.ctrlKey) && e.key === '.') { e.preventDefault(); toggleLedger(); return; }
-    if (e.key === 'Escape' && ledgerOpen()) byId('p11-sheet').hidden = true;
+    if (e.key === 'Escape') { if (ledgerOpen()) closeLedger(); else if (expanded) setExpanded(false); }
   });
 
   /* 直达某一态：截图 / 评审用 */
@@ -3766,7 +3783,7 @@ document.addEventListener('keydown', (e) => {
   var preset = params.get('s');
   if (preset === 'scope') { go('idle'); setExpanded(true); }
   else if (preset === 'settling') { go('settling'); clearTimers(); elapsed = 12; render(); }
-  else if (preset === 'ledger') { go('settling'); clearTimers(); elapsed = 12; render(); toggleLedger(); }
+  else if (preset === 'ledger') { go('settling'); clearTimers(); elapsed = 12; render(); openLedger(); }
   else if (preset === 'requesting') { go('requesting'); clearTimers(); render(); }
   else if (preset && /^(idle|stopped|failed|continuing)$/.test(preset)) go(preset);
   else render();
@@ -3850,9 +3867,27 @@ document.addEventListener('keydown', (e) => {
       chk('sheet-in-main', inMain(sh),
         'top=' + sh.top.toFixed(0) + ' bottom=' + sh.bottom.toFixed(0) + ' h=' + sh.height.toFixed(0));
       chk('sheet-no-stop-button', !byId('p11-sheet').querySelector('.p11-lr .btn'));
+      var sr = byId('p11-scrim').getBoundingClientRect(), cr = byId('p11-body').getBoundingClientRect();
+      chk('scrim-covers-chat', Math.abs(sr.top - cr.top) <= 2 && Math.abs(sr.height - cr.height) <= 4,
+        sr.top.toFixed(0) + '/' + sr.height.toFixed(0) + ' vs ' + cr.top.toFixed(0) + '/' + cr.height.toFixed(0));
+      chk('sheet-above-composer', sh.bottom <= byId('p11-comp').getBoundingClientRect().top + 1);
+      byId('p11-scrim').click();
+      await wait(40);
+      chk('click-scrim-closes', byId('p11-sheet').hidden && byId('p11-scrim').hidden);
+
+      sec.querySelector('.p11-more').click();
+      await wait(40);
+      chk('reopen-by-headbtn', !byId('p11-sheet').hidden);
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       await wait(40);
-      chk('esc-closes-sheet', byId('p11-sheet').hidden);
+      chk('esc-closes-sheet', byId('p11-sheet').hidden && byId('p11-scrim').hidden);
+
+      byId('p11-sum').click();
+      await wait(40);
+      chk('groups-open-again', !byId('p11-groups').hidden);
+      byId('p11-ph').click();
+      await wait(40);
+      chk('click-outside-groups-closes', byId('p11-groups').hidden && expanded === false);
 
       resetAll();
       document.querySelector('#p11-ctl [data-p11="fail"]').click();
