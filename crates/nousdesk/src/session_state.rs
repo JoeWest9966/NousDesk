@@ -792,9 +792,8 @@ impl SessionState {
     /// 引擎队列序（Desk-A4）：`pi.inbox` 数组顺序解析好、靠 id 关联到 submission。
     ///
     /// 硬规矩 1（`inbox.rs`）：**数组顺序就是队列顺序**，客户端不按 id 重排；
-    /// 硬规矩 2：靠 id 关联，不用下标。UI（Composer 的排队指示 / 发件箱对照）
+    /// 硬规矩 2：靠 id 关联，不用下标。UI（投递面板的引擎队列页 / 发件箱对照）
     /// 只消费这一份，不拿 `submissions` 自己排。
-    #[cfg_attr(not(test), expect(dead_code, reason = "Desk-A4 UI 消费（Composer 队列指示 / 发件箱对照）"))]
     pub fn inbox_queue(&self) -> Vec<(nous_engine::InboxItem, Option<SubmissionState>)> {
         let Some(inbox) = &self.inbox else {
             return Vec::new();

@@ -23,7 +23,7 @@ use crate::approval::{
     ApprovalCenter, ApprovalView, GateKey, ReceiptOutcome, SignalDelivery, SignalPolicy,
     SubmitError,
 };
-use crate::session_state::{SessionState, UiNotices};
+use crate::session_state::{SessionState, SubmissionState, UiNotices};
 
 /// park 事实：`(sleeping 的 deadline, 等着的 (signal, key) 表)`，按任务 id 索引。
 type ParkFacts = (Option<i64>, Vec<(String, String)>);
@@ -738,6 +738,19 @@ impl Live {
     /// **只读一次状态机**，不另存一份。
     pub fn placed_inputs(&self) -> Vec<i64> {
         self.0.lock().unwrap().state.placed_inputs()
+    }
+
+    /// 引擎队列（Desk-A4 / #83）：`pi.inbox` 数组序 + 按 id 关联的 submission。
+    ///
+    /// `None` = 这一帧的快照里**没有** `pi.inbox` 文档（部署引擎的 faux 就不写它）——
+    /// 调用方不许把它当成「队列是空的」，两种事要说不同的话（`delivery.rs` 的
+    /// `queue #1` vs `排到下一轮`）。顺序不重排（`inbox.rs` 硬规矩 1）。
+    pub fn inbox_queue(
+        &self,
+    ) -> Option<Vec<(nous_engine::InboxItem, Option<SubmissionState>)>> {
+        let state = self.0.lock().unwrap();
+        state.state.inbox.as_ref()?;
+        Some(state.state.inbox_queue())
     }
 
     /// 前台错误（4xx 发件失败等「这一轮没起来」）：走状态机的 `fail_round`

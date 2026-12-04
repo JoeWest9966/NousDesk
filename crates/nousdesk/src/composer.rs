@@ -14,15 +14,20 @@
 //! 字号 12.5。
 //!
 //! ```text
+//! 忙时 [Enter] 打开投递面板 · [Ctrl Enter] 追问一条就发   ← 只在生成中出现
 //! ┌──────────────────────────────────────────┐
 //! │  浅灰留白                                 │
 //! │  ┌────────────────────────────────────┐  │
 //! │  │  文本区（1~8 行自动长高，无边框）    │  │
 //! │  │  （悬停淡入：Enter 发送 · Shift+…） │  │
-//! │  │  🙂  ⬡  📁  ✂⌄  🎤       ≋  [发送] │  │
+//! │  │  🙂  ⬡  📁  ✂⌄  🎤   ≋ [停止] [追问] │  │
 //! │  └────────────────────────────────────┘  │
 //! └──────────────────────────────────────────┘
 //! ```
+//!
+//! 忙时那行键位（Desk-A4 · demo 07 的 `.busyline`）在卡片**外面**、紧贴卡片 ——
+//! 它替掉了以前写在卡片里的那句「回车暂不发送」；`followUp` 没声明时那颗键帽变灰、
+//! 后面接引擎给的原话（理由只从 `capability.rs` 来，这里不自己判）。
 //!
 //! **这一层不持有状态、不碰 HTTP、不碰 Desktop 的字段**：调它的人把
 //! 「能不能发」「在不在生成」「提示字在不在场 / 淡入还是淡出」和几个回调递进来。
@@ -74,6 +79,12 @@ pub struct State {
     pub streaming: bool,
     /// 输入框里有非空白文字。false 时「发送」是灰的（视觉上按不动）。
     pub can_send: bool,
+    /// 忙时「追问」那颗键能不能按（Desk-A4 / demo 07）：能力门 `followUp` 亮着
+    /// **且**输入框里有字。false 时这颗不画 —— 面板里那一行会写清理由。
+    pub can_follow_up: bool,
+    /// `followUp` 没声明时引擎给的理由（`Desktop::disabled_reason()` 原话）。
+    /// `Some` → 忙时那行键位提示里的 `Ctrl Enter` 变灰并写明原因，不给假键位。
+    pub follow_up_reason: Option<String>,
     /// 静默重试的第几次（Desk#61，demo 04-B）。`0` = 没在重试，不画脉冲。
     ///
     /// 每加一次就换一个 `ElementId`，动画才会**重播**一次 —— 一次重试一次脉冲，
@@ -128,6 +139,8 @@ pub fn render(
     on_body_hover: impl Fn(&bool, &mut Window, &mut App) + 'static,
     on_send: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_stop: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    // 忙时那颗「追问」（Desk-A4 / demo 07：停止旁边并排一颗）。等价于 `Ctrl ⏎`。
+    on_follow_up: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     // 输入区**上方**那张 `/` 技能面板。`None` = 不渲染，也不占高度。
     // 由调用方按输入框内容现算好递进来（composer 自己不读输入框、不存状态）。
     slash_panel: Option<AnyElement>,
@@ -163,6 +176,11 @@ pub fn render(
         .children(
             paste_bar.map(|p| div().px(t().d(0.)).pb(t().d(6.)).child(p).into_any_element()),
         )
+        // 忙时那一行键位（Desk-A4 / demo 07 的 `.busyline`）：在卡片**外面**、紧贴卡片，
+        // 占位不遮挡。它替掉了以前写在卡片里的那句「回车暂不发送」。
+        .children(state.streaming.then(|| {
+            busy_line(state.follow_up_reason.as_deref()).into_any_element()
+        }))
         .child(
             div()
                 .flex()
@@ -219,17 +237,6 @@ pub fn render(
                             body_bar.1,
                         )),
                 )
-                // ── 生成中的提示：回车这时不该发出去，得让人知道为什么 ──
-                .when(state.streaming, |el| {
-                    el.child(
-                        div()
-                            .px(t().d(12.))
-                            .pb(t().d(2.))
-                            .text_size(t().fs(11.))
-                            .text_color(rgb(gen_hint()))
-                            .child("正在生成，回车暂不发送（可以点「停止」，或者等它说完）"),
-                    )
-                })
                 // ── 工具行 + 右下角发送 / 停止（都压在卡片内底部） ──
                 .child(
                     div()
@@ -271,18 +278,38 @@ pub fn render(
                                 .child(tool_icon_button(ToolIcon::Voice)),
                         )
                         .child(if state.streaming {
-                            action_button(
-                                "composer-stop",
-                                "停 止",
-                                ActionStyle {
-                                    bg: stop_bg(),
-                                    fg: stop_text(),
-                                    enabled: true,
-                                    pad_x: 12.,
-                                },
-                                state.pulse,
-                                on_stop,
-                            )
+                            div()
+                                .flex()
+                                .items_center()
+                                // demo 07：停止在左，「追问」隔 5px 并排 —— 忙时两条路
+                                // （停 / 再追一句）都看得见，不用先点开面板。
+                                .child(action_button(
+                                    "composer-stop",
+                                    "停 止",
+                                    ActionStyle {
+                                        bg: stop_bg(),
+                                        fg: stop_text(),
+                                        enabled: true,
+                                        pad_x: 12.,
+                                    },
+                                    state.pulse,
+                                    on_stop,
+                                ))
+                                .children(state.can_follow_up.then(|| {
+                                    div().ml(t().d(5.)).child(action_button(
+                                        "composer-follow-up",
+                                        "追问",
+                                        ActionStyle {
+                                            bg: send_bg(),
+                                            fg: t().p.panel,
+                                            enabled: true,
+                                            pad_x: 12.,
+                                        },
+                                        state.pulse,
+                                        on_follow_up,
+                                    ))
+                                }))
+                                .into_any_element()
                         } else {
                             action_button(
                                 "composer-send",
@@ -312,6 +339,71 @@ pub fn render(
 /// 写字区的高度上限（逻辑像素）：约八行 20px 正文 + 上下内边距。
 /// 超过就在卡片里滚 —— 不再让输入内容决定整块聊天区的高度。
 const MAX_INPUT_H: f32 = 172.;
+
+/// 忙时那一行键位提示（demo 07 的 `.busyline`）。
+///
+/// `reason = Some(…)` = **followUp 没声明**：`Ctrl Enter` 那颗键帽变灰、后面接引擎原话
+/// （理由只从 `capability.rs` 来）。这时回车仍然开面板 —— 面板里那两行灰着写原因，
+/// 本机两条照旧能走（判据 1：明确禁用，不悄悄换行为）。
+fn busy_line(reason: Option<&str>) -> AnyElement {
+    let enabled = reason.is_none();
+    div()
+        .id("composer-busyline")
+        .flex()
+        .items_center()
+        .gap(t().d(4.))
+        .px(t().d(1.))
+        .pb(t().d(3.))
+        .overflow_hidden()
+        .text_size(t().fs(9.5))
+        .text_color(rgb(gen_hint()))
+        .child("忙时")
+        .child(kbd_cap("Enter", true))
+        .child("打开投递面板")
+        .child(div().text_color(rgb(kbd_text())).child("·"))
+        .child(kbd_cap("Ctrl Enter", enabled))
+        .child(
+            div()
+                .min_w(t().d(0.))
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(match reason {
+                    Some(reason) => reason.to_string(),
+                    None => "追问一条就发".to_string(),
+                }),
+        )
+        .into_any_element()
+}
+
+/// 键帽（demo 的 `.kbd`）：细边 + 加粗的下边框、等宽、小一号。
+fn kbd_cap(label: &str, enabled: bool) -> AnyElement {
+    div()
+        .flex_none()
+        .px(t().d(3.))
+        .rounded(t().r(4.))
+        .border_1()
+        .border_b(t().d(2.))
+        .border_color(rgb(if enabled {
+            t().p.line_strong
+        } else {
+            t().p.disabled
+        }))
+        .bg(rgb(t().p.panel))
+        .text_size(t().fs(10.))
+        .text_color(if enabled {
+            rgb(t().p.text_2)
+        } else {
+            rgb(t().p.disabled)
+        })
+        .when(!t().mono.is_empty(), |el| el.font_family(t().mono))
+        .child(label.to_string())
+        .into_any_element()
+}
+
+/// 键帽之间那个分隔点（demo 的 `--faint`）。
+fn kbd_text() -> u32 {
+    t().p.faint
+}
 
 /// 那行悬停提示字。
 ///
@@ -634,5 +726,24 @@ mod tests {
             super::disabled_reason_line(),
             "表情 / 更多 / 文件 / 截图 / 语音：引擎暂不支持，按钮已禁用"
         );
+    }
+
+    /// Desk-A4（demo 07）：忙时那行键位提示 + 「追问」那颗都在，
+    /// 且追问确实有 handler；能力理由不在这里编（串从调用方递进来）。
+    #[test]
+    fn busy_line_and_follow_up_button_are_wired() {
+        let src = include_str!("composer.rs");
+        // 断言串自己拆开拼，别跟源码里的调用点互相命中（哨兵自指坑）。
+        let follow_needle = ["on_", "follow_up,"].concat();
+        assert!(src.contains(&follow_needle), "忙时「追问」没有 handler");
+        let call_needle = ["busy_", "line(state.follow_up_reason"].concat();
+        assert!(src.contains(&call_needle), "忙时键位提示没接入 render");
+        let follow_gate = ["can_", "follow_up"].concat();
+        assert!(src.contains(&follow_gate), "追问没跟能力门走");
+        // 理由只从 `capability.rs` 出：composer 不许自己拼能力名 / 理由。
+        let steer_needle = ["features", ".steer"].concat();
+        assert!(!src.contains(&steer_needle), "composer 不该自己拼能力名");
+        let reason_needle = ["服务端", "未声明"].concat();
+        assert!(!src.contains(&reason_needle), "composer 不该自己编理由");
     }
 }
