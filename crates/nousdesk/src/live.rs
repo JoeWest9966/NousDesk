@@ -85,17 +85,14 @@ struct LiveState {
     /// （账单屏下次打开时重拉），**不随 token 每个 delta 拉全量或重建六屏**。
     /// 只在 drain 时递给 UI，不主动触发请求。
     usage_dirty: bool,
-<<<<<<< HEAD
     /// Desk-A3（#82）：审批中心（待批 / 只读 / 已答 / 结算）。快照驱动，本地不攒真相。
     approvals: ApprovalCenter,
     /// 审批中心的视图有没有变（`drain` 只在变了时克隆）。
     approvals_dirty: bool,
-=======
     /// Desk-A10（#89）判据 1：`entry_appended` 带来的增量条目 + 重连快照里的
     /// 全量历史（都按 durable id 在 UI 侧幂等合并）。只在有变化时交给 UI。
     pending_history: Vec<Entry>,
     history_dirty: bool,
->>>>>>> feat/desk-a10-history
 }
 
 /// 一次工具调用的完整现场（Desk-A2 #81 时间线：按 durable callId 幂等归账）。
@@ -712,16 +709,17 @@ impl Live {
         } else {
             None
         };
-<<<<<<< HEAD
         // Desk-A3（#82）：审批中心同理 —— 只在变了时克隆（不每 16ms 复制一遍待办）。
         let approvals = if state.approvals_dirty {
             state.approvals_dirty = false;
             Some(state.approvals.view())
-=======
+        } else {
+            None
+        };
+        // Desk-A10（#89）：`entry_appended` 增量 / 重连快照全量历史。
         let history = if state.history_dirty {
             state.history_dirty = false;
             Some(std::mem::take(&mut state.pending_history))
->>>>>>> feat/desk-a10-history
         } else {
             None
         };
@@ -731,11 +729,8 @@ impl Live {
             tools,
             times,
             usage_dirty: state.usage_dirty,
-<<<<<<< HEAD
             approvals,
-=======
             history,
->>>>>>> feat/desk-a10-history
         })
     }
 
@@ -773,16 +768,13 @@ pub struct Drained {
     /// `usage_changed` 事件到过（Desk-A8 / #87 判据 5）。UI 据此软失效用量缓存，
     /// 不主动拉全量、不重建六屏。
     pub usage_dirty: bool,
-<<<<<<< HEAD
     /// Desk-A3（#82）：审批中心变了才给的只读视图（待办 / 结算 / 拒绝 / 通知）。
     /// `None` = 没变（不重画、不重复弹通知）。
     pub approvals: Option<ApprovalView>,
-=======
     /// Desk-A10（#89）：这次 drain 要并进历史的条目（`entry_appended` 增量 +
     /// 重连快照的全量，旧的在前）。UI 按 durable id 幂等合并，**不整份替换**
-    /// （which 会吞掉本地乐观气泡 / 正在显示的历史）。
+    /// （整份替换会吞掉本地乐观气泡 / 正在显示的历史）。
     pub history: Option<Vec<Entry>>,
->>>>>>> feat/desk-a10-history
 }
 
 /// Desk-A11（#90）的性能账：帧数 / 去重命中 / 工具卡内存。只读不取走。
@@ -2668,7 +2660,6 @@ mod tests {
         assert_eq!(live.stats().frames, 1001, "start + 1000 个 delta");
     }
 
-<<<<<<< HEAD
     // ── Desk-A3（#82）：审批中心接线（快照 → 待办 → 投递计划 → 回执）──
 
     /// 一条审批门的快照（形状抄 `tests/fixtures/agent/approval.json`）。
@@ -2785,7 +2776,8 @@ mod tests {
         let _ = live.drain();
         assert!(!live.apply_gate_receipt("gate-unknown", ReceiptOutcome::Delivered));
         assert!(live.drain().is_none(), "不认识的回执不弄脏任何状态");
-=======
+    }
+
     /// Desk-A10（#89）判据 1：`entry_appended` 真的交给 UI 历史（别的客户端 /
     /// 标签页写入不再等下一次重连）。
     #[test]
@@ -2881,6 +2873,5 @@ mod tests {
         let ids: Vec<i64> = history.iter().filter_map(|e| e.id.as_i64()).collect();
         assert_eq!(ids, vec![41, 42], "旧的在前（UI 侧按 id 幂等合并）");
         assert_eq!(history[1].text.as_deref(), Some("新答案"));
->>>>>>> feat/desk-a10-history
     }
 }
