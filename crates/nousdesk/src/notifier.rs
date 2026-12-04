@@ -104,6 +104,45 @@ pub(crate) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// 后台任务失败（afterRun / compaction / 后台工具）：**失败必报**，
+/// 但不冒充前台红条、不响完成音。`taskId` 进正文方便对照日志。
+pub(crate) fn background_failure_notice(session: &str, task_id: i64, why: &str) -> Notice {
+    Notice {
+        summary: format!("{} 后台任务失败", session.trim()),
+        body: one_line(&format!("task {task_id}：{why}")),
+    }
+}
+
+/// 审批 / park 等待键到达：提示人「这一轮在等你」。正文保留引擎的
+/// `signal` 与 `key` 原文（不翻译、不美化 —— 日志与界面要能对上）。
+pub(crate) fn approval_notice(session: &str, signal: &str, key: &str) -> Notice {
+    Notice {
+        summary: format!("{} 等你审批", session.trim()),
+        body: one_line(&format!("{signal} / {key}")),
+    }
+}
+
+/// 未读上涨（引擎 EntryId 水位）。**与左栏角标同一个数**：
+/// 一次水位上涨只提示一次；没有新会话 / 数为 0 时不吵人。
+pub(crate) fn unread_notice(names: &[String], count: u64) -> Option<Notice> {
+    if count == 0 || names.is_empty() {
+        return None;
+    }
+    let summary = if names.len() == 1 {
+        format!("{} 有新消息", names[0])
+    } else {
+        format!("{} 条会话有新消息", names.len())
+    };
+    let mut shown: Vec<&str> = names.iter().take(3).map(String::as_str).collect();
+    let body = if names.len() > shown.len() {
+        shown.push("…");
+        shown.join(" · ")
+    } else {
+        shown.join(" · ")
+    };
+    Some(Notice { summary, body })
+}
+
 /// 送出去。**发不出去不算错误** —— 只记一行日志。
 ///
 /// **只有 Linux 这一条路**（AGENTS：平台只做 Linux）：不写「将来在别的平台怎么办」
@@ -290,6 +329,35 @@ mod tests {
             one_line("error[E0308]: mismatched types\n  --> src/main.rs:12:5\n"),
             "error[E0308]: mismatched types --> src/main.rs:12:5"
         );
+    }
+
+    /// Desk-A10（#89）判据 9：后台失败必报，正文带 taskId 与引擎原文（一行）。
+    #[test]
+    fn background_failure_notice_reports_once_per_task_id() {
+        let n = background_failure_notice("周报整理", 701, "hook 炸了\n第二行");
+        assert_eq!(n.summary, "周报整理 后台任务失败");
+        assert_eq!(n.body, "task 701：hook 炸了 第二行");
+    }
+
+    /// 审批到达：signal / key 原样带出，不翻译。
+    #[test]
+    fn approval_notice_keeps_signal_and_key() {
+        let n = approval_notice("发布", "app.approval", "approve");
+        assert_eq!(n.summary, "发布 等你审批");
+        assert_eq!(n.body, "app.approval / approve");
+    }
+
+    /// 未读提示与角标同一个数：0 条 / 没名字不响；多条会话只列前三个。
+    #[test]
+    fn unread_notice_matches_badge_and_lists_a_few_names() {
+        assert!(unread_notice(&[], 1).is_none());
+        assert!(unread_notice(&["a".into()], 0).is_none());
+        let one = unread_notice(&["周报".into()], 1).unwrap();
+        assert_eq!(one.summary, "周报 有新消息");
+        let many =
+            unread_notice(&["a".into(), "b".into(), "c".into(), "d".into()], 4).unwrap();
+        assert_eq!(many.summary, "4 条会话有新消息");
+        assert_eq!(many.body, "a · b · c · …");
     }
 
     /// 验收 3：DBus 不可用 → 静默降级（这里只钉「返回 Err 而不是 panic」，

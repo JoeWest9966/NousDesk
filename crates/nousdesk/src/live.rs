@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
+use nous_engine::types::Entry;
 use nous_engine::{Change, Envelope, ResyncPolicy, SseEvent};
 
 use crate::session_state::{SessionState, UiNotices};
@@ -80,6 +81,10 @@ struct LiveState {
     /// （账单屏下次打开时重拉），**不随 token 每个 delta 拉全量或重建六屏**。
     /// 只在 drain 时递给 UI，不主动触发请求。
     usage_dirty: bool,
+    /// Desk-A10（#89）判据 1：`entry_appended` 带来的增量条目 + 重连快照里的
+    /// 全量历史（都按 durable id 在 UI 侧幂等合并）。只在有变化时交给 UI。
+    pending_history: Vec<Entry>,
+    history_dirty: bool,
 }
 
 /// 一次工具调用的完整现场（Desk-A2 #81 时间线：按 durable callId 幂等归账）。
@@ -648,13 +653,26 @@ impl Live {
         } else {
             None
         };
+        let history = if state.history_dirty {
+            state.history_dirty = false;
+            Some(std::mem::take(&mut state.pending_history))
+        } else {
+            None
+        };
         Some(Drained {
             state: state.state.clone(),
             notices: state.state.take_notices(),
             tools,
             times,
             usage_dirty: state.usage_dirty,
+            history,
         })
+    }
+
+    /// 这一轮 run 已收下的 submission id（Desk-A10 / #89 历史对账用）。
+    /// **只读一次状态机**，不另存一份。
+    pub fn placed_inputs(&self) -> Vec<i64> {
+        self.0.lock().unwrap().state.placed_inputs()
     }
 
     /// 前台错误（4xx 发件失败等「这一轮没起来」）：走状态机的 `fail_round`
@@ -685,6 +703,10 @@ pub struct Drained {
     /// `usage_changed` 事件到过（Desk-A8 / #87 判据 5）。UI 据此软失效用量缓存，
     /// 不主动拉全量、不重建六屏。
     pub usage_dirty: bool,
+    /// Desk-A10（#89）：这次 drain 要并进历史的条目（`entry_appended` 增量 +
+    /// 重连快照的全量，旧的在前）。UI 按 durable id 幂等合并，**不整份替换**
+    /// （which 会吞掉本地乐观气泡 / 正在显示的历史）。
+    pub history: Option<Vec<Entry>>,
 }
 
 /// Desk-A11（#90）的性能账：帧数 / 去重命中 / 工具卡内存。只读不取走。
@@ -704,6 +726,56 @@ pub struct LiveStats {
     pub nested_runs: usize,
     /// 嵌套工具正文总字节。
     pub nested_bytes: usize,
+}
+
+/// 快照里的 entry（新的在前的那份形状）→ 历史 `Entry`。
+///
+/// `SnapshotEntry` 把 `model` 单列、其余 flatten 进 `extra`；`Entry` 是
+/// `GET /v1/entries` 的形状（`id` / `kind` / `text` / `parent` + 其余 extra）。
+fn entry_of_snapshot(entry: &nous_engine::sse::SnapshotEntry) -> Entry {
+    let mut extra = entry.extra.clone();
+    extra.insert(
+        "model".into(),
+        serde_json::Value::Array(entry.model.clone()),
+    );
+    Entry {
+        id: entry.id.clone(),
+        kind: entry.kind.clone(),
+        text: entry
+            .extra
+            .get("text")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+        parent: entry
+            .extra
+            .get("parent")
+            .cloned()
+            .filter(|value| !value.is_null()),
+        extra,
+    }
+}
+
+/// `entry_appended` 的 `KindEntry`（kind 单列、其余 flatten）→ 历史 `Entry`。
+fn entry_of_kind(entry: &nous_engine::sse::KindEntry) -> Entry {
+    Entry {
+        id: entry
+            .extra
+            .get("id")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null),
+        kind: entry.kind.clone(),
+        text: entry
+            .extra
+            .get("text")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+        parent: entry
+            .extra
+            .get("parent")
+            .cloned()
+            .filter(|value| !value.is_null()),
+        extra: entry.extra.clone(),
+    }
 }
 
 /// 真正的「帧 → 状态」搬运。**不碰 UI、不碰 IO。**
@@ -758,6 +830,12 @@ fn ingest_into(state: &mut LiveState, event: &SseEvent, envelope: Envelope) {
                 context: context.clone(),
             };
             state.snapshot = Some(baseline.clone());
+            // Desk-A10（#89）判据 1 / 6：重连拿到的快照里可能带着断线期间落库的
+            // entry（别的客户端写入 / 工具结果）。**并进历史**（按 id 幂等），
+            // 不凭它整份替换 —— 替换会吞掉本地乐观气泡与正在显示的历史。
+            // 快照是新的在前，历史要旧的在前。
+            state.pending_history = entries.iter().rev().map(entry_of_snapshot).collect();
+            state.history_dirty = !state.pending_history.is_empty();
             // 状态机整份替换（run / submission / task / inbox / 等待键 / 边界）。
             state.state.apply_snapshot(&baseline);
             // Desk-A2（#81）：工具时间线从快照整份恢复 —— 重连 / Desk 重启后
@@ -779,6 +857,15 @@ fn ingest_into(state: &mut LiveState, event: &SseEvent, envelope: Envelope) {
             // beforeTool 改写参数时，展示层拿它跟实参对照，不让审批核对错对象。
             if let SseEvent::MessageUpdate { changes, .. } = event {
                 capture_model_arguments(state, changes);
+            }
+            // Desk-A10（#89）判据 1：`entry_appended` 真正进历史（别的标签页 /
+            // 客户端写入的事实不能靠下一次重连才出现）。状态机不存第二份。
+            if let SseEvent::EntryAppended { entry } = event
+                && let Some(entry) = entry.as_ref()
+            {
+                state.pending_history.push(entry_of_kind(entry));
+                state.history_dirty = true;
+                state.dirty = true;
             }
             if state.state.apply_event(event, state.round) {
                 state.dirty = true;
@@ -2474,5 +2561,71 @@ mod tests {
             "1000 帧吃 + 归账应远低于一帧预算（实测 {elapsed:?}）"
         );
         assert_eq!(live.stats().frames, 1001, "start + 1000 个 delta");
+    }
+
+    /// Desk-A10（#89）判据 1：`entry_appended` 真的交给 UI 历史（别的客户端 /
+    /// 标签页写入不再等下一次重连）。
+    #[test]
+    fn entry_appended_进历史() {
+        let live = Live::new();
+        feed(
+            &live,
+            SseEvent::EntryAppended {
+                entry: Some(nous_engine::sse::KindEntry {
+                    kind: "pi.user".into(),
+                    extra: std::collections::HashMap::from([
+                        ("id".into(), serde_json::json!(31)),
+                        ("text".into(), serde_json::json!("别的标签页写的")),
+                    ]),
+                }),
+            },
+            1,
+        );
+        let d = live.drain().expect("有增量");
+        let history = d.history.expect("entry_appended 要进 history");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].id, serde_json::json!(31));
+        assert_eq!(history[0].kind, "pi.user");
+        assert_eq!(history[0].text.as_deref(), Some("别的标签页写的"));
+        assert!(live.drain().is_none(), "取走之后不重复给");
+    }
+
+    /// Desk-A10（#89）判据 6：重连快照里的全量历史也并给 UI（旧的在前），
+    /// 断线期间落库的 entry 不必等下一次整份 GET。
+    #[test]
+    fn 重连快照的历史并给_ui_且旧的在前() {
+        let live = Live::new();
+        feed(
+            &live,
+            SseEvent::Snapshot(Box::new(nous_engine::Snapshot {
+                entries: vec![
+                    nous_engine::sse::SnapshotEntry {
+                        id: serde_json::json!(42),
+                        kind: "pi.assistant".into(),
+                        model: Vec::new(),
+                        extra: std::collections::HashMap::from([(
+                            "text".into(),
+                            serde_json::json!("新答案"),
+                        )]),
+                    },
+                    nous_engine::sse::SnapshotEntry {
+                        id: serde_json::json!(41),
+                        kind: "pi.user".into(),
+                        model: Vec::new(),
+                        extra: std::collections::HashMap::from([(
+                            "text".into(),
+                            serde_json::json!("问题"),
+                        )]),
+                    },
+                ],
+                ..Default::default()
+            })),
+            2,
+        );
+        let d = live.drain().expect("快照有变化");
+        let history = d.history.expect("快照历史要交给 UI");
+        let ids: Vec<i64> = history.iter().filter_map(|e| e.id.as_i64()).collect();
+        assert_eq!(ids, vec![41, 42], "旧的在前（UI 侧按 id 幂等合并）");
+        assert_eq!(history[1].text.as_deref(), Some("新答案"));
     }
 }

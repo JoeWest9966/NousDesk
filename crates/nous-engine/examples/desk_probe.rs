@@ -417,7 +417,7 @@ async fn fs_dirs_checks(client: &EngineClient) {
 }
 
 fn usage() -> ! {
-    eprintln!("用法: desk_probe <host> <token> [--negative] [--reset] [--resync] [--tools] [--elements <私库根>] [--docs]");
+    eprintln!("用法: desk_probe <host> <token> [--negative] [--reset] [--resync] [--tools] [--history] [--elements <私库根>] [--docs]");
     std::process::exit(2);
 }
 
@@ -600,6 +600,123 @@ async fn reset_scenario_checks(client: &EngineClient) {
         declared == Some(false),
         "reset.capability.declared",
         format!("{declared:?}（入口灰；引擎接线翻 true 才亮，不靠 404 猜）")
+    );
+}
+
+/// Desk-A10（#89）：历史 / 列表摘要 / 未读水位场景的引擎侧断言（`--history` 模式）。
+///
+/// 场景引擎由 `check-desk.sh` 用 `NOUS_FAUX_SCENARIO=compaction` 起：上下文边界是
+/// `pi.compaction`（摘要 entry id=20，`parent`/`head` = 第一条保留的 entry 10），
+/// 压缩后还有一条 `pi.user`（21）。这里钉三件 Desk 侧一致性依赖的引擎事实：
+/// 1. `entries[]` 只有六种公开 entry kind（内部 record 不混进来）；
+/// 2. compaction entry 带摘要正文 + `head` 边界（不是用户消息 / assistant 回答）；
+/// 3. 未读水位由引擎算：`POST /v1/read` 回 0，重复标记不倒退。
+async fn history_scenario_checks(client: &EngineClient) {
+    const PUBLIC: [&str; 6] = [
+        "pi.user",
+        "pi.assistant",
+        "pi.system",
+        "pi.tool-result",
+        "pi.reset",
+        "pi.compaction",
+    ];
+    let mut stream = client.events(1).await.expect("SSE 200").boxed_local();
+    let first: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("SSE 首帧及时")
+        .expect("SSE 有首帧")
+        .expect("首帧可解析");
+    let SseEvent::Snapshot(snapshot) = &first.event else {
+        panic!("compaction 场景的首帧不是 snapshot");
+    };
+    // 边界（判据 3）：compaction 的起点是摘要 entry 20，head 指向第一条保留 entry 10。
+    let context = snapshot.context.as_ref();
+    assert_line(
+        context.and_then(|c| c.start_entry_id) == Some(20),
+        "history.context.start",
+        format!("{:?}", context.and_then(|c| c.start_entry_id)),
+    );
+    let boundary = context.and_then(|c| c.boundary.as_ref());
+    assert_line(
+        boundary.is_some_and(|b| b.kind.as_deref() == Some("pi.compaction")),
+        "history.context.kind",
+        format!("{boundary:?}"),
+    );
+    assert_line(
+        boundary.is_some_and(|b| b.head == serde_json::json!(10)),
+        "history.context.head.first-kept",
+        format!("{boundary:?}"),
+    );
+    // 公开 entry 全集（判据 11）：内部 record 不许混进 entries。
+    let kinds: Vec<&str> = snapshot.entries.iter().map(|e| e.kind.as_str()).collect();
+    assert_line(
+        kinds.iter().all(|kind| PUBLIC.contains(kind)),
+        "history.entry.kinds.public",
+        format!("{kinds:?}"),
+    );
+    assert_line(
+        snapshot
+            .entries
+            .iter()
+            .any(|e| e.id == serde_json::json!(20) && e.kind == "pi.compaction"),
+        "history.compaction.entry",
+        "摘要 entry 在历史里（不是只在 context 键里）",
+    );
+    // 摘要正文 + 边界：Desk 的导出 / 目录靠这两样，不自己编。
+    let summary = snapshot
+        .entries
+        .iter()
+        .find(|e| e.id == serde_json::json!(20));
+    assert_line(
+        summary
+            .and_then(|e| e.extra.get("text"))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|text| text.contains("<summary>")),
+        "history.compaction.summary",
+        format!("{summary:?}"),
+    );
+    assert_line(
+        summary
+            .and_then(|e| e.extra.get("parent"))
+            .is_some_and(|head| *head == serde_json::json!(10)),
+        "history.compaction.head",
+        "parent/head = 第一条保留的 entry（旧 entry 仍在库里）",
+    );
+    // GET /v1/entries 同一份形状（新的在前）+ last 摘要按引擎值给。
+    let entries = client.entries(1).await.expect("entries 可读");
+    let ids: Vec<i64> = entries.items.iter().filter_map(|e| e.id.as_i64()).collect();
+    assert_line(
+        ids.windows(2).all(|pair| pair[0] > pair[1]),
+        "history.entries.desc",
+        format!("{ids:?}"),
+    );
+    let sessions = client.sessions().await.expect("sessions 可读");
+    let row = sessions.items.iter().find(|s| s.id == 1).expect("会话 1");
+    assert_line(
+        row.last
+            .as_ref()
+            .is_some_and(|last| PUBLIC.contains(&last.kind.as_str())),
+        "history.last.public-kind",
+        format!("{:?}", row.last),
+    );
+    // 未读水位（判据 7）：引擎算，客户端不数；重复标记不倒退。
+    let read = client.mark_read(1).await.expect("mark_read 可读");
+    assert_line(
+        read.unread == 0,
+        "history.unread.read-zero",
+        format!("{read:?}"),
+    );
+    let again = client.mark_read(1).await.expect("重复标已读");
+    assert_line(
+        again.read_at.is_some() && again.read_at >= read.read_at,
+        "history.unread.monotonic",
+        format!("{:?} -> {:?}", read.read_at, again.read_at),
+    );
+    let unread = client.unread().await.expect("unread 可读");
+    assert_line(
+        unread.count(1) == 0,
+        "history.unread.waterline",
+        format!("{:?}", unread.of(1)),
     );
 }
 
@@ -850,12 +967,16 @@ async fn main() {
     // Desk-A2（#81）：`--tools` 打的是另一个引擎实例（check-desk.sh 用
     // NOUS_FAUX_SCENARIO=nested 起的），验工具时间线的引擎侧形状。
     let mut tools_mode = false;
+    // Desk-A10（#89）：`--history` 打的是另一个引擎实例（check-desk.sh 用
+    // NOUS_FAUX_SCENARIO=compaction 起的），验历史 / 边界 / 摘要 / 未读水位。
+    let mut history_mode = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--negative" => negative = true,
             "--reset" => reset_mode = true,
             "--resync" => resync_mode = true,
             "--tools" => tools_mode = true,
+            "--history" => history_mode = true,
             "--elements" => elements_repo = args.next(),
             "--docs" => docs_ready = true,
             _ => usage(),
@@ -940,6 +1061,13 @@ async fn main() {
     // ── Desk-A2（#81）：工具时间线场景（独立的引擎实例，`--tools`） ──
     if tools_mode {
         tools_scenario_checks(&good).await;
+        println!("DONE");
+        return;
+    }
+
+    // ── Desk-A10（#89）：历史 / 边界 / 摘要 / 未读水位（`--history`） ──
+    if history_mode {
+        history_scenario_checks(&good).await;
         println!("DONE");
         return;
     }
