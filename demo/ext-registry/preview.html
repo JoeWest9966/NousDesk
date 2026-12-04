@@ -3,991 +3,862 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Desk-A9 · 扩展注册表落在「资源 → 扩展」段上 · v3 重做</title>
+<title>Desk-A9 · 扩展注册表 · v4 六案</title>
 <style>
+/* ═══════════ 皮 ═══════════ */
 :root{
-  --rail:#2e2e2e; --rail-hover:#3a3a3a; --rail-on:#07c160; --rail-idle:#9a9a9a;
-  --list:#f7f7f7; --panel:#fff; --surface:#fafafa;
-  --text:#1a1a1a; --text2:#333; --muted:#8a8a8a; --faint:#b8b8b8;
-  --line:#e6e6e6; --line-soft:#eee; --line-strong:#dcdcdc;
-  --accent:#07c160; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
-  --amber:#d97a00; --amber-soft:#fdf3e3; --amber-fg:#a35d00; --amber-line:#f0d9b5;
-  --danger:#e64340; --danger-soft:#fdecec; --danger-fg:#b02a28;
-  --hover:#f2f2f2;
+  --page:#f4f4f1; --panel:#fff; --panel-2:#fbfbf9; --list:#fafaf8;
+  --rail:#26262a; --rail-on:#07c160; --rail-idle:#5a5a60;
+  --text:#141414; --text2:#3a3a38; --muted:#71716a; --faint:#a3a39a;
+  --line:#e6e6e0; --line-2:#eeece7;
+  --accent:#07c160; --accent-fg:#0a7a3f; --accent-soft:#e9f7ef;
+  --amber:#b06a00; --amber-fg:#8f5600; --amber-soft:#fdf6e9; --amber-line:#f0e0c4;
+  --danger:#c0392b; --danger-fg:#a83224; --danger-soft:#fdeeec; --danger-line:#f2d3cf;
+  --hover:#f5f5f2;
   --mono:ui-monospace,"JetBrains Mono","SFMono-Regular",Menlo,Consolas,monospace;
-  --font:"Noto Sans CJK SC","Source Han Sans SC","PingFang SC",system-ui,sans-serif;
+  --font:"Inter","Noto Sans CJK SC","Source Han Sans SC","PingFang SC",system-ui,sans-serif;
 }
+body.dark{
+  --page:#0f0f11; --panel:#17171a; --panel-2:#1b1b1f; --list:#141417;
+  --rail:#08080a; --rail-on:#07c160; --rail-idle:#3f3f46;
+  --text:#eeeeec; --text2:#c9c9c4; --muted:#8e8e88; --faint:#63635e;
+  --line:#2a2a2f; --line-2:#232328;
+  --accent:#07c160; --accent-fg:#3bd98a; --accent-soft:#0f2a1d;
+  --amber:#e0a33a; --amber-fg:#e6b25c; --amber-soft:#2a2113; --amber-line:#43341c;
+  --danger:#e2564a; --danger-fg:#f08b80; --danger-soft:#2b1917; --danger-line:#452220;
+  --hover:#202026;
+}
+
+/* ═══════════ 底座 ═══════════ */
 *,*::before,*::after{box-sizing:border-box}
 html,body{margin:0;padding:0}
-body{background:#fbfbfa;color:var(--text);font-family:var(--font);font-size:13px;line-height:1.55;
-  padding:32px 344px 96px 40px;-webkit-font-smoothing:antialiased}
-/* 右侧 300px 留给固定镜头栏；窄屏时镜头栏落到页尾，内容放宽 */
-@media (max-width:1420px){ body{padding-right:40px} .lens{position:static!important;width:auto!important;max-width:1500px;margin:18px auto 0!important} }
-h1,h2,h3,h4{margin:0}
-.wrap{max-width:1500px;margin:0 auto}
+body{background:var(--page);color:var(--text);font-family:var(--font);font-size:13px;
+  line-height:1.5;-webkit-font-smoothing:antialiased}
+button{font-family:inherit;color:inherit}
+code{font-family:var(--mono);font-size:11.5px;background:var(--line-2);border-radius:4px;padding:0 4px}
 .mono{font-family:var(--mono)}
-code{font-family:var(--mono);font-size:11.5px;background:#f3f3f0;border:1px solid #e8e8e4;
-  border-radius:4px;padding:0 4px}
 
-/* ── 页头 ── */
-.page-hd{display:flex;align-items:flex-start;justify-content:space-between;gap:24px;margin-bottom:14px}
-.brand{display:flex;align-items:center;gap:8px;font-size:11.5px;color:#6d6d66;margin-bottom:8px}
-.brand .lg{width:22px;height:22px;border-radius:6px;background:#1a1a1a;color:#fff;display:grid;
-  place-items:center;font-weight:700;font-size:11px}
-.brand b{color:#1a1a1a;font-weight:600}
-.brand .sp{color:#c2c2bb}
-h1.title{font-size:23px;line-height:1.25;font-weight:600;letter-spacing:-.02em;margin-bottom:7px}
-.lede{margin:0;font-size:12.5px;color:#55554f;line-height:1.7;max-width:104ch}
-.lede b{color:#1a1a1a}
-.hintbox{flex:none;width:250px;border:1px solid #e4e4df;background:#fff;border-radius:10px;
-  padding:10px 12px;font-size:11px;color:#7a7a72;line-height:1.65}
-.hintbox b{display:block;color:#1a1a1a;font-size:11.5px;margin-bottom:4px}
-.hintbox .k{font-family:var(--mono);font-size:10px;color:#9a9a92}
+/* ═══════════ 顶部：只留一行 ═══════════ */
+.top{display:flex;align-items:baseline;gap:16px;padding:14px 24px 10px;border-bottom:1px solid var(--line);
+  background:var(--panel);flex-wrap:wrap}
+.top h1{margin:0;font-size:15px;font-weight:650;letter-spacing:-.01em}
+.top .sub{font-size:11.5px;color:var(--muted)}
+.top .sp{flex:1}
+.seg2{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--panel-2)}
+.seg2 button{border:0;background:transparent;padding:4px 9px;font-size:11px;color:var(--muted);cursor:pointer}
+.seg2 button+button{border-left:1px solid var(--line)}
+.seg2 button.on{background:var(--text);color:var(--panel)}
 
-/* ── 第一屏：旧骨架 × 新骨架（这是本次重做的重点） ── */
-.versus{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:16px 0 6px}
-.vs{border-radius:11px;padding:13px 15px 14px;background:#fff;border:1px solid #e6e6e1;position:relative}
-.vs.old{border-color:#e9c9c7;background:#fffafa}
-.vs.new{border-color:#bfe3cd;background:#fafffb}
-.vs .tag{display:inline-flex;align-items:center;gap:6px;font-size:10px;font-weight:700;
-  letter-spacing:.06em;padding:2px 7px;border-radius:5px;margin-bottom:7px}
-.vs.old .tag{background:var(--danger-soft);color:var(--danger-fg)}
-.vs.new .tag{background:var(--accent-soft);color:var(--accent-fg)}
-.vs h3{font-size:13.5px;font-weight:600;margin-bottom:6px;letter-spacing:-.01em}
-.vs.old h3{color:#8d4a46;text-decoration:line-through;text-decoration-thickness:1px;text-decoration-color:#d9a5a1}
-.vs p{margin:0 0 8px;font-size:11.5px;color:#5e5e57;line-height:1.65}
-.vs ul{margin:0;padding-left:16px;font-size:11.5px;color:#4a4a44;line-height:1.75}
-.vs.old ul{color:#8a5f5c}
-.vs .mini{display:flex;gap:4px;align-items:stretch;margin:9px 0 0;height:34px}
-.vs .mini i{display:block;border-radius:4px;background:#ececea;border:1px solid #e2e2de}
-.vs.old .mini i.a{width:14px;background:#3a3a3a;border-color:#3a3a3a}
-.vs.old .mini i.b{width:56px;background:#f0efec}
-.vs.old .mini i.c{flex:1;background:#fff}
-.vs.old .mini i.d{flex:1.4;background:#fff}
-.vs.new .mini i.a{width:14px;background:#3a3a3a;border-color:#3a3a3a}
-.vs.new .mini i.b{width:44px;background:#f4f4f1}
-.vs.new .mini i.c{width:44px;background:#f4f4f1}
-.vs.new .mini i.d{flex:1;background:#fff}
-.vs .cap{margin-top:6px;font-size:10px;color:#8d8d85;font-family:var(--mono)}
+/* ═══════════ 方案条 ═══════════ */
+.plans{display:flex;gap:6px;padding:10px 24px 10px;background:var(--panel);
+  border-bottom:1px solid var(--line);overflow-x:auto}
+.plan{flex:none;text-align:left;border:1px solid var(--line);background:var(--panel-2);border-radius:9px;
+  padding:7px 11px 8px;cursor:pointer;min-width:132px;transition:.12s}
+.plan:hover{border-color:var(--faint)}
+.plan.on{border-color:var(--text);background:var(--panel);box-shadow:0 0 0 1px var(--text) inset}
+.plan .no{font-family:var(--mono);font-size:9px;color:var(--faint);letter-spacing:.08em}
+.plan .nm{display:block;font-size:12px;font-weight:600;margin:1px 0 1px}
+.plan .go{display:block;font-size:10px;color:var(--muted);line-height:1.35;white-space:nowrap}
 
-/* 想法清单 */
-.ideas{margin:10px 0 18px;background:#fff;border:1px solid #e6e6e1;border-radius:11px;padding:12px 16px 14px}
-.ideas h3{font-size:12px;font-weight:600;letter-spacing:.02em;color:#1a1a1a;margin-bottom:9px}
-.ideas h3 span{color:#9a9a92;font-weight:400;margin-left:8px;font-size:11px}
-.ideas ol{margin:0;padding-left:18px;columns:2;column-gap:30px}
-.ideas li{font-size:11.5px;line-height:1.75;color:#4a4a44;break-inside:avoid;margin-bottom:5px}
-.ideas li b{color:#1a1a1a;font-weight:600}
-.ideas li .w{color:var(--amber-fg);font-weight:600}
+/* ═══════════ 窗口：第一屏整块 ═══════════ */
+.stage{padding:14px 24px 0}
+.win{height:calc(100vh - 214px);min-height:520px;display:flex;border:1px solid var(--line);
+  border-radius:12px;overflow:hidden;background:var(--panel);position:relative;
+  box-shadow:0 1px 2px rgba(0,0,0,.04),0 12px 34px rgba(0,0,0,.06)}
 
-/* ── 摆法切换条 ── */
-.ctrls{display:flex;gap:22px;flex-wrap:wrap;background:#fff;border:1px solid #e6e6e1;
-  border-radius:11px;padding:11px 15px;margin-bottom:12px}
-.ctrl h4{font-size:10.5px;font-weight:600;color:#8a8a82;letter-spacing:.04em;margin-bottom:6px}
-.ctrl .opts{display:flex;gap:5px;flex-wrap:wrap}
-.opt{height:25px;padding:0 9px;border:1px solid var(--line);border-radius:7px;font-size:11.5px;
-  color:var(--text2);background:#fff;cursor:pointer;white-space:nowrap;font-family:inherit}
-.opt:hover{border-color:#b8b8b0}
-.opt.on{background:#1a1a1a;color:#fff;border-color:#1a1a1a}
-.opt small{opacity:.6;font-size:10px;margin-left:3px}
-
-/* ── 窗口骨架：图标条 60 / 类别树 248 / 列表 300 / 详情 ── */
-.win{display:flex;border:1px solid #dcdcda;border-radius:10px;overflow:hidden;background:var(--panel);
-  height:790px;position:relative}
-.rail{width:60px;flex:none;background:var(--rail);display:flex;flex-direction:column;
-  align-items:center;padding:12px 0 10px;gap:18px}
-.ri{width:18px;height:18px;border-radius:5px;background:#3f3f3f;cursor:default}
-.ri.on{background:var(--rail-on)}
-.grow{flex:1}
+.rail{width:58px;flex:none;background:var(--rail);display:flex;flex-direction:column;
+  align-items:center;padding:14px 0 12px;gap:18px}
+.ri{width:17px;height:17px;border-radius:5px;background:var(--rail-idle);opacity:.7}
+.ri.on{background:var(--rail-on);opacity:1}
+.ri.grow{background:transparent}
 
 /* 树 */
-.tree{width:248px;flex:none;border-right:1px solid var(--line);display:flex;flex-direction:column;background:var(--panel)}
-.tree-hd{padding:12px 12px 8px;display:flex;align-items:center;gap:6px}
-.tree-hd .t{font-size:13px;color:var(--text)}
-.segs{margin:0 10px 6px;display:flex;gap:3px;background:var(--hover);border-radius:7px;padding:2px}
-.seg{flex:1;text-align:center;padding:5px 0;font-size:11.5px;color:var(--muted);background:transparent;
-  border-radius:5px;cursor:pointer;border:0;font-family:inherit}
-.seg.on{background:var(--panel);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.06)}
-.scope{margin:0 10px 8px;display:flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
-.scope button{flex:1;height:22px;border:0;background:#fff;font-size:11px;color:var(--muted);
-  cursor:pointer;font-family:inherit}
-.scope button.on{background:var(--hover);color:var(--text)}
-.tree-body{flex:1;overflow:auto;padding:4px 8px 8px;display:flex;flex-direction:column;gap:1px}
-.trow{display:flex;align-items:center;gap:6px;padding:4px 8px;font-size:12px;color:var(--text2);
-  border-radius:5px;cursor:pointer;white-space:nowrap}
+.tree{width:248px;flex:none;background:var(--panel);border-right:1px solid var(--line);
+  display:flex;flex-direction:column}
+.tree-hd{padding:14px 14px 6px;font-size:13px;font-weight:600;letter-spacing:-.01em}
+.segs{margin:4px 12px 8px;display:flex;background:var(--hover);border-radius:8px;padding:2px}
+.seg{flex:1;border:0;background:transparent;border-radius:6px;padding:5px 0;font-size:11.5px;
+  color:var(--muted);cursor:pointer}
+.seg.on{background:var(--panel);color:var(--text);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.07)}
+.scope{margin:0 12px 10px;display:flex;gap:14px;font-size:11px;color:var(--faint)}
+.scope button{border:0;background:transparent;padding:0 0 3px;font-size:11px;color:var(--faint);
+  cursor:pointer;border-bottom:1.5px solid transparent}
+.scope button.on{color:var(--text);border-bottom-color:var(--text)}
+.tree-body{flex:1;overflow:auto;padding:2px 8px 12px}
+.tgrp{font-size:9.5px;letter-spacing:.09em;color:var(--faint);padding:10px 8px 4px;text-transform:uppercase}
+.trow{display:flex;align-items:center;gap:7px;padding:5px 8px;border-radius:6px;font-size:12px;
+  color:var(--text2);cursor:pointer;white-space:nowrap}
 .trow:hover{background:var(--hover)}
-.trow.on{background:var(--accent-soft);color:var(--accent-fg)}
-.trow .n{margin-left:auto;color:var(--muted);font-size:11px}
-.trow .sw{width:7px;height:7px;border-radius:50%;flex:none}
-.trow.grp{color:var(--faint);font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;
-  cursor:default;padding-top:8px}
-.trow.grp:hover{background:transparent}
-.trow .new{font-size:9px;color:var(--accent-fg);background:var(--accent-soft);border-radius:4px;padding:0 4px}
-
-/* caps 快照条（reload 后重探的证据） */
-.caps{margin:6px 10px 10px;border:1px solid var(--line);border-radius:8px;padding:7px 9px;
-  font-family:var(--mono);font-size:9.5px;line-height:1.6;color:#8a8a82;background:#fcfcfb;
-  transition:background .25s,border-color .25s}
-.caps b{color:#4a4a44;font-weight:600}
-.caps.flash{background:var(--accent-soft);border-color:#bfe3cd}
-.caps .cap-row{display:flex;justify-content:space-between;gap:6px}
-.caps .re{margin-top:4px;color:var(--accent-fg);font-family:var(--font);font-size:10px;display:none}
-.caps.flash .re{display:block}
+.trow.on{background:var(--accent-soft);color:var(--accent-fg);font-weight:600}
+.trow .dot{width:6px;height:6px;border-radius:50%;flex:none}
+.trow .n{margin-left:auto;font-size:10.5px;color:var(--faint);font-family:var(--mono)}
+.trow .tag9{font-size:8.5px;letter-spacing:.04em;color:var(--amber-fg);border:1px solid var(--amber-line);
+  background:var(--amber-soft);border-radius:3px;padding:0 3px}
 
 /* 列表 */
-.list{width:300px;flex:none;border-right:1px solid var(--line);display:flex;flex-direction:column;background:var(--panel)}
-.list-hd{display:flex;align-items:center;gap:6px;padding:11px 12px 0}
-.list-hd .sect{font-size:12.5px;color:var(--text)}
-.list-hd .sp{flex:1}
-.btn-new{height:22px;padding:0 8px;border-radius:6px;background:var(--accent);color:#fff;font-size:11px;
-  display:flex;align-items:center;white-space:nowrap;cursor:pointer;border:0;font-family:inherit}
-.btn-more{width:22px;height:22px;border-radius:6px;border:1px solid var(--line);background:#fff;
-  color:var(--text2);font-size:13px;line-height:1;cursor:pointer;display:grid;place-items:center;font-family:inherit}
-.btn-more:hover{background:var(--hover)}
-.search{margin:8px 12px;height:28px;border:1px solid var(--line);border-radius:6px;display:flex;
-  align-items:center;gap:6px;padding:0 8px;color:var(--muted)}
-.search input{border:0;outline:0;font-size:12px;flex:1;font-family:inherit;color:var(--text);background:transparent}
-.search .sc{font-size:10.5px;color:var(--faint);font-family:var(--mono)}
+.list{width:300px;flex:none;background:var(--list);border-right:1px solid var(--line);
+  display:flex;flex-direction:column}
+.lh{display:flex;align-items:center;gap:8px;padding:12px 14px 8px}
+.lh .t{font-size:12.5px;font-weight:600}
+.lh .sp{flex:1}
+.ghost{height:22px;padding:0 9px;border:1px solid var(--line);border-radius:6px;background:var(--panel);
+  font-size:11px;color:var(--text2);cursor:pointer;display:flex;align-items:center;gap:4px}
+.ghost:hover{background:var(--hover)}
+.primary{height:22px;padding:0 9px;border:0;border-radius:6px;background:var(--accent);color:#04160c;
+  font-size:11px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:4px}
+.search{margin:2px 14px 8px;height:28px;border:1px solid var(--line);border-radius:7px;background:var(--panel);
+  display:flex;align-items:center;gap:7px;padding:0 9px;color:var(--faint)}
+.search input{border:0;outline:0;background:transparent;flex:1;font-size:12px;color:var(--text);font-family:inherit}
+.search .n{font-family:var(--mono);font-size:10px;color:var(--faint)}
 .rows{flex:1;overflow:auto}
-.row{padding:7px 12px 8px;border-bottom:1px solid var(--line-soft);cursor:pointer}
-.row:hover{background:#fafaf8}
-.row.on{background:var(--accent-soft)}
-.rtop{display:flex;align-items:center;gap:7px}
-.rname{font-size:12px;color:var(--text)}
-.r-end{margin-left:auto;display:flex;align-items:center;gap:6px;flex:none}
-.chip{font-size:10.5px;color:var(--muted);white-space:nowrap}
-.chip.ok{color:var(--accent-fg)}
-.chip.warn{color:var(--amber-fg);background:var(--amber-soft);border-radius:4px;padding:0 5px}
-.chip.bad{color:var(--danger-fg)}
-.chip.off{color:var(--muted)}
-.sum{margin-top:2px;font-size:11px;color:var(--muted);line-height:1.45;
-  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pending{font-size:10.5px;color:var(--amber-fg);white-space:nowrap}
-/* 备选：能力/协议收进行尾（decisions 反悔点 1） */
-.inline-proto{font-family:var(--mono);font-size:9.5px;color:#8a8a82}
-.inline-proto.warn{color:var(--amber-fg)}
-.empty{padding:16px 12px;font-size:11.5px;color:var(--muted);line-height:1.7}
+.row{padding:8px 14px;cursor:pointer;border-left:2px solid transparent}
+.row:hover{background:var(--hover)}
+.row.on{background:var(--panel);border-left-color:var(--accent)}
+.rtop{display:flex;align-items:center;gap:7px;min-width:0}
+.rname{font-size:12px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rtop .rend{margin-left:auto;display:flex;align-items:center;gap:5px;flex:none}
+.sum{margin-top:2px;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dot{width:6px;height:6px;border-radius:50%;display:inline-block;flex:none}
+.dot.ok{background:var(--accent)} .dot.warn{background:var(--amber)}
+.dot.bad{background:var(--danger)} .dot.off{background:var(--faint)}
+.chip{font-size:10px;padding:0 5px;border-radius:4px;white-space:nowrap;line-height:1.6}
+.chip.ok{color:var(--accent-fg);background:var(--accent-soft)}
+.chip.warn{color:var(--amber-fg);background:var(--amber-soft);border:1px solid var(--amber-line)}
+.chip.bad{color:var(--danger-fg);background:var(--danger-soft)}
+.chip.off{color:var(--muted);background:var(--hover)}
+.pend{font-size:10px;color:var(--amber-fg)}
+.empty{padding:22px 14px;font-size:11.5px;color:var(--muted);line-height:1.7}
 
 /* 详情 */
-.detail{flex:1;min-width:0;display:flex;flex-direction:column;overflow:auto;background:var(--panel)}
-.d-hd{padding:14px 18px 11px;border-bottom:1px solid var(--line-soft);position:sticky;top:0;background:var(--panel);z-index:2}
-.d-top{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
-.d-name{font-size:15px;font-weight:600;letter-spacing:-.01em}
-.d-chip{font-size:11px;border:1px solid var(--line);border-radius:5px;padding:1px 7px;color:var(--muted)}
-.d-chip.warn{color:var(--amber-fg);background:var(--amber-soft);border-color:var(--amber-line)}
-.d-chip.bad{color:var(--danger-fg);background:var(--danger-soft);border-color:#ecc}
-.d-chip.ok{color:var(--accent-fg);background:var(--accent-soft);border-color:#cfe9d9}
-.d-path{font-family:var(--mono);font-size:10.5px;color:var(--faint);margin-top:3px}
-.d-acts{display:flex;gap:7px;margin-top:10px;flex-wrap:wrap}
-.act{height:26px;padding:0 11px;border-radius:7px;font-size:11.5px;display:flex;align-items:center;gap:5px;
-  cursor:pointer;border:1px solid var(--line);color:var(--text2);background:#fff;font-family:inherit}
+.detail{flex:1;min-width:0;overflow:auto;background:var(--panel);display:flex;flex-direction:column}
+.dhead{padding:18px 24px 0}
+.dtitle{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.dname{font-size:17px;font-weight:650;letter-spacing:-.02em}
+.dsub{font-family:var(--mono);font-size:10.5px;color:var(--faint);margin-top:5px}
+.dacts{display:flex;gap:6px;margin-top:13px;flex-wrap:wrap}
+.act{height:26px;padding:0 11px;border:1px solid var(--line);border-radius:7px;background:var(--panel);
+  font-size:11.5px;color:var(--text2);cursor:pointer;display:flex;align-items:center;gap:5px}
 .act:hover{background:var(--hover)}
-.act.pri{background:var(--accent);border-color:var(--accent);color:#fff}
-.act.pri:hover{background:#06ad56}
-.act.warn{color:var(--danger-fg);border-color:#ecc}
-.act[disabled]{opacity:.45;cursor:not-allowed}
-.d-body{padding:14px 18px 22px;display:flex;flex-direction:column;gap:12px}
-.kv{display:flex;gap:10px;font-size:12px;line-height:1.7}
-.kv .k{width:64px;flex:none;color:var(--muted)}
-.kv .v{color:var(--text2);min-width:0;word-break:break-word}
-.kv .v.mono{font-family:var(--mono);font-size:11.5px}
-.note{font-size:11.5px;color:#5e5e57;line-height:1.7;background:#fafaf8;border:1px solid var(--line-soft);
-  border-radius:7px;padding:8px 11px}
-.note.amber{background:var(--amber-soft);border-color:var(--amber-line);color:var(--amber-fg)}
-.note.danger{background:var(--danger-soft);border-color:#f0cdcb;color:var(--danger-fg)}
-.note.ok{background:var(--accent-soft);border-color:#cfe9d9;color:var(--accent-fg)}
-.note .fixed{display:block;margin-top:6px;padding-top:6px;border-top:1px dashed rgba(0,0,0,.12);
-  color:var(--accent-fg);font-family:var(--font)}
-.note .flag{display:inline-block;font-size:9.5px;font-weight:700;letter-spacing:.05em;
-  background:var(--danger);color:#fff;border-radius:4px;padding:0 5px;margin-right:6px}
+.act.pri{background:var(--accent);border-color:var(--accent);color:#04160c;font-weight:600}
+.act.dgr{color:var(--danger-fg);border-color:var(--danger-line)}
+.act[disabled]{opacity:.4;cursor:not-allowed}
+.dbody{padding:16px 24px 28px;display:flex;flex-direction:column;gap:22px;flex:1}
+.dbody.tight{gap:14px;padding-top:12px}
+.dbody.loose{gap:30px;padding-top:22px}
 
-/* 能力 / 协议块 */
-.block{border:1px solid var(--line);border-radius:9px;overflow:hidden}
-.block-hd{display:flex;align-items:center;gap:8px;padding:8px 11px;background:#fafafa;
-  border-bottom:1px solid var(--line-soft);font-size:11.5px;color:var(--text2)}
-.block-hd .t{font-weight:600;color:var(--text)}
-.block-hd .src{margin-left:auto;font-family:var(--mono);font-size:9.5px;color:var(--faint)}
-.block-body{padding:9px 11px 10px;display:grid;grid-template-columns:1fr 1fr;gap:0 18px}
-.block-body .col{min-width:0}
-.block-body .col h5{margin:0 0 5px;font-size:9.5px;letter-spacing:.07em;color:var(--faint);
-  font-weight:600;text-transform:uppercase}
-.block-body .kv{padding:2px 0}
-.block-body .kv .k{width:46px;font-size:11px}
-.block-body .kv .v{font-size:11.5px}
-.tag-src{display:inline-block;font-size:9px;color:#9a9a92;border:1px solid var(--line);border-radius:3px;
-  padding:0 3px;margin-left:4px;font-family:var(--mono)}
-.block .concl{margin:0 11px 10px;font-size:11.5px;line-height:1.7;border-radius:7px;padding:8px 10px}
+/* 共用小件 */
+.lbl{font-size:10px;letter-spacing:.07em;color:var(--faint);text-transform:uppercase}
+.kvline{display:flex;gap:10px;align-items:baseline;font-size:12px;padding:3px 0}
+.kvline .k{width:52px;flex:none;color:var(--muted)}
+.kvline .v{color:var(--text2);min-width:0;word-break:break-word}
+.kvline .v.mono{font-family:var(--mono);font-size:11.5px}
+.verdict{display:flex;align-items:center;gap:9px;font-size:12px;line-height:1.6}
+.verdict .dot{margin-top:-1px}
+.verdict.ok{color:var(--accent-fg)}
+.verdict.warn{color:var(--amber-fg)}
+.verdict.bad{color:var(--danger-fg)}
+.verdict.mute{color:var(--muted)}
+.verdict .why{color:var(--muted);font-size:11.5px}
+.link{border:0;background:transparent;color:var(--text2);font-size:11px;cursor:pointer;
+  text-decoration:underline;text-underline-offset:2px;text-decoration-color:var(--faint);padding:0}
+.link:hover{color:var(--text)}
+.sec{border-top:1px solid var(--line-2);padding-top:14px}
+.sec h4{margin:0 0 8px;font-size:11px;font-weight:600;color:var(--text2);display:flex;gap:7px;align-items:baseline}
+.sec h4 .c{font-size:9.5px;color:var(--faint);font-family:var(--mono);font-weight:400}
+.sec h4 .r{margin-left:auto}
 
-/* 历史 / 引用 / 探针（既有段，照旧） */
-.sect-blk{border-top:1px solid var(--line-soft);padding-top:11px}
-.sect-blk h4{font-size:11.5px;font-weight:600;color:var(--text);margin-bottom:7px;display:flex;
-  align-items:center;gap:6px}
-.sect-blk h4 .c{font-size:10px;color:var(--faint);font-family:var(--mono);font-weight:400}
-.sect-blk h4 .r{margin-left:auto;font-size:10.5px;color:var(--accent-fg);cursor:pointer;font-weight:400}
-.hist{display:flex;flex-direction:column;gap:3px}
-.hist .h{display:flex;gap:8px;align-items:center;font-size:11.5px;color:var(--text2);padding:3px 0}
-.hist .h .v{font-family:var(--mono);font-size:10.5px;color:var(--muted);width:52px;flex:none}
-.hist .h .w{color:var(--faint);font-size:10.5px;margin-left:auto;font-family:var(--mono)}
-.ref-i{display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--text2);padding:3px 0}
-.ref-i .k{font-size:9.5px;border-radius:4px;padding:0 5px;background:var(--hover);color:var(--muted)}
-.ref-i .m{margin-left:auto;font-size:10px;color:var(--faint)}
-.probe{border:1px solid var(--line);border-radius:9px;overflow:hidden}
-.probe-hd{display:flex;align-items:center;gap:8px;padding:8px 11px;background:#fafafa;
-  border-bottom:1px solid var(--line-soft);font-size:11.5px;color:var(--text2)}
-.probe-run{margin-left:auto;height:22px;padding:0 10px;border-radius:6px;font-size:11px;background:var(--accent);
-  color:#fff;display:flex;align-items:center;cursor:pointer;border:0;font-family:inherit}
-.probe-run[disabled]{background:#dcdcda;color:#8a8a82;cursor:not-allowed}
-.probe-log{padding:8px 11px 10px;font-family:var(--mono);font-size:10.5px;line-height:1.75;
-  color:var(--text2);min-height:52px}
-.pl-ok{color:var(--accent-fg)}
-.pl-bad{color:var(--danger-fg)}
-.pl-run{color:#8a8a82}
-.pl-mut{color:var(--faint)}
+/* ── 案 1：一行结论 ── */
+.p1 .line{display:flex;align-items:center;gap:9px;padding:9px 0 0}
+.p1 .line .txt{font-size:12px;color:var(--text2)}
+.p1 .line .txt b{font-weight:600}
+.diag{margin-top:10px;border-top:1px dashed var(--line);padding-top:10px;display:grid;
+  grid-template-columns:1fr 1fr;gap:0 24px}
+.diag[hidden]{display:none}
 
-/* 浮层 / toast */
-.scrim{position:absolute;inset:0;background:rgba(0,0,0,.30);display:flex;align-items:center;
+/* ── 案 2：状态条 ── */
+.strip{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--panel-2)}
+.strip .cell{flex:1;padding:10px 13px;min-width:0}
+.strip .cell+.cell{border-left:1px solid var(--line)}
+.strip .k{font-size:9.5px;letter-spacing:.07em;color:var(--faint);text-transform:uppercase}
+.strip .v{margin-top:3px;font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:6px}
+.strip .v.mono{font-family:var(--mono);font-size:11.5px;font-weight:500}
+.strip .sub{margin-top:2px;font-size:10.5px;color:var(--faint);font-family:var(--mono)}
+.p2 .line{margin-top:11px;display:flex;align-items:center;gap:8px;font-size:11.5px}
+
+/* ── 案 3：两行表 ── */
+.kv2{display:grid;grid-template-columns:1fr 1fr;gap:0 26px}
+.kv2 .cell{padding:6px 0;min-width:0}
+.kv2 .k{font-size:9.5px;letter-spacing:.07em;color:var(--faint);text-transform:uppercase}
+.kv2 .v{margin-top:1px;font-size:12px;color:var(--text2)}
+.kv2 .v.mono{font-family:var(--mono);font-size:11.5px}
+.p3 .line{margin-top:6px;padding-top:9px;border-top:1px solid var(--line-2);display:flex;
+  align-items:center;gap:8px;font-size:11.5px}
+
+/* ── 案 4：右侧诊断栏 ── */
+.split{display:flex;gap:26px;align-items:flex-start}
+.split .main{flex:1;min-width:0;display:flex;flex-direction:column;gap:20px}
+.rail-d{width:196px;flex:none;border-left:1px solid var(--line-2);padding-left:16px;position:sticky;top:0}
+.rail-d .rrow{padding:5px 0;border-bottom:1px solid var(--line-2)}
+.rail-d .rrow:last-child{border-bottom:0}
+.rail-d .k{font-size:9.5px;letter-spacing:.07em;color:var(--faint);text-transform:uppercase}
+.rail-d .v{font-size:11.5px;color:var(--text2);font-family:var(--mono);margin-top:1px;word-break:break-word}
+
+/* ── 案 5：只有问题时出横幅 ── */
+.banner{display:flex;gap:11px;align-items:flex-start;padding:12px 14px;border-radius:10px;
+  border:1px solid var(--amber-line);background:var(--amber-soft);color:var(--amber-fg);font-size:12px;
+  line-height:1.6}
+.banner.bad{border-color:var(--danger-line);background:var(--danger-soft);color:var(--danger-fg)}
+.banner .i{font-size:12px;margin-top:1px}
+.banner .body{flex:1;min-width:0}
+.banner .body b{font-weight:650}
+.banner .go2{margin-left:auto;flex:none}
+.quiet{font-size:11px;color:var(--faint)}
+
+/* ── 案 6：摘要卡 ── */
+.card{border:1px solid var(--line);border-radius:11px;background:var(--panel-2);padding:4px 14px}
+.card .l{display:flex;align-items:baseline;gap:9px;padding:9px 0;font-size:12px;color:var(--text2)}
+.card .l+.l{border-top:1px solid var(--line-2)}
+.card .l .k{width:44px;flex:none;font-size:9.5px;letter-spacing:.07em;color:var(--faint);text-transform:uppercase}
+.card .l .v{font-family:var(--mono);font-size:11.5px;color:var(--text2)}
+.card .l .badge{margin-left:auto}
+
+/* 历史 / 引用 / 探针（真页既有段） */
+.hist{display:flex;flex-direction:column;gap:1px}
+.hrow{display:flex;align-items:baseline;gap:10px;font-size:11.5px;color:var(--text2);padding:4px 0}
+.hrow .v{font-family:var(--mono);font-size:10.5px;color:var(--muted);width:50px;flex:none}
+.hrow .w{margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--faint)}
+.ref{display:flex;align-items:baseline;gap:8px;font-size:11.5px;color:var(--text2);padding:4px 0}
+.ref .k{font-size:9.5px;color:var(--faint);border:1px solid var(--line);border-radius:4px;padding:0 4px}
+.ref .m{margin-left:auto;font-size:10px;color:var(--faint)}
+.probe{border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.probe-hd{display:flex;align-items:center;gap:9px;padding:8px 12px;background:var(--panel-2);
+  border-bottom:1px solid var(--line-2);font-size:11.5px;color:var(--text2)}
+.probe-hd .sp{flex:1}
+.probe-log{padding:9px 12px 11px;font-family:var(--mono);font-size:10.5px;line-height:1.8;
+  min-height:46px;color:var(--text2)}
+.ok2{color:var(--accent-fg)} .bad2{color:var(--danger-fg)} .mut2{color:var(--faint)} .run2{color:var(--muted)}
+
+/* 浮层 / toast / 菜单 */
+.scrim{position:absolute;inset:0;background:rgba(10,10,10,.34);display:flex;align-items:center;
   justify-content:center;z-index:20}
-.dialog{width:430px;background:#fff;border-radius:12px;padding:16px 18px 14px;
-  box-shadow:0 18px 40px rgba(0,0,0,.22)}
-.dialog h3{font-size:14px;font-weight:600;margin-bottom:4px}
-.dialog .sub{font-size:11.5px;color:var(--muted);line-height:1.65;margin-bottom:10px}
-.dialog .rows-d{display:flex;flex-direction:column;gap:4px;margin-bottom:12px}
-.dialog .di{font-size:11.5px;color:var(--text2);display:flex;gap:7px;align-items:baseline}
-.dialog .di .st{font-size:10px;border-radius:4px;padding:0 5px;font-family:var(--mono)}
-.dialog .di .st.ok{background:var(--accent-soft);color:var(--accent-fg)}
-.dialog .di .st.bad{background:var(--danger-soft);color:var(--danger-fg)}
-.dialog .di .why{color:var(--muted);font-family:var(--mono);font-size:10px}
-.d-btns{display:flex;gap:7px;justify-content:flex-end}
-.toast{position:absolute;left:50%;bottom:18px;transform:translateX(-50%) translateY(10px);
-  background:#1a1a1a;color:#fff;font-size:11.5px;padding:7px 13px;border-radius:7px;opacity:0;
-  transition:.2s;pointer-events:none;z-index:30;max-width:80%}
-.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
-.menu{position:absolute;z-index:25;background:#fff;border:1px solid var(--line);border-radius:8px;
-  box-shadow:0 10px 26px rgba(0,0,0,.14);padding:4px;min-width:158px;display:none}
+.dialog{width:420px;background:var(--panel);border-radius:12px;padding:18px 20px 16px;
+  box-shadow:0 20px 48px rgba(0,0,0,.28)}
+.dialog h3{margin:0 0 5px;font-size:14px;font-weight:650}
+.dialog .s{font-size:11.5px;color:var(--muted);line-height:1.65;margin-bottom:14px}
+.dlg-btns{display:flex;gap:7px;justify-content:flex-end}
+.menu{position:absolute;z-index:25;background:var(--panel);border:1px solid var(--line);
+  border-radius:9px;box-shadow:0 12px 30px rgba(0,0,0,.16);padding:4px;min-width:150px;display:none}
 .menu.show{display:block}
-.menu button{display:block;width:100%;text-align:left;border:0;background:transparent;font-size:12px;
-  color:var(--text2);padding:6px 9px;border-radius:6px;cursor:pointer;font-family:inherit}
+.menu button{display:block;width:100%;text-align:left;border:0;background:transparent;
+  font-size:12px;color:var(--text2);padding:6px 9px;border-radius:6px;cursor:pointer}
 .menu button:hover{background:var(--hover)}
-.menu hr{border:0;border-top:1px solid var(--line-soft);margin:4px 2px}
+.toast{position:absolute;left:50%;bottom:16px;transform:translateX(-50%) translateY(8px);
+  background:var(--text);color:var(--panel);font-size:11.5px;padding:7px 13px;border-radius:7px;
+  opacity:0;transition:.2s;pointer-events:none;z-index:30;max-width:80%}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 
-/* 镜头面板 */
-.lens{position:fixed;right:18px;top:32px;width:300px;max-height:calc(100vh - 64px);overflow:auto;
-  background:#fff;border:1px solid #e4e4df;border-radius:11px;padding:10px 12px 12px;
-  box-shadow:0 10px 30px rgba(0,0,0,.10);z-index:40}
-.lens h4{font-size:10.5px;letter-spacing:.06em;color:#8a8a82;margin-bottom:7px}
-.lens .li{font-size:11px;color:#4a4a44;line-height:1.55;padding:5px 6px;border-radius:6px;cursor:pointer}
-.lens .li:hover{background:#f4f4f1}
-.lens .li b{color:#1a1a1a;font-weight:600}
-.lens .li span{display:block;color:#8a8a82;font-size:10px}
-.lens .li.on{background:#1a1a1a;color:#fff}
-.lens .li.on b,.lens .li.on span{color:#fff;opacity:.9}
-.lens .foot{margin-top:8px;padding-top:7px;border-top:1px solid #eee;font-size:9.5px;color:#9a9a92;line-height:1.6}
-footer.src{margin-top:18px;font-size:10px;line-height:1.75;color:#8d8d85;max-width:130ch}
-footer.src b{color:#6d6d66}
+/* ═══════════ 窗口下方：说明（不在 UI 里） ═══════════ */
+.notes{max-width:1600px;margin:20px auto 0;padding:0 24px 60px;display:grid;
+  grid-template-columns:1fr 1fr;gap:20px 24px}
+.note{background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:14px 16px 16px}
+.note h3{margin:0 0 8px;font-size:11.5px;font-weight:650;letter-spacing:.01em}
+.note h3 .x{color:var(--faint);font-weight:400;margin-left:6px;font-size:10.5px}
+.note p{margin:0 0 8px;font-size:11px;line-height:1.7;color:var(--muted)}
+.note p:last-child{margin-bottom:0}
+.note p b{color:var(--text2);font-weight:600}
+.note ul{margin:0;padding-left:15px;font-size:11px;line-height:1.75;color:var(--muted)}
+.note li b{color:var(--text2);font-weight:600}
+.note .rows2{display:flex;flex-direction:column;gap:7px}
+.note .r{display:flex;gap:9px;font-size:11px;line-height:1.6;color:var(--muted)}
+.note .r .no{font-family:var(--mono);font-size:9.5px;color:var(--faint);flex:none;width:14px;padding-top:1px}
+.note .r b{color:var(--text2);font-weight:600}
+.note.warn{background:var(--amber-soft);border-color:var(--amber-line)}
+.note.warn h3,.note.warn .r b{color:var(--amber-fg)}
+.note.warn .r{color:var(--amber-fg)}
+.shots{display:flex;flex-wrap:wrap;gap:6px}
+.shots button{border:1px solid var(--line);background:var(--panel-2);border-radius:7px;padding:5px 9px;
+  font-size:11px;color:var(--text2);cursor:pointer}
+.shots button.on{border-color:var(--text);background:var(--panel)}
+.shots button:hover{border-color:var(--faint)}
+
+@media (max-width:1000px){
+  .notes{grid-template-columns:1fr}
+}
+@media (max-height:820px){
+  .win{height:calc(100vh - 196px);min-height:460px}
+}
 </style>
 </head>
 <body>
-<div class="wrap">
 
-<!-- ════════ 页头 ════════ -->
-<div class="page-hd">
-  <div>
-    <div class="brand"><span class="lg">N</span><b>NousDesk</b><span class="sp">/</span>
-      <span>Desk-A9 · 扩展注册表</span><span class="sp">/</span>
-      <span class="mono">demo/ext-registry · v3 重做</span></div>
-    <h1 class="title">扩展注册表落在「资源 → 扩展」段上，不新开一页</h1>
-    <p class="lede">
-      上一版（v2，十案）把 A9 画在<b>「图标条 → 设置页左轨 → 内容区」</b>这副<b>新造</b>的骨架上。
-      这一版推翻骨架：A9 要接的东西（注册表条目、类别词表、批量、发布历史、引用、垃圾站、探针）
-      <b>全在现成的资源页扩展段里</b>，另起一页等于把这些白扔，还让用户多学一套位置。
-      所以本 demo 的窗口<b>就是</b>现在 <code>resources.rs</code> 画出来的那一页：<b>图标条 60 → 类别树 248 → 列表 300 → 详情</b>，
-      段 pill「技能 / 提示词 / 扩展」、系统/类别 scope、行尾 chip、<code>⋯</code> 菜单、三个浮层，
-      一律不动；A9 只往详情里<b>插一块</b>、往树里<b>加一行</b>、往 <code>⋯</code> 里<b>用一个既有动作</b>。
-    </p>
+<!-- 顶部一行 -->
+<div class="top">
+  <h1>Desk-A9 · 扩展注册表</h1>
+  <span class="sub">只往<b>资源 → 扩展</b>这一段里加东西，不新开页</span>
+  <span class="sp"></span>
+  <span class="sub" style="margin-right:2px">皮</span>
+  <div class="seg2" id="skin">
+    <button data-v="light" class="on">浅</button><button data-v="dark">深</button>
   </div>
-  <div class="hintbox">
-    <b>怎么看这份 demo</b>
-    <div>① 先看下面「旧 × 新」两栏——这是重做的理由。</div>
-    <div>② 窗口里能点：选行、切段、点 <code>⋯ → 重载</code>、跑探针、切内核 P4/P3。</div>
-    <div>③ 右上「镜头」跳 9 个场景，全部用同一份注册表数据。</div>
-    <div class="k">Esc 关浮层 · 数据内嵌 · 无外链</div>
+  <span class="sub" style="margin-left:10px;margin-right:2px">密度</span>
+  <div class="seg2" id="dens">
+    <button data-v="tight">紧凑</button><button data-v="std" class="on">标准</button><button data-v="loose">宽松</button>
   </div>
 </div>
 
-<!-- ════════ 第一屏：旧骨架 × 新骨架 ════════ -->
-<div class="versus">
-  <div class="vs old">
-    <span class="tag">✕ 上一版骨架（废弃）</span>
-    <h3>设置页左轨 · 另起一套信息架构</h3>
-    <p>十种方案都在「设置」里另造左轨与分区。问题不在画得好不好，在于<b>它不是一个真实存在的页面</b> ——
-      上线那天 Rust 里没有这个骨架，等于 demo 挑完了还得再翻译一遍。</p>
-    <ul>
-      <li>类别树 / 段切换 / 系统·类别 scope <b>丢了</b> —— 这三样是真页的导航</li>
-      <li>批量选择、发布历史、引用段、垃圾站、探针 <b>没地方挂</b>（真页里都在这一段）</li>
-      <li>「扩展」在设置里本来不是一个页，多出来的入口要另写路由</li>
-      <li>行尾 chip、<code>⋯</code> 菜单、确认层浮层 <b>全部要重造</b></li>
-    </ul>
-    <div class="mini"><i class="a"></i><i class="b"></i><i class="c"></i><i class="d"></i></div>
-    <div class="cap">图标条 → [设置左轨] → 内容区（4 列，与 Rust 不符）</div>
-  </div>
-  <div class="vs new">
-    <span class="tag">✓ 本次：落在现成骨架上</span>
-    <h3>资源页 03 · 树 248 / 列表 300 / 详情</h3>
-    <p>窗口与 <code>resources.rs::render</code> 一一对应。A9 是<b>三个插槽</b>，不是一页：
-      详情插「能力 / 协议」块、树插一行「需重编」、<code>⋯</code> 里既有「重载」变成注册表发布动作
-      （reload 后 Desk 重探 caps，不重启）。</p>
-    <ul>
-      <li>段 pill / scope / 类别树 / 搜索 / 批量 / 历史 / 引用 / 垃圾站 <b>照旧</b></li>
-      <li>新增只有：<b>详情一块</b> + <b>树一行</b> + <b>行尾 chip 一个新档</b></li>
-      <li>判定单点在 <code>capability.rs</code>，UI 只消费结论</li>
-      <li>待挑的只剩「块怎么摆」与「结论怎么写」，不是「页长什么样」</li>
-    </ul>
-    <div class="mini"><i class="a"></i><i class="b"></i><i class="c"></i><i class="d"></i></div>
-    <div class="cap">图标条 60 → 类别树 248 → 列表 300 → 详情（与 Rust 一致）</div>
-  </div>
+<!-- 六个摆法 -->
+<div class="plans" id="plans">
+  <button class="plan on" data-p="1"><span class="no">案 01</span><span class="nm">一行结论</span><span class="go">只说一句，诊断可展开</span></button>
+  <button class="plan" data-p="2"><span class="no">案 02</span><span class="nm">状态条</span><span class="go">进程 / 协议 / 生效 三格</span></button>
+  <button class="plan" data-p="3"><span class="no">案 03</span><span class="nm">两行表</span><span class="go">四个事实，两列两行</span></button>
+  <button class="plan" data-p="4"><span class="no">案 04</span><span class="nm">右侧诊断栏</span><span class="go">正文留白，事实靠右</span></button>
+  <button class="plan" data-p="5"><span class="no">案 05</span><span class="nm">只在出问题时出现</span><span class="go">没事就一行都不画</span></button>
+  <button class="plan" data-p="6"><span class="no">案 06</span><span class="nm">三行摘要卡</span><span class="go">定义 / 进程 / 生效</span></button>
 </div>
 
-<!-- ════════ 想法清单 ════════ -->
-<div class="ideas">
-  <h3>这次重做的六条主张<span>——挑方案时按这六条判，别按「哪张图好看」判</span></h3>
-  <ol>
-    <li><b>骨架不动。</b>A9 不新开页、不加导航层；窗口里的三栏与段 pill 就是 <code>resources.rs</code> 现在的样子。</li>
-    <li><b>只加三个插槽。</b>详情「能力 / 协议」块、树里「需重编」一行、<code>⋯ → 重载</code>。其余段（历史 / 引用 / 探针 / 批量）原样在场，证明没被挤掉。</li>
-    <li><b>进程层与定义层分家。</b><code>state</code> / <code>pid</code> / <code>loaded</code> 是一回事，<code>protocol</code> / 兼容是另一回事，并排画、谁也不冒充谁（判据 2/3）。</li>
-    <li><b>需重编是 amber 不是 danger。</b>「有路可走」和「坏了」必须一眼分得开；行尾 chip 用同一套色。</li>
-    <li><b>reload 是引擎动作，不是 Desk 重启。</b>唯一入口在段头 <code>⋯</code>；回来重探一次 caps，左下快照条亮一下就是证据（判据 4）。</li>
-    <li><b>没声明就不猜。</b>扩展没写协议、或内核没声明，兼容格写「—（引擎没声明，不猜）」，不许把「没写」猜成 3。</li>
-  </ol>
-</div>
+<!-- 窗口 -->
+<div class="stage">
+  <div class="win" id="win">
+    <div class="rail">
+      <div class="ri"></div><div class="ri"></div><div class="ri"></div>
+      <div class="ri on"></div><div class="ri"></div><div class="ri"></div>
+      <div class="ri grow" style="flex:1"></div><div class="ri"></div>
+    </div>
 
-<!-- ════════ 摆法切换 ════════ -->
-<div class="ctrls">
-  <div class="ctrl">
-    <h4>① 能力 / 协议块放哪</h4>
-    <div class="opts" id="c1">
-      <button class="opt on" data-v="a">A · 详情常驻块<small>定稿</small></button>
-      <button class="opt" data-v="b">B · 收进行尾 chip<small>反悔点 1</small></button>
+    <div class="tree">
+      <div class="tree-hd">资源</div>
+      <div class="segs">
+        <button class="seg" data-sec="skills">技能</button>
+        <button class="seg" data-sec="prompts">提示词</button>
+        <button class="seg on" data-sec="exts">扩展</button>
+      </div>
+      <div class="scope"><button class="on">系统</button><button>类别</button></div>
+      <div class="tree-body" id="tree"></div>
     </div>
-  </div>
-  <div class="ctrl">
-    <h4>② 结论横幅</h4>
-    <div class="opts" id="c2">
-      <button class="opt on" data-v="a">A · 三种结论各说各的<small>定稿</small></button>
-      <button class="opt" data-v="b">B · 一句「不可用」<small>反面</small></button>
+
+    <div class="list">
+      <div class="lh">
+        <span class="t">扩展</span><span class="sp"></span>
+        <button class="ghost" id="more">更多 ⌄</button>
+        <button class="primary">+ 新建</button>
+      </div>
+      <div class="search">
+        <span>⌕</span><input id="q" placeholder="搜名字或摘要" spellcheck="false"><span class="n" id="cnt"></span>
+      </div>
+      <div class="rows" id="rows"></div>
     </div>
-  </div>
-  <div class="ctrl">
-    <h4>③ reload 的反馈</h4>
-    <div class="opts" id="c3">
-      <button class="opt on" data-v="a">A · caps 快照条<small>定稿</small></button>
-      <button class="opt" data-v="b">B · 只有 toast</button>
-    </div>
-  </div>
-  <div class="ctrl">
-    <h4>④ 「装了但进程停着」的结论</h4>
-    <div class="opts" id="c4">
-      <button class="opt" data-v="a">A · 照现状（停止被当故障）</button>
-      <button class="opt on" data-v="b">B · 建议：崩溃 / 已停止分档</button>
+
+    <div class="detail" id="detail"></div>
+    <div id="overlay"></div>
+    <div class="toast" id="toast"></div>
+    <div class="menu" id="menu">
+      <button id="m-reload">重载注册表</button>
+      <button id="m-trash">垃圾站 · 2</button>
     </div>
   </div>
 </div>
 
-<!-- ════════ 窗口 ════════ -->
-<div class="win" id="win">
-  <div class="rail">
-    <div class="ri"></div><div class="ri"></div><div class="ri"></div>
-    <div class="ri on"></div><div class="ri"></div><div class="ri"></div>
-    <div class="grow"></div><div class="ri"></div>
+<!-- 说明（UI 之外） -->
+<div class="notes">
+  <div class="note">
+    <h3>A9 = 三个插槽，不是一页<span class="x">扩展在桌面端早就有一页了</span></h3>
+    <p>扩展页 = <b>资源页的第三个段</b>（<code>Section::Extensions</code>）。图标条 58 → 类别树 248 →
+      列表 300 → 详情，是 <code>resources.rs::render</code> 现在的样子，一份都没改。</p>
+    <div class="rows2">
+      <div class="r"><span class="no">①</span><span><b>详情里这块诊断</b> —— 六案挑的就是它的形状（下面切换）。</span></div>
+      <div class="r"><span class="no">②</span><span><b>树里两行</b> —— 「需重编」「已停止」，和原有状态行同一种摆法。</span></div>
+      <div class="r"><span class="no">③</span><span><b>⋯ → 重载注册表</b> —— 已有菜单项，回来 caps 重探一次，Desk 不重启。</span></div>
+    </div>
+    <p style="margin-top:9px">协议兼容判定只有一处（<code>capability.rs</code>），界面只消费结论；
+      <code>state / pid / loaded</code> 与 <code>protocol</code> 并排但不互相冒充。</p>
   </div>
 
-  <div class="tree">
-    <div class="tree-hd"><span class="t">资源</span></div>
-    <div class="segs">
-      <button class="seg" data-sec="skills">技能&nbsp;6</button>
-      <button class="seg" data-sec="prompts">提示词&nbsp;7</button>
-      <button class="seg on" data-sec="exts">扩展&nbsp;<span id="n-ext">13</span></button>
-    </div>
-    <div class="scope">
-      <button class="on">系统</button><button>类别</button>
-    </div>
-    <div class="tree-body" id="tree-body"></div>
-    <div class="caps" id="caps">
-      <div class="cap-row"><span>caps</span><b id="caps-v">0.1.50 · be6fb49d</b></div>
-      <div class="cap-row"><span>contract 2 · ext</span><b id="caps-p">P4</b></div>
-      <div class="re">↑ 注册表已发布，caps 重探过一次（Desk 没重启）</div>
+  <div class="note">
+    <h3>这一版改了什么<span class="x">v3 被否掉的原因，逐条对着改</span></h3>
+    <div class="rows2">
+      <div class="r"><span class="no">1</span><span><b>窗口进第一屏。</b>讲解、对比、标注全部移到窗口下面 —— 上一版窗口从 753px 才开始。</span></div>
+      <div class="r"><span class="no">2</span><span><b>评审的话不出现在 UI 里。</b>没有红角标、没有「骨架说明」、没有出处小字；界面里只剩用户会看到的东西。</span></div>
+      <div class="r"><span class="no">3</span><span><b>不许平级六块。</b>诊断信息并成<b>一块</b>（一行 / 三格 / 两行 / 一栏 / 卡片，五选一），历史 / 引用 / 探针照旧。</span></div>
+      <div class="r"><span class="no">4</span><span><b>颜色只留三种用途：</b>accent = 活着且生效，amber = 有路可走（需重编），danger = 真坏了 / 真停错。其余全灰。</span></div>
     </div>
   </div>
 
-  <div class="list">
-    <div class="list-hd">
-      <span class="sect">扩展</span><span class="sp"></span>
-      <button class="btn-new">+ 新建</button>
-      <button class="btn-more" id="more">⋯</button>
+  <div class="note">
+    <h3>六案各想干什么<span class="x">点上面切换，同一份数据</span></h3>
+    <div class="rows2">
+      <div class="r"><span class="no">01</span><span><b>一行结论</b>：默认只读一句话，想看细节点「诊断」。最省，但多一次点击。</span></div>
+      <div class="r"><span class="no">02</span><span><b>状态条</b>：三格并列，一眼看到「进程活着但协议不对」这种矛盾。</span></div>
+      <div class="r"><span class="no">03</span><span><b>两行表</b>：四个事实全部在场，高度只有状态条的 2/3，没有外框。</span></div>
+      <div class="r"><span class="no">04</span><span><b>右侧诊断栏</b>：正文只放摘要和既有段，事实靠右贴着 —— 屏幕宽时最好看，窄了要收。</span></div>
+      <div class="r"><span class="no">05</span><span><b>只在出问题时出现</b>：正常扩展这一块完全不画（先删后加），需重编 / 崩溃才出横幅。</span></div>
+      <div class="r"><span class="no">06</span><span><b>三行摘要卡</b>：定义 / 进程 / 生效 各一行，最像「一条扩展的名片」。</span></div>
     </div>
-    <div class="search">
-      <span>⌕</span><input id="q" placeholder="搜扩展：名字 / 摘要" spellcheck="false">
-      <span class="sc" id="cnt">13</span>
-    </div>
-    <div class="rows" id="rows"></div>
   </div>
 
-  <div class="detail" id="detail"></div>
-  <div id="overlay"></div>
-  <div class="toast" id="toast"></div>
-  <div class="menu" id="menu">
-    <button id="m-reload">重载</button>
-    <hr>
-    <button id="m-trash">垃圾站 2</button>
+  <div class="note warn">
+    <h3>顺手抓到的一个真 bug<span class="x">与摆法无关，先记着</span></h3>
+    <p><b>手动停止被写成「加载失败」。</b><code>ext_rows</code>（<code>resources.rs:851-869</code>）只把
+      <code>state == running</code> 判成启用中，其余一律 <code>Failed</code>。于是 <code>state=disabled</code>、
+      没有 error 的「我按了停止」，显示成「加载失败」+「进程层故障」。</p>
+    <p>建议：<code>Failed</code> 拆成<b>崩溃（有 error）</b>与<b>已停止（无 error）</b>两档，后者用灰色、文案「已停止」。
+      切到镜头「手动停止」看现场。</p>
+    <p style="margin-top:10px"><b>镜头</b></p>
+    <div class="shots" id="shots"></div>
   </div>
-</div>
-
-<footer class="src">
-  <b>数据出处</b>：内核 caps 取 <code>crates/nous-engine/tests/fixtures/agent/capabilities-agent.json</code>
-  （0.1.50 / <code>extensions.protocol=4</code> / <code>stateDocument=pi.ext</code> / <code>reload</code> / <code>probe</code>）；
-  扩展名与状态照 <code>GET /v1/extensions items[]</code> 夹具；「需重编」文案逐字取
-  <code>capability.rs::extension_rebuild_reason</code>；崩溃与安装失败保留引擎原文，客户端不另编一句。
-  <b>骨架出处</b>：<code>crates/nousdesk/src/resources.rs</code>（树 <code>PRESET_TREE_W</code> 248 / 列表 300 / 段 pill / scope / <code>⋯</code> 菜单 / <code>scrim</code> 浮层）。
-</footer>
-</div>
-
-<!-- ════════ 镜头 ════════ -->
-<div class="lens">
-  <h4>镜头 · 同一份注册表</h4>
-  <div class="li on" data-l="1"><b>1 · 需重编（nameplate）</b><span>进程活着，定义不兼容 —— 两层正交</span></div>
-  <div class="li" data-l="2"><b>2 · 进程崩溃（weather）</b><span>错误原文照登，不另编</span></div>
-  <div class="li" data-l="3"><b>3 · 手动停止（handle-demo）</b><span>④：现状把这档写成「加载失败」</span></div>
-  <div class="li" data-l="4"><b>4 · 协议未声明（silent）</b><span>不猜 —— 兼容格写「—」</span></div>
-  <div class="li" data-l="5"><b>5 · reload 前后</b><span>caps 快照 / pid / 生效数一起变</span></div>
-  <div class="li" data-l="6"><b>6 · 旧 JS（legacy-js）</b><span>待重写，不是「坏了」</span></div>
-  <div class="li" data-l="7"><b>7 · 探针挂在 spawn</b><span>五步逐行，停在哪看哪</span></div>
-  <div class="li" data-l="8"><b>8 · 老内核 P3</b><span>单点判定翻面：P4 的全需重编</span></div>
-  <div class="li" data-l="9"><b>9 · 树里按状态筛</b><span>新增只有「需重编」一行</span></div>
-  <div class="foot">窗口是真的能点的：选行 → 详情；<code>⋯ → 重载</code> → 快照亮；探针「跑一次」→ 逐行日志。</div>
 </div>
 
 <script>
-/* ══════════════════ 数据（一份，九镜头共用） ══════════════════ */
-const CAPS = {
-  p4: { protocol:4, version:'0.1.50', build:'be6fb49d', contract:2 },
-  p3: { protocol:3, version:'0.1.42', build:'51fa761b', contract:2 },
+/* ══════════ 数据（一份，六案 + 八镜头共用） ══════════ */
+const KERNELS = {
+  p4: { protocol:4, version:'0.1.50', build:'be6fb49d' },
+  p3: { protocol:3, version:'0.1.42', build:'51fa761b' },
 };
-let caps = { ...CAPS.p4 };
-let reloaded = false;
+let kernel = { ...KERNELS.p4 };
+let reloadStamp = null;
 
-/* 每条扩展两个维度：
-   - kind：定义 / 盘面层（on / off / failed / builtin / variant / archived / legacy / rebuild）
-   - state：进程层（running / crashed / disabled / null）
-   协议 p：清单里声明的那一代；null = 没声明（不猜） */
 const EXT = [
-  { name:'tool-journal', cat:'工具', kind:'on', p:4, state:'running', pid:4821, loaded:true, draft:1,
-    sum:'按工具调用追加 JSONL 日志', caps:['hooks 1','tools 2','tasks 0','sections 0'], eff:'3/3' },
-  { name:'combo-panel', cat:'工具', kind:'on', p:4, state:'running', pid:4830, loaded:true, draft:2,
-    sum:'多条工具一次调用，结果并排', caps:['hooks 0','tools 1','tasks 1','sections 0'], eff:'2/2' },
-  { name:'section-demo', cat:'段', kind:'on', p:4, state:'running', pid:4834, loaded:true, draft:0,
-    sum:'会话尾部的午后摘要段', caps:['hooks 0','tools 0','tasks 0','sections 1'],
-    eff0:'0/1', eff:'1/1' },
-  { name:'nameplate', cat:'界面', kind:'rebuild', p:3, state:'running', pid:4844, pid0:4829, loaded:true, draft:0,
-    sum:'按会话标题自动起名牌', caps:['hooks 1','tools 0','tasks 0','sections 0'], eff:'0/1',
+  { n:'tool-journal', cat:'工具', type:'on', p:4, st:'running', pid:4821, loaded:true, draft:1,
+    sum:'按工具调用追加 JSONL 日志', caps:'hooks 1 · tools 2', eff:'3/3' },
+  { n:'combo-panel', cat:'工具', type:'on', p:4, st:'running', pid:4830, loaded:true, draft:2,
+    sum:'多条工具一次调用，结果并排', caps:'hooks 0 · tools 1 · tasks 1', eff:'2/2' },
+  { n:'section-demo', cat:'段', type:'on', p:4, st:'running', pid:4834, loaded:true, draft:0,
+    sum:'会话尾部的午后摘要段', caps:'sections 1', eff:'1/1' },
+  { n:'nameplate', cat:'界面', type:'on', p:3, st:'running', pid:4844, loaded:true, draft:0,
+    sum:'按会话标题自动起名牌', caps:'hooks 1', eff:'0/1',
     err:'handshake rejected: extension declares PROTOCOL 3, kernel speaks 4 — rebuild required' },
-  { name:'weather', cat:'工具', kind:'failed', p:4, state:'crashed', pid:null, loaded:true, draft:0,
-    sum:'按需查天气并画趋势', caps:['hooks 0','tools 1','tasks 0','sections 0'], eff:'0/1',
+  { n:'silent-one', cat:'工具', type:'on', p:null, st:'running', pid:4847, loaded:true, draft:0,
+    sum:'清单里没写 protocol 的那条', caps:'tools 1', eff:'1/1' },
+  { n:'weather', cat:'工具', type:'invalid', p:4, st:'crashed', pid:null, loaded:true, draft:0,
+    sum:'按需查天气并画趋势', caps:'tools 1', eff:'0/1',
     err:'spawn: read /var/lib/nous/artifacts/weather.json: No such file or directory' },
-  { name:'handle-demo', cat:'示例', kind:'on', p:4, state:'disabled', pid:null, loaded:true, draft:0,
-    sum:'示例段 · 手动停止', caps:['hooks 0','tools 0','tasks 0','sections 1'], eff:'0/1' },
-  { name:'silent-one', cat:'工具', kind:'on', p:null, state:'running', pid:4848, loaded:true, draft:0,
-    sum:'清单里没写 protocol 的那条（演示「不猜」）', caps:['hooks 0','tools 1','tasks 0','sections 0'], eff:'1/1' },
-  { name:'nous', cat:'核心', kind:'builtin', p:4, state:'running', pid:4801, loaded:true, draft:0, core:true,
-    sum:'内核自己的会话与工具面', caps:['hooks 2','tools 3','tasks 1','sections 0'], eff:'6/6' },
-  { name:'skills', cat:'核心', kind:'builtin', p:4, state:'running', pid:4802, loaded:true, draft:0, core:true,
-    sum:'技能库装载与提示词注入', caps:['hooks 1','tools 0','tasks 0','sections 0'], eff:'1/1' },
-  { name:'prompts', cat:'核心', kind:'builtin', p:4, state:'running', pid:4803, loaded:true, draft:0, core:true,
-    sum:'提示词仓库与默认值', caps:['hooks 1','tools 0','tasks 0','sections 0'], eff:'1/1' },
-  { name:'legacy-js', cat:'旧插件', kind:'legacy', p:null, state:'crashed', pid:null, loaded:false, draft:0,
-    sum:'TS 时代的 JS 插件 · index.js', caps:[],
-    err:'legacy-js: TS 时代的 JS 插件（index.js + defineExtension）新运行时装载不了：\n扩展已换成原生进程 + 协议握手，需按 nous-ext-sdk 重写' },
-  { name:'demo-tool', cat:'工具', kind:'off', p:4, state:null, pid:null, loaded:false, draft:0,
-    sum:'仓库里有、本机没装（装 / 卸是另一件事）', caps:['hooks 0','tools 1','tasks 0','sections 0'], eff:'—' },
-  { name:'old-scraper', cat:'工具', kind:'archived', p:4, state:'disabled', pid:null, loaded:false, draft:0,
-    sum:'旧抓取器 · 在 .archive/ 里', caps:['hooks 0','tools 1','tasks 0','sections 0'], eff:'—' },
-  { name:'prompt-lint', cat:'工具', kind:'archived', p:4, state:'disabled', pid:null, loaded:false, draft:0,
-    sum:'提示词静态检查 · 在 .archive/ 里', caps:['hooks 0','tools 0','tasks 0','sections 1'], eff:'—' },
+  { n:'handle-demo', cat:'示例', type:'on', p:4, st:'disabled', pid:null, loaded:true, draft:0,
+    sum:'示例段 · 手动停止', caps:'sections 1', eff:'0/1' },
+  { n:'nous', cat:'核心', type:'on', p:4, st:'running', pid:4801, loaded:true, draft:0, core:true,
+    sum:'内核自己的会话与工具面', caps:'hooks 2 · tools 3 · tasks 1', eff:'6/6' },
+  { n:'skills', cat:'核心', type:'on', p:4, st:'running', pid:4802, loaded:true, draft:0, core:true,
+    sum:'技能库装载与提示词注入', caps:'hooks 1', eff:'1/1' },
+  { n:'prompts', cat:'核心', type:'on', p:4, st:'running', pid:4803, loaded:true, draft:0, core:true,
+    sum:'提示词仓库与默认值', caps:'hooks 1', eff:'1/1' },
+  { n:'legacy-js', cat:'旧插件', type:'legacy-js', p:null, st:'crashed', pid:null, loaded:false, draft:0,
+    sum:'TS 时代的 JS 插件 · index.js', caps:'—', eff:'—',
+    err:'批量装载不了：新运行时只 spawn 原生进程扩展，需按 nous-ext-sdk 重写' },
+  { n:'demo-tool', cat:'工具', type:'absent', p:4, st:null, pid:null, loaded:false, draft:0,
+    sum:'仓库里有、本机没装', caps:'tools 1', eff:'—' },
+  { n:'old-scraper', cat:'工具', type:'on', p:4, st:'disabled', pid:null, loaded:false, draft:0, archived:true,
+    sum:'旧抓取器 · 在 .archive/ 里', caps:'tools 1', eff:'—' },
+  { n:'prompt-lint', cat:'工具', type:'on', p:4, st:'disabled', pid:null, loaded:false, draft:0, archived:true,
+    sum:'提示词静态检查 · 在 .archive/ 里', caps:'sections 1', eff:'—' },
 ];
 
-const KIND = {
-  on:      { label:'启用中',  c:'ok'   },
-  off:     { label:'本机没装', c:'off'  },
-  failed:  { label:'加载失败', c:'bad'  },
-  builtin: { label:'内置',    c:'off'  },
-  variant: { label:'变体',    c:'off'  },
-  archived:{ label:'已归档',  c:'off'  },
-  legacy:  { label:'待重写（旧 JS）', c:'bad' },
-  rebuild: { label:'需重编（协议不兼容）', c:'warn' },
-  // ④-B 建议新增的一档：手动停止不是故障（现状 Rust 没有这一档，见 ④-A）
-  stopped: { label:'已停止', c:'off' },
+/* 档位：与 Rust ext_rows 同序（core → legacy → absent → invalid → 不兼容 → running → 其余无效） */
+const LABEL = {
+  on:'启用中', off:'本机没装', failed:'加载失败', builtin:'内置', variant:'变体',
+  archived:'已归档', legacy:'待重写（旧 JS）', rebuild:'需重编', stopped:'已停止',
 };
+const TONE = { on:'ok', failed:'bad', legacy:'bad', rebuild:'warn', stopped:'off',
+  off:'off', builtin:'off', archived:'off', variant:'off' };
 
-/* 档位判定：A9 只加「需重编」这一档，其余照现状。
-   兼容判定 = 相等（PROTOCOL 4 是不兼容升级），两边都声明了才判 —— 与 capability.rs 同口径。 */
 function kindOf(e){
-  // 判档顺序照抄 Rust `ext_rows`：核心 → 换代 → absent(off) → invalid(failed)
-  // → 协议不兼容(rebuild) → state==running 才算 On → 其余一律 Failed。
-  // 最后那一句就是 ④ 那条漏判：crashed / disabled / 不认识的 state 全折成 Failed。
-  if (e.core)                return 'builtin';
-  if (e.kind === 'legacy')   return 'legacy';
-  if (e.kind === 'off')      return 'off';
-  if (e.kind === 'builtin')  return 'builtin';
-  if (e.kind === 'variant')  return 'variant';
-  if (e.kind === 'failed')   return 'failed';
-  if (e.kind === 'archived') return 'archived';
-  const k = caps.protocol;
-  if (e.p != null && k != null && e.p !== k) return 'rebuild';
-  if (e.state === 'running') return 'on';
+  if (e.core) return 'builtin';
+  if (e.type === 'legacy-js') return 'legacy';
+  if (e.type === 'absent') return 'off';
+  if (e.archived) return 'archived';
+  if (e.type === 'invalid') return 'failed';
+  if (e.p != null && e.p !== kernel.protocol) return 'rebuild';
+  if (e.st === 'running') return 'on';
+  if (e.st === 'disabled') return 'stopped';      // 建议档（现状 Rust 会算 failed）
   return 'failed';
 }
-// ④-B 建议：把「手动停止」从 Failed 里摘出来（只在 ④-B 生效，④-A 保留现状）。
-function shownKind(e){
-  const k = kindOf(e);
-  if (opts.c4 === 'b' && k === 'failed' && e.state === 'disabled') return 'stopped';
-  return k;
+function compat(e){
+  if (e.p == null || kernel.protocol == null) return null;
+  return e.p === kernel.protocol;
 }
-function compatOf(e){
-  const k = caps.protocol;
-  if (e.p == null || k == null) return null;   // 一边没声明 → 不猜
-  return e.p === k;
-}
-const STATE_LABEL = { running:'运行中', crashed:'已崩溃', disabled:'已禁用' };
-function stateLabel(e){
-  if (!e.state) return '—';
-  return STATE_LABEL[e.state] || e.state;
-}
-// 生效数：重载前 `eff0`（0/1），重载后 `eff`（1/1）—— 两个值都在数据里，不现算。
-function effOf(e){ return (reloaded || !e.eff0) ? e.eff : e.eff0; }
+const STATE_CN = { running:'运行中', crashed:'已崩溃', disabled:'已停止' };
+const stCn = e => e.st ? (STATE_CN[e.st] || e.st) : '—';
 
-/* ══════════════════ 状态 ══════════════════ */
-let opts = { c1:'a', c2:'a', c3:'a', c4:'b' };
-let section = 'exts';
-let selName = 'nameplate';
-let treeFilter = null;      // null | 'cat:工具' | 'st:on' | ...
-let q = '';
-let probe = null;           // { name, i, done, failAt }
-let toastTimer = null;
+/* ══════════ 状态 ══════════ */
+let plan = '1', dens = 'std', skin = 'light';
+let sel = 'nameplate', filter = null, q = '', probe = null, toastT = null;
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-function toast(msg){
-  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
-  clearTimeout(toastTimer); toastTimer = setTimeout(()=>t.classList.remove('show'), 2300);
+const find = n => EXT.find(e => e.n === n);
+function toast(m){
+  const t = $('#toast'); t.textContent = m; t.classList.add('show');
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2200);
 }
-function byName(n){ return EXT.find(e => e.name === n); }
 
-/* ══════════════════ 左树 ══════════════════ */
-function counts(){
-  const m = {};
-  EXT.forEach(e => { const k = shownKind(e); m[k] = (m[k]||0)+1; });
-  return m;
-}
+/* ══════════ 树 ══════════ */
 function renderTree(){
-  const c = counts();
+  const c = {};
+  EXT.forEach(e => { const k = kindOf(e); c[k] = (c[k]||0)+1; });
   const cats = [...new Set(EXT.map(e => e.cat))];
-  const catCount = cat => EXT.filter(e => e.cat === cat).length;
-  let h = '';
-  h += `<div class="trow grp">类别</div>`;
-  h += `<div class="trow ${treeFilter===null?'on':''}" data-f="all">全部<span class="n">${EXT.length}</span></div>`;
+  let h = `<div class="tgrp">类别</div>
+    <div class="trow ${filter===null?'on':''}" data-f="all">全部<span class="n">${EXT.length}</span></div>`;
   cats.forEach(cat => {
-    h += `<div class="trow ${treeFilter==='cat:'+cat?'on':''}" data-f="cat:${esc(cat)}">${esc(cat)}<span class="n">${catCount(cat)}</span></div>`;
+    h += `<div class="trow ${filter==='cat:'+cat?'on':''}" data-f="cat:${esc(cat)}">${esc(cat)}<span class="n">${EXT.filter(e=>e.cat===cat).length}</span></div>`;
   });
-  h += `<div class="trow grp">状态</div>`;
-  const rows = [
-    ['on','启用中','var(--accent)'],
-    ['rebuild','需重编','var(--amber)', true],
-    ['stopped','已停止','var(--faint)', true],
-    ['failed','加载失败','var(--danger)'],
-    ['legacy','待重写','var(--danger)'],
-    ['builtin','内置','var(--faint)'],
-    ['archived','已归档','var(--faint)'],
-    ['off','本机没装','var(--faint)'],
-  ];
-  rows.forEach(([k,label,color,isNew]) => {
-    h += `<div class="trow ${treeFilter==='st:'+k?'on':''}" data-f="st:${k}">
-      <span class="sw" style="background:${color}"></span>${label}
-      ${isNew?'<span class="new">A9 新</span>':''}<span class="n">${c[k]||0}</span></div>`;
+  h += `<div class="tgrp">状态</div>`;
+  [['on','ok'],['rebuild','warn',1],['stopped','off',1],['failed','bad'],['legacy','bad'],
+   ['builtin','off'],['archived','off'],['off','off']].forEach(([k,tone,isNew]) => {
+    h += `<div class="trow ${filter==='st:'+k?'on':''}" data-f="st:${k}">
+      <span class="dot ${tone}"></span>${LABEL[k]}${isNew?'<span class="tag9">新</span>':''}
+      <span class="n">${c[k]||0}</span></div>`;
   });
-  h += `<div class="trow" style="color:var(--muted)">垃圾站<span class="n">2</span></div>`;
-  $('#tree-body').innerHTML = h;
-  $('#tree-body').querySelectorAll('.trow[data-f]').forEach(el => {
-    el.onclick = () => { treeFilter = el.dataset.f === 'all' ? null : el.dataset.f; render(); };
+  h += `<div class="trow" data-f="trash"><span class="dot off"></span>垃圾站<span class="n">2</span></div>`;
+  $('#tree').innerHTML = h;
+  $('#tree').querySelectorAll('.trow[data-f]').forEach(el => el.onclick = () => {
+    const f = el.dataset.f;
+    if (f === 'trash') { toast('垃圾站是既有页（Desk#68），A9 不动'); return; }
+    filter = f === 'all' ? null : f; renderAll();
   });
 }
 
-/* ══════════════════ 列表 ══════════════════ */
-function visibleExts(){
-  let list = EXT;
-  if (treeFilter?.startsWith('st:')) { const k = treeFilter.slice(3); list = list.filter(e => kindOf(e) === k); }
-  if (treeFilter?.startsWith('cat:')) { const c = treeFilter.slice(4); list = list.filter(e => e.cat === c); }
-  if (q.trim()) { const s = q.trim().toLowerCase(); list = list.filter(e => (e.name+' '+(e.sum||'')).toLowerCase().includes(s)); }
-  return list;
-}
-function chipHtml(e){
-  const k = shownKind(e); const m = KIND[k];
-  return `<span class="chip ${m.c}">${esc(m.label)}</span>`;
+/* ══════════ 列表 ══════════ */
+function visible(){
+  let l = EXT;
+  if (filter?.startsWith('st:')) l = l.filter(e => kindOf(e) === filter.slice(3));
+  if (filter?.startsWith('cat:')) l = l.filter(e => e.cat === filter.slice(4));
+  if (q.trim()) { const s = q.trim().toLowerCase();
+    l = l.filter(e => (e.n + ' ' + e.sum).toLowerCase().includes(s)); }
+  return l;
 }
 function renderRows(){
-  const list = visibleExts();
-  $('#cnt').textContent = list.length;
-  if (!list.length) { $('#rows').innerHTML = `<div class="empty">这个筛选下没有条目。</div>`; return; }
-  $('#rows').innerHTML = list.map(e => {
-    const pending = e.draft > 0 ? `<span class="pending">${e.draft} 处待发布 ›</span>` : '';
-    // ①-B 备选：协议/兼容收进行尾
-    let inline = '';
-    if (opts.c1 === 'b') {
-      const cm = compatOf(e);
-      const txt = e.p == null ? 'P?' : 'P'+e.p;
-      inline = `<span class="inline-proto ${cm===false?'warn':''}">${txt}${cm===false?' · 需重编':''}</span>`;
-    }
-    return `<div class="row ${e.name===selName?'on':''}" data-n="${esc(e.name)}">
-      <div class="rtop"><span class="rname">${esc(e.name)}</span>
-        <span class="r-end">${inline || (pending + chipHtml(e))}</span>
+  const l = visible();
+  $('#cnt').textContent = l.length;
+  if (!l.length) { $('#rows').innerHTML = `<div class="empty">这个筛选下没有条目。</div>`; return; }
+  $('#rows').innerHTML = l.map(e => {
+    const k = kindOf(e);
+    return `<div class="row ${e.n===sel?'on':''}" data-n="${esc(e.n)}">
+      <div class="rtop"><span class="rname">${esc(e.n)}</span>
+        <span class="rend">${e.draft>0?`<span class="pend">${e.draft} 处待发布</span>`:''}
+        <span class="chip ${TONE[k]}">${LABEL[k]}</span></span>
       </div>
       <div class="sum">${esc(e.sum)}</div>
     </div>`;
   }).join('');
-  $('#rows').querySelectorAll('.row').forEach(r => {
-    r.onclick = () => { selName = r.dataset.n; probe = null; render(); };
+  $('#rows').querySelectorAll('.row').forEach(r => r.onclick = () => {
+    sel = r.dataset.n; probe = null; renderAll();
   });
 }
 
-/* ══════════════════ 详情 ══════════════════ */
-function block(e){
-  if (opts.c1 === 'b') return '';   // B：块收进行尾
-  const k = shownKind(e);
-  const cm = compatOf(e);
-  const kernelP = caps.protocol == null ? '未声明' : 'P'+caps.protocol;
-  const protoTxt = e.p == null ? '未声明' : 'P'+e.p;
-  const compatTxt = cm === null ? '—（引擎没声明，不猜）' : (cm ? '同代' : '不兼容 —— 需重编');
-  const compatCls = cm === null ? '' : (cm ? 'pl-ok' : 'pl-bad');
-  const pidTxt = e.pid == null ? '无 pid（没跑起来）' : `pid ${e.pid}（活着）`;
-  const loadedTxt = e.loaded ? '清单已装载' : '没装载';
-
-  return `<div class="block">
-    <div class="block-hd"><span class="t">能力 / 协议</span>
-      <span>进程层与定义层并排 —— 谁也不冒充谁</span>
-      <span class="src">items[].state / pid / loaded · protocol</span></div>
-    <div class="block-body">
-      <div class="col">
-        <h5>进程层 · 引擎观测</h5>
-        <div class="kv"><span class="k">状态</span><span class="v">${esc(stateLabel(e))}</span></div>
-        <div class="kv"><span class="k">进程</span><span class="v mono">${esc(pidTxt)}</span></div>
-        <div class="kv"><span class="k">装载</span><span class="v">${esc(loadedTxt)}</span></div>
-        <div class="kv"><span class="k">生效</span><span class="v mono">${esc(effOf(e) || '—')}</span></div>
-      </div>
-      <div class="col">
-        <h5>定义层 · 清单声明</h5>
-        <div class="kv"><span class="k">协议</span><span class="v mono">${esc(protoTxt)}（内核 ${esc(kernelP)}）</span></div>
-        <div class="kv"><span class="k">兼容</span><span class="v mono ${compatCls}">${esc(compatTxt)}</span></div>
-        <div class="kv"><span class="k">声明</span><span class="v mono">${esc((e.caps||[]).join(' · ') || '—')}</span></div>
-        <div class="kv"><span class="k">档位</span><span class="v">${esc(KIND[k].label)}</span></div>
-      </div>
-    </div>
-    ${conclusion(e, k, cm)}
-  </div>`;
+/* ══════════ 详情：六种「诊断块」 ══════════ */
+function verdictLine(e, k){
+  const t = TONE[k];
+  const msg = {
+    rebuild: `协议不兼容：清单声明 <b>PROTOCOL ${e.p}</b>，内核只认 <b>PROTOCOL ${kernel.protocol}</b> —— 需重编后重载才生效`,
+    failed:  e.err ? `进程层故障：${esc(e.err)}` : '进程层故障：这一轮没跑起来',
+    stopped: '已停止（手动）：不是故障，点「启动」就回来',
+    on:      `定义已发布且兼容 · 进程运行中${e.pid?`（pid ${e.pid}）`:''} · 生效 ${e.eff}`,
+    legacy:  'TS 时代的 JS 插件，新运行时装不了 —— 需按 nous-ext-sdk 重写',
+    archived:'在 .archive/ 里，别人也看不见 —— 恢复或真删',
+    off:     '仓库里有、本机没装 —— 装上才有进程',
+    builtin: '核心扩展，引擎自己要跑 —— 改得动，删不得',
+  }[k] || '';
+  return { tone: t, msg };
 }
-
-/* ② 结论横幅：三种结论各说各的（A）／ 一句「不可用」（B 反面） */
-function conclusion(e, k, cm){
-  if (opts.c2 === 'b') {
-    return `<div class="concl note danger"><span class="flag">反面示例</span>
-      这条扩展不可用。<span class="fixed">→ 一句「不可用」把三种完全不同的处境糊成一件：
-      需重编（有路可走）/ 进程崩溃（重载能救）/ 装了没跑（点启动）。用户看不出下一步该做什么。</span></div>`;
-  }
-  if (k === 'rebuild') {
-    return `<div class="concl note amber">
-      协议不兼容：这条扩展声明 <b>PROTOCOL ${esc(e.p)}</b>、内核只支持 <b>${esc(caps.protocol)}</b> ——
-      hooks / tasks / sections 不会生效，装得再好也跑不了。按 <code>nous-ext-sdk</code> 重编后
-      <b>重载注册表</b>（<code>⋯ → 重载</code>），Desk 重探 caps、不重启。
-      ${e.state === 'running' ? '<span class="fixed">注意它 <b>pid 还活着</b> —— 进程活着不等于能用，这正是两层要分开画的原因。</span>' : ''}
-    </div>`;
-  }
-  // ④ 现场：state=disabled（手动停止）在现状 Rust 里落进 Failed —— 见下面 ④-A 分支。
-  if (k === 'failed' && opts.c4 === 'a' && e.state === 'disabled') {
-    return `<div class="concl note danger"><span class="flag">现状误判</span>
-      进程层故障：定义已发布且协议兼容，但这一轮没跑起来 —— gate 类扩展 fail-closed 拦工具，
-      section 类只影响段，不拖死整轮。错误原文：<span class="mono">${esc(e.err || '—')}</span>
-      <span class="fixed">⚠ 可它 state=<code>disabled</code>、<b>没有 error</b>：这是<b>手动停止</b>，不是崩溃。
-      <code>ext_rows</code> 只把 <code>state==running</code> 判成 On，其余全折成 Failed ——
-      于是「我按了停止」被写成「加载失败 / 进程层故障」。④-B 是建议改法。</span></div>`;
-  }
-  if (k === 'stopped') {
-    return `<div class="concl note">
-      已停止（手动）：定义已发布、协议兼容，进程这一轮没起 —— 声明里的 hooks / sections <b>不生效</b>，
-      但这不是故障，也没有错误原文。点「启动」就回来。
-      <span class="fixed">④-B 建议：<code>Failed</code> 拆成「崩溃（有 error）」与「已停止（无 error）」两档。</span>
-    </div>`;
-  }
-  if (k === 'failed' && e.state && e.loaded && k !== 'legacy') {
-    return `<div class="concl note danger">
-      进程层故障：定义已发布且协议兼容，但这一轮没跑起来 —— gate 类扩展 fail-closed 拦工具，
-      section 类只影响段，不拖死整轮。错误原文：<span class="mono">${esc(e.err || '—')}</span>
-    </div>`;
-  }
-  if (k === 'on') {
-    // 能走到这里的只有 state==running（判档那一步已经把它当门槛）。
-    // ④-B 额外把 state 写进结论里，做「进程层与定义层分家」的正面样板。
-    return `<div class="concl note ok">
-      定义已发布且兼容：进程运行中（<code>state=running</code>${e.pid ? `，pid ${e.pid}` : ''}）——
-      hooks / sections 按声明生效。
-    </div>`;
-  }
-  if (k === 'legacy') {
-    return `<div class="concl note danger">
-      TS 时代的 JS 插件（<code>index.js</code> + <code>defineExtension</code>）—— 新运行时只 spawn 原生进程扩展，
-      改清单也跑不起来，装 / 卸都救不了。需按 <code>nous-ext-sdk</code> 重写。
-    </div>`;
-  }
-  if (k === 'archived') {
-    return `<div class="concl note">在 <code>.archive/</code> 里 —— 别人也看不见。「恢复」搬回仓库并提交，「真删」一起提交删掉。</div>`;
-  }
-  if (k === 'off') {
-    return `<div class="concl note">仓库里有、本机没装。装上之后才有进程层可看 —— 现在只有定义层。</div>`;
-  }
-  if (k === 'builtin') {
-    return `<div class="concl note">核心扩展（nous / skills / prompts）引擎自己要跑 —— 卸载会被 403 挡回来；改得动，删不得。</div>`;
+function diagRows(e){
+  const t = TONE[kindOf(e)];
+  return [
+    ['进程', `${esc(stCn(e))}${e.pid?` · pid ${e.pid}`:''}`, 'mono'],
+    ['装载', e.loaded ? '清单已装载' : '没装载', ''],
+    ['协议', e.p == null ? '未声明（不猜）' : `P${e.p} / 内核 ${kernel.protocol == null ? '未声明' : 'P'+kernel.protocol}`, 'mono'],
+    ['兼容', compat(e) === null ? '—（没声明，不猜）' : (compat(e) ? '同代' : '不兼容'), 'mono'],
+    ['生效', e.eff, 'mono'],
+    ['声明', e.caps || '—', 'mono'],
+  ];
+}
+function blockDiag(e, k){
+  const v = verdictLine(e, k);
+  const rows = diagRows(e);
+  switch (plan) {
+    /* 01 一行结论 + 可展开诊断 */
+    case '1':
+      return `<div class="p1">
+        <div class="line">
+          <span class="verdict ${v.tone}"><span class="dot ${v.tone}"></span><span class="txt">${v.msg}</span></span>
+          <button class="link" data-diag="1">诊断 ⌄</button>
+        </div>
+        <div class="diag" id="diag" hidden>
+          ${rows.map(([k2,v2,cls]) => `<div class="kvline"><span class="k">${k2}</span><span class="v ${cls}">${v2}</span></div>`).join('')}
+        </div>
+      </div>`;
+    /* 02 三格状态条 */
+    case '2':
+      return `<div class="p2">
+        <div class="strip">
+          <div class="cell"><div class="k">进程</div>
+            <div class="v"><span class="dot ${v.tone}"></span>${esc(stCn(e))}</div>
+            <div class="sub">${e.pid?`pid ${e.pid}`:'无 pid'}</div></div>
+          <div class="cell"><div class="k">协议</div>
+            <div class="v mono">${e.p==null?'未声明':'P'+e.p}</div>
+            <div class="sub">${kernel.protocol==null?'内核未声明':'内核 P'+kernel.protocol}</div></div>
+          <div class="cell"><div class="k">生效</div>
+            <div class="v mono">${e.eff}</div>
+            <div class="sub">${esc(e.caps || '—')}</div></div>
+        </div>
+        <div class="line"><span class="dot ${v.tone}"></span><span class="txt">${v.msg}</span></div>
+      </div>`;
+    /* 03 两行表 */
+    case '3':
+      return `<div class="p3">
+        <div class="kv2">
+          ${[['进程', `${esc(stCn(e))}${e.pid?` · pid ${e.pid}`:''}`, 'mono'],
+             ['协议', e.p==null?'未声明':`P${e.p} / 内核 ${kernel.protocol==null?'—':'P'+kernel.protocol}`, 'mono'],
+             ['装载', e.loaded?'已装载':'没装载', ''],
+             ['生效', e.eff, 'mono']].map(([k2,v2,cls]) =>
+            `<div class="cell"><div class="k">${k2}</div><div class="v ${cls}">${v2}</div></div>`).join('')}
+        </div>
+        <div class="line"><span class="dot ${v.tone}"></span>${v.msg}</div>
+      </div>`;
+    /* 05 只在有问题时出现 */
+    case '5': {
+      if (k === 'on' || k === 'builtin') return `<div class="quiet">定义与进程一致 · 没有需要你看的诊断</div>`;
+      const bad = (k === 'failed' || k === 'legacy');
+      const go = k === 'rebuild' ? `<button class="act" data-go="doc">重编指引</button>`
+               : k === 'failed' ? `<button class="act dgr" data-go="reload">重载注册表</button>`
+               : '';
+      return `<div class="banner ${bad?'bad':''}">
+        <span class="i">${bad?'!':'!'}</span>
+        <div class="body">${v.msg}
+          <button class="link" data-diag="1" style="margin-left:6px">诊断 ⌄</button>
+          <div class="diag" id="diag" hidden>
+            ${diagRows(e).map(([k2,v2,cls]) => `<div class="kvline"><span class="k">${k2}</span><span class="v ${cls}">${v2}</span></div>`).join('')}
+          </div>
+        </div>
+        ${go ? `<div class="go2">${go}</div>` : ''}
+      </div>`;
+    }
+    /* 06 三行摘要卡 */
+    case '6':
+      return `<div class="card">
+        <div class="l"><span class="k">定义</span>
+          <span class="v">${e.p==null?'未声明':`PROTOCOL ${e.p}`} · 内核 ${kernel.protocol==null?'—':'P'+kernel.protocol}</span>
+          <span class="badge"><span class="chip ${v.tone}">${compat(e)===null?'不判':(compat(e)?'同代':'不兼容')}</span></span></div>
+        <div class="l"><span class="k">进程</span>
+          <span class="v"><span class="dot ${v.tone}" style="margin-right:6px"></span>${esc(stCn(e))}${e.pid?` · pid ${e.pid}`:''}${e.loaded?' · 已装载':' · 未装载'}</span></div>
+        <div class="l"><span class="k">生效</span>
+          <span class="v">${e.eff} · ${esc(e.caps || '—')}</span></div>
+      </div>`;
   }
   return '';
 }
 
-function hist(e){
-  if (kindOf(e) === 'legacy' || kindOf(e) === 'archived') {
-    return `<div class="sect-blk"><h4>发布历史<span class="c">Desk#67 · 既有段</span></h4>
-      <div class="note">这一档没有发布历史（旧 JS / 已归档）。</div></div>`;
+/* ══════════ 既有段：历史 / 引用 / 探针 ══════════ */
+function secHist(e, k){
+  if (k === 'legacy' || k === 'archived') {
+    return `<div class="sec"><h4>发布历史<span class="c">Desk#67</span></h4>
+      <div class="quiet">这一档没有发布历史</div></div>`;
   }
-  return `<div class="sect-blk"><h4>发布历史<span class="c">Desk#67 · 既有段，A9 不动</span>
-      <span class="r">全部 4 版 ›</span></h4>
+  return `<div class="sec"><h4>发布历史<span class="c">Desk#67</span><span class="r"><button class="link">全部 4 版</button></span></h4>
     <div class="hist">
-      <div class="h"><span class="v">v0.4.1</span><span>当前 · 已发布</span><span class="w">12-03</span></div>
-      <div class="h"><span class="v">v0.4.0</span><span>加 pid 观测</span><span class="w">11-28</span></div>
-      <div class="h"><span class="v">v0.3.9</span><span>修握手超时</span><span class="w">11-21</span></div>
+      <div class="hrow"><span class="v">v0.4.1</span>当前 · 已发布<span class="w">12-03</span></div>
+      <div class="hrow"><span class="v">v0.4.0</span>加 pid 观测<span class="w">11-28</span></div>
+      <div class="hrow"><span class="v">v0.3.9</span>修握手超时<span class="w">11-21</span></div>
     </div></div>`;
 }
-
-function refs(e){
-  const n = (e.name === 'tool-journal') ? 3 : (e.name === 'combo-panel' ? 1 : 0);
-  if (!n) return `<div class="sect-blk"><h4>引用<span class="c">Desk#42 · 既有段，A9 不动</span></h4>
-    <div class="note">没有会话或触发器在用它 —— 卸载是干净动作。</div></div>`;
-  const items = e.name === 'tool-journal'
+function secRefs(e){
+  const n = e.n === 'tool-journal' ? 3 : (e.n === 'combo-panel' ? 1 : 0);
+  if (!n) return `<div class="sec"><h4>引用<span class="c">Desk#42</span></h4>
+    <div class="quiet">没有会话或触发器在用它</div></div>`;
+  const items = e.n === 'tool-journal'
     ? [['触发器','每日 09:00 汇总','每 09:00'],['触发器','盘满告警','每 30min'],['会话','11-30 修触发器','今天']]
     : [['会话','12-02 猫线','今天']];
-  return `<div class="sect-blk"><h4>引用 · ${n} 处<span class="c">Desk#42 · 既有段，A9 不动</span></h4>
-    ${items.map(([k,nm,m]) => `<div class="ref-i"><span class="k">${k}</span>${esc(nm)}<span class="m">${m}</span></div>`).join('')}
-  </div>`;
+  return `<div class="sec"><h4>引用 · ${n} 处<span class="c">Desk#42</span></h4>
+    ${items.map(([k,nm,m]) => `<div class="ref"><span class="k">${k}</span>${esc(nm)}<span class="m">${m}</span></div>`).join('')}</div>`;
 }
-
-const STEPS = [
-  ['manifest','清单合法，capabilities 3 条'],
-  ['spawn','进程起得来（80ms）'],
-  ['handshake','帧协议握手：版本对上'],
-  ['invoke','echo 工具一去一回'],
-  ['teardown','进程退干净，没留孤儿'],
-];
-function probeCard(e){
-  const k = shownKind(e);
-  if (k === 'legacy') {
-    return `<div class="sect-blk"><h4>探针<span class="c">Desk#43 · 旧 JS 不画卡</span></h4>
-      <div class="note">这一档跑探针没有对象 —— 画个卡只会让人反复重试同一个错。</div></div>`;
-  }
-  const canRun = k === 'on' || k === 'failed' || k === 'rebuild';
-  const cur = probe && probe.name === e.name ? probe : null;
-  let log = '<span class="pl-mut">— 还没跑过。发布前点一下：起不来就不用猜为什么。</span>';
+const STEPS = ['manifest','spawn','握手','invoke','teardown'];
+function secProbe(e, k){
+  if (k === 'legacy') return '';
+  const can = k === 'on' || k === 'failed' || k === 'rebuild';
+  const cur = probe && probe.n === e.n ? probe : null;
+  let log = `<span class="mut2">还没跑过 —— 发布前点一下，起不来就不用猜为什么</span>`;
   if (cur) {
-    if (!cur.done) {
-      log = STEPS.slice(0, cur.i).map(s => `<div class="pl-ok">✓ ${s[0]} — ${s[1]}</div>`).join('')
-          + (cur.i < STEPS.length ? `<div class="pl-run">… ${STEPS[cur.i][0]}</div>` : '');
-    } else {
-      log = STEPS.map((s, i) => i < cur.failAt
-        ? `<div class="pl-ok">✓ ${s[0]} — ${s[1]}</div>`
-        : (i === cur.failAt ? `<div class="pl-bad">✗ ${s[0]} — ${esc(cur.why)}</div>` : '')).join('');
-      log += cur.failAt < STEPS.length
-        ? `<div class="pl-bad">= 5 步挂在第 ${cur.failAt+1} 步：${STEPS[cur.failAt][0]}（失败即停，原文照登）</div>`
-        : `<div class="pl-ok">= 全绿，620ms</div>`;
-    }
+    log = cur.done
+      ? STEPS.map((s,i) => i < cur.failAt ? `<div class="ok2">✓ ${s}</div>`
+          : i === cur.failAt ? `<div class="bad2">✗ ${s} — ${esc(cur.why)}</div>` : '').join('')
+        + (cur.failAt < STEPS.length
+            ? `<div class="bad2">= 挂在第 ${cur.failAt+1} 步，失败即停</div>`
+            : `<div class="ok2">= 全绿，620ms</div>`)
+      : STEPS.slice(0,cur.i).map(s => `<div class="ok2">✓ ${s}</div>`).join('')
+        + (cur.i < STEPS.length ? `<div class="run2">… ${STEPS[cur.i]}</div>` : '');
   }
-  return `<div class="sect-blk"><h4>探针<span class="c">Desk#43 · ext-probe，只读 · 不进会话记录</span></h4>
+  return `<div class="sec"><h4>探针<span class="c">Desk#43 · 只读</span></h4>
     <div class="probe">
-      <div class="probe-hd">跑一次看五步
-        <button class="probe-run" id="pr-run" ${canRun?'':'disabled'}>${cur?'重跑':'跑一次'}</button></div>
+      <div class="probe-hd">ext-probe<span class="sp"></span>
+        <button class="ghost" id="pr-run" ${can?'':'disabled'}>${cur?'重跑':'跑一次'}</button></div>
       <div class="probe-log">${log}</div>
     </div>
-    ${!canRun ? `<div class="note" style="margin-top:8px">这一档（${esc(KIND[k].label)}）在本机没有进程可跑 —— 按钮灰着，理由就在这儿，不弹窗。</div>` : ''}
-  </div>`;
+    ${!can ? `<div class="quiet" style="margin-top:7px">这一档在本机没有进程可跑</div>` : ''}</div>`;
 }
 
+/* ══════════ 详情整页 ══════════ */
 function acts(e, k){
-  const draft = e.draft > 0 ? `<button class="act pri" id="a-pub">发布（${e.draft} 处改动）</button>` : '';
-  const edit = (k==='archived'||k==='legacy') ? '' : `<button class="act">编辑</button>`;
-  const cat  = (k==='archived'||k==='legacy') ? '' : `<button class="act">改类别</button>`;
-  const start = (k==='stopped') ? `<button class="act pri" id="a-start">启动</button>` : '';
-  const stop  = (k==='on' && e.state==='running') ? `<button class="act">停止</button>` : '';
-  const un    = (k==='on'||k==='off'||k==='failed'||k==='rebuild') ? `<button class="act warn">卸载</button>` : '';
-  const arch  = (k==='on'||k==='off') ? `<button class="act">归档</button>` : '';
-  const rest  = (k==='archived') ? `<button class="act">恢复</button><button class="act warn">真删</button>` : '';
-  return draft + edit + cat + start + stop + un + arch + rest;
+  const draft = e.draft > 0 ? `<button class="act pri" id="a-pub">发布 ${e.draft} 处改动</button>` : '';
+  const fileable = k !== 'archived' && k !== 'legacy';
+  const edit = fileable ? `<button class="act">编辑</button>` : '';
+  const start = k === 'stopped' ? `<button class="act pri" id="a-start">启动</button>` : '';
+  const stop = k === 'on' ? `<button class="act">停止</button>` : '';
+  const un = ['on','failed','rebuild','off'].includes(k) ? `<button class="act dgr">卸载</button>` : '';
+  const arch = ['on','off','stopped'].includes(k) ? `<button class="act">归档</button>` : '';
+  const back = k === 'archived' ? `<button class="act">恢复</button><button class="act dgr">真删</button>` : '';
+  return draft + edit + start + stop + un + arch + back;
 }
-
 function renderDetail(){
   const d = $('#detail');
-  const e = byName(selName);
-  if (!e) { d.innerHTML = `<div class="d-body"><div class="note">选一行看详情。</div></div>`; return; }
-  const k = shownKind(e);
-  const cat = e.cat;
-  d.innerHTML = `
-    <div class="d-hd">
-      <div class="d-top">
-        <span class="d-name">${esc(e.name)}</span>
-        <span class="d-chip ${KIND[k].c}">${esc(KIND[k].label)}</span>
-        ${e.core ? '<span class="d-chip">核心</span>' : ''}
-        ${e.draft>0 ? `<span class="d-chip warn">${e.draft} 处未发布</span>` : ''}
-      </div>
-      <div class="d-path">ext:${esc(e.name)} · ${esc(e.cat)}</div>
-      <div class="d-acts">${acts(e, k)}</div>
+  const e = find(sel);
+  if (!e) { d.innerHTML = `<div class="dbody"><div class="quiet">选一行看详情</div></div>`; return; }
+  const k = kindOf(e);
+  const v = verdictLine(e, k);
+
+  const head = `<div class="dhead">
+    <div class="dtitle">
+      <span class="dname">${esc(e.n)}</span>
+      <span class="chip ${TONE[k]}">${LABEL[k]}</span>
+      ${e.core ? `<span class="chip off">核心</span>` : ''}
+      ${e.draft>0 ? `<span class="chip warn">${e.draft} 处未发布</span>` : ''}
     </div>
-    <div class="d-body">
-      <div>
-        <div class="kv"><span class="k">类别</span><span class="v">${esc(cat)}</span></div>
-        <div class="kv"><span class="k">归属</span><span class="v">${esc(KIND[k].label)}</span></div>
-        <div class="kv"><span class="k">摘要</span><span class="v">${esc(e.sum)}</span></div>
-      </div>
-      ${block(e)}
-      ${hist(e)}
-      ${refs(e)}
-      ${probeCard(e)}
-      <div class="note" style="background:#fcfcfb">
-        <b>骨架说明</b>：这一段上面的「类别 / 归属 / 摘要」、下面的「历史 / 引用 / 探针」都是<b>真页已有的段</b>，
-        A9 只往中间插一块「能力 / 协议」。所以这一页不是新页 —— 它是现在这一页多了一块。
+    <div class="dsub">ext:${esc(e.n)} · ${esc(e.cat)}</div>
+    <div class="dacts">${acts(e, k)}</div>
+  </div>`;
+
+  const summary = `<div>
+    <div class="kvline"><span class="k">摘要</span><span class="v">${esc(e.sum)}</span></div>
+    ${plan !== '6' ? `<div class="kvline"><span class="k">类别</span><span class="v">${esc(e.cat)}</span></div>` : ''}
+  </div>`;
+
+  const diag = blockDiag(e, k);
+
+  if (plan === '4') {
+    d.innerHTML = head + `<div class="dbody ${dens==='tight'?'tight':dens==='loose'?'loose':''}">
+      <div class="split">
+        <div class="main">${summary}${secHist(e,k)}${secRefs(e)}${secProbe(e,k)}</div>
+        <div class="rail-d">
+          ${diagRows(e).map(([k2,v2,cls]) =>
+            `<div class="rrow"><div class="k">${k2}</div><div class="v">${v2}</div></div>`).join('')}
+          <div class="rrow" style="padding-top:9px;border-bottom:0">
+            <div class="v" style="font-family:var(--font);color:var(--${v.tone==='ok'?'accent-fg':v.tone==='warn'?'amber-fg':v.tone==='bad'?'danger-fg':'muted'})">${v.msg.replace(/<[^>]+>/g,'')}</div>
+          </div>
+        </div>
       </div>
     </div>`;
+  } else {
+    d.innerHTML = head + `<div class="dbody ${dens==='tight'?'tight':dens==='loose'?'loose':''}">
+      ${summary}${diag}${secHist(e,k)}${secRefs(e)}${secProbe(e,k)}
+    </div>`;
+  }
 
+  /* 接线 */
   const run = d.querySelector('#pr-run');
-  if (run) run.onclick = () => runProbe(e);
+  if (run) run.onclick = () => startProbe(e);
   const pub = d.querySelector('#a-pub');
-  if (pub) pub.onclick = () => { e.draft = 0; render(); toast('已发布 · ' + e.name + ' 的改动生效'); };
+  if (pub) pub.onclick = () => { e.draft = 0; renderAll(); toast('已发布 · ' + e.n); };
   const st = d.querySelector('#a-start');
-  if (st) st.onclick = () => { e.state = 'running'; e.pid = 4850; render(); toast('已启动 · pid 4850'); };
+  if (st) st.onclick = () => { e.st = 'running'; e.pid = 4850; renderAll(); toast('已启动 · pid 4850'); };
+  d.querySelectorAll('[data-diag]').forEach(b => b.onclick = () => {
+    const el = d.querySelector('#diag'); el.hidden = !el.hidden;
+    b.textContent = el.hidden ? '诊断 ⌄' : '诊断 ⌃';
+  });
+  d.querySelectorAll('[data-go]').forEach(b => b.onclick = () => {
+    if (b.dataset.go === 'reload') doReload();
+    else toast('重编指引：按 nous-ext-sdk 重新编译，再 ⋯ → 重载');
+  });
 }
 
-/* ══════════════════ 探针 ══════════════════ */
-function runProbe(e){
+/* ══════════ 探针 ══════════ */
+function startProbe(e){
   const k = kindOf(e);
-  if (k === 'legacy' || k === 'archived' || k === 'off' || k === 'builtin') {
-    toast('这一档在本机没有进程可跑'); return;
-  }
-  // 崩溃那条挂在 spawn，错误原文照登；其余全绿。
-  const failAt = (e.name === 'weather') ? 1 : STEPS.length;
-  const why = (e.name === 'weather') ? e.err : '';
-  probe = { name: e.name, i: 0, done: false, failAt, why };
-  render();
+  if (!['on','failed','rebuild'].includes(k)) { toast('这一档在本机没有进程可跑'); return; }
+  const failAt = e.n === 'weather' ? 1 : STEPS.length;
+  probe = { n: e.n, i: 0, done: false, failAt, why: e.err || '' };
+  renderDetail();
   const tick = () => {
     if (!probe || probe.done) return;
     probe.i++;
-    if (probe.i > probe.failAt) { probe.done = true; render(); return; }
-    render();
-    setTimeout(tick, 220);
+    if (probe.i > probe.failAt) { probe.done = true; renderDetail(); return; }
+    renderDetail(); setTimeout(tick, 200);
   };
-  setTimeout(tick, 240);
+  setTimeout(tick, 220);
 }
 
-/* ══════════════════ reload / 菜单 ══════════════════ */
+/* ══════════ reload ══════════ */
 function doReload(){
   $('#menu').classList.remove('show');
-  // 注册表发布：pid 变、生效数变、caps 重探一次（Desk 不重启）
-  const np = byName('nameplate'); np.pid = np.pid0 + 22;
-  reloaded = true;
-  render();
-  if (opts.c3 === 'a') {
-    const c = $('#caps'); c.classList.add('flash');
-    setTimeout(()=>c.classList.remove('flash'), 2600);
-  }
-  toast('注册表已发布 · 14 条重新装载 · caps 已重探');
+  const np = find('nameplate'); if (np) np.pid = (np.pid || 4844) + 17;
+  const sd = find('section-demo'); if (sd) sd.eff = '1/1';
+  reloadStamp = 'reloaded';
+  renderAll();
+  toast('注册表已发布 · caps 重探一次 · Desk 没重启');
 }
 
-/* ══════════════════ 渲染总入口 ══════════════════ */
-function render(){
-  renderTree();
-  renderRows();
-  renderDetail();
-  $('#caps-v').textContent = caps.version + ' · ' + caps.build;
-  $('#caps-p').textContent = 'P' + caps.protocol;
-  $('#n-ext').textContent = EXT.length;
-}
+/* ══════════ 渲染 ══════════ */
+function renderAll(){ renderTree(); renderRows(); renderDetail(); }
 
-/* ══════════════════ 事件 ══════════════════ */
-document.querySelectorAll('.ctrl .opts').forEach(g => {
-  const id = g.id;
-  g.querySelectorAll('.opt').forEach(b => b.onclick = () => {
-    g.querySelectorAll('.opt').forEach(x => x.classList.remove('on'));
-    b.classList.add('on'); opts[id] = b.dataset.v; render();
-  });
+/* ══════════ 交互 ══════════ */
+document.querySelectorAll('#plans .plan').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#plans .plan').forEach(x => x.classList.remove('on'));
+  b.classList.add('on'); plan = b.dataset.p; renderAll();
+});
+document.querySelectorAll('#skin button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#skin button').forEach(x => x.classList.remove('on'));
+  b.classList.add('on'); skin = b.dataset.v;
+  document.body.classList.toggle('dark', skin === 'dark');
+});
+document.querySelectorAll('#dens button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#dens button').forEach(x => x.classList.remove('on'));
+  b.classList.add('on'); dens = b.dataset.v; renderDetail();
 });
 document.querySelectorAll('.seg').forEach(s => s.onclick = () => {
-  section = s.dataset.sec;
-  document.querySelectorAll('.seg').forEach(x => x.classList.toggle('on', x === s));
-  render();
-  if (section !== 'exts') toast('技能 / 提示词两段 A9 不碰 —— 这里只是证明段 pill 是真的、骨架没动');
-});
-document.querySelectorAll('.scope button').forEach(b => b.onclick = () => {
-  document.querySelectorAll('.scope button').forEach(x => x.classList.remove('on'));
-  b.classList.add('on');
+  if (s.dataset.sec !== 'exts') { toast('技能 / 提示词两段 A9 不碰 —— 只是证明段 pill 是真的'); return; }
 });
 $('#q').oninput = ev => { q = ev.target.value; renderRows(); };
 $('#more').onclick = ev => {
-  const m = $('#menu'); const r = ev.currentTarget.getBoundingClientRect();
-  const w = $('#win').getBoundingClientRect();
-  m.style.left = (r.left - w.left - 120) + 'px';
-  m.style.top  = (r.bottom - w.top + 6) + 'px';
+  const m = $('#menu'), r = ev.currentTarget.getBoundingClientRect(), w = $('#win').getBoundingClientRect();
+  m.style.left = (r.left - w.left - 108) + 'px';
+  m.style.top = (r.bottom - w.top + 6) + 'px';
   m.classList.toggle('show');
 };
 $('#m-reload').onclick = doReload;
-$('#m-trash').onclick = () => { $('#menu').classList.remove('show'); toast('垃圾站 2 条 —— 既有页，A9 不动'); };
+$('#m-trash').onclick = () => { $('#menu').classList.remove('show'); toast('垃圾站 · 既有页，A9 不动'); };
 document.addEventListener('click', ev => {
   if (!ev.target.closest('#menu') && !ev.target.closest('#more')) $('#menu').classList.remove('show');
 });
 
-/* 镜头 */
-const LENS = {
-  '1': () => { setCaps('p4'); selName='nameplate'; treeFilter=null; probe=null; opts.c1='a'; opts.c4='b'; render(); },
-  '2': () => { setCaps('p4'); selName='weather'; treeFilter=null; probe=null; render(); },
-  '3': () => { setCaps('p4'); selName='handle-demo'; treeFilter=null; probe=null; render(); },
-  '4': () => { setCaps('p4'); selName='silent-one'; treeFilter=null; probe=null; render(); },
-  '5': () => { setCaps('p4'); reloaded=false;
-               const np=byName('nameplate'); np.pid=np.pid0;
-               selName='section-demo'; treeFilter=null; probe=null; render();
-               setTimeout(doReload, 700); },
-  '6': () => { setCaps('p4'); selName='legacy-js'; treeFilter=null; probe=null; render(); },
-  '7': () => { setCaps('p4'); selName='weather'; treeFilter=null; probe=null; render();
-               setTimeout(() => runProbe(byName('weather')), 300); },
-  '8': () => { setCaps('p3'); selName='tool-journal'; treeFilter=null; probe=null; render(); },
-  '9': () => { setCaps('p4'); treeFilter='st:rebuild'; selName='nameplate'; probe=null; render(); },
-};
-function setCaps(k){ caps = { ...CAPS[k] }; reloaded = false; }
-document.querySelectorAll('.lens .li').forEach(li => li.onclick = () => {
-  document.querySelectorAll('.lens .li').forEach(x => x.classList.remove('on'));
-  li.classList.add('on');
-  LENS[li.dataset.l]();
+/* ══════════ 镜头 ══════════ */
+const SHOTS = [
+  ['1','需重编','nameplate'],
+  ['2','进程崩溃','weather'],
+  ['3','手动停止','handle-demo'],
+  ['4','协议未声明','silent-one'],
+  ['5','旧 JS','legacy-js'],
+  ['6','老内核 P3','tool-journal'],
+  ['7','已归档','old-scraper'],
+  ['8','reload 后','section-demo'],
+];
+$('#shots').innerHTML = SHOTS.map(([i,t]) => `<button data-s="${i}">${i} · ${t}</button>`).join('');
+$('#shots').querySelectorAll('button').forEach(b => b.onclick = () => {
+  $('#shots').querySelectorAll('button').forEach(x => x.classList.remove('on'));
+  b.classList.add('on');
+  camera(b.dataset.s);
 });
-
-/* 键盘：1–9 跳镜头，Esc 关浮层 */
+function camera(i){
+  probe = null; filter = null;
+  const rec = SHOTS.find(s => s[0] === i);
+  if (i === '6') { kernel = { ...KERNELS.p3 }; sel = 'tool-journal'; }
+  else if (i === '8') {
+    kernel = { ...KERNELS.p4 }; sel = 'section-demo';
+    const sd = find('section-demo'); sd.eff = '0/1';
+    renderAll(); setTimeout(doReload, 500); return;
+  } else { kernel = { ...KERNELS.p4 }; sel = rec[2]; }
+  renderAll();
+}
 document.addEventListener('keydown', ev => {
   if (ev.key === 'Escape') { $('#menu').classList.remove('show'); }
   const n = Number(ev.key);
-  if (n >= 1 && n <= 9) {
-    const li = document.querySelector(`.lens .li[data-l="${n}"]`);
-    if (li) li.click();
-  }
+  if (n >= 1 && n <= 8) { const b = document.querySelector(`#shots button[data-s="${n}"]`); if (b) b.click(); }
 });
-
-render();
-// 深链接：preview.html#5 直接落到镜头 5（截图 / 交接时用）
-if (location.hash) {
-  const li = document.querySelector(`.lens .li[data-l="${location.hash.slice(1)}"]`);
-  if (li) li.click();
-}
+document.querySelector('#shots button[data-s="1"]').classList.add('on');
+renderAll();
 </script>
 </body>
 </html>
