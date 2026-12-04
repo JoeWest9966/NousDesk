@@ -435,7 +435,6 @@ for assert_name in approval.pending.task approval.pending.checkpoint approval.pe
   grep -q "^ASSERT OK $assert_name" "$WORK/approval.log" \
     || { echo "FAIL: 审批 / signal 场景少了一条断言：$assert_name"; exit 1; }
 done
-
 # Desk-A10（#89）：历史一致性场景 —— 独立引擎实例（NOUS_FAUX_SCENARIO=compaction），
 # 钉「context 边界是 pi.compaction（不是 reset）、摘要 entry 带 head、entries 只有
 # 六种公开 kind、未读水位由引擎算且重复标记不倒退」。

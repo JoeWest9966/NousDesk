@@ -1263,6 +1263,7 @@ async fn main() {
         println!("DONE");
         return;
     }
+
     // ── Desk-A10（#89）：历史 / 边界 / 摘要 / 未读水位（`--history`） ──
     if history_mode {
         history_scenario_checks(&good).await;

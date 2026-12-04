@@ -277,10 +277,6 @@ impl SessionState {
 
     /// 历史加载时递一条摘要 entry（Desk-A7 / #86）：快照窗口没覆盖到摘要时
     /// 补清失败用。更新只增不减。
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "app.rs 历史加载接线（demo 定案后消费）")
-    )]
     pub fn observe_compaction_summary(&mut self, entry_id: i64) {
         self.compaction.observe_summary_entry(entry_id);
     }

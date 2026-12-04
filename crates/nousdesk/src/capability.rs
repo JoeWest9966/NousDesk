@@ -491,10 +491,6 @@ pub fn background_tasks_abort_enabled(caps: &Capabilities) -> bool {
 /// 手动压缩（今天部署引擎就是这个形状：`configure: true, manual: false` ——
 /// 端点归插件模块，Nous main 还没挂路由）。手动入口灰着等引擎声明，不靠
 /// 「配置能写」猜「压缩能发起」。
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "手动压缩入口（demo/desk-a7-compaction 定案 + 引擎声明后消费）")
-)]
 pub fn compaction_manual_enabled(caps: &Capabilities) -> bool {
     // 模块门先过（AGENTS：Sessions 关着时 agent 面一件都不亮）。
     if !matches!(gate(caps, Feature::Sessions), Gate::Enabled) {
@@ -503,15 +499,42 @@ pub fn compaction_manual_enabled(caps: &Capabilities) -> bool {
     caps.agent().is_some_and(|agent| agent.compaction().manual)
 }
 
+/// Desk-A7（#86）：手动压缩入口为什么灰 —— 判定在
+/// [`compaction_manual_enabled`]，**文案也只在这里**（AGENTS：理由另一处给）。
+///
+/// 三种来源分清楚：
+/// - `Sessions` 关着 / 没有 `agent` 块 / `compaction` 三件全没声明 → 走统一通道；
+/// - 引擎声明了 configure / auto 但没声明 manual → 点名 `manual`（今天部署引擎就
+///   是这个形状：`configure: true, manual: false`，端点归插件模块）。
+pub fn compaction_manual_reason(caps: &Capabilities) -> Option<String> {
+    if compaction_manual_enabled(caps) {
+        return None;
+    }
+    match agent_gate(caps, Feature::Compaction) {
+        Gate::Enabled => Some(disabled_text(
+            ReasonCode::NotImplemented,
+            "引擎未声明手动压缩（features.compaction.manual = false）；端点归插件模块",
+        )),
+        _ => agent_gate_reason(caps, Feature::Compaction),
+    }
+}
+
+/// Desk-A7（#86）：会话级压缩设置为什么写不进去（能力门 == 端点声明）。
+///
+/// 全局设置没有端点这件事**不在这里**：那是「本来就没有」的事实，浮层照
+/// demo 写一行「全局设置无端点 · 只改会话值」，不需要一个灰理由。
+pub fn compaction_configure_reason(caps: &Capabilities) -> Option<String> {
+    if compaction_configure_enabled(caps) {
+        return None;
+    }
+    agent_gate_reason(caps, Feature::Compaction)
+}
+
 /// Desk-A7（#86）：压缩**设置页**单独判 `compaction.configure`。
 ///
 /// 会话那一半（`POST /v1/sessions/:id/config` 的 `compaction` 键）今天已通；
 /// **全局那一半没有端点**（真引擎 `/v1/_routes` 复核过，只有 `:id/config` 一条），
 /// 全局区块按「无全局设置端点」灰掉，不假装已保存。
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "压缩设置页（demo/desk-a7-compaction 定案后消费）")
-)]
 pub fn compaction_configure_enabled(caps: &Capabilities) -> bool {
     if !matches!(gate(caps, Feature::Sessions), Gate::Enabled) {
         return false;
@@ -523,10 +546,6 @@ pub fn compaction_configure_enabled(caps: &Capabilities) -> bool {
 ///
 /// Desk 只**观察**引擎触发的压缩（快照 `live.compactions`），从不自己算阈值、
 /// 也不替引擎发起；这一件决定「观察得到」这件事说不说得出口。
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "压缩观察（demo/desk-a7-compaction 定案后消费）")
-)]
 pub fn compaction_auto_enabled(caps: &Capabilities) -> bool {
     if !matches!(gate(caps, Feature::Sessions), Gate::Enabled) {
         return false;

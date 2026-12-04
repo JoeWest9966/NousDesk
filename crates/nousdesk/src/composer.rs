@@ -171,9 +171,15 @@ pub fn render(
     on_stop: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     // 忙时那颗「追问」（Desk-A4 / demo 07：停止旁边并排一颗）。等价于 `Ctrl ⏎`。
     on_follow_up: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    // 输入区**上方**那张 `/` 技能面板。`None` = 不渲染，也不占高度。
+    // 输入区**上方**那张 `/` 面板（内置命令 + 技能）。`None` = 不渲染，也不占高度。
     // 由调用方按输入框内容现算好递进来（composer 自己不读输入框、不存状态）。
     slash_panel: Option<AnyElement>,
+    // Desk-A7（#86）方案 20：压缩状态卡。与输入卡同宽、同左沿，叠在它上面。
+    // `None` = 不画（没选中会话），也不占高度。
+    compaction: Option<AnyElement>,
+    // 那张卡的几何句柄：设置浮层挂在整窗上时靠它算锚点（跟 `drafts_overlay`
+    // 用 `composer_scroll.bounds()` 是同一个道理）。
+    compaction_anchor: &ScrollHandle,
     // 工具行的三样注入件 + 长粘贴钩子。见 [`Tools`]。
     //
     // 「草稿历史」为什么不是 demo 里的「右键 composer」：`TextareaState` 自己就把
@@ -189,6 +195,7 @@ pub fn render(
         paste,
     } = tools;
     let Paste { bar: paste_bar, on_paste } = paste;
+    let compaction_pad = if compaction.is_some() { t().d(7.) } else { px(0.) };
 
     div()
         .flex()
@@ -211,6 +218,20 @@ pub fn render(
         .children(state.streaming.then(|| {
             busy_line(state.follow_up_reason.as_deref()).into_any_element()
         }))
+        // Desk-A7（#86）方案 20：压缩卡（demo 的 `.p20`，与输入卡同一组、7px 缝）。
+        .children(
+            compaction.map(|card| {
+                div()
+                    .pb(compaction_pad)
+                    .child(
+                        div()
+                            .id("compaction-card-anchor")
+                            .track_scroll(compaction_anchor)
+                            .child(card),
+                    )
+                    .into_any_element()
+            }),
+        )
         .child(
             div()
                 .flex()

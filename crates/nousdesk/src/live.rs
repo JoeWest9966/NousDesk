@@ -743,7 +743,7 @@ impl Live {
         } else {
             None
         };
-        // Desk-A10（#89）：增量历史同理 —— 只在变了时交出去（取走即清）。
+        // Desk-A10（#89）判据 1：增量 / 快照历史也是「变了才给」，取走即清。
         let history = if state.history_dirty {
             state.history_dirty = false;
             Some(std::mem::take(&mut state.pending_history))
@@ -780,6 +780,18 @@ impl Live {
         Some(state.state.inbox_queue())
     }
 
+    /// Desk-A7（#86）：历史加载里见到一条 `pi.compaction` 摘要 —— 更新观察状态
+    /// （清失败用；只增不减，旧帧不复活已清的失败）。
+    ///
+    /// 为什么在 `Live` 而不是 UI：`CompactionState` 住在共享状态机里（一个会话一份），
+    /// UI 手上那份是克隆 —— 在 UI 上补一刀只改本地，下一次 drain 就被覆盖回去。
+    pub fn observe_compaction_summary(&self, entry_id: i64) {
+        let mut state = self.0.lock().unwrap();
+        state.state.observe_compaction_summary(entry_id);
+        // 补出来的变化要让下一次 `drain` 把新视图交给 UI。
+        state.dirty = true;
+    }
+
     /// 前台错误（4xx 发件失败等「这一轮没起来」）：走状态机的 `fail_round`
     /// （红条 + 本轮收场），由下一次 `drain` 取走。
     pub fn fail(&self, message: String) {
@@ -813,7 +825,7 @@ pub struct Drained {
     pub approvals: Option<ApprovalView>,
     /// Desk-A10（#89）：这次 drain 要并进历史的条目（`entry_appended` 增量 +
     /// 重连快照的全量，旧的在前）。UI 按 durable id 幂等合并，**不整份替换**
-    /// （which 会吞掉本地乐观气泡 / 正在显示的历史）。
+    /// （替换会吞掉本地乐观气泡 / 正在显示的历史）。
     pub history: Option<Vec<Entry>>,
 }
 
