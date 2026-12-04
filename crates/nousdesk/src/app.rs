@@ -7662,7 +7662,10 @@ impl Desktop {
     ///
     /// 借用返回（`Cow`）：实时那份是 `run.output` 本身，不每帧克隆一遍正文
     /// （Desk-A11 判据 9 的正文是有上限的，但 16ms 一帧克隆仍是无谓的开销）。
-    fn tool_body(&self, run: &crate::live::ToolRun) -> Option<std::borrow::Cow<'_, str>> {
+    fn tool_body<'a>(
+        &'a self,
+        run: &'a crate::live::ToolRun,
+    ) -> Option<std::borrow::Cow<'a, str>> {
         if let Some(entry) = self.entries.iter().find(|entry| {
             crate::history::tool_fact(entry)
                 .and_then(|fact| fact.call_id)
@@ -8039,7 +8042,12 @@ impl Desktop {
                             .child("RUN LOG · TOOL AXIS"),
                     )
                     .child("·")
-                    .child(format!("session {}", self.selected))
+                    .child(format!(
+                        "session {}",
+                        self.selected
+                            .map(|id| id.to_string())
+                            .unwrap_or_else(|| "—".into())
+                    ))
                     .child("·")
                     .child(format!("{} 次调用", account.total))
                     .child("·")
@@ -8323,7 +8331,12 @@ impl Desktop {
                     .items_stretch()
                     .cursor_pointer()
                     // 钢印只是三个字母，状态的中文说法挂在 hover 上（demo 的 title）。
-                    .tooltip(format!("{} · {}", state.zh(), run.id))
+                    .tooltip({
+                        let tip = format!("{} · {}", state.zh(), run.id);
+                        move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                        }
+                    })
                     .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                         if open {
                             this.closed_tools.insert(key.clone());
