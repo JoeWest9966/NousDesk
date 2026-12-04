@@ -186,11 +186,6 @@ pub struct Palette {
 }
 
 impl Palette {
-    pub fn reset(&mut self) {
-        self.cursor = 0;
-        self.dismissed = false;
-    }
-
     /// 结果条数变了（过滤词变了 / 清单刷新了），cursor 不能越界。
     pub fn clamp(&mut self, len: usize) {
         if len == 0 {

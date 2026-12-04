@@ -567,6 +567,8 @@ pub struct Desktop {
     /// 面板当前过滤出的行（命令 + 技能，一条清单）。每次 `render` 现算，
     /// 键盘 ↵ 和点击都认它 —— 「看到的」和「选中的」不会对不上。
     slash_rows: Vec<crate::commands::Row>,
+    /// 上面那行里技能占几条（渲染时在命令段和技能段之间画分隔标题）。
+    slash_skills: usize,
     /// `GET /v1/skills` 在不在路上。一次只发一笔，别在 render 里反复点火。
     skills_loading: bool,
     /// 清单拉失败的一句话。有它就不重试（否则「失败 → notify → 再拉」是个死循环）。
@@ -1736,6 +1738,7 @@ impl Desktop {
             compaction_anchor: ScrollHandle::new(),
             skills: None,
             slash_rows: vec![],
+            slash_skills: 0,
             skills_loading: false,
             skills_error: None,
             default_models: None,
@@ -2700,6 +2703,7 @@ impl Desktop {
     fn refresh_slash(&mut self, cx: &App) {
         if !self.slash_visible(cx) {
             self.slash_rows.clear();
+            self.slash_skills = 0;
             return;
         }
         let value = self.input.read(cx).value().to_string();
@@ -2711,7 +2715,9 @@ impl Desktop {
             .unwrap_or(&[]);
         // 技能那一半的过滤口径仍只在 `slash::matches`（可加载 + 非 hidden + 排序）。
         let skills = crate::slash::matches(all, q);
-        self.slash_rows = crate::commands::rows(q, skills).rows;
+        let rows = crate::commands::rows(q, skills);
+        self.slash_skills = rows.skills;
+        self.slash_rows = rows.rows;
         self.cmdpal.clamp(self.slash_rows.len());
     }
 
@@ -2831,11 +2837,7 @@ impl Desktop {
         let q = crate::commands::query(&self.input.read(cx).value())
             .unwrap_or("")
             .to_string();
-        let skills = self
-            .slash_rows
-            .iter()
-            .filter(|row| matches!(row, crate::commands::Row::Skill(_)))
-            .count();
+        let skills = self.slash_skills;
         let on_pick: crate::commands::OnPick = std::rc::Rc::new(cx.listener(
             |this, ix: &usize, window, cx| match this
                 .slash_rows
