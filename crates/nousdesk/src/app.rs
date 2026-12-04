@@ -4192,8 +4192,9 @@ impl Desktop {
 
     /// 开「这条话去哪儿」。返回 `true` = 面板现在开着。
     ///
-    /// 只在**忙时 + 手上有字**时开：闲时回车照旧直发（demo 07 的落地口径），
-    /// 输入框空了也没有可投递的东西 —— 开一个空面板等于白占一屏。
+    /// 两种时候开：**忙时 + 手上有字**（demo 07 的落地口径），或者**上一句被引擎拒收**
+    /// （409 / 4xx —— 那时可能已经不在生成，但「同锚重试」得有个去处）。
+    /// 其余时候回车照旧直发：闲时没有「去哪儿」的歧义，空面板只是白占一屏。
     fn delivery_open(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.selected.is_none() || self.newchat.open {
             return false;
@@ -4202,21 +4203,39 @@ impl Desktop {
         if self.delivery.is_open() {
             return true;
         }
-        if !self.streaming {
+        // 没在生成也值得开的一种情况：**上一句被引擎拒收**（409 / 4xx）。那时
+        // 这一轮根本没跑起来（`streaming=false`），但发件箱 tab 里那行「同锚重试」
+        // 得有个入口 —— 不能只挂在忙时面板上（demo 07 的 ⑦）。
+        let rejected = self.reject.is_some()
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|pending| Some(pending.session) == self.selected);
+        if !self.streaming && !rejected {
             // 闲时不需要「去哪儿」：直接发 / 直接不发都是回车一颗键的事。
-            log::info!("投递面板：没有在生成，不弹面板（闲时回车直发）");
+            log::info!("投递面板：没有在生成、也没有被拒的那句，不弹面板（闲时回车直发）");
             return false;
         }
         let body = self.input.read(cx).value().trim().to_string();
-        if body.is_empty() {
+        // 被拒那句得能开（正文已经在 `pending` 里，重试不靠输入框）。
+        if body.is_empty() && !rejected {
             log::info!("投递面板：输入框是空的，没什么可投递");
             return false;
         }
         let options = self.delivery_options();
         self.delivery.open_at(&options);
+        // 不在生成 = 四个去向里的两个忙时项没意义：直接停发件箱 tab，
+        // 让人看见被拒那行（而不是先展示四个点不动的去向）。
+        if !self.streaming {
+            self.delivery.set_tab(crate::delivery::Tab::Outbox);
+        }
         // 面板拿走键盘：输入框 blur 掉，否则敲的字会悄悄落进正文（面板里没有编辑框）。
         window.blur(cx);
-        log::info!("投递面板：打开（光标落在第 {} 项）", self.delivery.cursor());
+        log::info!(
+            "投递面板：打开（tab={:?}，光标落在第 {} 项）",
+            self.delivery.tab(),
+            self.delivery.cursor()
+        );
         cx.notify();
         true
     }
@@ -4261,12 +4280,17 @@ impl Desktop {
                     }
                     true
                 }
-                // 发件箱 tab（demo 的 `Ctrl 2`）。面板关着就不抢这个键。
+                // 发件箱 tab（demo 的 `Ctrl 2`）。面板关着就不抢这个键；
+                // 开着就两边切（再按一次回「投递去向」，不至于按进去出不来）。
                 "2" => {
                     if !self.delivery.is_open() {
                         return false;
                     }
-                    self.delivery.set_tab(DeliveryTab::Outbox);
+                    let next = match self.delivery.tab() {
+                        DeliveryTab::Outbox => DeliveryTab::Dest,
+                        DeliveryTab::Dest => DeliveryTab::Outbox,
+                    };
+                    self.delivery.set_tab(next);
                     cx.notify();
                     true
                 }
@@ -4275,6 +4299,30 @@ impl Desktop {
         }
         if !self.delivery.is_open() {
             return false;
+        }
+        // 发件箱 tab 上没有「去向」可选：`⏎` = 被拒那行的「同锚重试」，
+        // 其余归面板的键吃掉（面板开着时输入框是 blur 的，漏下去只会误触发别处）。
+        if self.delivery.tab() == DeliveryTab::Outbox {
+            return match key {
+                "escape" => {
+                    self.delivery_close(window, cx);
+                    true
+                }
+                "enter" => {
+                    if self.reject.is_some()
+                        && self
+                            .pending
+                            .as_ref()
+                            .is_some_and(|pending| Some(pending.session) == self.selected)
+                    {
+                        log::info!("投递面板：发件箱 tab 上按下 ⏎ —— 同锚重试");
+                        self.retry_last(window, cx);
+                    }
+                    true
+                }
+                "up" | "down" | "tab" | "delete" => true,
+                _ => false,
+            };
         }
         match key {
             "escape" => {
