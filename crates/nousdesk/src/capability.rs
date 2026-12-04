@@ -452,6 +452,23 @@ pub fn agent_gate(caps: &Capabilities, feature: Feature) -> Gate<'_> {
     }
 }
 
+/// `#82`：agent 面某一项**灰掉的理由**（人话，逐字来自引擎）。
+///
+/// 和 [`endpoint_disabled_reason`] 同一个形状：判定仍然只在 [`agent_gate`] 一处，
+/// 这里只把 `Gate` 翻成一句话（`Disabled` 走引擎 `reason.message` 原文，
+/// `Unknown` 走统一那句「服务端未声明这个功能」）。**UI 不许自己再拼理由。**
+/// 反过来（`Gate::Enabled`）回 `None`：能用就没有理由。
+pub fn agent_gate_reason(caps: &Capabilities, feature: Feature) -> Option<String> {
+    match agent_gate(caps, feature) {
+        Gate::Enabled => None,
+        Gate::Disabled { code, reason } => Some(disabled_text(code, &reason.message)),
+        Gate::Unknown => Some(disabled_text(
+            ReasonCode::Unknown,
+            "服务端未声明这个功能",
+        )),
+    }
+}
+
 /// Desk-A5（#84）：**显式停止后台任务**单独判 —— `backgroundTasks.abort` 这一件。
 ///
 /// 普通 Stop 是会话级 abort（范围由引擎回答，Desk 不遍历父子任务自己算级联）；

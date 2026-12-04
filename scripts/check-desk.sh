@@ -388,4 +388,52 @@ for assert_name in tools.parent.slot tools.nested.count tools.nested.parent \
     || { echo "FAIL: 工具时间线场景少了一条断言：$assert_name"; exit 1; }
 done
 
+# Desk-A3（#82）：审批 / signal 场景 —— 独立的引擎实例（NOUS_FAUX_SCENARIO=approval），
+# 钉两件事：① 待办的发现形状（`tasks[].state.signals` + `signals[]` 的 arrived 标志 +
+# `live.tools` + `checkpoint {phase:"call"}` + `state.until` 的 deadline）；
+# ② signal 投递的五个结果各出现一次（duplicate / invalid / closed / not_found /
+# delivered）+ 同锚重放回 duplicate + 错 token 401。**404 不许当成功**（坑.md 98）。
+APPROVAL_WORK="$(mktemp -d /tmp/desk-approval.XXXXXX)"
+APPROVAL_SERVER_PID=""
+cleanup_approval() {
+  if [[ -n "$APPROVAL_SERVER_PID" ]]; then kill "$APPROVAL_SERVER_PID" 2>/dev/null || true; wait "$APPROVAL_SERVER_PID" 2>/dev/null || true; fi
+  rm -rf "$APPROVAL_WORK"
+}
+trap 'cleanup; cleanup_reset; cleanup_resync; cleanup_tools; cleanup_approval' EXIT
+mkdir -p "$APPROVAL_WORK/home/.config/nous"
+printf '%s\n' "$TOKEN" > "$APPROVAL_WORK/home/.config/nous/token"
+chmod 600 "$APPROVAL_WORK/home/.config/nous/token"
+HOME="$APPROVAL_WORK/home" NOUS_PROVIDER=faux NOUS_FAUX_SCENARIO=approval NOUS_LISTEN=127.0.0.1:0 \
+  NOUS_PRESETS="$WORK/presets" NOUS_DB="$APPROVAL_WORK/nous.db" NOUS_PLUGINS_DB="$APPROVAL_WORK/nous-plugins.db" \
+  NOUS_EXTEND="$WORK/extend" NOUS_ELEMENTS="$WORK/elements" \
+  "$NOUS_BIN" > "$APPROVAL_WORK/server.out" 2> "$APPROVAL_WORK/server.err" &
+APPROVAL_SERVER_PID=$!
+APPROVAL_ADDR=""
+for _ in $(seq 1 200); do
+  APPROVAL_ADDR="$(sed -n 's/^listening on //p' "$APPROVAL_WORK/server.out" | head -1)"
+  [[ -n "$APPROVAL_ADDR" ]] && break
+  if ! kill -0 "$APPROVAL_SERVER_PID" 2>/dev/null; then
+    echo "FAIL: approval 场景的 nous-app 没起来"; cat "$APPROVAL_WORK/server.err"; exit 1
+  fi
+  sleep 0.05
+done
+if [[ -z "$APPROVAL_ADDR" ]]; then echo "FAIL: 没等到 approval 场景的 listening on"; cat "$APPROVAL_WORK/server.err"; exit 1; fi
+cat > "$APPROVAL_WORK/desktop.toml" <<EOF
+host = "http://$APPROVAL_ADDR"
+token = "$TOKEN"
+EOF
+NOUS_DESKTOP_CONFIG="$APPROVAL_WORK/desktop.toml" HOME="$APPROVAL_WORK/home" \
+  RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+  cargo run --quiet --manifest-path "$ROOT/Cargo.toml" -p nous-engine --example desk_probe -- \
+  "http://$APPROVAL_ADDR" "$TOKEN" --approval 2>&1 | tee "$WORK/approval.log"
+for assert_name in approval.pending.task approval.pending.checkpoint approval.pending.deadline \
+                  approval.pending.signals approval.pending.expired-absent approval.pending.slot \
+                  approval.capability.signals approval.capability.approvals \
+                  approval.signal.duplicate approval.signal.invalid approval.signal.closed \
+                  approval.signal.not_found approval.signal.delivered \
+                  approval.signal.replay.duplicate approval.signal.wrong-token-401; do
+  grep -q "^ASSERT OK $assert_name" "$WORK/approval.log" \
+    || { echo "FAIL: 审批 / signal 场景少了一条断言：$assert_name"; exit 1; }
+done
+
 echo "DONE"

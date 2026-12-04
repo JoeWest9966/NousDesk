@@ -4354,6 +4354,54 @@ impl Desktop {
                         };
                         last_change = std::time::Instant::now();
                         idle_snapshot = drained.state.idle_snapshot;
+                        // Desk-A3（#82）：审批中心能不能答跟着能力表走 —— 判定只在
+                        // `capability.rs`（`SignalPolicy::from_caps` 调 `agent_gate`），
+                        // 这里只把策略交给 `Live`，不另判一次。
+                        live.set_signal_policy(crate::approval::SignalPolicy::from_caps(
+                            this.caps.as_ref(),
+                        ));
+                        // Desk-A3（#82）：待批 / 只读 / 已结算 / fail-closed 拒绝。
+                        // 外观（卡片 / 面板）等 demo 定案；这一帧先把「有没有、几条、
+                        // 为什么不能答」记账 —— 判据 10 的通知去重也在 `ApprovalCenter`
+                        // 里，重复快照不会重复弹。
+                        if let Some(approvals) = &drained.approvals {
+                            let answerable = approvals.answerable();
+                            let open = approvals
+                                .pending
+                                .iter()
+                                .filter(|item| item.phase.is_open())
+                                .count();
+                            if open > 0 || !approvals.refusals.is_empty() {
+                                log::info!(
+                                    "审批中心：在场 {} 条（可答 {}，只读 / 已到 {}），结算 {} 条，fail-closed 拒绝 {} 条",
+                                    open,
+                                    answerable,
+                                    open.saturating_sub(answerable),
+                                    approvals.settled.len(),
+                                    approvals.refusals.len()
+                                );
+                            }
+                            for announcement in &approvals.announcements {
+                                log::info!(
+                                    "审批中心通知（{:?}）：{:?} / {}（{}）",
+                                    announcement.kind,
+                                    announcement.identity.task_id,
+                                    announcement
+                                        .tool_name
+                                        .as_deref()
+                                        .unwrap_or("未知工具"),
+                                    announcement.detail.as_deref().unwrap_or("")
+                                );
+                            }
+                            for refusal in &approvals.refusals {
+                                log::warn!(
+                                    "审批扩展不可用（fail-closed，工具 task={:?} {}）：{}",
+                                    refusal.task_id,
+                                    refusal.tool_name,
+                                    refusal.message
+                                );
+                            }
+                        }
                         // Desk-A5（#84）：run 在场与否 + 任务带 `abortRequested` ——
                         // 停止状态机的 durable 证据（重连 / Desk 重启 / 引擎重启后
                         // 恢复同一个停止过程；只有这份证据能写「已停止」）。

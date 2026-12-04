@@ -467,6 +467,44 @@ ingest 时就归账，不等文本窗口。一个 token 一次 `cx.notify()` 仍
 - 门是 `capabilities.agent.features.signals`（Desk 的 `Feature::Signals`），**不是**
   `Sessions` 模块的 `enabled`：「Sessions 装着」不等于「signal 投得进」。
 
+#### Desk-A3（#82）：待审批 / 待输入的**读取面**（我们依赖的字段）
+
+`POST /v1/tasks/:id/signal` 是投递面；「现在有什么在等」只有快照一个来源。Desk 的
+`crates/nousdesk/src/approval.rs` 只读这五处，**不扫任务文本、不扫命令猜危险**：
+
+| 快照里的位置 | 我们读什么 | 说明 |
+|---|---|---|
+| `tasks[].state.signals[]` | `{signal, key}` | **唯一的待办来源**：一条等待键 = 一条 gate |
+| `tasks[].state.until` | deadline（epoch ms） | `signals[].deadline` 在场时优先，两者都是引擎值 |
+| `tasks[].state.checkpoint.phase` | `"call"` = 工具门（`beforeTool` 重跑现场） | `execute` 的工具是工具内部 park（B3），不是审批门 |
+| `tasks[].kind` | `"pi.tool"` + 上面那条 = 工具门 | 非 `pi.tool` 的等待（如 `pi.generation` 睡在 signal 上）只是通用等待 |
+| `signals[]` | `{signal, key, version?, deadline?, arrived}` | `arrived:true` = 值已到、任务还没消费 —— **不许再画成待批** |
+| `live.tools[]` / `live.nestedTools[]` | `callId` / `name` / `taskId` / `arguments` | 按 `taskId` 关联到等待键；顶层槽的实参从任务 `input.arguments` 补（`live.rs::slot_to_run`） |
+
+四条咬人的语义（2026-12-04 在 `nous-app-main` 的 faux `approval` 场景实测）：
+
+- **同一个 `(signal, key)` 可能在 `signals[]` 里出现两条**：一条「还等着」（`arrived:false`）
+  和一条「值已到、没消费」（`arrived:true`，任务 memo 里已经有值）。引擎的 faux 审批
+  场景就是这样。**只要有一条说 `arrived:true`，这条等待键就是「已到」** —— 拿
+  `find` 取第一条会把它画成「待批」，等于叫用户去答一个已经答过的门。
+  过期（`expired`）的 key **不进** `signals[]`，只在任务 `memos` 里。
+- **审批值域没有正式契约。** `capabilities.agent.features.approvals` 在部署引擎上是
+  `false`；引擎自己的 faux 场景把答案落在 `pi.signal.app.approval/approve = {version:1,
+  value:{allow:true}}`。所以 Desk 只在两处承认「这条能答」：等待键自带 `schema`
+  （`signals[].schema`，走在 `extra` 里的加法键）或 `approvals == true`（审批形态
+  `{allow: bool}`）。**两者都没有 = 只读诊断**（`decisions.md` 2026-12-04）。
+- **`state.signals` 之外没有「待审批列表」端点。** 跨会话只有 `GET /v1/sessions` 的
+  `busy`（= 最近一条非终态任务的 status：`sleeping` / `waiting` / `running` / `queued`）。
+  它能说「这条会话在等外部输入」，**说不了「它在等审批」** —— 措辞不许升级。
+- **`POST /v1/tasks/:id/signal` 没有 `requestId` 字段**：幂等锚是 `(signal, key, version)`
+  这个三元组（重投同 key 同版本 → `duplicate`）。Desk 侧那一串 `gate-…` 只是本地关联 id
+  （日志 / 界面把回执对回哪一次点击），别当引擎的锚说。
+- **fail-closed 的诊断**：`beforeTool` 的 gate 熔断时引擎返回 `block("审批扩展不可用（扩展
+  x 已熔断）…")`，工具结果带错误级诊断（`wire.md` 的码表里有 `gate_unavailable`；上游
+  当前落的是 `blocked` + 那句固定前缀）。Desk 两条都认（码 + 前缀
+  `crates/Pi/Durable/src/tasks/hooks.rs::APPROVAL_UNAVAILABLE`），呈现为只读拒绝，
+  **没有「仍然执行」**。
+
 ### POST /v1/sessions/:id/pin
 
 请求体 `{pinned, requestId}`，回执 `{id, pinned, changed, requestId, version}`。

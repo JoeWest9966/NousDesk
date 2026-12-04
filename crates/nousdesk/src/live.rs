@@ -18,6 +18,10 @@ use serde_json::Value;
 
 use nous_engine::{Change, Envelope, ResyncPolicy, SseEvent};
 
+use crate::approval::{
+    ApprovalCenter, ApprovalView, GateKey, ReceiptOutcome, SignalDelivery, SignalPolicy,
+    SubmitError,
+};
 use crate::session_state::{SessionState, UiNotices};
 
 /// park 事实：`(sleeping 的 deadline, 等着的 (signal, key) 表)`，按任务 id 索引。
@@ -80,6 +84,10 @@ struct LiveState {
     /// （账单屏下次打开时重拉），**不随 token 每个 delta 拉全量或重建六屏**。
     /// 只在 drain 时递给 UI，不主动触发请求。
     usage_dirty: bool,
+    /// Desk-A3（#82）：审批中心（待批 / 只读 / 已答 / 结算）。快照驱动，本地不攒真相。
+    approvals: ApprovalCenter,
+    /// 审批中心的视图有没有变（`drain` 只在变了时克隆）。
+    approvals_dirty: bool,
 }
 
 /// 一次工具调用的完整现场（Desk-A2 #81 时间线：按 durable callId 幂等归账）。
@@ -572,6 +580,54 @@ impl Live {
         self.0.lock().unwrap().resync.take()
     }
 
+    /// Desk-A3（#82）：能力表变了 —— 审批中心能不能答（`signals` / `approvals`）跟着换。
+    ///
+    /// 判定只在 `capability.rs`（调用方递进来的是 [`SignalPolicy::from_caps`] 的产物），
+    /// 这里只记「这份策略」并让视图失效。**默认全灰**：能力还没探到之前不许答。
+    pub fn set_signal_policy(&self, policy: SignalPolicy) {
+        let mut state = self.0.lock().unwrap();
+        if state.approvals.set_policy(policy) {
+            state.approvals_dirty = true;
+            state.dirty = true;
+        }
+    }
+
+    /// Desk-A3（#82）：点击 / 键盘 Action 的**唯一入口** —— 产出一份投递计划。
+    ///
+    /// 两道闸都在 `ApprovalCenter::submit` 里：相位（提交中 / 已答 / 只读）与值域
+    /// （没值域就不许伪造答案）。过了才把相位推到「提交中」（防连点），UI / tokio
+    /// 拿这份计划去打 `POST /v1/tasks/:id/signal`，回执走 [`Self::apply_gate_receipt`]。
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "审批中心 UI（demo/desk-a3-approval 定案后接点击 / 键盘）")
+    )]
+    pub fn submit_gate(
+        &self,
+        identity: &GateKey,
+        value: serde_json::Value,
+    ) -> Result<SignalDelivery, SubmitError> {
+        let mut state = self.0.lock().unwrap();
+        let plan = state.approvals.submit(identity, value)?;
+        state.approvals_dirty = true;
+        state.dirty = true;
+        Ok(plan)
+    }
+
+    /// Desk-A3（#82）：引擎回执 → 相位。`false` = 不认识的 `request_id`（迟到的回执）。
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "审批中心 UI（demo/desk-a3-approval 定案后接投递回执）")
+    )]
+    pub fn apply_gate_receipt(&self, request_id: &str, outcome: ReceiptOutcome) -> bool {
+        let mut state = self.0.lock().unwrap();
+        let touched = state.approvals.on_receipt(request_id, outcome);
+        if touched {
+            state.approvals_dirty = true;
+            state.dirty = true;
+        }
+        touched
+    }
+
     /// Desk-A11 的性能账（判据：60 秒工具持续输出下记录帧数 / 内存）。
     /// 只读不取走 —— 每 60 秒打一行日志用，不触发任何请求。
     pub fn stats(&self) -> LiveStats {
@@ -648,12 +704,20 @@ impl Live {
         } else {
             None
         };
+        // Desk-A3（#82）：审批中心同理 —— 只在变了时克隆（不每 16ms 复制一遍待办）。
+        let approvals = if state.approvals_dirty {
+            state.approvals_dirty = false;
+            Some(state.approvals.view())
+        } else {
+            None
+        };
         Some(Drained {
             state: state.state.clone(),
             notices: state.state.take_notices(),
             tools,
             times,
             usage_dirty: state.usage_dirty,
+            approvals,
         })
     }
 
@@ -685,6 +749,9 @@ pub struct Drained {
     /// `usage_changed` 事件到过（Desk-A8 / #87 判据 5）。UI 据此软失效用量缓存，
     /// 不主动拉全量、不重建六屏。
     pub usage_dirty: bool,
+    /// Desk-A3（#82）：审批中心变了才给的只读视图（待办 / 结算 / 拒绝 / 通知）。
+    /// `None` = 没变（不重画、不重复弹通知）。
+    pub approvals: Option<ApprovalView>,
 }
 
 /// Desk-A11（#90）的性能账：帧数 / 去重命中 / 工具卡内存。只读不取走。
@@ -763,6 +830,10 @@ fn ingest_into(state: &mut LiveState, event: &SseEvent, envelope: Envelope) {
             // Desk-A2（#81）：工具时间线从快照整份恢复 —— 重连 / Desk 重启后
             // 顶层与嵌套调用都在（含还在 sleeping / waiting 的），同 callId 幂等。
             restore_tools(state, &baseline);
+            // Desk-A3（#82）：审批中心只从这份快照归账（`tasks[].state.signals` 是
+            // 唯一的待办来源）。工具卡先恢复好了，gate 才能借它拿到实参 / 工具名。
+            let session = state.session;
+            state.approvals_dirty |= state.approvals.apply_snapshot(session, &baseline, &state.tools);
             state.dirty = true;
         }
         _ => {
@@ -2474,5 +2545,123 @@ mod tests {
             "1000 帧吃 + 归账应远低于一帧预算（实测 {elapsed:?}）"
         );
         assert_eq!(live.stats().frames, 1001, "start + 1000 个 delta");
+    }
+
+    // ── Desk-A3（#82）：审批中心接线（快照 → 待办 → 投递计划 → 回执）──
+
+    /// 一条审批门的快照（形状抄 `tests/fixtures/agent/approval.json`）。
+    fn approval_snapshot(arrived: bool, with_task: bool) -> SseEvent {
+        let tools = vec![nous_engine::sse::ToolSlot {
+            call_id: "call-approve".into(),
+            name: Some("bash".into()),
+            status: Some("sleeping".into()),
+            task_id: Some(73),
+            ..Default::default()
+        }];
+        let tasks = if with_task {
+            vec![nous_engine::Task {
+                id: 73,
+                kind: Some("pi.tool".into()),
+                input: Some(serde_json::json!({ "arguments": { "command": "rm -rf build" } })),
+                state: Some(nous_engine::TaskState {
+                    status: Some("sleeping".into()),
+                    until: Some(1_700_086_400_000),
+                    signals: vec![nous_engine::sse::WaitingSignal {
+                        signal: "app.approval".into(),
+                        key: "approve".into(),
+                        extra: Default::default(),
+                    }],
+                    checkpoint: Some(serde_json::json!({ "phase": "call" })),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }]
+        } else {
+            Vec::new()
+        };
+        let signals = if with_task {
+            vec![nous_engine::Signal {
+                task_id: Some(73),
+                signal: "app.approval".into(),
+                key: "approve".into(),
+                version: Some(1),
+                deadline: Some(1_700_086_400_000),
+                arrived,
+                extra: Default::default(),
+            }]
+        } else {
+            Vec::new()
+        };
+        SseEvent::Snapshot(Box::new(nous_engine::Snapshot {
+            live: Some(nous_engine::Live {
+                tools,
+                ..Default::default()
+            }),
+            tasks,
+            signals,
+            ..Default::default()
+        }))
+    }
+
+    fn approved_policy() -> SignalPolicy {
+        SignalPolicy {
+            signals: true,
+            approvals: true,
+            signals_reason: None,
+            approvals_reason: None,
+        }
+    }
+
+    /// 快照 → 一条待批；点批准 → 投递计划（防连点）；回执 → 已送达；快照撤键 → 已结算。
+    #[test]
+    fn 审批中心从快照归账_回执落相位() {
+        let live = Live::new();
+        // 能力还没探到 = 全灰（fail-closed）。
+        feed(&live, approval_snapshot(false, true), 1);
+        let view = live.drain().expect("快照有变化").approvals.expect("审批视图");
+        assert_eq!(view.pending.len(), 1);
+        assert_eq!(
+            view.pending[0].phase,
+            crate::approval::GatePhase::ReadOnly,
+            "能力没探到之前不许答"
+        );
+        live.set_signal_policy(approved_policy());
+        feed(&live, approval_snapshot(false, true), 2);
+        let view = live.drain().expect("策略变了要重画").approvals.expect("审批视图");
+        assert_eq!(
+            view.pending[0].phase,
+            crate::approval::GatePhase::Pending
+        );
+        assert_eq!(view.answerable(), 1);
+        let identity = view.pending[0].identity();
+        let plan = live
+            .submit_gate(&identity, serde_json::json!({ "allow": true }))
+            .expect("待批可以答");
+        assert_eq!(plan.task_id, 73);
+        // 连点：第二次拿不到计划（相位已经是「提交中」）。
+        assert!(live
+            .submit_gate(&identity, serde_json::json!({ "allow": true }))
+            .is_err());
+        assert!(live.apply_gate_receipt(&plan.request_id, ReceiptOutcome::Delivered));
+        let view = live.drain().expect("回执改了相位").approvals.expect("审批视图");
+        assert_eq!(view.pending[0].phase, crate::approval::GatePhase::Delivered);
+        // 任务被唤醒：等待键与任务都不在快照里 → 已结算。
+        feed(&live, approval_snapshot(false, false), 3);
+        let view = live.drain().expect("快照撤键").approvals.expect("审批视图");
+        assert!(view.pending.is_empty(), "不再等待的条目离开在场表");
+        assert_eq!(view.settled.len(), 1, "结算的那条留在最近结算里");
+        assert_eq!(view.settled[0].phase, crate::approval::GatePhase::Consumed);
+        assert!(!view.has_open());
+    }
+
+    /// 迟到的回执（不认识的 request_id）不改任何状态。
+    #[test]
+    fn 迟到的审批回执被丢弃() {
+        let live = Live::new();
+        live.set_signal_policy(approved_policy());
+        feed(&live, approval_snapshot(false, true), 1);
+        let _ = live.drain();
+        assert!(!live.apply_gate_receipt("gate-unknown", ReceiptOutcome::Delivered));
+        assert!(live.drain().is_none(), "不认识的回执不弄脏任何状态");
     }
 }
