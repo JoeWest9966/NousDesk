@@ -384,10 +384,14 @@ pub fn status_line(view: &CompactionView, settings: &Option<CompactionSettings>)
         Some(id) => format!("#{id}"),
         None => "无".to_string(),
     };
-    format!(
-        "压缩 · 自动 {auto} · {} · 运行 {run} · 失败 {fail} · 最近摘要 {last}",
-        knobs_summary(settings)
-    )
+    // 没设过任何阈值时别把「引擎默认」重复念两遍（自动那一格已经说了）。
+    let knobs = knobs_summary(settings);
+    let knobs = if knobs == "引擎默认" {
+        String::new()
+    } else {
+        format!(" · {knobs}")
+    };
+    format!("压缩 · 自动 {auto}{knobs} · 运行 {run} · 失败 {fail} · 最近摘要 {last}")
 }
 
 // ── 卡的渲染 ────────────────────────────────────────────────────────────
@@ -1239,6 +1243,7 @@ mod tests {
         assert!(line.contains("自动 引擎默认"));
         assert!(line.contains("阈值 #80 attempt 1 blocking"));
         assert!(line.contains("失败 无"));
+        assert!(!line.contains("引擎默认 · 引擎默认"), "别把默认值念两遍");
     }
 
     #[test]
