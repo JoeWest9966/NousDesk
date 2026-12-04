@@ -1377,6 +1377,202 @@ body { padding: 20px 0 90px; }
 .shell .main.p09 .p09-groups { flex: none; }
 .shell .p06-sheet { top: 52px; bottom: 12px; }
 
+/* ══════════════ 11 · 缝合（01 的键 + 09 的范围 + 04 的失败壳 + 08 的二级台账）
+   这一套是唯一可点的：状态机在页面末尾，所有文案/灰态都从 phase 派生。 ══════════════ */
+.p11-ctl { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 2px 8px; }
+.p11-ctl .t { font-size: 10px; letter-spacing: .08em; color: #8a8f98; }
+.p11-ctl button { font: inherit; font-size: 11px; color: #3d434b; background: #fff;
+  border: 1px solid #d7dae0; border-radius: 6px; padding: 4px 9px; cursor: pointer; }
+.p11-ctl button:hover { border-color: #aab0b9; background: #f7f8fa; }
+.p11-ctl button.armed { background: #1b1d21; color: #fff; border-color: #1b1d21; }
+.p11-ctl .hint { font-size: 10px; color: #9a9fa7; }
+.p11-ctl .hint b { color: #3d434b; font-weight: 500; }
+.p11-ctl pre { flex-basis: 100%; margin: 2px 0 0; font-size: 10px; line-height: 1.45;
+  color: #4a5058; background: #fff; border: 1px solid #e2e5ea; border-radius: 6px;
+  padding: 6px 8px; max-height: 150px; overflow: auto; white-space: pre-wrap; }
+.p11-sheet[hidden] { display: none; }
+.p11-freeze[hidden] { display: none; }
+.p11-spin[hidden] { display: none; }
+.p11-ev[hidden] { display: none; }
+.p11-qi .res[hidden] { display: none; }
+.p11-ctl pre:empty { display: none; }
+
+.main.p11 { position: relative; }
+.hchip.ok { color: var(--ok); border-color: var(--line); }
+.hchip.bad { color: var(--danger); border-color: var(--line); }
+.p11-more { background: transparent; border: 0; cursor: pointer; font-size: 13px; }
+
+.p11-scope { flex: none; margin: 0 calc(16px * var(--den)) 6px; }
+.p11-sum { width: 100%; display: flex; align-items: center; gap: 6px; font: inherit;
+  font-size: .72em; color: var(--text2); text-align: left; cursor: pointer;
+  background: var(--panel); border: 1px solid var(--line-soft);
+  border-radius: calc(var(--r) * .6); padding: 5px 9px; }
+.p11-sum:hover { border-color: var(--line); background: var(--hover); }
+.p11-sum .tx { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.p11-sum .chev { color: var(--muted); font-size: 9px; flex: none; }
+.p11-sum .sdot.ok { background: var(--ok); }
+.p11-sum .sdot.bad { background: var(--danger); }
+.p11-sum .sdot.gray { background: var(--disabled); }
+.p11-groups { margin-top: 4px; border: 1px solid var(--line); border-radius: calc(var(--r) * .8);
+  background: var(--panel); max-height: 296px; overflow-y: auto; }
+.p11-groups::-webkit-scrollbar { width: 6px; }
+.p11-groups::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 3px; }
+.p11-g { border-top: 1px solid var(--line-soft); position: relative; }
+.p11-g:first-child { border-top: 0; }
+.p11-g::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px;
+  background: var(--accent); }
+.p11-g.g2::before { background: var(--warn); }
+.p11-g.g3::before { background: var(--disabled); }
+.p11-g.g4::before { background: var(--link); }
+.p11-gh { display: flex; align-items: center; gap: 6px; padding: 5px 10px 5px 11px;
+  background: var(--surface); }
+.p11-gh .chev { color: var(--muted); font-size: 9px; flex: none; }
+.p11-gh .t { font-size: .76em; font-weight: 550; color: var(--text); }
+.p11-gh .id { font-family: MonoFallback, monospace; font-size: .64em; color: var(--muted); }
+.p11-gh .grow { flex: 1; }
+.p11-gh .st { font-size: .64em; color: var(--warn); display: flex; align-items: center;
+  gap: 4px; white-space: nowrap; }
+.p11-gh .st.ok { color: var(--ok); }
+.p11-gh .st.bad { color: var(--danger); }
+.p11-gh .st.gray { color: var(--muted); }
+.p11-gh .act { font-size: .64em; color: var(--text2); border: 1px solid var(--line);
+  border-radius: 3px; padding: 1px 5px; white-space: nowrap; }
+.p11-gh .act.on { color: var(--accent-fg); border-color: var(--accent); }
+.p11-gh .act.off { color: var(--disabled); border-color: var(--line-soft); }
+.p11-gh .lock { color: var(--disabled); font-size: .8em; }
+.p11-gb { padding: 5px 11px 7px; }
+.p11-row { display: flex; align-items: flex-start; gap: 6px; padding: 2px 0;
+  font-size: .68em; color: var(--text2); line-height: 1.45; }
+.p11-row .k { flex: none; width: 26px; font-family: MonoFallback, monospace;
+  font-size: .9em; color: var(--muted); }
+.p11-row .b { flex: 1; min-width: 0; }
+.p11-row code { font-family: MonoFallback, monospace; font-size: .94em; color: var(--text2); }
+.p11-row.gray { color: var(--muted); }
+.p11-note { font-size: .64em; color: var(--muted); padding: 2px 0 0 32px; line-height: 1.45; }
+.p11-note b { color: var(--text2); font-weight: 500; }
+.p11-why { display: flex; align-items: flex-start; gap: 5px; font-size: .64em;
+  color: var(--text2); padding: 3px 0 0; line-height: 1.4; }
+.p11-why b { color: var(--text); font-weight: 500; }
+.p11-why code { font-family: MonoFallback, monospace; font-size: .94em; }
+.p11-why .sdot { margin-top: 3px; }
+.p11-link { height: 8px; margin-left: 12px; border-left: 1px dashed var(--line-strong); }
+
+.p11-q { align-self: stretch; max-width: 88%; margin-left: 33px; border: 1px dashed var(--line-strong);
+  border-radius: calc(var(--r) * .7); padding: 5px 8px 6px; background: var(--panel); }
+.p11-qh { display: flex; align-items: center; gap: 6px; font-size: .68em; color: var(--text2); }
+.p11-qh .t { font-weight: 550; }
+.p11-qh .s { color: var(--muted); font-size: .94em; }
+.p11-qh code { font-family: MonoFallback, monospace; font-size: .94em; }
+.p11-qi { display: flex; align-items: center; gap: 6px; font-size: .68em; color: var(--text2);
+  padding: 2px 0; }
+.p11-qi .mode { font-family: MonoFallback, monospace; font-size: .92em; color: var(--muted);
+  width: 52px; flex: none; }
+.p11-qi .b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.p11-qi .badge { font-family: MonoFallback, monospace; font-size: .9em; color: var(--muted);
+  border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; }
+.p11-qi .badge.keep { color: var(--accent-fg); border-color: var(--accent); }
+.p11-qi .res { font-size: .94em; color: var(--muted); }
+.p11-qi.gone .b { text-decoration: line-through; color: var(--disabled); }
+.p11-qi.kept .b { color: var(--text2); }
+
+.p11-ev { display: flex; align-items: center; gap: 6px; padding-left: 33px;
+  font-size: .7em; color: var(--muted); }
+.p11-ev code { font-family: MonoFallback, monospace; font-size: .94em; }
+
+.p11-key { min-width: 104px; background: var(--text); color: var(--panel);
+  border-color: var(--text); cursor: pointer; font-size: .78em; padding: 7px 11px; }
+.p11-key.warn { background: var(--panel); color: var(--warn); border-color: var(--warn); }
+.p11-key.ok { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.p11-key.bad { background: var(--danger); color: #fff; border-color: var(--danger); }
+.p11-key[disabled] { cursor: default; opacity: .85; }
+.p11-spin { width: 9px; height: 9px; border: 1.4px solid currentColor;
+  border-top-color: transparent; border-radius: 50%; display: inline-block;
+  animation: spin .8s linear infinite; }
+
+.p11-freeze { position: absolute; inset: 0; z-index: 9; background: rgba(0,0,0,.7);
+  -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px);
+  display: grid; place-items: center; padding: 18px; }
+.p11-fcard { width: 540px; max-width: 100%; background: var(--panel);
+  border: 1px solid var(--line-strong); border-radius: calc(var(--r) * 1.2);
+  padding: 18px 20px 14px; position: relative; box-shadow: 0 30px 80px rgba(0,0,0,.45); }
+.p11-fcard::before { content: ""; position: absolute; left: 0; top: 0; right: 0; height: 3px;
+  background: var(--danger); border-radius: calc(var(--r) * 1.2) calc(var(--r) * 1.2) 0 0; }
+.p11-kick { display: flex; align-items: center; gap: 7px; font-family: MonoFallback, monospace;
+  font-size: .62em; letter-spacing: .1em; color: var(--danger); }
+.p11-kick .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--danger); }
+.p11-ftitle { font-size: 1.58em; font-weight: 700; letter-spacing: -.02em; margin: 6px 0 3px; }
+.p11-fsub { font-size: .76em; color: var(--muted); line-height: 1.5; }
+.p11-ferr { margin: 10px 0 9px; background: var(--surface); border: 1px solid var(--line);
+  border-left: 3px solid var(--danger); padding: 6px 8px; font-family: MonoFallback, monospace;
+  font-size: .7em; color: var(--danger); line-height: 1.5; }
+.p11-ferr .p { color: var(--muted); }
+.p11-ferr .why { color: var(--text2); font-family: InterFallback, sans-serif;
+  font-size: .96em; margin-top: 3px; }
+.p11-fscope { border: 1px solid var(--line); padding: 7px 8px; margin-bottom: 10px;
+  display: flex; flex-direction: column; gap: 4px; }
+.p11-fscope .sct { font-size: .6em; letter-spacing: .08em; color: var(--faint); }
+.p11-fscope > div { display: flex; align-items: center; gap: 6px; font-size: .74em; color: var(--text2); }
+.p11-fscope > div.gray { color: var(--muted); }
+.p11-fscope .bx { width: 11px; height: 11px; flex: none; border: 1px solid var(--line-strong);
+  display: grid; place-items: center; font-size: 8px; color: var(--panel); }
+.p11-fscope .bx.on { background: var(--text2); border-color: var(--text2); }
+.p11-fscope .id { font-family: MonoFallback, monospace; font-size: .94em; }
+.p11-fscope .n2 { color: var(--muted); font-size: .9em; }
+.p11-facts { display: grid; grid-template-columns: 1.35fr 1fr; gap: 7px; }
+.p11-fbtn { font: inherit; font-size: .78em; font-weight: 600; padding: 9px 8px;
+  border: 1px solid; border-radius: calc(var(--r) * .5); display: flex;
+  flex-direction: column; align-items: center; gap: 3px; line-height: 1.2; cursor: pointer; }
+.p11-fbtn small { font-size: .74em; font-weight: 400; opacity: .7; }
+.p11-fbtn.red { background: var(--danger); color: #fff; border-color: var(--danger); }
+.p11-fbtn.ghost { background: transparent; color: var(--text2); border-color: var(--line-strong); }
+.p11-ffoot { margin-top: 8px; font-family: MonoFallback, monospace; font-size: .62em;
+  color: var(--faint); }
+
+.p11-sheet { position: absolute; z-index: 8; top: 52px; right: 12px; bottom: 104px; width: 424px;
+  background: var(--panel); border: 1px solid var(--line-strong);
+  border-radius: calc(var(--r) * 1.1); box-shadow: 0 26px 70px rgba(0,0,0,.4);
+  display: flex; flex-direction: column; overflow: hidden; }
+.p11-shead { flex: none; display: flex; align-items: flex-start; gap: 8px;
+  padding: 10px 13px 8px; border-bottom: 1px solid var(--line-soft); }
+.p11-shead .t { font-size: 1.02em; font-weight: 600; }
+.p11-shead .s { font-size: .68em; color: var(--muted); margin-top: 2px; }
+.p11-x { margin-left: auto; width: 22px; height: 22px; display: grid; place-items: center;
+  background: transparent; border: 0; color: var(--muted); font: inherit; font-size: 12px;
+  cursor: pointer; }
+.p11-sbody { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 13px 8px; }
+.p11-lhead, .p11-lr { display: grid; grid-template-columns: 92px 1fr auto; gap: 8px;
+  align-items: center; }
+.p11-lhead { font-size: .6em; letter-spacing: .08em; color: var(--faint); padding: 3px 0 5px; }
+.p11-lr { padding: 5px 0; border-top: 1px solid var(--line-soft); font-size: .7em;
+  color: var(--text2); }
+.p11-lr .id { font-family: MonoFallback, monospace; font-size: .96em; color: var(--text); }
+.p11-lr .st { display: flex; align-items: center; gap: 5px; font-size: .94em; color: var(--muted); }
+.p11-lr .st.bad { color: var(--danger); }
+.p11-lr .op { font-size: .94em; color: var(--muted); text-align: right; white-space: nowrap; }
+.p11-lr.gray .id, .p11-lr.gray .st, .p11-lr.gray .op { color: var(--muted); }
+.p11-lwhy { font-size: .64em; color: var(--text2); line-height: 1.45;
+  padding: 4px 0 6px 100px; border-top: 1px dashed var(--line); background: var(--surface); }
+.p11-lwhy code { font-family: MonoFallback, monospace; font-size: .94em; }
+.p11-lsep { font-size: .6em; letter-spacing: .08em; color: var(--faint); padding: 12px 0 3px; }
+.p11-linkbtn { font: inherit; font-size: .94em; background: transparent; border: 0;
+  padding: 0; color: var(--accent-fg); cursor: pointer; text-decoration: underline; }
+.p11-sfoot { flex: none; padding: 7px 13px 9px; border-top: 1px solid var(--line-soft); }
+.p11-sfoot .note3 { font-size: .63em; color: var(--muted); display: flex; gap: 5px;
+  line-height: 1.45; }
+.p11-sfoot .note3 + .note3 { margin-top: 4px; }
+.p11-sfoot .note3.dim { color: var(--faint); }
+.p11-sfoot code { font-family: MonoFallback, monospace; font-size: .94em; }
+
+.p11-st .spec { transition: border-color .12s, background .12s; }
+.p11-st .spec.on { border-color: #b9bec6; background: #fff; box-shadow: 0 1px 4px rgba(20,24,30,.06); }
+.p11-mini { display: flex; flex-direction: column; gap: 3px; width: 100%; }
+.p11-mini .b { font-size: .68em; padding: 4px 6px; border-radius: 4px; border: 1px solid var(--line);
+  background: #fff; color: #333; align-self: flex-start; }
+.p11-mini .b.warn { color: #a65e00; border-color: #edd6b4; background: #fff8ec; }
+.p11-mini .b.ok { color: #067a41; border-color: #bfe6cf; background: #f0faf4; }
+.p11-mini .b.bad { color: #b3261e; border-color: #f0c7c3; background: #fdf1f0; }
+.p11-mini .n { font-size: .58em; color: #aaa; }
+
 /* ── 窄窗 <960：目录列让位，顶栏长出「目录」 ─────────────────── */
 body.narrow .shell { width: 900px; }
 body.narrow .navcol { display: none; }
@@ -1424,9 +1620,9 @@ body.narrow .p07-confirm { margin-left: 10px; margin-right: 10px; }
       <span class="t">方案切换</span><span class="grow"></span>
       <button class="allbtn" id="allbtn" aria-pressed="false">全部展开</button>
       <button class="allbtn" id="narrowbtn" aria-pressed="false">窄窗 &lt;960</button>
-      <span class="hint"><b>← →</b> 切换 · <b>1…0</b> 直选 · 这一页不联网</span>
+      <span class="hint"><b>← →</b> 切换 · <b>1…0</b> 直选 · <b>-</b> 到 11 · 这一页不联网</span>
     </div>
-    <nav class="sw" id="sw" role="tablist" aria-label="十套方案"></nav>
+    <nav class="sw" id="sw" role="tablist" aria-label="十一套方案"></nav>
   </div>
 </header>
 
@@ -2677,32 +2873,231 @@ RUN abort.settling…</div></div></div>
   </div>
 </section>
 
+<!-- ═════════════════════════ 11 缝合（可操作） ═════════════════════════ -->
+<section class="plan" id="p11">
+  <div class="planhead">
+    <div class="pnum">11</div>
+    <div class="pt">
+      <h2>缝合 <span>默认皮 · 01 的键 + 09 的范围 + 04 的失败壳 + 08 的二级台账</span></h2>
+      <p class="one">停止键留在输入区右下（原「发送」位），键下一行范围摘要，点开才展开成三段归属；abort 失败只在那一刻用一张卡接管；台账退成 <b>⌘.</b> 二级视图，且只承诺当前会话 + 别处的 <code>busy</code>。排队输入的 <code>withdraw</code> / <code>keep</code> 一起演出来。<b>这一套是可点的</b>：直接点界面里的键，或用上面的评审控制。</p>
+    </div>
+    <div class="cover"><span class="cov"><b>✓</b> 五态</span><span class="cov"><b>✓</b> 可点击</span><span class="cov"><b>✓</b> 范围折叠</span><span class="cov"><b>✓</b> 二级台账</span><span class="cov"><b>✓</b> withdraw/keep</span></div>
+  </div>
+  <p class="scalehint">默认皮 · 1280×800 · 停止键 104px（原发送位）· 范围折叠默认收起 = 只多一行（约 34px）· 台账 424×424 右滑、不盖输入区 · 失败卡 540px 只在失败时出现</p>
+  <div class="p11-ctl" id="p11-ctl">
+    <span class="t">评审控制</span>
+    <button type="button" data-p11="stop">■ 停止</button>
+    <button type="button" data-p11="fail">下一次假失败（502）</button>
+    <button type="button" data-p11="fast">快进到已停止</button>
+    <button type="button" data-p11="ledger">⌘. 运行台账</button>
+    <button type="button" data-p11="reset">↺ 重置</button>
+    <span class="hint">键盘：<b>⌘.</b> 台账 · <b>Esc</b> 关 · 都是真交互，不是截图</span>
+  </div>
+  <div class="stage">
+    <div class="shell" data-skin="default" id="p11shell">
+      <div class="tbar">
+        <span class="brand">NousDesk</span><span class="dot">·</span>
+        <span class="tchip">nous-app <b>0.1.50</b></span>
+        <span class="tchip">contract <b>2</b></span>
+        <span class="grow"></span>
+        <span class="tchip faux">FAUX</span>
+        <span class="wbtn"><span>—</span><span>□</span><span>✕</span></span>
+      </div>
+      <div class="app">
+        <div class="rail">
+          <div class="ravatar">N</div>
+          <div class="ric on"><svg viewBox="0 0 24 24"><use href="#ri-chats"/></svg></div>
+          <div class="ric"><svg viewBox="0 0 24 24"><use href="#ri-templates"/></svg></div>
+          <div class="ric"><svg viewBox="0 0 24 24"><use href="#ri-triggers"/></svg></div>
+          <div class="ric"><svg viewBox="0 0 24 24"><use href="#ri-resources"/></svg></div>
+          <div class="ric"><svg viewBox="0 0 24 24"><use href="#ri-elements"/></svg></div>
+          <div class="ric"><svg viewBox="0 0 24 24"><use href="#ri-data"/></svg></div>
+          <div class="rsplit"></div>
+          <div class="rdot"></div>
+        </div>
+        <div class="rlist">
+          <div class="ltop"><div class="search">⌕　搜索会话</div><div class="plus">＋</div></div>
+          <div class="lscroll">
+            <div class="sess on"><div class="sav">84</div><div class="si"><div class="sr"><span class="sn">#84 停止与后台任务</span><span class="st">12:04</span></div><div class="sp" id="p11-sessp">收尾中 · 半截 184 字已留</div></div></div>
+            <div class="sess"><div class="sav">CI</div><div class="si"><div class="sr"><span class="sn">wait for ci</span><span class="st">11:58</span></div><div class="sp">waiting · ci.done 26s</div></div><span class="unread">2</span></div>
+            <div class="sess"><div class="sav">RC</div><div class="si"><div class="sr"><span class="sn">run the checks</span><span class="st">11:42</span></div><div class="sp">done, hooks still running</div></div></div>
+            <div class="sess"><div class="sav">J1</div><div class="si"><div class="sr"><span class="sn">j1900 部署清单</span><span class="st">11:20</span></div><div class="sp">faux · 2 个后台任务</div></div></div>
+            <div class="sess"><div class="sav">CC</div><div class="si"><div class="sr"><span class="sn">缓存清理</span><span class="st">10:51</span></div><div class="sp">已停止 · 12 条已删</div></div></div>
+          </div>
+          <div class="lfoot"><span class="sdot warn"></span>1 个会话在跑 · seq 1483</div>
+        </div>
+        <div class="main p11">
+          <div class="chead">
+            <span class="ct">#84 停止与后台任务</span>
+            <span class="cs">run 70 · seq 1483</span>
+            <span class="grow"></span>
+            <span class="hchip" id="p11-chip"><span class="sdot warn"></span><span id="p11-chiptx">可停止 · 0:52</span></span>
+            <button type="button" class="hicon p11-more" data-p11="ledger" title="运行台账（⌘.）" aria-label="运行台账">⋯</button>
+          </div>
+          <div class="cbody" id="p11-body">
+            <div class="msg me"><div class="mav">我</div><div class="bub">跑一遍 check-desk，把 abort 那几条也验了。慢 afterRun 也算上。</div></div>
+            <div class="toolcard"><span class="ticon">▸</span><div class="tbody"><div><span class="tname">bash</span> <span class="tstat"><span class="tspin"></span>running</span> · scripts/check-desk.sh</div><div class="tout">OK pin.write / pin.replay
+RUN abort.settling · 等 task 701 hooks…</div></div></div>
+            <div class="msg bot"><div class="mav">N</div><div class="bub partial" id="p11-bub"><span id="p11-bubtx">跑 check-desk：pin 那 12 条过了，abort 的收尾用例正在跑。</span><span class="cut" id="p11-cut" hidden>半截 184 字 · 已落库为 <code>pi.assistant</code> / <code>user_cancel</code></span></div></div>
+            <div class="p11-q" id="p11-q">
+              <div class="p11-qh"><span class="t">排队输入 2 条</span><span class="s">停下之后去哪，由每条自己的 <code>onAbort</code> 决定</span></div>
+              <div class="p11-qi" id="p11-q-wd"><span class="mode">followUp</span><span class="b">再跑一次 --only pin</span><span class="badge">withdraw</span><span class="res" hidden>已撤回 · 不进下一轮</span></div>
+              <div class="p11-qi" id="p11-q-kp"><span class="mode">steer</span><span class="b">顺便看一眼 409 那条</span><span class="badge keep">keep</span><span class="res" hidden>保留 · 下一轮作答，不重复气泡</span></div>
+            </div>
+            <div class="p11-ev" id="p11-ev" hidden><span class="sdot ok"></span><span>run 70 离场 · <code>pi.assistant</code> 已落库（<code>user_cancel</code>）· 回执 200 只代表送达</span></div>
+          </div>
+          <div class="p11-scope">
+            <button type="button" class="p11-sum" id="p11-sum" aria-expanded="false" aria-controls="p11-groups">
+              <span class="sdot warn" id="p11-sumdot"></span>
+              <span class="tx" id="p11-sumtx">会停 run 70 + task 701 · 停不了 task 88 · 排队 2 条</span>
+              <span class="chev" id="p11-sumchev">▸</span>
+            </button>
+            <div class="p11-groups" id="p11-groups" hidden>
+              <div class="p11-g g1">
+                <div class="p11-gh"><span class="chev">▾</span><span class="t">这一轮</span><span class="id">run 70</span><span class="grow"></span><span class="st" id="p11-g1st"><span class="sdot warn"></span><span id="p11-g1stx">可停止 · 0:52</span></span><span class="act" id="p11-g1act">停止</span></div>
+                <div class="p11-gb">
+                  <div class="p11-row"><span class="k">范围</span><span class="b">run 70 + 它的 <code>run.afterRun</code> 列；范围由引擎回答，Desk 不遍历父子。</span></div>
+                  <div class="p11-note">半截 184 字已落库 · 停止不清聊天 · 重复点击不产生新语义。</div>
+                </div>
+              </div>
+              <div class="p11-g g2">
+                <div class="p11-gh"><span class="chev">▾</span><span class="t">跑完之后</span><span class="id">task 701 · pi.afterRun</span><span class="grow"></span><span class="st"><span class="sdot warn"></span>随这一轮</span><span class="act">随 run</span></div>
+                <div class="p11-gb"><div class="p11-link"></div>
+                  <div class="p11-row"><span class="k">701</span><span class="b">hooks 还在收尾；答已落库、会话仍忙。same Stop 会连它一起停，不单独发一次 abort。</span></div>
+                </div>
+              </div>
+              <div class="p11-g g3">
+                <div class="p11-gh"><span class="lock">⌑</span><span class="t">后台常驻</span><span class="id">task 88</span><span class="grow"></span><span class="st gray">停不了</span><span class="act off">—</span></div>
+                <div class="p11-gb">
+                  <div class="p11-row gray"><span class="k">88</span><span class="b">巡检脚本 · background · running</span></div>
+                  <div class="p11-why"><span class="sdot gray"></span><span><b>灰的判据：</b><code>backgroundTasks.abort = false</code> —— 看得见、投得进，不等于停得掉。</span></div>
+                </div>
+              </div>
+              <div class="p11-g g4">
+                <div class="p11-gh"><span class="chev">▾</span><span class="t">排队输入</span><span class="id">pi.inbox · 2</span><span class="grow"></span><span class="st" id="p11-g4st"><span class="sdot warn"></span><span id="p11-g4stx">等这一轮</span></span><span class="act" id="p11-g4act">按 onAbort</span></div>
+                <div class="p11-gb">
+                  <div class="p11-row"><span class="k">#1</span><span class="b">followUp「再跑一次 --only pin」· <code>onAbort: withdraw</code> → 撤回</span></div>
+                  <div class="p11-row"><span class="k">#2</span><span class="b">steer「顺便看一眼 409 那条」· <code>onAbort: keep</code> → 留下下一轮答</span></div>
+                  <div class="p11-note">两条结果不同，所以停止前就能看见它们分别去哪；撤回的不留气泡、不产生第二次回答。</div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="comp" id="p11-comp">
+            <div class="ph" id="p11-ph">发给 Nous 的下一句…</div>
+            <div class="crow">
+              <div class="ctools"><span>＋</span><span>＠</span><span>◉</span></div>
+              <div class="grow"></div>
+              <button type="button" class="btn p11-key" id="p11-key" aria-live="polite"><span class="p11-spin" id="p11-spin" hidden></span><span id="p11-keytx">■ 停止</span></button>
+            </div>
+            <div class="hint" id="p11-hint">回执 ≠ 终态 · 终态看 <span class="k">live.run</span> 离场</div>
+          </div>
+          <div class="p11-freeze" id="p11-freeze" hidden>
+            <div class="p11-fcard" role="alertdialog" aria-labelledby="p11-ftitle">
+              <div class="p11-kick"><span class="dot"></span>ABORT · FAILED · ATTEMPT 1</div>
+              <div class="p11-ftitle" id="p11-ftitle">停止没送达</div>
+              <div class="p11-fsub">引擎没收到这次 abort；这一轮还在跑，半截正文还在长。下面的范围是刚才那一下本来会停的东西。</div>
+              <div class="p11-ferr">POST /v1/sessions/84/abort → 502<div class="p">{"error":"upstream reset"}</div><div class="why">引擎原话，不翻译。</div></div>
+              <div class="p11-fscope">
+                <span class="sct">这一下会停什么</span>
+                <div><span class="bx on">✓</span><span class="id">run 70</span><span class="n2">半截 184 字保留</span></div>
+                <div><span class="bx on">✓</span><span class="id">task 701</span><span class="n2">pi.afterRun · 随 run</span></div>
+                <div class="gray"><span class="bx"></span><span class="id">task 88</span><span class="n2">background · abort=false</span></div>
+              </div>
+              <div class="p11-facts">
+                <button type="button" class="p11-fbtn red" data-p11="retry">原样再发一次<small>同一个 abort · 不带新字段</small></button>
+                <button type="button" class="p11-fbtn ghost" data-p11="letrun">让它跑完<small>放弃停止 · 保留 running</small></button>
+              </div>
+              <div class="p11-ffoot">重放幂等 · 引擎回第一次的回执 · 不是「网络异常，请稍后再试」</div>
+            </div>
+          </div>
+          <div class="p11-sheet" id="p11-sheet" hidden>
+            <div class="p11-shead">
+              <div><div class="t">运行台账</div><div class="s">#84 当前会话 · 只读 · seq 1483</div></div>
+              <button type="button" class="p11-x" data-p11="ledger" aria-label="关闭台账">✕</button>
+            </div>
+            <div class="p11-sbody">
+              <div class="p11-lhead"><span>对象</span><span>状态</span><span style="text-align:right">操作</span></div>
+              <div class="p11-lr"><span class="id">run 70</span><span class="st"><span class="sdot warn"></span><span id="p11-l-run">收尾中 · abortRequested</span></span><span class="op" id="p11-l-runop">等终态</span></div>
+              <div class="p11-lr"><span class="id">task 701</span><span class="st">pi.afterRun · hooks</span><span class="op">随 run</span></div>
+              <div class="p11-lr"><span class="id">task 71</span><span class="st">pi.tool · wait ci.done</span><span class="op">随 run</span></div>
+              <div class="p11-lr gray"><span class="id">task 88</span><span class="st">background · running</span><span class="op">停不了</span></div>
+              <div class="p11-lwhy"><b>task 88 灰：</b><code>backgroundTasks.abort=false</code> · observe / signal 亮 ≠ abort 亮</div>
+              <div class="p11-lr" id="p11-l-abort" hidden><span class="id">abort</span><span class="st bad">失败 · 502 network</span><span class="op"><button type="button" class="p11-linkbtn" data-p11="retry">重试</button></span></div>
+              <div class="p11-lsep">SUBMISSIONS / PI.INBOX</div>
+              <div class="p11-lr"><span class="id">#1 followUp</span><span class="st" id="p11-l-q1">队列中 · onAbort withdraw</span><span class="op" id="p11-l-q1op">随停止撤回</span></div>
+              <div class="p11-lr"><span class="id">#2 steer</span><span class="st" id="p11-l-q2">队列中 · onAbort keep</span><span class="op" id="p11-l-q2op">留下</span></div>
+            </div>
+            <div class="p11-sfoot">
+              <div class="note3"><span class="sdot gray"></span>停止只有一个入口（输入区右下那颗键）；这里只有「恢复同一次 abort」。</div>
+              <div class="note3 dim">跨会话只到 <code>busy</code> 粒度：<code>GET /v1/sessions</code> 给 busy，<code>live</code> 只在 per-session snapshot 里 —— 台账不替你算全局状态。</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="notes">
+    <div class="note">
+      <h3>这一套想干什么</h3>
+      <p>把票面里彼此冲突的两个要求分开处理：<b>日常操作</b>要快（键在原位、零新面板），<b>范围与追责</b>要准（要不要展开、要不要查，由用户当次决定）。所以默认只多一行摘要，台账和失败卡都是按需出现的。</p>
+      <h3>信息架构 / 位置</h3>
+      <ul>
+        <li>停止键在输入卡右下（原「发送」位，微信肌肉记忆）；五态只换这一颗键的文案与配色。</li>
+        <li>键上方一行范围摘要，点开才是 09 的三段归属 + 排队输入；收起时只占一行（≈34px），展开上限 296px 并在内部滚动。</li>
+        <li>台账是 <code>⌘.</code> / 顶栏 <code>⋯</code> 的二级视图，不占页签、不抢常驻空间；右滑也只盖聊天，停止键仍在原位可见。</li>
+        <li>失败卡只在 failed 这一态接管，两个选择：原样再发 / 让它跑完。</li>
+      </ul>
+      <h3>代价</h3>
+      <p>比 08 少一个「一眼看全会话」的常驻视图，比 01 多一行摘要与一个 <code>⌘.</code> 快捷键；仍跨不了会话（协议只到 <code>busy</code>）。</p>
+    </div>
+    <div class="note">
+      <h3>从十套里各拿了什么</h3>
+      <p><b>01</b> 的位置与五态文案 · <b>09</b> 的三段 ownership 折叠 · <b>04</b> 的失败接管（压成两个选择）· <b>08</b> 的「灰行自带理由」与失败 abort 留痕 · 补上十套都缺的 <code>withdraw</code> / <code>keep</code> 两条排队结果。</p>
+      <p><b>刻意没拿</b>：08 的页签常驻与表格（字号撑不住 731px、停止离开它要停的东西）、02 的 296px 常驻台、05 的 26px 方点（发现性）、07 的按住（日常刹车太慢，只适合显式停后台任务）、10 的随滚动脚注。</p>
+    </div>
+  </div>
+  <div class="states p11-st" id="p11-strip">
+    <h3>五态 · 这一套怎么长（带子跟着真状态高亮）</h3>
+    <div class="strip">
+      <div class="spec" data-st="idle"><div class="sl">可停止</div><div class="sv"><div class="p11-mini"><span class="b">■ 停止</span><span class="n">run 70 · 0:52</span></div></div></div>
+      <div class="spec" data-st="requesting"><div class="sl">请求中</div><div class="sv"><div class="p11-mini"><span class="b warn">停止中</span><span class="n">POST 在飞 · 键不响应</span></div></div></div>
+      <div class="spec" data-st="settling"><div class="sl">收尾中</div><div class="sv"><div class="p11-mini"><span class="b warn">收尾 0:12</span><span class="n">回执 ≠ 终态</span></div></div></div>
+      <div class="spec" data-st="stopped"><div class="sl">已停止</div><div class="sv"><div class="p11-mini"><span class="b ok">发送</span><span class="n">run 离场 · 半截已留</span></div></div></div>
+      <div class="spec" data-st="failed"><div class="sl">失败重试</div><div class="sv"><div class="p11-mini"><span class="b bad">↻ 重试停止</span><span class="n">502 · 卡片接管</span></div></div></div>
+    </div>
+    <p class="statehint">点评审控制里的按钮，或直接点界面：键 → 范围折叠 → 失败卡 → 台账，四处都是真交互。</p>
+  </div>
+</section>
+
   <div class="nomatrix">
     <h2>状态覆盖对账</h2>
-    <p>十套都覆盖票面要求的五态、停止期间半截保留、afterRun（答已落库仍忙）与后台任务灰态 + 理由；每一格写的是「这套皮里它长在哪、叫什么」。</p>
-    <table class="mx">
+    <p>十套都覆盖票面要求的五态、停止期间半截保留、afterRun（答已落库仍忙）与后台任务灰态 + 理由；每一格写的是「这套皮里它长在哪、叫什么」。<b>11 是缝合版（可点）</b>，额外补上了十套都缺的 <code>withdraw</code> / <code>keep</code> 两条排队结算。</p>
+    <table class="mx" style="min-width:1180px">
       <thead><tr>
         <th style="width:104px"></th>
         <th>01 按键即状态</th><th>02 常驻任务台</th><th>03 事件日志</th><th>04 冻结面</th><th>05 边缘呼吸</th>
-        <th>06 驾驶舱</th><th>07 护盖</th><th>08 运行台账</th><th>09 归属折叠</th><th>10 逐轮脚注</th>
+        <th>06 驾驶舱</th><th>07 护盖</th><th>08 运行台账</th><th>09 归属折叠</th><th>10 逐轮脚注</th><th>11 缝合</th>
       </tr></thead>
       <tbody>
         <tr><th>可停止</th>
-          <td>深色「■ 停止」+ 四格游标</td><td>台头「停止这一轮」</td><td>时间线里的 <code>stop</code> 事件行</td><td>冻结面之上的背景态</td><td>26px 方点 + 边缘线</td><td>环形仪表 0% + 任务树</td><td>按住护盖 + 范围清单</td><td>run 行的「停止」</td><td>第一组组头「停止」</td><td>脚注 ③ 右端的停止 / 已发</td></tr>
+          <td>深色「■ 停止」+ 四格游标</td><td>台头「停止这一轮」</td><td>时间线里的 <code>stop</code> 事件行</td><td>冻结面之上的背景态</td><td>26px 方点 + 边缘线</td><td>环形仪表 0% + 任务树</td><td>按住护盖 + 范围清单</td><td>run 行的「停止」</td><td>第一组组头「停止」</td><td>脚注 ③ 右端的停止 / 已发</td><td>输入区「■ 停止」（原发送位）</td></tr>
         <tr><th>请求中</th>
-          <td>细 spinner +「停止中」</td><td>「停止已发出 1.2s」+ 进度条</td><td>一行 <code>POST /abort …</code></td><td>不出现（失败才接管）</td><td>缘线转琥珀、HUD 计数</td><td>环 24% + 按钮禁用</td><td>橙环按住进度、松手取消</td><td>run 行「已发」spinner</td><td>第一组「请求已发出」</td><td>脚注「已发 · 等回执」</td></tr>
+          <td>细 spinner +「停止中」</td><td>「停止已发出 1.2s」+ 进度条</td><td>一行 <code>POST /abort …</code></td><td>不出现（失败才接管）</td><td>缘线转琥珀、HUD 计数</td><td>环 24% + 按钮禁用</td><td>橙环按住进度、松手取消</td><td>run 行「已发」spinner</td><td>第一组「请求已发出」</td><td>脚注「已发 · 等回执」</td><td>spinner +「停止中」，键不响应</td></tr>
         <tr><th>收尾中</th>
-          <td>「收尾 0:12」+ 第三格</td><td>701 / 71 缩进行标「收尾」</td><td>701 <code>abortRequested</code> 事件行</td><td>不出现（失败才接管）</td><td>缘线标签「收尾 0:12」</td><td>环 62% + 树节点逐行</td><td>护盖已发 · 等 run 离场</td><td>状态列「收尾中 · abortRequested」</td><td>第二组「随这一轮」+ 虚线</td><td>脚注 ②「收尾中 0:12」</td></tr>
+          <td>「收尾 0:12」+ 第三格</td><td>701 / 71 缩进行标「收尾」</td><td>701 <code>abortRequested</code> 事件行</td><td>不出现（失败才接管）</td><td>缘线标签「收尾 0:12」</td><td>环 62% + 树节点逐行</td><td>护盖已发 · 等 run 离场</td><td>状态列「收尾中 · abortRequested」</td><td>第二组「随这一轮」+ 虚线</td><td>脚注 ②「收尾中 0:12」</td><td>「收尾 0:07」+ 摘要行锁定</td></tr>
         <tr><th>已停止</th>
-          <td>键交回「发送」+ 回执行</td><td>台尾「run 63 已停止」</td><td><code>run 70 离场 → 已停止</code></td><td>不出现（失败才接管）</td><td>缘线退成浅灰</td><td>环 100% + ✓</td><td>方键转「已停止」</td><td>run 行「已停止 0:12」</td><td>第一组「已停止 · 半截在」</td><td>脚注 ①「已停止 · 半截 61 字」</td></tr>
+          <td>键交回「发送」+ 回执行</td><td>台尾「run 63 已停止」</td><td><code>run 70 离场 → 已停止</code></td><td>不出现（失败才接管）</td><td>缘线退成浅灰</td><td>环 100% + ✓</td><td>方键转「已停止」</td><td>run 行「已停止 0:12」</td><td>第一组「已停止 · 半截在」</td><td>脚注 ①「已停止 · 半截 61 字」</td><td>键交回「发送」+ durable 证据行</td></tr>
         <tr><th>失败重试</th>
-          <td>键下红行 +「重试」</td><td>台头 502 +「重试停止」</td><td>两行：502 → 重试 200</td><td>整片冻结 + 两个选择</td><td>缘线转红、HUD 里重试</td><td>环 ✕ + 重试</td><td>失败后退回护盖，重按</td><td>abort 行「失败 502」+ 重试</td><td>第一组「502 · 重试」</td><td>脚注「502 · 已重试 1 次」</td></tr>
+          <td>键下红行 +「重试」</td><td>台头 502 +「重试停止」</td><td>两行：502 → 重试 200</td><td>整片冻结 + 两个选择</td><td>缘线转红、HUD 里重试</td><td>环 ✕ + 重试</td><td>失败后退回护盖，重按</td><td>abort 行「失败 502」+ 重试</td><td>第一组「502 · 重试」</td><td>脚注「502 · 已重试 1 次」</td><td>键变「↻ 重试停止」→ 540px 卡片两选择</td></tr>
         <tr><th>半截保留</th>
-          <td>虚线尾 +「半截 184 字」</td><td>聊天里虚线尾 + 行内标注</td><td>独立 <code>p03-part</code> 块 + 落库时间</td><td>背后半透明 + 红左线</td><td>正文不动（该屏为 afterRun）</td><td>节点 n2 + 底部「已留」</td><td>范围行写「半截 184 字保留」</td><td>上方对话原样保留</td><td>第一组 note「半截 184 字已留」</td><td>正文虚线 + <code>user_cancel</code> 标注</td></tr>
+          <td>虚线尾 +「半截 184 字」</td><td>聊天里虚线尾 + 行内标注</td><td>独立 <code>p03-part</code> 块 + 落库时间</td><td>背后半透明 + 红左线</td><td>正文不动（该屏为 afterRun）</td><td>节点 n2 + 底部「已留」</td><td>范围行写「半截 184 字保留」</td><td>上方对话原样保留</td><td>第一组 note「半截 184 字已留」</td><td>正文虚线 + <code>user_cancel</code> 标注</td><td>气泡虚线尾 + 摘要行写「半截 184 字」</td></tr>
         <tr><th>afterRun</th>
-          <td>行内 ↳ task 701 块</td><td>树里 701 独立行，标「随 run」</td><td>701 收尾事件行</td><td>范围清单「task 701 会一起停」</td><td>HUD「task 701 hooks 收尾中」</td><td>树节点 701 + 范围由引擎回答</td><td>范围清单「task 701 会停」</td><td>task 701 行 + 归属 run 70</td><td>第二组「跑完之后」+ 虚线连接</td><td>页边注 ② + 脚注 ②</td></tr>
+          <td>行内 ↳ task 701 块</td><td>树里 701 独立行，标「随 run」</td><td>701 收尾事件行</td><td>范围清单「task 701 会一起停」</td><td>HUD「task 701 hooks 收尾中」</td><td>树节点 701 + 范围由引擎回答</td><td>范围清单「task 701 会停」</td><td>task 701 行 + 归属 run 70</td><td>第二组「跑完之后」+ 虚线连接</td><td>页边注 ② + 脚注 ②</td><td>折叠第二段「随这一轮」</td></tr>
         <tr><th>后台灰态+理由</th>
-          <td>行内灰键 +「abort 未声明」</td><td>「不在这一轮里」+ 灰键 + 判据</td><td>收尾后灰行「仍 running」</td><td>灰行 + 未声明 abort</td><td>HUD 灰键 + 一行理由</td><td>灰节点 + 判据行</td><td>灰范围行 + 判据</td><td>灰行 + why 子行</td><td>灰组「停不了」+ 组内判据</td><td>页边注 ② 灰键 + 判据</td></tr>
+          <td>行内灰键 +「abort 未声明」</td><td>「不在这一轮里」+ 灰键 + 判据</td><td>收尾后灰行「仍 running」</td><td>灰行 + 未声明 abort</td><td>HUD 灰键 + 一行理由</td><td>灰节点 + 判据行</td><td>灰范围行 + 判据</td><td>灰行 + why 子行</td><td>灰组「停不了」+ 组内判据</td><td>页边注 ② 灰键 + 判据</td><td>折叠第三段灰组 + <code>abort=false</code></td></tr>
+        <tr><th>withdraw / keep</th>
+          <td colspan="10" style="color:#b3b8c0">十套都没演 —— 正文只写「输入暂存」，没分开撤回 / 保留的结果</td><td>两条分别结算：撤回不留气泡 · <code>keep</code> 下一轮答</td></tr>
       </tbody>
     </table>
   </div>
@@ -2715,6 +3110,7 @@ RUN abort.settling…</div></div></div>
       <b>排障与追责</b>：03 事件日志 / 08 运行台账。
       <b>怕误触</b>：07 护盖。
       <b>多轮写作 / 审阅</b>：10 逐轮脚注。
+      <b>缝合（11）</b>：01 的位置 + 09 的范围 + 04 的失败壳 + 08 的二级台账，并补了 withdraw / keep。
       <b>看一眼就走</b>：06 驾驶舱弹层。04 冻结面只处理「停止失败」这一态，不能单独当选型 —— 它是任意一套的失败态外壳。
     </p>
   </div>
@@ -2746,6 +3142,7 @@ const PLANS = [
   { id:'p08', no:'08', name:'运行台账',     why:'切到台账页签，一行一个对象一个动作。' },
   { id:'p09', no:'09', name:'归属折叠',     why:'三段手风琴按 ownership 折叠，灰组给理由。' },
   { id:'p10', no:'10', name:'逐轮脚注',     why:'停止键落在每条回答的脚注里。' },
+  { id:'p11', no:'11', name:'缝合（可点）', why:'01 的键 + 09 的范围折叠 + 04 的失败壳 + 08 的二级台账。' },
 ];
 
 const sw = document.getElementById('sw');
@@ -2768,8 +3165,8 @@ PLANS.forEach((p, i) => {
 function paint(i) {
   if (!allMode) current = i;
   flabel.innerHTML = allMode
-    ? '<b>全部</b> · 10 个方案'
-    : '<b>' + PLANS[current].no + '</b> / 10 · ' + PLANS[current].name;
+    ? '<b>全部</b> · ' + PLANS.length + ' 个方案'
+    : '<b>' + PLANS[current].no + '</b> / ' + PLANS.length + ' · ' + PLANS[current].name;
   PLANS.forEach((p, j) => {
     const el = document.getElementById(p.id);
     if (!el) return;
@@ -2823,6 +3220,8 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     const idx = e.key === '0' ? 9 : (parseInt(e.key, 10) - 1);
     if (PLANS[idx]) show(idx, true);
+  } else if (e.key === '-' && PLANS[10]) {
+    e.preventDefault(); show(10, true);
   } else if (e.key === 'a' || e.key === 'A') {
     e.preventDefault(); allbtn.click();
   }
@@ -2848,7 +3247,7 @@ document.addEventListener('keydown', (e) => {
     p01: ['收尾', 'warn'], p02: ['请求', 'warn'], p03: ['已停', 'ok'],
     p04: ['失败', 'bad'], p05: ['忙', 'warn'], p06: ['收尾', 'warn'],
     p07: ['可停', 'ok'], p08: ['收尾', 'warn'], p09: ['忙', 'warn'],
-    p10: ['收尾', 'warn'],
+    p10: ['收尾', 'warn'], p11: ['可停', 'ok'],
   };
 
   function navHTML(live) {
@@ -2925,7 +3324,7 @@ document.addEventListener('keydown', (e) => {
   function addHistTabs() {
     const map = {
       p01: '.main', p02: '.p02-chat', p03: '.main', p04: '.main',
-      p06: '.main', p07: '.main', p09: '.main',
+      p06: '.main', p07: '.main', p09: '.main', p11: '.main',
     };
     document.querySelectorAll('.shell').forEach(shell => {
       const plan = shell.closest('.plan');
@@ -3113,6 +3512,383 @@ document.addEventListener('keydown', (e) => {
   addNavButtons();
   mountTools();
   wire();
+})();
+</script>
+
+<script>
+/* ══════════════════════════════════════════════════════════════════
+   11 · 缝合：可操作状态机（只管 #p11，其余十套仍是静态画面）
+
+   phase: idle → requesting →(1.2s)→ settling →(8s)→ stopped
+                      ↘(armed 502)→ failed → retry → requesting …
+
+   所有文案 / 灰态 / 台账行都从 phase 派生：一处真相，不会「点了没反应」。
+   直达某一态（截图 / 评审）：?s=idle|requesting|settling|stopped|failed|scope|ledger
+   自检（真点击 + 溢出测量，结果写进 .p11-ctl 里的 pre）：?selftest=1
+   ══════════════════════════════════════════════════════════════════ */
+(function () {
+  var shell = document.getElementById('p11shell');
+  if (!shell) return;
+  var sec = document.getElementById('p11');
+  var byId = function (id) { return document.getElementById(id); };
+  if (!byId('p11-key')) return;
+
+  var CAP = 8;              // 收尾演示 8 秒后离场（真实现看 live.run 缺席）
+  var phase = 'idle';
+  var failNext = false;
+  var elapsed = 0;
+  var tick = 0;
+  var guard = 0;
+  var flashT = 0;
+  var expanded = false;
+
+  var HINT = {
+    idle: '回执 ≠ 终态 · 终态看 <span class="k">live.run</span> 离场',
+    requesting: 'POST /v1/sessions/84/abort 在飞 · 重复点击不产生第二个请求',
+    settling: '已发 · 等 durable 终态；半截正文不会被清掉',
+    stopped: '已停止（durable）· 半截 184 字已留 · 可以发下一句',
+    failed: '502 · abort 没送达 · 键已变成重试',
+    continuing: '已放弃停止 · run 70 继续跑；半截正文继续写'
+  };
+  var BUB = {
+    idle: '跑 check-desk：pin 那 12 条过了，abort 的收尾用例正在跑。',
+    requesting: 'abort 请求发出去了，等回执 —— 回执回来也不等于停。',
+    settling: 'abort 回 200 了，但还不能算停 —— 引擎只是把 <code>abortRequested</code> 写进任务表，701 hooks 还在收尾。这半截会留着。',
+    failed: 'abort 没送达（502）。这一轮还在跑，正文还在长 —— 要么原样再发一次，要么让它跑完。',
+    continuing: '按「让它跑完」处理：停止放弃，run 70 继续跑；半截正文继续写。'
+  };
+  var SESS = {
+    idle: '可停止 · 0:52', requesting: '请求中', settling: '收尾中 · 半截 184 字已留',
+    stopped: '已停止 · 半截 184 字已留', failed: '停止失败 · 502 · 可重试',
+    continuing: '继续跑 · 0:37'
+  };
+
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function clock() { return '0:' + pad(elapsed); }
+  function cls(base, extra) { return extra ? base + ' ' + extra : base; }
+  function dotIn(el, kind) { var d = el.querySelector('.sdot'); if (d) d.className = 'sdot ' + kind; }
+
+  function chipFor() {
+    if (phase === 'stopped') return ['已停止', 'ok', 'ok'];
+    if (phase === 'failed') return ['停止失败 · 502', 'bad', 'bad'];
+    if (phase === 'requesting') return ['请求中', 'warn', 'live'];
+    if (phase === 'settling') return ['收尾 ' + clock(), 'warn', 'live'];
+    if (phase === 'continuing') return ['继续跑 · 0:37', 'warn', 'live'];
+    return ['可停止 · 0:52', 'warn', ''];
+  }
+  function keyFor() {
+    if (phase === 'requesting') return ['停止中', 'warn', true, true];
+    if (phase === 'settling') return ['收尾 ' + clock(), 'warn', true, false];
+    if (phase === 'stopped') return ['发送', 'ok', false, false];
+    if (phase === 'failed') return ['↻ 重试停止', 'bad', false, false];
+    return ['■ 停止', '', false, false];
+  }
+  function sumFor() {
+    if (phase === 'requesting') return ['warn', '已发 · 范围锁定 run 70 + task 701'];
+    if (phase === 'settling') return ['warn', '收尾中 · 等 run 70 / task 701 离场'];
+    if (phase === 'stopped') return ['ok', '已停止 · 没有可停对象了'];
+    if (phase === 'failed') return ['bad', '502 · 重试或让它跑完'];
+    if (phase === 'continuing') return ['warn', '已继续跑 · 停止键可用'];
+    return ['warn', '会停 run 70 + task 701 · 停不了 task 88 · 排队 2 条'];
+  }
+  function g1For() {
+    if (phase === 'requesting') return ['warn', '请求已发出', '已发', 'on'];
+    if (phase === 'settling') return ['warn', '收尾中 ' + clock(), '等终态', 'on'];
+    if (phase === 'stopped') return ['ok', '已停止 · run 离场', '—', 'off'];
+    if (phase === 'failed') return ['bad', '502 · 没送达', '重试', ''];
+    if (phase === 'continuing') return ['warn', '继续跑', '停止', ''];
+    return ['warn', '可停止 · 0:52', '停止', ''];
+  }
+  function ledgerRun() {
+    if (phase === 'requesting') return ['运行中 · abort 在飞', '已发'];
+    if (phase === 'settling') return ['收尾中 · abortRequested', '等终态'];
+    if (phase === 'stopped') return ['已离场', '—'];
+    if (phase === 'failed') return ['运行中 · abort 失败', '重试（见卡片）'];
+    if (phase === 'continuing') return ['运行中', '—'];
+    return ['运行中 · 0:52', '等终态'];
+  }
+
+  function render() {
+    var k = keyFor();
+    var key = byId('p11-key');
+    byId('p11-keytx').textContent = k[0];
+    key.className = cls('btn p11-key', k[1]);
+    key.disabled = k[2];
+    byId('p11-spin').hidden = !k[3];
+
+    var c = chipFor();
+    var chip = byId('p11-chip');
+    chip.className = cls('hchip', c[2]);
+    dotIn(chip, c[1]);
+    byId('p11-chiptx').textContent = c[0];
+
+    var ph = byId('p11-ph');
+    ph.className = cls('ph', (phase === 'requesting' || phase === 'settling') ? 'locked' : '');
+    ph.textContent = (phase === 'requesting' || phase === 'settling')
+      ? '停止在飞，输入暂存（Enter 先锁着）' : '发给 Nous 的下一句…';
+    byId('p11-hint').innerHTML = HINT[phase] || HINT.idle;
+    byId('p11-hint').className = cls('hint', phase === 'settling' || phase === 'continuing' ? 'warn' : '');
+
+    byId('p11-bubtx').innerHTML = BUB[phase] || BUB.settling;
+    byId('p11-bub').className = cls('bub', (phase === 'settling' || phase === 'stopped') ? 'partial' : '');
+    byId('p11-cut').hidden = !(phase === 'settling' || phase === 'stopped');
+    byId('p11-ev').hidden = phase !== 'stopped';
+
+    var settled = (phase === 'requesting' || phase === 'settling' || phase === 'stopped');
+    var wd = byId('p11-q-wd'), kp = byId('p11-q-kp');
+    wd.classList.toggle('gone', settled);
+    kp.classList.toggle('kept', settled);
+    wd.querySelector('.res').hidden = !settled;
+    kp.querySelector('.res').hidden = !settled;
+
+    var s = sumFor();
+    byId('p11-sumdot').className = 'sdot ' + s[0];
+    byId('p11-sumtx').textContent = s[1];
+
+    var g1 = g1For();
+    var g1st = byId('p11-g1st');
+    g1st.className = cls('st', g1[0] === 'warn' ? '' : g1[0]);
+    dotIn(g1st, g1[0]);
+    byId('p11-g1stx').textContent = g1[1];
+    byId('p11-g1act').textContent = g1[2];
+    byId('p11-g1act').className = cls('act', g1[3]);
+
+    byId('p11-g4stx').textContent = settled ? '2 条已结算' : '等这一轮';
+    byId('p11-g4st').className = cls('st', settled ? 'ok' : '');
+    dotIn(byId('p11-g4st'), settled ? 'ok' : 'warn');
+    byId('p11-g4act').textContent = settled ? '撤回 / 保留' : '按 onAbort';
+
+    var lr = ledgerRun();
+    byId('p11-l-run').textContent = lr[0];
+    byId('p11-l-runop').textContent = lr[1];
+    byId('p11-l-abort').hidden = phase !== 'failed';
+    byId('p11-l-q1').textContent = settled ? '已撤回 · onAbort withdraw' : '队列中 · onAbort withdraw';
+    byId('p11-l-q1op').textContent = settled ? '不再排队' : '随停止撤回';
+    byId('p11-l-q2').textContent = settled ? '保留 · 下一轮答' : '队列中 · onAbort keep';
+    byId('p11-l-q2op').textContent = settled ? 'keep' : '留下';
+
+    byId('p11-freeze').hidden = phase !== 'failed';
+    byId('p11-sessp').textContent = SESS[phase] || SESS.idle;
+
+    var specs = document.querySelectorAll('.p11-st .spec');
+    for (var i = 0; i < specs.length; i++) {
+      specs[i].classList.toggle('on', specs[i].getAttribute('data-st') === phase);
+    }
+  }
+
+  function clearTimers() {
+    clearInterval(tick); tick = 0;
+    clearTimeout(guard); guard = 0;
+  }
+  function go(p) {
+    clearTimers();
+    phase = p;
+    if (p === 'requesting') {
+      guard = setTimeout(function () {
+        if (failNext) { failNext = false; armBtn(false); go('failed'); }
+        else go('settling');
+      }, 1200);
+    }
+    if (p === 'settling') {
+      elapsed = 0;
+      tick = setInterval(function () {
+        elapsed++;
+        if (elapsed >= CAP) { go('stopped'); return; }
+        render();
+      }, 1000);
+    }
+    render();
+  }
+
+  function armBtn(on) {
+    var b = document.querySelector('#p11-ctl [data-p11="fail"]');
+    if (b) b.classList.toggle('armed', !!on);
+  }
+  function startStop() {
+    if (phase === 'requesting' || phase === 'settling') return;   // 不产生第二个请求
+    if (phase === 'stopped') { flashComposer(); return; }        // 停在「发送」上
+    if (phase === 'failed') { failNext = false; armBtn(false); }
+    go('requesting');
+  }
+  function flashComposer() {
+    var ph = byId('p11-ph');
+    ph.textContent = '已停止 · 可以发下一句…';
+    clearTimeout(flashT);
+    flashT = setTimeout(render, 900);
+  }
+  function fastForward() {
+    if (phase === 'requesting') { clearTimeout(guard); guard = 0; go('settling'); }
+    if (phase === 'settling') { elapsed = CAP; go('stopped'); }
+  }
+  function setExpanded(on) {
+    expanded = on;
+    byId('p11-groups').hidden = !on;
+    byId('p11-sumchev').textContent = on ? '▾' : '▸';
+    byId('p11-sum').setAttribute('aria-expanded', String(on));
+  }
+  function ledgerOpen() { return !byId('p11-sheet').hidden; }
+  function toggleLedger() { byId('p11-sheet').hidden = ledgerOpen(); }
+  function resetAll() {
+    clearTimers();
+    clearTimeout(flashT);
+    failNext = false; armBtn(false);
+    setExpanded(false);
+    byId('p11-sheet').hidden = true;
+    elapsed = 0;
+    go('idle');
+  }
+
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest('[data-p11]');
+    if (t && t.closest('#p11')) {
+      var a = t.getAttribute('data-p11');
+      if (a === 'stop') startStop();
+      else if (a === 'fail') { failNext = !failNext; armBtn(failNext); }
+      else if (a === 'fast') fastForward();
+      else if (a === 'ledger') toggleLedger();
+      else if (a === 'reset') resetAll();
+      else if (a === 'retry') { failNext = false; armBtn(false); byId('p11-sheet').hidden = true; startStop(); }
+      else if (a === 'letrun') { byId('p11-sheet').hidden = true; go('continuing'); }
+      return;
+    }
+    if (e.target.closest('#p11-key')) { startStop(); return; }
+    if (e.target.closest('#p11-sum')) setExpanded(!expanded);
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (!shell.offsetParent) return;
+    if ((e.metaKey || e.ctrlKey) && e.key === '.') { e.preventDefault(); toggleLedger(); return; }
+    if (e.key === 'Escape' && ledgerOpen()) byId('p11-sheet').hidden = true;
+  });
+
+  /* 直达某一态：截图 / 评审用 */
+  var params = new URLSearchParams(location.search);
+  var preset = params.get('s');
+  if (preset === 'scope') { go('idle'); setExpanded(true); }
+  else if (preset === 'settling') { go('settling'); clearTimers(); elapsed = 12; render(); }
+  else if (preset === 'ledger') { go('settling'); clearTimers(); elapsed = 12; render(); toggleLedger(); }
+  else if (preset === 'requesting') { go('requesting'); clearTimers(); render(); }
+  else if (preset && /^(idle|stopped|failed|continuing)$/.test(preset)) go(preset);
+  else render();
+
+  /* ── 自检：真点击 + 具体几何，跑完把结果写进 .p11-ctl 的 pre ── */
+  if (params.get('selftest') === '1') {
+    (async function () {
+      var out = [];
+      var pre = document.createElement('pre');
+      pre.id = 'p11-selftest';
+      document.getElementById('p11-ctl').appendChild(pre);
+      var bad = 0;
+      function chk(name, cond, extra) {
+        if (!cond) bad++;
+        out.push((cond ? 'PASS ' : 'FAIL ') + name + (extra ? ' ' + extra : ''));
+        pre.textContent = out.join('\n');
+      }
+      var wait = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+
+      if (!shell.offsetParent) { chk('visible', false, '(先切到 11 这一页再跑)'); return; }
+      var main = shell.querySelector('.main');
+      function inMain(r) {
+        var m = main.getBoundingClientRect();
+        return r.top >= m.top - 1 && r.bottom <= m.bottom + 1 && r.right <= m.right + 1;
+      }
+
+      resetAll();
+      var body0 = byId('p11-body');
+      chk('idle-freeze-hidden', byId('p11-freeze').getBoundingClientRect().height === 0);
+      chk('idle-sheet-hidden', byId('p11-sheet').getBoundingClientRect().height === 0);
+      chk('idle-chat-no-scroll', body0.scrollHeight <= body0.clientHeight + 2,
+        body0.scrollHeight + '/' + body0.clientHeight);
+      chk('idle-queue-visible', byId('p11-q').getBoundingClientRect().bottom <=
+        body0.getBoundingClientRect().bottom + 1);
+      var collapsedH = body0.getBoundingClientRect().height;
+      chk('chat-room-collapsed', collapsedH > 300, 'chatH=' + collapsedH.toFixed(1));
+      var key = byId('p11-key');
+      chk('key-width>=104', key.getBoundingClientRect().width >= 104,
+        key.getBoundingClientRect().width.toFixed(1) + 'px');
+      chk('key-label', key.textContent.trim() === '■ 停止', key.textContent.trim());
+
+      key.click();
+      await wait(50);
+      chk('click->requesting', phase === 'requesting' && key.disabled,
+        'phase=' + phase + ' disabled=' + key.disabled);
+      key.click();
+      await wait(50);
+      chk('repeat-click-noop', phase === 'requesting', 'phase=' + phase);
+
+      await wait(1400);
+      chk('settling-after-1.2s', phase === 'settling', 'phase=' + phase);
+      chk('spinner-off-in-settling', byId('p11-spin').hidden);
+
+      byId('p11-sum').click();
+      await wait(60);
+      var gr = byId('p11-groups').getBoundingClientRect();
+      chk('groups-open', !byId('p11-groups').hidden && gr.height > 60, 'h=' + gr.height.toFixed(1));
+      chk('groups-in-main', inMain(gr));
+      var chatH = byId('p11-body').getBoundingClientRect().height;
+      chk('chat-keeps-room', chatH > 180, 'chatH=' + chatH.toFixed(1));
+      byId('p11-sum').click();
+
+      document.querySelector('#p11-ctl [data-p11="fast"]').click();
+      await wait(60);
+      chk('fast->stopped', phase === 'stopped', 'phase=' + phase);
+      chk('evidence-visible', !byId('p11-ev').hidden);
+      chk('key-back-to-send', byId('p11-key').textContent.trim() === '发送');
+      chk('stopped-no-scroll', byId('p11-body').scrollHeight <= byId('p11-body').clientHeight + 2,
+        byId('p11-body').scrollHeight + '/' + byId('p11-body').clientHeight);
+      chk('evidence-visible-visually', byId('p11-ev').getBoundingClientRect().height > 0 &&
+        byId('p11-ev').getBoundingClientRect().bottom <= byId('p11-body').getBoundingClientRect().bottom + 1);
+      chk('withdraw-settled', byId('p11-q-wd').classList.contains('gone') &&
+        !byId('p11-q-wd').querySelector('.res').hidden);
+      chk('keep-settled', byId('p11-q-kp').classList.contains('kept') &&
+        !byId('p11-q-kp').querySelector('.res').hidden);
+
+      sec.querySelector('.p11-more').click();
+      await wait(60);
+      var sh = byId('p11-sheet').getBoundingClientRect();
+      chk('sheet-width-424', Math.round(sh.width) === 424, sh.width.toFixed(1) + 'px');
+      chk('sheet-in-main', inMain(sh),
+        'top=' + sh.top.toFixed(0) + ' bottom=' + sh.bottom.toFixed(0) + ' h=' + sh.height.toFixed(0));
+      chk('sheet-no-stop-button', !byId('p11-sheet').querySelector('.p11-lr .btn'));
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await wait(40);
+      chk('esc-closes-sheet', byId('p11-sheet').hidden);
+
+      resetAll();
+      document.querySelector('#p11-ctl [data-p11="fail"]').click();
+      chk('fail-armed', failNext);
+      byId('p11-key').click();
+      await wait(1400);
+      chk('failpath->failed', phase === 'failed', 'phase=' + phase);
+      chk('freeze-visible', !byId('p11-freeze').hidden);
+      var fc = byId('p11-freeze').querySelector('.p11-fcard').getBoundingClientRect();
+      chk('card-width-540', Math.round(fc.width) === 540, fc.width.toFixed(1) + 'px');
+      chk('card-in-main', inMain(fc));
+      chk('card-two-choices', byId('p11-freeze').querySelectorAll('.p11-fbtn').length === 2);
+
+      byId('p11-freeze').querySelector('[data-p11="retry"]').click();
+      await wait(1400);
+      chk('retry->settling', phase === 'settling', 'phase=' + phase);
+
+      byId('p11-key').click();
+      await wait(40);
+      chk('click-while-settling-noop', phase === 'settling');
+
+      resetAll();
+      var over = [];
+      main.querySelectorAll('*').forEach(function (el) {
+        if (el.closest('.histab') || (typeof el.className === 'string' && el.className.indexOf('histab') >= 0)) return;
+        if (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 2) {
+          var tag = el.id ? '#' + el.id : (typeof el.className === 'string' ? el.className.split(' ')[0] : el.tagName);
+          over.push(tag + ':' + el.scrollWidth + '>' + el.clientWidth);
+        }
+      });
+      chk('no-horizontal-overflow', over.length === 0, over.slice(0, 5).join(','));
+
+      out.push(bad === 0 ? 'P11TEST OK' : 'P11TEST FAIL ' + bad);
+      pre.textContent = out.join('\n');
+    })();
+  }
 })();
 </script>
 
