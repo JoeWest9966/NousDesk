@@ -782,6 +782,7 @@ impl SessionState {
 
     /// 按 durable id 查一条 submission（Desk-A4：不再用单一 `pending` 代表全部）。
     /// 找不到 = 还没见过这条（快照没带、事件没到）—— 返回 `None`，不猜。
+    /// Desk-A5（#84）：`inbox_queue` 靠它把 pi.inbox 的项关联到 submission。
     pub fn submission(&self, id: i64) -> Option<&SubmissionState> {
         self.submissions
             .iter()
@@ -793,6 +794,8 @@ impl SessionState {
     /// 硬规矩 1（`inbox.rs`）：**数组顺序就是队列顺序**，客户端不按 id 重排；
     /// 硬规矩 2：靠 id 关联，不用下标。UI（投递面板的引擎队列页 / 发件箱对照）
     /// 只消费这一份，不拿 `submissions` 自己排。
+    /// Desk-A5（#84）消费：范围摘要行的「排队 N 条」、三段归属 g4、台账
+    /// SUBMISSIONS 段、聊天区的排队输入面板。
     pub fn inbox_queue(&self) -> Vec<(nous_engine::InboxItem, Option<SubmissionState>)> {
         let Some(inbox) = &self.inbox else {
             return Vec::new();

@@ -399,7 +399,7 @@ cleanup_approval() {
   if [[ -n "$APPROVAL_SERVER_PID" ]]; then kill "$APPROVAL_SERVER_PID" 2>/dev/null || true; wait "$APPROVAL_SERVER_PID" 2>/dev/null || true; fi
   rm -rf "$APPROVAL_WORK"
 }
-trap 'cleanup; cleanup_reset; cleanup_resync; cleanup_tools; cleanup_approval' EXIT
+trap 'cleanup; cleanup_reset; cleanup_resync; cleanup_tools; cleanup_approval; cleanup_history' EXIT
 mkdir -p "$APPROVAL_WORK/home/.config/nous"
 printf '%s\n' "$TOKEN" > "$APPROVAL_WORK/home/.config/nous/token"
 chmod 600 "$APPROVAL_WORK/home/.config/nous/token"

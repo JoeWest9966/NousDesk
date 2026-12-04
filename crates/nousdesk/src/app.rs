@@ -39,6 +39,12 @@ use crate::recent::Recent;
 
 pub(crate) mod scrollbar;
 
+/// 台账 / 摘要行里那些「点一下做一件事」的回调类型。
+///
+/// 写成别名是为了 `Option<...>` 能干净地穿过 `stop_group_head`：
+/// clippy 的 `type_complexity` 对裸 `Option<Box<dyn Fn(..)>>` 会报（基线不新增）。
+type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
 /// 窗口窄到这个宽度以下就不画「你问过的」目录列了 —— 让出来的宽度给聊天区。
 ///
 /// 图标条 60 + 会话列表 253 + 目录列 240 + 聊天区：960 时聊天区还剩 400 出头，
@@ -459,6 +465,21 @@ pub struct Desktop {
     /// run 还在场吗（快照归账后更新；afterRun 期间 run 在场、输入区可发 ——
     /// 停止的可见性判据「run 在场」而不是 `streaming`，后者不含 afterRun）。
     run_live: bool,
+    /// Desk-A5（#84）：停止的范围（run / afterRun / 工具 / 后台常驻 / 排队输入），
+    /// 由快照派生（`stop_state::Scope::from_state`）。摘要行与台账只读这一份。
+    stop_scope: crate::stop_state::Scope,
+    /// 这次停止开始的时刻（收尾计时的起点；回执 ≠ 终态，所以从点下那一刻算）。
+    stop_began: Option<std::time::Instant>,
+    /// 这次停止尝试到第几次（失败卡的 `ATTEMPT n`；每次 `begin` +1）。
+    stop_attempt: u32,
+    /// 半截正文多少字（run 收场后 `live_messages` 会清掉，这里留一份给「半截 N 字已留」）。
+    stop_partial: usize,
+    /// 范围摘要行展开着没有（点开才是三段归属；点栏外 / Esc 收起）。
+    stop_scope_open: bool,
+    /// 运行台账（demo 方案 11 的二级视图，⌘.）开着没有。
+    ledger_open: bool,
+    /// 收尾计时的 1 秒循环在不在跑（只为刷新 `收尾 0:12`，不重画别的）。
+    stop_ticking: bool,
     /// 乐观气泡账：submissionId（durable）→ 本地插的那条用户气泡正文。
     /// Desk-A5：abort 撤回排队输入（`onAbort: withdraw`）时凭它撤气泡 ——
     /// 靠 durable id 关联，不用正文匹配（同一条正文可以发两次）。
@@ -1094,6 +1115,16 @@ impl Desktop {
             }),
             cx.intercept_keystrokes(move |ev, window, app| {
                 let key = ev.keystroke.key.as_str();
+                // Desk-A5（#84）：运行台账（demo 方案 11 的 ⌘.）—— Ctrl+. / ⌘.
+                // 在任何页面都只归这一件事；没有可看的行时开了也只是空表，不拦。
+                if key == "."
+                    && (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
+                    && !ev.keystroke.modifiers.alt
+                {
+                    let _ = weak.update(app, |this, cx| this.toggle_ledger(cx));
+                    app.stop_propagation();
+                    return;
+                }
                 // 编辑器快捷键：Ctrl+S 存盘、Ctrl+K 命令面板。
                 // 只在编辑器开着时接管 —— 别的地方 Ctrl+S 应该什么都不做。
                 if ev.keystroke.modifiers.control
@@ -1255,6 +1286,25 @@ impl Desktop {
                     }
                 }
                 if key == "escape" {
+                    // Desk-A5（#84）：聊天页最上面两层先拿 Esc —— 运行台账 → 范围展开。
+                    // 和 demo 一致：Esc 一次只收一层，不顺手把设置页也关了。
+                    let closed = weak
+                        .update(app, |this, cx| {
+                            if this.close_ledger(cx) {
+                                return true;
+                            }
+                            if this.stop_scope_open {
+                                this.stop_scope_open = false;
+                                cx.notify();
+                                return true;
+                            }
+                            false
+                        })
+                        .unwrap_or(false);
+                    if closed {
+                        app.stop_propagation();
+                        return;
+                    }
                     // 资源页的 Esc 逐层退，一次只收一层：
                     // 批量结果面板 → 换类别弹层 → 确认层（归档 / 真删 / 回滚 / 批量三条）
                     // → 发布历史整页 → 选择模式。
@@ -1666,6 +1716,13 @@ impl Desktop {
             retry: crate::retry::State::default(),
             stop: crate::stop_state::StopState::default(),
             run_live: false,
+            stop_scope: crate::stop_state::Scope::default(),
+            stop_began: None,
+            stop_attempt: 0,
+            stop_partial: 0,
+            stop_scope_open: false,
+            ledger_open: false,
+            stop_ticking: false,
             optimistic: std::collections::HashMap::new(),
             scroll: ScrollHandle::new(),
             list_scroll: ScrollHandle::new(),
@@ -2510,7 +2567,7 @@ impl Desktop {
         self.turn_error = None;
         // 换会话 = 上一轮的停止过程作废（没有跨会话的停止；在飞的那条由
         // 引擎自己收敛，重连后新会话的快照从头归账）。
-        self.stop = crate::stop_state::StopState::default();
+        self.reset_stop_ui();
         self.run_live = false;
         self.optimistic.clear();
         // 长粘贴那条属于**哪条会话**就跟着哪条会话：切走只是收进暂存，切回来还在。
@@ -3604,7 +3661,7 @@ impl Desktop {
         // 焦点归调用方那一侧（`delivery_close` 负责把光标还回输入框）。
         self.delivery.close();
         // 新的一轮：上一轮的停止过程结束（新 send 只在没在生成时能点出来）。
-        self.stop = crate::stop_state::StopState::default();
+        self.reset_stop_ui();
         self.run_live = true;
         // 历史整份重画（`select_session(force)` 会拉），乐观气泡账清空。
         self.optimistic.clear();
@@ -4970,6 +5027,31 @@ impl Desktop {
                         let (run_live, abort_requested) = drained.state.stop_evidence();
                         this.run_live = run_live;
                         this.stop.observe_evidence(!run_live, abort_requested);
+                        // 半截正文多少字：run 收场后 `live_messages` 会被历史替换，
+                        // 这里留一份给「半截 N 字已留」（停止不是清空聊天）。
+                        let chars: usize = this
+                            .live_messages
+                            .iter()
+                            .map(|message| message.text().chars().count())
+                            .sum();
+                        if chars > 0 {
+                            this.stop_partial = chars;
+                        }
+                        // 范围只从快照派生（引擎回答）；已停止时保留最后一份 ——
+                        // 那一屏还要显示「run 70 离场」与排队的两条结算结果。
+                        if !matches!(this.stop, crate::stop_state::StopState::Stopped) {
+                            this.stop_scope =
+                                crate::stop_state::Scope::from_state(&drained.state);
+                        }
+                        // 请求中 / 收尾中要一秒一刷「收尾 0:12」；别的状态不点火。
+                        // 收尾可能不是本机按的（另一个客户端 / 重连恢复）：起点没记下就以
+                        // 「第一次看见收尾」为零点，不然计时会永远停在 0:00。
+                        if this.stop.locks_input() {
+                            this.stop_began.get_or_insert_with(std::time::Instant::now);
+                            this.start_stop_clock(cx);
+                        } else {
+                            this.stop_began = None;
+                        }
                         // ── 前台失败 → 红条（#80：归因到这一轮的才走这条通道）──
                         if let Some(why) = drained.notices.foreground_error.clone() {
                             this.live_messages.clear();
@@ -5054,8 +5136,14 @@ impl Desktop {
                         // （#80 判据 10：一条 message_end ≠ 整轮完成）。
                         if drained.notices.run_settled {
                             this.streaming = false;
-                            this.stop = crate::stop_state::StopState::default();
                             this.run_live = false;
+                            // 用户按过停止并拿到 durable 终态（Stopped）：**保留这一态**，
+                            // 让「已停止 / 半截已留 / 回执只代表送达」那一行留在屏上，
+                            // 直到下一句发送（`send` 自己会把状态机重置）。
+                            if !matches!(this.stop, crate::stop_state::StopState::Stopped) {
+                                this.stop = crate::stop_state::StopState::default();
+                                this.stop_began = None;
+                            }
                             // 历史整份重画，乐观气泡账清空（keep 项下一轮由历史接管）。
                             this.optimistic.clear();
                             // 转成历史之前先收起来：历史版会按引擎的说法重画一遍。
@@ -5121,6 +5209,15 @@ impl Desktop {
         if !self.stop.begin() {
             return;
         }
+        // 这一次停止什么时候开始的（收尾计时从点下那一刻算，不回执时刻）。
+        self.stop_began = Some(std::time::Instant::now());
+        self.stop_attempt += 1;
+        // 重试 = 同一个停止过程的又一把：旧的红条（Stop）由这一把接管，
+        // 卡片跟着相位走（Failed → Requesting 时自己消失），不是「网络异常请稍后再试」。
+        if matches!(self.turn_error, Some(TurnError::Stop(_))) {
+            self.turn_error = None;
+        }
+        self.start_stop_clock(cx);
         // 半截正文与工具卡**不清**：停止不是清空聊天，收场等 durable 终态。
         // 输入区锁着（`stop.locks_input`）—— 停止没完成不许发下一条。
         self.streaming = true;
@@ -5161,6 +5258,128 @@ impl Desktop {
             });
         })
         .detach();
+    }
+
+    /// 把停止相关的界面状态全部归零（换会话 / 新一轮 send）。
+    ///
+    /// 状态机是唯一的「事实」，这里只是与它同帧的那几份渲染快照（范围 / 计时 /
+    /// 半截字数 / 台账开关）—— 重启后它们和 `stop` 一起从头来，引擎盘上的证据
+    /// 会经下一份快照把同一个停止过程恢复回来。
+    fn reset_stop_ui(&mut self) {
+        self.stop = crate::stop_state::StopState::default();
+        self.stop_scope = crate::stop_state::Scope::default();
+        self.stop_began = None;
+        self.stop_attempt = 0;
+        self.stop_partial = 0;
+        self.stop_scope_open = false;
+        self.ledger_open = false;
+    }
+
+    /// 收尾计时的 1 秒循环。只在请求中 / 收尾中活着 —— 别的状态不点火，
+    /// 也不每 16ms 重画（`收尾 0:12` 一秒变一次，刷新也一秒一次）。
+    fn start_stop_clock(&mut self, cx: &mut Context<Self>) {
+        if self.stop_ticking {
+            return;
+        }
+        self.stop_ticking = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                Timer::after(Duration::from_secs(1)).await;
+                let keep = this
+                    .update(cx, |this, cx| {
+                        let ticking = this.stop.locks_input();
+                        if ticking {
+                            cx.notify();
+                        }
+                        ticking
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |this, _| this.stop_ticking = false);
+        })
+        .detach();
+    }
+
+    /// 失败卡上的「让它跑完」：放弃停止，run 继续跑（demo 方案 11 代定 ①）。
+    ///
+    /// **不是**把这次失败抹掉：状态机进 [`crate::stop_state::StopState::Continuing`]，
+    /// 键回到「■ 停止」（还想停就再点一次）；红条（Stop）撤掉，`user_stopped` 归 false
+    /// —— 之后这一轮真出错，该出的红条照出（放弃的是停止，不是错误可见性）。
+    fn give_up_stop(&mut self, cx: &mut Context<Self>) {
+        if !self.stop.give_up() {
+            return;
+        }
+        if matches!(self.turn_error, Some(TurnError::Stop(_))) {
+            self.turn_error = None;
+        }
+        self.user_stopped = false;
+        self.stop_began = None;
+        self.stop_scope_open = false;
+        log::info!("放弃停止（continuing）：run 继续跑，半截正文继续写");
+        cx.notify();
+    }
+
+    /// 摘要行开合（demo：点这一行展开三段归属；点栏外 / Esc 收起）。
+    fn stop_scope_toggle(&mut self, cx: &mut Context<Self>) {
+        self.stop_scope_open = !self.stop_scope_open;
+        cx.notify();
+    }
+
+    /// 运行台账（⌘.）开合。只盖聊天区，输入区还能用。
+    fn toggle_ledger(&mut self, cx: &mut Context<Self>) {
+        self.ledger_open = !self.ledger_open;
+        cx.notify();
+    }
+
+    fn close_ledger(&mut self, cx: &mut Context<Self>) -> bool {
+        let was = self.ledger_open;
+        self.ledger_open = false;
+        if was {
+            cx.notify();
+        }
+        was
+    }
+
+    /// 键下那行小字（demo 的五态提示）。纯派生，渲染层不再 match 第二遍。
+    fn stop_hint(&self) -> (crate::stop_state::Tone, String) {
+        use crate::stop_state::{StopState, Tone};
+        // 色调照 demo 方案 11：收尾 / 继续跑是 warn，其余是中性灰
+        // （危险色只给键与失败卡，不在一样小字里重复喊）。
+        match self.stop {
+            StopState::Idle => (
+                Tone::Gray,
+                "回执 ≠ 终态 · 终态看 live.run 离场".to_string(),
+            ),
+            StopState::Requesting => (
+                Tone::Gray,
+                format!(
+                    "POST /v1/sessions/{}/abort 在飞 · 重复点击不产生第二个请求",
+                    self.selected.unwrap_or(0)
+                ),
+            ),
+            StopState::Settling => (
+                Tone::Warn,
+                "已发 · 等 durable 终态；半截正文不会被清掉".to_string(),
+            ),
+            StopState::Stopped => (
+                Tone::Gray,
+                format!(
+                    "已停止（durable）· 半截 {} 字已留 · 可以发下一句",
+                    self.stop_partial
+                ),
+            ),
+            StopState::Failed => (
+                Tone::Gray,
+                "停止没送达 · 键已变成重试（或让它跑完）".to_string(),
+            ),
+            StopState::Continuing => (
+                Tone::Warn,
+                "已放弃停止 · run 继续跑；半截正文继续写".to_string(),
+            ),
+        }
     }
 
     /// 「重试」：把上一条**原样**再发一遍 —— 同一个 `requestId`（重放不落第二条）、
@@ -7003,6 +7222,12 @@ impl Desktop {
                     }))
                     // 分支：分叉树唯一的入口。激活时变绿。
                     .child(self.branch_button(id, cx))
+                    // Desk-A5（#84）：页头状态 chip（demo 方案 11 的 `hchip`）——
+                    // 滚到哪儿都看得见「这一轮现在是什么相位」。
+                    .children(self.stop_chip())
+                    // Desk-A5（#84）：运行台账的入口（demo 方案 11 的「运行台账 ⌘.」）。
+                    // 有可停对象才在场 —— 空表不开一颗永远空的按钮。
+                    .children(self.ledger_entry(cx))
                     // 发件箱（Desk#60 · demo 03-B 方案 B）：状态区一行 + 一颗「发件箱 N」。
                     // 队列空时两样都不画 —— 一个永远空的按钮只会占地方。
                     // 只在**离线**时出这一行（「离线 · 已进发件箱 N」）。在线时队列里还有货
@@ -7047,6 +7272,19 @@ impl Desktop {
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                         this.bar_hover(Bar::Chat, *hovered, cx)
                     }))
+                    // demo 方案 11：点「这一栏以外」收起 —— 台账 / 范围展开都收，
+                    // 不用去戳 Sheet 右上那颗 ✕。
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        let mut changed = this.ledger_open;
+                        this.ledger_open = false;
+                        if this.stop_scope_open {
+                            this.stop_scope_open = false;
+                            changed = true;
+                        }
+                        if changed {
+                            cx.notify();
+                        }
+                    }))
                     .min_w(t().d(0.))
                     // 竖版的 `min_w(0)`：不加它这个「视口」会被内容撑到十几万像素高。
                     .min_h(t().d(0.))
@@ -7062,7 +7300,13 @@ impl Desktop {
                                 cx.listener(|this, _e: &ScrollEvent, _, cx| this.nav_spy(cx)),
                             )
                             .py(t().d(8.))
-                            .children(main_rows),
+                            .children(main_rows)
+                            // Desk-A5（#84）：排队输入（demo 的 `.p11-q`）——
+                            // 停下之后每条去哪，停止前就能看见。
+                            .children(self.stop_queue_panel())
+                            // Desk-A5（#84）：停止收场的证据行（demo 方案 11 的 `.cut` +
+                            // `.p11-ev`）——半截已落库、run 已离场、回执只代表送达。
+                            .children(self.stop_evidence()),
                     )
                     .child(scrollbar::overlay(
                         "chat-scrollbar",
@@ -7083,10 +7327,18 @@ impl Desktop {
                     // 的最后一步，不能被底下的东西抢焦点。遮罩只盖聊天区，四栏仍在（D4）。
                     .children(self.delivery_overlay(window, cx)),
             )
+            // Desk-A5（#84）：范围摘要行（demo 的「范围先行」）。常驻一行；
+            // 点开才是三段归属（这一轮 / 跑完之后 / 后台常驻 / 排队输入）。
+            .children(self.stop_scope_bar(cx))
             // 这一轮的失败就地显示：红条 + 重试 + 收起。不占左栏那条「连不上引擎」的通道。
             // 按钮左锚、文字放最后（GPUI 里长文字会把它右边的东西顶出屏幕）。
-            .when_some(self.turn_error.clone(), |el, error| {
-                // Desk-A5：停止失败也走这条红条（重试 = 原样再发一次 abort）。
+            // Desk-A5：**停止失败不走这条红条** —— 502 由冻结卡接管、平时由键下那行小字
+            // 说明；同一个失败不叠两层错误面（`TurnError::Stop` 仍留着给卡片取原文）。
+            .when_some(
+                self.turn_error.clone().filter(|error| {
+                    !matches!(error, TurnError::Stop(_))
+                }),
+                |el, error| {
                 let (message, is_stop) = match error {
                     TurnError::Message(m) => (m, false),
                     TurnError::Stop(m) => (m, true),
@@ -7149,7 +7401,30 @@ impl Desktop {
                         ),
                 )
             })
-            .child(crate::composer::render(
+            .child({
+                // 面板在场时发送键是灰的：这时回车归面板，点它也不该发出 `/deep`。
+                let can_send = !self.slash_visible(cx)
+                    && !self.input.read(cx).value().trim().is_empty();
+                let (hint_tone, hint) = self.stop_hint();
+                // 点输入区也算「点这一栏以外」：收起台账 / 范围展开（输入本身不受影响）。
+                let close_overlays = cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let mut changed = this.ledger_open;
+                    this.ledger_open = false;
+                    if this.stop_scope_open {
+                        this.stop_scope_open = false;
+                        changed = true;
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                });
+                div()
+                    .id("composer-wrap")
+                    .flex_none()
+                    .w_full()
+                    // 点输入区也算「点这一栏以外」：收起台账 / 范围展开（输入本身不受影响）。
+                    .on_click(close_overlays)
+                    .child(crate::composer::render(
                 &self.input,
                 crate::composer::State {
                     streaming: self.streaming,
@@ -7166,8 +7441,21 @@ impl Desktop {
                     // 门没开就把引擎那句原话摆在键位旁，不给一个按不动的假键。
                     follow_up_reason: self
                         .disabled_reason(crate::capability::Feature::FollowUp),
+                    can_send,
                     // 静默重试期间每重试一次闪一下（demo 04-B）：0 = 不闪。
                     pulse: self.retry.attempt(),
+                    // Desk-A5：键的五态 + 锁输入 + 键下那行小字（都由 `stop_state` 派生）。
+                    stop: crate::composer::Stop {
+                        key: crate::stop_state::KeyView::of(
+                            self.stop,
+                            self.run_live || self.streaming,
+                            can_send,
+                            self.stop_elapsed(),
+                        ),
+                        locks_input: self.stop.locks_input(),
+                        hint,
+                        hint_tone,
+                    },
                 },
                 self.composer_hint,
                 self.composer_hover,
@@ -7207,8 +7495,13 @@ impl Desktop {
                     },
                 },
             ))
+            })
             // 「这个会话带什么」那张弹层：跟盘面同一个 `board_sheet`，只是目标不同。
             .children(self.board_sheet(&m, cx))
+            // Desk-A5（#84）：二级台账（demo 方案 11 的 08）与失败冻结卡。
+            // 都排在后面画：GPUI 是后者盖前者（台账盖聊天区、失败卡盖整块）。
+            .children(self.run_ledger(cx))
+            .children(self.stop_failed_card(cx))
             .into_any_element()
     }
 
@@ -7237,6 +7530,1358 @@ impl Desktop {
         }
         cx.notify();
         true
+    }
+
+    // ── Desk-A5（#84 · demo 方案 11「缝合」）：摘要行 / 三段归属 / 台账 / 失败卡 ──
+    //
+    // 四个块的**文案与色调**都从 `stop_state` 的纯函数派生（`summary` / `KeyView`），
+    // 这里只摆位置、挂回调；不再自己 match 状态写第二份文案。
+
+    /// 6px 的语义圆点（摘要行 / 台账 / 失败卡共用）。
+    fn stop_dot(tone: crate::stop_state::Tone) -> AnyElement {
+        div()
+            .flex_none()
+            .w(px(6.))
+            .h(px(6.))
+            .rounded_full()
+            .bg(rgb(crate::theme::tone_color(tone)))
+            .into_any_element()
+    }
+
+    /// 收尾计时（`收尾 0:12`）的取值：只有请求中 / 收尾中才有时钟。
+    fn stop_elapsed(&self) -> Option<Duration> {
+        self.stop_began
+            .filter(|_| self.stop.locks_input())
+            .map(|start| start.elapsed())
+    }
+
+    /// 页头状态 chip（demo 方案 11 的 `hchip`）：相位 + 收尾计时。
+    ///
+    /// 没在跑、也没停止过程时**不画** —— 一个永远写着「可停止」的 chip 只是噪音。
+    fn stop_chip(&self) -> Option<AnyElement> {
+        use crate::stop_state::{StopState, Tone};
+        let elapsed = self.stop_elapsed();
+        let (tone, text) = match self.stop {
+            StopState::Idle if !self.run_live && !self.streaming => return None,
+            StopState::Idle => (Tone::Warn, "可停止".to_string()),
+            StopState::Requesting => (Tone::Warn, "请求中".to_string()),
+            StopState::Settling => (
+                Tone::Warn,
+                format!(
+                    "收尾 {}",
+                    crate::stop_state::clock(elapsed.unwrap_or_default())
+                ),
+            ),
+            StopState::Stopped => (Tone::Ok, "已停止".to_string()),
+            StopState::Failed => (Tone::Bad, "停止失败".to_string()),
+            StopState::Continuing => (Tone::Warn, "继续跑".to_string()),
+        };
+        // demo 的 `.hchip` 默认文字是 text2（只有 `.live/.ok/.bad` 才上色）——
+        // 空闲态的 dot 是 warn，但文字别跟着喊。
+        let text_color = if matches!(self.stop, StopState::Idle) {
+            t().p.text_2
+        } else {
+            crate::theme::tone_color(tone)
+        };
+        Some(
+            div()
+                .id("stop-chip")
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .h(px(20.))
+                .px(px(7.))
+                .rounded(t().r(4.))
+                .border(t().d(1.))
+                .border_color(rgb(t().p.line))
+                .text_size(t().fs(11.))
+                .text_color(rgb(text_color))
+                .child(Self::stop_dot(tone))
+                .child(text)
+                .into_any_element(),
+        )
+    }
+
+    /// 停止收场的两行证据（demo 方案 11 的 `.cut` + `.p11-ev`）：
+    /// 半截已落库（停止不清聊天）+ run 离场（回执只代表送达）。
+    ///
+    /// 只在 durable 终态（`Stopped`）出现；`stop_scope` 在这一态被**保留**，
+    /// 所以离场的是哪条 run 写得出来（不靠猜）。
+    fn stop_evidence(&self) -> Option<AnyElement> {
+        use crate::stop_state::Tone;
+        if !matches!(self.stop, crate::stop_state::StopState::Stopped) {
+            return None;
+        }
+        let mut lines: Vec<String> = Vec::new();
+        if self.stop_partial > 0 {
+            lines.push(format!(
+                "半截 {} 字 · 已落库为 pi.assistant（停止不清聊天）",
+                self.stop_partial
+            ));
+        }
+        let run = self
+            .stop_scope
+            .run_id
+            .map(|id| format!("run {id} 离场 · "))
+            .unwrap_or_default();
+        lines.push(format!("{run}回执只代表送达 · 下一句可以直接发"));
+        Some(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(6.))
+                .mt(px(2.))
+                .px(t().d(12.))
+                .py(px(5.))
+                .child(Self::stop_dot(Tone::Ok))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_size(t().fs(10.))
+                        .text_color(rgb(t().p.text_2))
+                        .child(lines.join(" · ")),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// 排队输入面板（demo 方案 11 的 `.p11-q`）：停下之后去哪，
+    /// 由每条自己的 `onAbort` 决定；结算后原地标「已撤回 / 保留」。
+    ///
+    /// 队列空时不画 —— 这一段只在真的排了东西时才有意义。
+    fn stop_queue_panel(&self) -> Option<AnyElement> {
+        use crate::stop_state::{StopState, Tone};
+        let queue = &self.stop_scope.queue;
+        if queue.is_empty() {
+            return None;
+        }
+        let settled = matches!(
+            self.stop,
+            StopState::Requesting | StopState::Settling | StopState::Stopped
+        );
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for line in queue {
+            let outcome = if settled {
+                if line.keep {
+                    "保留 · 下一轮作答，不重复气泡"
+                } else {
+                    "已撤回 · 不进下一轮"
+                }
+            } else if line.keep {
+                "keep"
+            } else {
+                "withdraw"
+            };
+            let body_tone = if settled && !line.keep {
+                Tone::Gray
+            } else {
+                Tone::Neutral
+            };
+            rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .py(px(2.))
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(t().p.text_2))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(52.))
+                            .font_family(t().mono)
+                            .text_color(rgb(t().p.muted))
+                            .child(line.mode.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_color(rgb(crate::theme::tone_color(body_tone)))
+                            .child(line.text.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(t().mono)
+                            .px(px(4.))
+                            .rounded(t().r(3.))
+                            .border(t().d(1.))
+                            .border_color(rgb(if line.keep {
+                                t().p.accent
+                            } else {
+                                t().p.line
+                            }))
+                            .text_color(rgb(if line.keep {
+                                t().p.accent_fg
+                            } else {
+                                t().p.muted
+                            }))
+                            .child(line.policy()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(rgb(if settled {
+                                t().p.text_2
+                            } else {
+                                t().p.muted
+                            }))
+                            .child(outcome),
+                    )
+                    .into_any_element(),
+            );
+        }
+        Some(
+            div()
+                .ml(px(33.))
+                .mr(t().d(12.))
+                .max_w(t().d(560.))
+                .mb(px(4.))
+                .border(t().d(1.))
+                .border_color(rgb(t().p.line_strong))
+                .border_dashed()
+                .rounded(t().r(7.))
+                .bg(rgb(t().p.panel))
+                .px(px(8.))
+                .py(px(5.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(t().fs(10.))
+                        .text_color(rgb(t().p.text_2))
+                        .child(format!("排队输入 {} 条", queue.len()))
+                        .child(
+                            div()
+                                .text_color(rgb(t().p.muted))
+                                .child("停下之后去哪，由每条自己的 onAbort 决定"),
+                        ),
+                )
+                .children(rows)
+                .into_any_element(),
+        )
+    }
+
+    /// 顶部「运行台账 ⌘.」入口：有可看的东西才在场（空表不开一个永远空的按钮）。
+    fn ledger_entry(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.stop_scope.is_empty()
+            && matches!(self.stop, crate::stop_state::StopState::Idle)
+        {
+            return None;
+        }
+        Some(
+            div()
+                .id("run-ledger-entry")
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .h(px(24.))
+                .px(px(9.))
+                .rounded(t().r(4.))
+                .border(t().d(1.))
+                .border_color(rgb(t().p.line))
+                .text_size(t().fs(11.))
+                .text_color(rgb(t().p.text_2))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(t().p.surface)))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_ledger(cx)))
+                .child("运行台账")
+                .child(
+                    div()
+                        .font_family(t().mono)
+                        .text_size(t().fs(10.))
+                        .text_color(rgb(t().p.faint))
+                        .border(t().d(1.))
+                        .border_color(rgb(t().p.line))
+                        .rounded(t().r(3.))
+                        .px(px(3.))
+                        .child("⌘."),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// 范围摘要行（demo 的「范围先行」）：常驻一行，点开才是三段归属。
+    fn stop_scope_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (tone, text) = crate::stop_state::summary(&self.stop_scope, self.stop);
+        if self.stop_scope.is_empty()
+            && matches!(self.stop, crate::stop_state::StopState::Idle)
+            && !self.run_live
+        {
+            return None;
+        }
+        let mut column = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .mx(t().d(16.))
+            .mb(t().d(6.))
+            .child(
+                div()
+                    .id("stop-scope-summary")
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(9.))
+                    .py(px(5.))
+                    .rounded(t().r(6.))
+                    .bg(rgb(t().p.panel))
+                    .border(t().d(1.))
+                    .border_color(rgb(t().p.line_soft))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(t().p.hover)).border_color(rgb(t().p.line)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop_scope_toggle(cx)))
+                    .child(Self::stop_dot(tone))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_size(t().fs(12.))
+                            // demo 的 `.p11-sum` 文字是 text2，**只有圆点**带语义色
+                            // （warn/ok/bad 喊在 dot 上，别让整行都在喊）。
+                            .text_color(rgb(t().p.text_2))
+                            .child(text),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(t().fs(9.))
+                            .text_color(rgb(t().p.muted))
+                            .child(if self.stop_scope_open { "▾" } else { "▸" }),
+                    ),
+            );
+        if self.stop_scope_open {
+            column = column.child(self.stop_groups(cx));
+        }
+        Some(column.into_any_element())
+    }
+
+    /// 三段归属（demo 的 09 折叠）：这一轮 / 跑完之后 / 后台常驻 / 排队输入。
+    /// 收起时只占摘要那一行；展开上限 296px、内部滚动（不把聊天区顶成零）。
+    fn stop_groups(&self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::stop_state::{StopState, Tone};
+        let scope = &self.stop_scope;
+        let elapsed = self.stop_elapsed();
+        let settled = matches!(
+            self.stop,
+            StopState::Requesting | StopState::Settling | StopState::Stopped
+        );
+        let mut groups = div()
+            .id("stop-groups")
+            .mt(px(4.))
+            .flex()
+            .flex_col()
+            .border(t().d(1.))
+            .border_color(rgb(t().p.line))
+            .rounded(t().r(8.))
+            .bg(rgb(t().p.panel))
+            .max_h(px(296.))
+            .overflow_y_scroll();
+
+        let has_any = !scope.is_empty();
+        // ── g1：这一轮（run） ──
+        if scope.run_id.is_some() || !matches!(self.stop, StopState::Idle) {
+            let (tone, status, act) = match self.stop {
+                StopState::Requesting => (Tone::Warn, "请求已发出".to_string(), "已发"),
+                StopState::Settling => (
+                    Tone::Warn,
+                    format!("收尾中 {}", crate::stop_state::clock(elapsed.unwrap_or_default())),
+                    "等终态",
+                ),
+                StopState::Stopped => (Tone::Ok, "已停止 · run 离场".to_string(), "—"),
+                StopState::Failed => (Tone::Bad, "停止没送达".to_string(), "重试"),
+                StopState::Continuing => (Tone::Warn, "继续跑".to_string(), "停止"),
+                StopState::Idle => (Tone::Warn, "可停止".to_string(), "停止"),
+            };
+            let stop_here = act == "停止" || act == "重试";
+            groups = groups.child(Self::stop_group(
+                t().p.accent,
+                Self::stop_group_head(
+                    "stop-g1-act",
+                    None,
+                    "这一轮",
+                    scope.run_id.map(|id| format!("run {id}")),
+                    (tone, status),
+                    act,
+                    stop_here.then(|| {
+                        Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.stop_generation(cx)
+                        })) as ClickHandler
+                    }),
+                ),
+                vec![
+                    Self::stop_row(
+                        "范围",
+                        format!(
+                            "run {} + 它的 run.afterRun 列；范围由引擎回答，Desk 不遍历父子。",
+                            scope
+                                .run_id
+                                .map(|id| id.to_string())
+                                .unwrap_or_else(|| "—".into())
+                        ),
+                        Tone::Neutral,
+                    ),
+                    Self::stop_note(format!(
+                        "半截 {} 字已落库 · 停止不清聊天 · 重复点击不产生新语义。",
+                        self.stop_partial
+                    )),
+                ],
+            ));
+        }
+
+        // ── g2：跑完之后（run.afterRun，随这一轮） ──
+        if !scope.after_run_lines.is_empty() {
+            let mut body: Vec<AnyElement> = Vec::new();
+            for line in &scope.after_run_lines {
+                body.push(Self::stop_row(
+                    &line.id.to_string(),
+                    format!(
+                        "{}{}",
+                        line.detail(),
+                        if line.kind.contains("afterRun") {
+                            "；答已落库、会话仍忙。same Stop 会连它一起停，不单独发一次 abort。"
+                        } else {
+                            ""
+                        }
+                    ),
+                    Tone::Neutral,
+                ));
+            }
+            groups = groups.child(Self::stop_group(
+                t().p.warn,
+                Self::stop_group_head(
+                    "stop-g2-act",
+                    Some("▾"),
+                    "跑完之后",
+                    Some(
+                        scope
+                            .after_run_lines
+                            .iter()
+                            .map(|line| format!("task {} · {}", line.id, line.kind))
+                            .collect::<Vec<_>>()
+                            .join(" / "),
+                    ),
+                    (Tone::Warn, "随这一轮".to_string()),
+                    "随 run",
+                    None,
+                ),
+                body,
+            ));
+        }
+
+        // ── g3：后台常驻（停不了；灰行自带理由） ──
+        if !scope.background.is_empty() {
+            let abort = self
+                .caps
+                .as_ref()
+                .is_some_and(crate::capability::background_tasks_abort_enabled);
+            let mut body: Vec<AnyElement> = scope
+                .background
+                .iter()
+                .map(|line| {
+                    Self::stop_row(&line.id.to_string(), line.detail(), Tone::Gray)
+                })
+                .collect();
+            body.push(Self::stop_why(if abort {
+                "引擎声明 backgroundTasks.abort = true，但单独停止的端点还没接线；这一轮只随 run 停。"
+            } else {
+                "灰的判据：backgroundTasks.abort = false —— 看得见、投得进，不等于停得掉。"
+            }));
+            groups = groups.child(Self::stop_group(
+                t().p.disabled,
+                Self::stop_group_head(
+                    "stop-g3-act",
+                    Some("⌑"),
+                    "后台常驻",
+                    Some(
+                        scope
+                            .background
+                            .iter()
+                            .map(|line| format!("task {}", line.id))
+                            .collect::<Vec<_>>()
+                            .join(" / "),
+                    ),
+                    (Tone::Gray, "停不了".to_string()),
+                    "—",
+                    None,
+                ),
+                body,
+            ));
+        }
+
+        // ── g4：排队输入（pi.inbox；withdraw / keep 两条结果） ──
+        if !scope.queue.is_empty() {
+            let mut body: Vec<AnyElement> = Vec::new();
+            for (index, line) in scope.queue.iter().enumerate() {
+                let outcome = if settled {
+                    if line.keep {
+                        " → 保留 · 下一轮作答，不重复气泡"
+                    } else {
+                        " → 已撤回 · 不进下一轮"
+                    }
+                } else {
+                    if line.keep {
+                        " → 留下下一轮答"
+                    } else {
+                        " → 撤回"
+                    }
+                };
+                body.push(Self::stop_row(
+                    &format!("#{}", index + 1),
+                    format!(
+                        "{}「{}」· onAbort: {}{}",
+                        line.mode,
+                        line.text,
+                        line.policy(),
+                        outcome
+                    ),
+                    if line.keep { Tone::Neutral } else { Tone::Gray },
+                ));
+            }
+            body.push(Self::stop_note(
+                "两条结果不同，所以停止前就能看见它们分别去哪；撤回的不留气泡、不产生第二次回答。",
+            ));
+            groups = groups.child(Self::stop_group(
+                t().p.link,
+                Self::stop_group_head(
+                    "stop-g4-act",
+                    Some("▾"),
+                    "排队输入",
+                    Some(format!("pi.inbox · {}", scope.queue.len())),
+                    (
+                        if settled { Tone::Ok } else { Tone::Warn },
+                        if settled {
+                            format!("{} 条已结算", scope.queue.len())
+                        } else {
+                            "等这一轮".to_string()
+                        },
+                    ),
+                    if settled { "撤回 / 保留" } else { "按 onAbort" },
+                    None,
+                ),
+                body,
+            ));
+        }
+
+        if !has_any {
+            groups = groups.child(
+                div()
+                    .p(t().d(10.))
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(t().p.muted))
+                    .child("没有可停对象（run 已离场，队列也空着）。"),
+            );
+        }
+        groups.into_any_element()
+    }
+
+    fn stop_group(
+        accent: u32,
+        head: AnyElement,
+        body: Vec<AnyElement>,
+    ) -> AnyElement {
+        div()
+            // 左侧那道 2px 归属色（demo 的 `::before`）。GPUI 的 `border_color` 是四边共用，
+            // 所以不再叠一条「上面 1px 浅线」—— 两道不同色的边框在这里会互相盖掉。
+            .border_l(t().d(2.))
+            .border_color(rgb(accent))
+            .child(head)
+            .child(
+                div()
+                    .px(px(11.))
+                    .pt(px(3.))
+                    .pb(px(7.))
+                    .flex()
+                    .flex_col()
+                    .children(body),
+            )
+            .into_any_element()
+    }
+
+    fn stop_group_head(
+        act_id: &'static str,
+        chevron: Option<&'static str>,
+        title: &'static str,
+        id: Option<String>,
+        (tone, status): (crate::stop_state::Tone, String),
+        action: &'static str,
+        on_action: Option<ClickHandler>,
+    ) -> AnyElement {
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(11.))
+            .py(px(5.))
+            .bg(rgb(t().p.surface))
+            .children(chevron.map(|chevron| {
+                div()
+                    .flex_none()
+                    .text_size(t().fs(9.))
+                    .text_color(rgb(t().p.muted))
+                    .child(chevron)
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(t().fs(12.))
+                    .text_color(rgb(t().p.text))
+                    .child(title),
+            );
+        if let Some(id) = id {
+            row = row.child(
+                div()
+                    .flex_none()
+                    .font_family(t().mono)
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(t().p.muted))
+                    .child(id),
+            );
+        }
+        let actionable = on_action.is_some();
+        row = row
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .flex_none()
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(crate::theme::tone_color(tone)))
+                    .child(Self::stop_dot(tone))
+                    .child(status),
+            );
+        let act = |el: Div| {
+            el.flex_none()
+                .px(px(5.))
+                .py(px(1.))
+                .rounded(t().r(3.))
+                .border(t().d(1.))
+                .border_color(rgb(if actionable {
+                    t().p.line
+                } else {
+                    t().p.line_soft
+                }))
+                .text_size(t().fs(10.))
+                .text_color(rgb(if actionable {
+                    t().p.text_2
+                } else {
+                    t().p.disabled
+                }))
+                .child(action)
+        };
+        // `.id()` 之后是 `Stateful<Div>`，不能与 `Div` 走同一个 `when_some`
+        // （分支返回类型必须一致）；所以两边各自收成 `AnyElement`。
+        let act: AnyElement = match on_action {
+            Some(handler) => act(div())
+                .id(ElementId::Name(act_id.into()))
+                .cursor_pointer()
+                .on_click(handler)
+                .into_any_element(),
+            None => act(div()).into_any_element(),
+        };
+        row = row.child(act);
+        row.into_any_element()
+    }
+
+    fn stop_row(key: &str, body: String, tone: crate::stop_state::Tone) -> AnyElement {
+        div()
+            .flex()
+            .items_start()
+            .gap(px(6.))
+            .py(px(2.))
+            .text_size(t().fs(11.))
+            .text_color(rgb(crate::theme::tone_color(tone)))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(26.))
+                    .font_family(t().mono)
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(t().p.muted))
+                    .child(key.to_string()),
+            )
+            .child(div().flex_1().min_w(px(0.)).child(body))
+            .into_any_element()
+    }
+
+    fn stop_note(text: impl Into<String>) -> AnyElement {
+        div()
+            .pl(px(32.))
+            .pt(px(2.))
+            .text_size(t().fs(10.))
+            .text_color(rgb(t().p.muted))
+            .child(text.into())
+            .into_any_element()
+    }
+
+    fn stop_why(text: &'static str) -> AnyElement {
+        div()
+            .flex()
+            .items_start()
+            .gap(px(5.))
+            .pt(px(3.))
+            .text_size(t().fs(10.))
+            .text_color(rgb(t().p.text_2))
+            .child(Self::stop_dot(crate::stop_state::Tone::Gray))
+            .child(text)
+            .into_any_element()
+    }
+
+    /// 运行台账（demo 的 08 二级台账，只读）：对象 / 状态 / 操作三列 + 排队输入。
+    /// 入口在聊天区顶栏；Esc / 点栏外收起，不给第二颗「停止」按钮。
+    fn run_ledger(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::stop_state::{StopState, Tone};
+        if !self.ledger_open {
+            return None;
+        }
+        let scope = &self.stop_scope;
+        let settled = matches!(
+            self.stop,
+            StopState::Requesting | StopState::Settling | StopState::Stopped
+        );
+        let (run_status, run_op, run_tone): (String, &str, Tone) = match self.stop {
+            StopState::Requesting => ("运行中 · abort 在飞".into(), "已发", Tone::Warn),
+            StopState::Settling => (
+                "收尾中 · abortRequested".into(),
+                "等终态",
+                Tone::Warn,
+            ),
+            StopState::Stopped => ("已离场".into(), "—", Tone::Ok),
+            StopState::Failed => (
+                "运行中 · abort 失败".into(),
+                "重试（见卡片）",
+                Tone::Bad,
+            ),
+            StopState::Continuing => ("运行中".into(), "—", Tone::Warn),
+            StopState::Idle => ("运行中".into(), "等终态", Tone::Neutral),
+        };
+
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if let Some(run) = scope.run_id {
+            rows.push(Self::ledger_row(
+                format!("run {run}"),
+                run_status,
+                run_op.to_string(),
+                run_tone,
+                false,
+            ));
+        }
+        for line in &scope.after_run_lines {
+            rows.push(Self::ledger_row(
+                format!("task {}", line.id),
+                line.detail(),
+                "随 run".into(),
+                Tone::Neutral,
+                false,
+            ));
+        }
+        for line in &scope.tools {
+            rows.push(Self::ledger_row(
+                format!("task {}", line.id),
+                line.detail(),
+                "随 run".into(),
+                Tone::Neutral,
+                false,
+            ));
+        }
+        for line in &scope.background {
+            rows.push(Self::ledger_row(
+                format!("task {}", line.id),
+                line.detail(),
+                "停不了".into(),
+                Tone::Gray,
+                true,
+            ));
+        }
+        if !scope.background.is_empty() {
+            rows.push(
+                div()
+                    .pl(px(100.))
+                    .pr(px(8.))
+                    .py(px(4.))
+                    .border_t(t().d(1.))
+                    .border_color(rgb(t().p.line))
+                    .bg(rgb(t().p.surface))
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(t().p.text_2))
+                    .child(
+                        "task 88 灰：backgroundTasks.abort=false · observe / signal 亮 ≠ abort 亮",
+                    )
+                    .into_any_element(),
+            );
+        }
+        if matches!(self.stop, StopState::Failed)
+            && let Some(TurnError::Stop(message)) = &self.turn_error
+        {
+            rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(2.))
+                    .py(px(5.))
+                    .border_t(t().d(1.))
+                    .border_color(rgb(t().p.line_soft))
+                    .text_size(t().fs(11.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(92.))
+                            .font_family(t().mono)
+                            .text_color(rgb(t().p.text))
+                            .child("abort"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_color(rgb(t().p.danger))
+                            .child(short_text(&format!("失败 · {message}"), 48)),
+                    )
+                    .child(
+                        div()
+                            .id("ledger-abort-retry")
+                            .flex_none()
+                            .text_size(t().fs(11.))
+                            .text_color(rgb(t().p.accent_fg))
+                            .cursor_pointer()
+                            .underline()
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.ledger_open = false;
+                                this.stop_generation(cx);
+                            }))
+                            .child("重试"),
+                    )
+                    .into_any_element(),
+            );
+        }
+        rows.push(
+            div()
+                .pt(px(12.))
+                .text_size(t().fs(10.))
+                .text_color(rgb(t().p.faint))
+                .child("SUBMISSIONS / PI.INBOX")
+                .into_any_element(),
+        );
+        for (index, line) in scope.queue.iter().enumerate() {
+            let (status, op) = if settled {
+                if line.keep {
+                    ("保留 · 下一轮答".to_string(), "keep".to_string())
+                } else {
+                    ("已撤回 · onAbort withdraw".to_string(), "不再排队".to_string())
+                }
+            } else if line.keep {
+                (
+                    format!("队列中 · onAbort {}", line.policy()),
+                    "留下".to_string(),
+                )
+            } else {
+                (
+                    format!("队列中 · onAbort {}", line.policy()),
+                    "随停止撤回".to_string(),
+                )
+            };
+            rows.push(Self::ledger_row(
+                format!("#{} {}", index + 1, line.mode),
+                format!("{status} · {}", line.text),
+                op,
+                if settled { Tone::Ok } else { Tone::Neutral },
+                false,
+            ));
+        }
+        if rows.is_empty() {
+            rows.push(
+                div()
+                    .p(t().d(10.))
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(t().p.muted))
+                    .child("这一轮没有可停对象。")
+                    .into_any_element(),
+            );
+        }
+
+        let sheet = div()
+            .id("run-ledger")
+            .absolute()
+            .top(px(52.))
+            .right(px(12.))
+            .bottom(px(104.))
+            .w(px(424.))
+            .flex()
+            .flex_col()
+            .bg(rgb(t().p.panel))
+            .border(t().d(1.))
+            .border_color(rgb(t().p.line_strong))
+            .rounded(t().r(11.))
+            .shadow(vec![BoxShadow::new(
+                t().d(0.),
+                t().d(26.),
+                rgba(t().p.shadow).into(),
+            )
+            .blur_radius(t().d(70.))])
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .px(px(13.))
+                    .pt(px(10.))
+                    .pb(px(8.))
+                    .border_b(t().d(1.))
+                    .border_color(rgb(t().p.line_soft))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(
+                                div()
+                                    .text_size(t().fs(14.))
+                                    .text_color(rgb(t().p.text))
+                                    .child("运行台账"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t().fs(11.))
+                                    .text_color(rgb(t().p.muted))
+                                    .child(format!(
+                                        "会话 #{} 当前会话 · 只读 · 点外面或 Esc 收起",
+                                        self.selected.unwrap_or(0)
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("run-ledger-close")
+                            .flex_none()
+                            .w(px(22.))
+                            .h(px(22.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(t().fs(12.))
+                            .text_color(rgb(t().p.muted))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(t().p.surface)))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.close_ledger(cx);
+                            }))
+                            .child("✕"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("run-ledger-scroll")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .px(px(13.))
+                    .pb(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .py(px(5.))
+                            .text_size(t().fs(10.))
+                            .text_color(rgb(t().p.faint))
+                            .child(div().flex_none().w(px(92.)).child("对象"))
+                            .child(div().flex_1().child("状态"))
+                            .child(div().child("操作")),
+                    )
+                    .children(rows),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(13.))
+                    .pt(px(7.))
+                    .pb(px(9.))
+                    .border_t(t().d(1.))
+                    .border_color(rgb(t().p.line_soft))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(5.))
+                            .text_size(t().fs(10.))
+                            .text_color(rgb(t().p.muted))
+                            .child(Self::stop_dot(Tone::Gray))
+                            .child("停止只有一个入口（输入区右下那颗键）；这里只有「恢复同一次 abort」。"),
+                    )
+                    .child(
+                        div()
+                            .pt(px(4.))
+                            .text_size(t().fs(10.))
+                            .text_color(rgb(t().p.faint))
+                            .child("跨会话只到 busy 粒度：GET /v1/sessions 给 busy，live 只在 per-session snapshot 里 —— 台账不替你算全局状态。"),
+                    ),
+            );
+
+        // 遮罩只盖聊天区（顶栏 48、输入区 104）：点它 = 关，输入区仍可点。
+        let scrim = div()
+            .id("run-ledger-scrim")
+            .absolute()
+            .top(px(48.))
+            .left(px(0.))
+            .right(px(0.))
+            .bottom(px(104.))
+            .bg(rgba(t().p.scrim))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.close_ledger(cx);
+            }));
+
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .child(scrim)
+                .child(sheet)
+                .into_any_element(),
+        )
+    }
+
+    fn ledger_row(
+        id: String,
+        status: String,
+        op: String,
+        tone: crate::stop_state::Tone,
+        gray: bool,
+    ) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .py(px(5.))
+            .border_t(t().d(1.))
+            .border_color(rgb(t().p.line_soft))
+            .text_size(t().fs(11.))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(92.))
+                    .font_family(t().mono)
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(if gray { t().p.muted } else { t().p.text }))
+                    .child(id),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .text_color(rgb(crate::theme::tone_color(tone)))
+                    .child(Self::stop_dot(tone))
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(status),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(t().p.muted))
+                    .child(op),
+            )
+            .into_any_element()
+    }
+
+    /// 停止失败（502）那张冻结卡（demo 的 04 失败壳压成两个选择）。
+    ///
+    /// 只有 `Failed` 这一态接管；「原样再发一次」= 同一个 abort（幂等），
+    /// 「让它跑完」= `give_up`（继续跑，不是重试）。
+    fn stop_failed_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::stop_state::StopState;
+        if !matches!(self.stop, StopState::Failed) {
+            return None;
+        }
+        let session = self.selected.unwrap_or(0);
+        let message = match &self.turn_error {
+            Some(TurnError::Stop(message)) => message.clone(),
+            _ => "引擎没收到这次 abort".to_string(),
+        };
+        let scope = &self.stop_scope;
+        let mut scope_rows: Vec<AnyElement> = Vec::new();
+        if let Some(run) = scope.run_id {
+            scope_rows.push(Self::freeze_scope_row(
+                true,
+                format!("run {run}"),
+                format!("半截 {} 字保留", self.stop_partial),
+                false,
+            ));
+        }
+        for line in &scope.after_run_lines {
+            scope_rows.push(Self::freeze_scope_row(
+                true,
+                format!("task {}", line.id),
+                format!("{} · 随 run", line.kind),
+                false,
+            ));
+        }
+        for line in &scope.background {
+            scope_rows.push(Self::freeze_scope_row(
+                false,
+                format!("task {}", line.id),
+                format!("{} · abort=false", line.kind),
+                true,
+            ));
+        }
+
+        let card = div()
+            .id("stop-failed")
+            .w(px(540.))
+            .max_w(px(540.))
+            .bg(rgb(t().p.panel))
+            .border(t().d(1.))
+            .border_color(rgb(t().p.line_strong))
+            .rounded(t().r(12.))
+            .px(px(20.))
+            .pt(px(18.))
+            .pb(px(14.))
+            .flex()
+            .flex_col()
+            .shadow(vec![BoxShadow::new(
+                t().d(0.),
+                t().d(30.),
+                rgba(t().p.shadow).into(),
+            )
+            .blur_radius(t().d(80.))])
+            // 顶上那条 3px 红条（demo 的 ::before）。
+            .child(
+                div()
+                    .h(px(3.))
+                    .rounded_full()
+                    .bg(rgb(t().p.danger))
+                    .mb(px(10.)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .font_family(t().mono)
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(t().p.danger))
+                    .child(Self::stop_dot(crate::stop_state::Tone::Bad))
+                    .child(format!(
+                        "ABORT · FAILED · ATTEMPT {}",
+                        self.stop_attempt.max(1)
+                    )),
+            )
+            .child(
+                div()
+                    .mt(px(6.))
+                    .text_size(t().fs(20.))
+                    .text_color(rgb(t().p.text))
+                    .child("停止没送达"),
+            )
+            .child(
+                div()
+                    .mt(px(3.))
+                    .text_size(t().fs(12.))
+                    .text_color(rgb(t().p.muted))
+                    .child("引擎没收到这次 abort；这一轮还在跑，半截正文还在长。下面的范围是刚才那一下本来会停的东西。"),
+            )
+            .child(
+                // 引擎原话那块：3 个边是 `line`、左边 3px 是 danger。GPUI 的
+                // `border_color` 四边共用，所以左侧红条用一颗独立子元素画，不靠两次覆盖。
+                div()
+                    .my(px(10.))
+                    .flex()
+                    .items_stretch()
+                    .bg(rgb(t().p.surface))
+                    .border(t().d(1.))
+                    .border_color(rgb(t().p.line))
+                    .rounded(t().r(3.))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(3.))
+                            .bg(rgb(t().p.danger)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .px(px(8.))
+                            .py(px(6.))
+                            .font_family(t().mono)
+                            .text_size(t().fs(11.))
+                            .text_color(rgb(t().p.danger))
+                            .child(format!("POST /v1/sessions/{session}/abort → {message}"))
+                            .child(
+                                div()
+                                    .mt(px(3.))
+                                    .text_size(t().fs(11.))
+                                    .text_color(rgb(t().p.text_2))
+                                    .child("引擎原话，不翻译。"),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .border(t().d(1.))
+                    .border_color(rgb(t().p.line))
+                    .px(px(8.))
+                    .py(px(7.))
+                    .mb(px(10.))
+                    .child(
+                        div()
+                            .text_size(t().fs(10.))
+                            .text_color(rgb(t().p.faint))
+                            .child("这一下会停什么"),
+                    )
+                    .children(scope_rows),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(7.))
+                    .child(
+                        div()
+                            .id("stop-failed-retry")
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(3.))
+                            .px(px(8.))
+                            .py(px(9.))
+                            .rounded(t().r(5.))
+                            .bg(rgb(t().p.danger))
+                            .text_color(rgb(t().p.on_accent))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.stop_generation(cx);
+                            }))
+                            .child(div().text_size(t().fs(12.)).child("原样再发一次"))
+                            .child(
+                                div()
+                                    .text_size(t().fs(9.))
+                                    .opacity(0.7)
+                                    .child("同一个 abort · 不带新字段"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("stop-failed-continue")
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(3.))
+                            .px(px(8.))
+                            .py(px(9.))
+                            .rounded(t().r(5.))
+                            .border(t().d(1.))
+                            .border_color(rgb(t().p.line_strong))
+                            .text_color(rgb(t().p.text_2))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(t().p.hover)))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.give_up_stop(cx);
+                            }))
+                            .child(div().text_size(t().fs(12.)).child("让它跑完"))
+                            .child(
+                                div()
+                                    .text_size(t().fs(9.))
+                                    .opacity(0.7)
+                                    .child("放弃停止 · 保留 running"),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(px(8.))
+                    .font_family(t().mono)
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(t().p.faint))
+                    .child("重放幂等 · 引擎回第一次的回执 · 不是「网络异常，请稍后再试」"),
+            );
+
+        let scrim = div()
+            .id("stop-failed-scrim")
+            .absolute()
+            .inset_0()
+            // 冻结层比普通浮层更重：这一屏接管整块聊天区，底下的键不该看着像能点。
+            .bg(rgba(t().p.scrim_strong));
+
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(t().d(18.))
+                .child(scrim)
+                .child(card)
+                .into_any_element(),
+        )
+    }
+
+    fn freeze_scope_row(
+        checked: bool,
+        id: String,
+        note: String,
+        gray: bool,
+    ) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(t().fs(11.))
+            .text_color(rgb(if gray { t().p.muted } else { t().p.text_2 }))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(11.))
+                    .h(px(11.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border(t().d(1.))
+                    .border_color(rgb(t().p.line_strong))
+                    .text_size(t().fs(8.))
+                    .text_color(rgb(t().p.panel))
+                    .when(checked, |el| {
+                        el.bg(rgb(t().p.text_2)).border_color(rgb(t().p.text_2))
+                    })
+                    .child(if checked { "✓" } else { "" }),
+            )
+            .child(
+                div()
+                    .font_family(t().mono)
+                    .text_size(t().fs(11.))
+                    .child(id),
+            )
+            .child(
+                div()
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(t().p.muted))
+                    .child(note),
+            )
+            .into_any_element()
     }
 
     /// SSE 断了 / 连不上：状态机记 `Waiting`（下次重连排多久由它算，0.8s 起封顶 10s）。

@@ -159,6 +159,9 @@ pub struct Palette {
     pub avatar: u32,
     /// 抽屉 / 遮罩。**0xRRGGBBAA**，给 `rgba()`。
     pub scrim: u32,
+    /// 重遮罩：失败卡这类**接管整块**的浮层（比 `scrim` 更不透明）。
+    /// **0xRRGGBBAA**，给 `rgba()`。
+    pub scrim_strong: u32,
     /// 浮层投影。**0xRRGGBBAA**，给 `rgba()`。
     pub shadow: u32,
     /// 透明（边框不画时用）。**0xRRGGBBAA**。
@@ -219,6 +222,7 @@ impl Palette {
         disabled: 0xb2b2b2,
         avatar: 0x7ba7d7,
         scrim: 0x0000002a,
+        scrim_strong: 0x000000b3,
         shadow: 0x00000014,
         transparent: 0x00000000,
         code_bg: 0xf4f4f4,
@@ -277,6 +281,7 @@ impl Palette {
         disabled: 0xb9b6ad,
         avatar: 0x14150f,
         scrim: 0x0000002e,
+        scrim_strong: 0x000000b3,
         shadow: 0x00000018,
         transparent: 0x00000000,
         code_bg: 0xefece7,
@@ -335,6 +340,7 @@ impl Palette {
         disabled: 0x5f5f5f,
         avatar: 0xffffff,
         scrim: 0x00000066,
+        scrim_strong: 0x000000cc,
         shadow: 0x00000040,
         transparent: 0x00000000,
         code_bg: 0x0a0a0a,
@@ -391,6 +397,7 @@ impl Palette {
         disabled: 0xb9bec3,
         avatar: 0x171a1c,
         scrim: 0x0000002a,
+        scrim_strong: 0x000000b3,
         shadow: 0x00000014,
         transparent: 0x00000000,
         code_bg: 0xf5f5f3,
@@ -448,6 +455,7 @@ impl Palette {
         disabled: 0x6b6354,
         avatar: 0xe8a33d,
         scrim: 0x00000066,
+        scrim_strong: 0x000000cc,
         shadow: 0x00000040,
         transparent: 0x00000000,
         code_bg: 0x17150f,
@@ -510,6 +518,7 @@ impl Palette {
         avatar: 0x4a4f54,
         // 暗底上的遮罩要更黑，不然罩不住（默认皮的 2e 在这里等于没罩）。
         scrim: 0x00000066,
+        scrim_strong: 0x000000cc,
         shadow: 0x00000030,
         transparent: 0x00000000,
         code_bg: 0x3b3e42,
@@ -794,6 +803,22 @@ pub fn begin_frame(cx: &App) {
 #[inline]
 pub fn cur() -> Skin {
     CURRENT.get()
+}
+
+/// 停止 / 范围 / 台账的语义色（`stop_state::Tone` → 当前皮的色槽）。
+///
+/// 一处翻译：composer（键与键下小字）与 app（摘要行 / 台账 / 失败卡）
+/// 都调它，不各自 match 一遍 —— 换皮时两边不会一个变一个不变。
+pub fn tone_color(tone: crate::stop_state::Tone) -> u32 {
+    use crate::stop_state::Tone;
+    let p = cur().p;
+    match tone {
+        Tone::Neutral => p.text_2,
+        Tone::Warn => p.warn,
+        Tone::Ok => p.ok,
+        Tone::Bad => p.danger,
+        Tone::Gray => p.muted,
+    }
 }
 
 impl ActiveSkin {
