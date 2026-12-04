@@ -3876,3 +3876,35 @@ terminate 轮 run.last）未由产物覆盖，如实记。
     `app.rs` 导出前取 `context.startEntryId`；不要偷偷按 `pi.reset` 位置猜。
   - 若要显示「这条是谁排除的」之外的审计细节（`replace` 换成了什么）→ 需要引擎在
     `/v1/entries` 的 `pi.context-edit` items 上投影 `edits`（今天没有），客户端不补。
+
+## Desk-A6R 评审修复（#93 / #94 / #92，2026-12-12）：口径名实、restore 水位、哨兵补齐
+
+- **选了什么**：
+  1. **导出口径按名实取**（评审 SP-2）：`View::Active` 的文件头从「仅有效上下文」改成
+     「仅未排除条目」。它只按**条目级排除**过滤，reset / compaction 起点归目录灰段 ——
+     叫「仅有效上下文」会让人以为这是「模型实际看到什么」，而它会把 reset 之前的整段原文
+     一起导出来。**不改行为**（不接 `context_start`）：上面 #94 的反悔点仍然有效，等产品
+     真要「按模型取材面导出」时再加 `Opts.context_start`，那时名字才配改回去。
+  2. **restore 后留水位、迟到的旧 `omit` 不重新灰化**（评审 SP-5）：引擎投影在「没被排除」
+     时把 `contextExcludedBy` 写回 `null`，「最后一次审计是 13 号 restore」就没有痕迹了；
+     而 `live.rs` 的重复帧去重窗口只有 2048 帧 —— 超窗的旧 `omit` 帧会把刚恢复的条目
+     重新灰掉。加本机键 `history::AUDITED_BY`（`contextAuditedBy`）= 落到这条目标上的
+     **最后一条审计 id**，latest-wins 取 `max(contextExcludedBy, 水位)`。
+     **它不是第二份排除表**：灰态仍然只看 `contextExcluded`，它不参与渲染（不画、不导出、
+     不参与目录），快照 / `GET …/entries` 按 durable id 覆盖时一起被换掉（引擎永远是权威面）。
+  3. **快照口径写清是 merge**（评审 SP-4）：`wire.md` / `history.rs` 里「快照整份替换」改成
+     「按 durable id 覆盖（`history::merge`）+ 快照投影优先」。整份 `replace` 只在首次 / 切
+     会话 / 导出用；SSE 快照走 `merge`，所以同 id 的目标被换、别的条目留着。补一条
+     `live` + `history` 联动的哨兵（`live.rs::重连快照按_durable_id_覆盖同一目标的灰态`）。
+  4. **demo 不掺假**（评审 SP-1 / ST-3）：`demo/desk-a6r-selective` 里「写路径照**已落地**的
+     `POST …/context/exclusions`」改成「按 `Nous#167` 的契约画（**未上线**）」，并补一句
+     「能力声明 false 时入口一律灰；真引擎上今天一律灰」。`preview.html` 用 `build.py` 重拼。
+- **为什么**：
+  - 名字与内容不符等于在验收时骗人（ST-3 是同一条毛病在 demo 里的样子）。
+  - 「迟到帧」不是假想：`live.rs` 自己去重窗口的注释里就写着「很久以前的重复帧不再被拦住」，
+    窗口外唯一的兜底是下一次快照 —— 灰态自己抖一下再纠正，比不许它抖差。
+- **反悔点**：
+  - 引擎哪天把「最后一条审计 id」也投影出来（`contextAuditedBy` 之类）→ 本机水位整段删掉，
+    只读引擎字段（`project_context_edit` 的不变量 2 已经给了「投影面优先」的入口）。
+  - 产品要求导出「模型实际取材面」→ 加 `Opts.context_start`，`Active` 才配叫
+    「仅有效上下文」（届时改回 `label`，并补按 id 裁剪的单测）。
