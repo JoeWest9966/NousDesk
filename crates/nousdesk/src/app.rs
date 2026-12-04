@@ -8108,8 +8108,9 @@ impl Desktop {
                 .text_color(rgb(t().p.text_2))
                 .truncate()
                 .child(
-                    crate::tool_ui::park_line(run)
-                        .or_else(|| crate::tool_ui::args_text(run))
+                    // demo 的 p-args：实参在前（有就显示实参）；park 的说明归下一行 meta。
+                    crate::tool_ui::args_text(run)
+                        .or_else(|| crate::tool_ui::park_line(run))
                         .unwrap_or_else(|| "—".to_string()),
                 )
                 .into_any_element(),

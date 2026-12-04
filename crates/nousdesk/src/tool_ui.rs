@@ -297,16 +297,16 @@ pub fn park_line(run: &ToolRun) -> Option<String> {
 pub fn meta_line(run: &ToolRun, entry: Option<&crate::history::ToolFact>) -> String {
     let dur = dur_text(duration_ms(run, entry));
     match ToolState::of(run) {
-        ToolState::Sleeping | ToolState::Waiting | ToolState::Approval => {
-            match park_line(run) {
-                // 没输出是合法态；没有 park 事实就直说在等，不编 deadline。
-                None => match ToolState::of(run) {
-                    ToolState::Approval => "等审批".into(),
-                    _ => "睡眠 · 无输出（合法）".into(),
-                },
-                Some(line) => line,
-            }
-        }
+        ToolState::Sleeping | ToolState::Waiting => match park_line(run) {
+            // 没输出是合法态；没有 park 事实就直说在等，不编 deadline。
+            None => "睡眠 · 无输出（合法）".into(),
+            Some(line) => line,
+        },
+        // demo 的 p-note：checkpoint 行 + 「等审批表单」（Desk-A3 的入口不在本票）。
+        ToolState::Approval => match park_line(run) {
+            None => "等审批".into(),
+            Some(line) => format!("{line} · 等审批表单"),
+        },
         ToolState::Running => format!("{} 行 · 输出增长", line_count(&run.output)),
         ToolState::Done => {
             let mut text = if dur == "—" {
@@ -717,5 +717,40 @@ mod tests {
         assert!(text.contains("dropped 4096 B / 12 行"), "{text}");
         assert!(text.contains("entry #918"), "{text}");
         assert!(truncation_text(&run("call-1", "done")).is_none());
+    }
+
+    /// 卡片说明行（demo 的 `p-note`）：park 念实话、审批带「等审批表单」、
+    /// 完成的给「耗时 · 体积」，运行中的数行数 —— 不按墙钟编耗时。
+    #[test]
+    fn 卡片说明行() {
+        let sleep = ToolRun {
+            park_deadline: Some(1_765_346_520_000),
+            park_signals: vec![("ci.done".into(), "ci-1".into())],
+            ..run("call-sleep", "sleeping")
+        };
+        let line = meta_line(&sleep, None);
+        assert!(line.starts_with("until "), "{line}");
+        assert!(line.contains("signals ci.done=ci-1"), "{line}");
+
+        let approve = ToolRun {
+            park_phase: Some("approval".into()),
+            ..run("call-approve", "approval")
+        };
+        assert_eq!(
+            meta_line(&approve, None),
+            "checkpoint {\"phase\":\"approval\"} · 等审批表单"
+        );
+
+        let done = ToolRun {
+            output: "abc".into(),
+            ..run("call-1", "done")
+        };
+        assert_eq!(meta_line(&done, None), "3 B", "没耗时证据就不编");
+
+        let live = ToolRun {
+            output: "a\nb\nc\n".into(),
+            ..run("call-2", "running")
+        };
+        assert_eq!(meta_line(&live, None), "3 行 · 输出增长");
     }
 }
