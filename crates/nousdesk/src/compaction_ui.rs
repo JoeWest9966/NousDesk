@@ -32,7 +32,7 @@ use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::compaction_state::{CompactionView, Trigger};
+use crate::compaction_state::CompactionView;
 use nous_engine::types::CompactionSettings;
 
 // ── 卡的口径 ────────────────────────────────────────────────────────────
@@ -537,8 +537,8 @@ pub fn popover(
     view: &CompactionView,
     settings: &Option<CompactionSettings>,
     gated: Option<&str>,
-    /// 引擎有没有声明 `features.compaction.auto` —— 没声明就说清「开关能写，
-    /// 但引擎不会自己触发」（不把「没声明」说成「已关」）。
+    // 引擎有没有声明 `features.compaction.auto`：没声明就说清「开关能写，但引擎
+    // 不会自己触发」（不把「没声明」说成「已关」）。
     auto_declared: bool,
     busy: bool,
     error: Option<&str>,
@@ -1022,8 +1022,17 @@ pub fn summary_entry(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::compaction_state::{CompactionFailureView, CompactionRetry, CompactionRun};
+    // 精确导入，不用 `use super::*`：父模块顶上那句 `use gpui_kit::*` 会把 GPUI 的
+    // 同名 `#[test]` 属性宏带进来，遮蔽 Rust 内置的 `#[test]`（症状是
+    // 「recursion limit reached while expanding #[test]」，跟 `slash.rs` 那条同因）。
+    use super::{
+        KEEP_STEP, Knob, RESERVE_BASE, RESERVE_STEP, Tone, auto_on, k, knobs_summary, lines, recent,
+        set, set_enabled, status_line, step, tone,
+    };
+    use crate::compaction_state::{
+        CompactionFailureView, CompactionRetry, CompactionRun, CompactionView, Trigger,
+    };
+    use nous_engine::types::CompactionSettings;
     use nous_engine::sse::{Boundary, ContextBoundary};
 
     fn run(trigger: Trigger, blocking: bool) -> CompactionRun {

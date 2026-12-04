@@ -175,7 +175,12 @@ pub fn render(
             compaction.map(|card| {
                 div()
                     .pb(compaction_pad)
-                    .child(div().track_scroll(compaction_anchor).child(card))
+                    .child(
+                        div()
+                            .id("compaction-card-anchor")
+                            .track_scroll(compaction_anchor)
+                            .child(card),
+                    )
                     .into_any_element()
             }),
         )

@@ -29,6 +29,8 @@ fn t() -> crate::theme::Skin { crate::theme::cur() }
 
 use std::rc::Rc;
 
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
 use nous_engine::types::Skill;
 
 /// `/` 命令要做的事。**只是标签**：真正干活的在 `app.rs`，这里不碰 HTTP。
