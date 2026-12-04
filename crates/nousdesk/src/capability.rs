@@ -952,16 +952,23 @@ pub fn extension_rebuild_reason(caps: &Capabilities, item: &ExtItem) -> Option<S
 /// `agent.extensions.registryRefresh`：注册表什么时候刷新（引擎声明 `"reload"`）。
 /// `None` = 没声明 Desk 不据此猜刷新时机（装 / 卸 / reload 之后照常重探 caps
 /// —— 那是一次 GET，不依赖这份声明）。
+///
+/// `#[expect(dead_code)]`：声明面照收（诊断 / wire.md 口径），消费口在探针与
+/// 装 / 装卸的诊断日志；Desk-A9 不拿它做判定（重探不依赖声明）。
+#[cfg_attr(not(test), expect(dead_code, reason = "声明面照收：消费口在诊断日志，A9 不据它判定"))]
 pub fn extension_registry_refresh(caps: &Capabilities) -> Option<String> {
     caps.agent()?.registry_refresh()
 }
 
 /// `agent.extensions.reload` / `probe` 声明了没有（装 / 卸后要不要喊 reload、
-/// 探针端点在不在 —— 声明是**加法键**，缺省即否）。
+/// 探针端点在不在 —— 声明是**加法键**，缺省即否）。同
+/// [`extension_registry_refresh`]：声明面照收，不拿缺省当判定。
+#[cfg_attr(not(test), expect(dead_code, reason = "声明面照收：消费口在诊断日志，A9 不据它判定"))]
 pub fn extensions_reload_declared(caps: &Capabilities) -> bool {
     caps.agent().is_some_and(|agent| agent.extensions_reload())
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "声明面照收：消费口在诊断日志，A9 不据它判定"))]
 pub fn extensions_probe_declared(caps: &Capabilities) -> bool {
     caps.agent().is_some_and(|agent| agent.extensions_probe())
 }

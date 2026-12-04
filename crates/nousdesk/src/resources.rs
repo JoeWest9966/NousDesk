@@ -4033,7 +4033,7 @@ fn ext_capability_block(
         // 有一边没声明：不猜，不写结论（demo 与判据 1 同口径）。
         None => "—（引擎没声明，不猜）".to_string(),
     };
-    let mut rows: Vec<(&str, String)> = vec![
+    let rows: Vec<(&str, String)> = vec![
         ("协议", format!("{protocol}（内核 {kernel}）")),
         ("兼容", compat_text.clone()),
         ("状态", ext_state_label(e.state.as_deref())),
