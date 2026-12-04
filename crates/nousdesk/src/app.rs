@@ -4368,7 +4368,6 @@ impl Desktop {
                         };
                         last_change = std::time::Instant::now();
                         idle_snapshot = drained.state.idle_snapshot;
-<<<<<<< HEAD
                         // Desk-A3（#82）：审批中心能不能答跟着能力表走 —— 判定只在
                         // `capability.rs`（`SignalPolicy::from_caps` 调 `agent_gate`），
                         // 这里只把策略交给 `Live`，不另判一次。
@@ -4416,7 +4415,7 @@ impl Desktop {
                                     refusal.message
                                 );
                             }
-=======
+                        }
                         // Desk-A10（#89）判据 6：只有**本来就在底部**才跟随新内容。
                         // 用户翻着旧账时，`entry_appended` / 重连快照 / 压缩边界
                         // 都不许把他甩到底部（未读也不因此变化 —— 水位归引擎）。
@@ -4439,7 +4438,6 @@ impl Desktop {
                             }
                             crate::history::merge(&mut this.entries, history);
                             this.sync_nav_floor();
->>>>>>> feat/desk-a10-history
                         }
                         // Desk-A5（#84）：run 在场与否 + 任务带 `abortRequested` ——
                         // 停止状态机的 durable 证据（重连 / Desk 重启 / 引擎重启后
