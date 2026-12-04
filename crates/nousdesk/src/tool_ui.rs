@@ -697,7 +697,8 @@ mod tests {
         assert!(args_rewritten(&rewritten));
         assert_eq!(
             args_text(&rewritten).as_deref(),
-            Some("{\"limit\":5,\"q\":\"x\"}")
+            // `serde_json` 开了 `preserve_order`：键序按插入序，不按字典序。
+            Some("{\"q\":\"x\",\"limit\":5}")
         );
     }
 
