@@ -772,6 +772,11 @@ pub fn popover(
     let close = Rc::clone(&hooks.on_close);
     div()
         .id(ElementId::Name("compaction-popover".into()))
+        // 窗口级那层罩子（点空白收起）会把 mousedown 派发到所有命中框；
+        // 浮层自己吃掉它，点里面的按钮就只是点按钮（不然改一项就把浮层关了）。
+        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
+            cx.stop_propagation()
+        })
         .flex()
         .flex_col()
         .w(px(width))
@@ -957,19 +962,28 @@ pub fn summary_entry(
     let body = crate::history::summary_plain(summary);
     div()
         .flex()
-        .flex_col()
-        .gap(t().d(3.))
+        .items_stretch()
         .w_full()
-        .px(t().d(10.))
-        .py(t().d(8.))
         .rounded(t().r(6.))
         .border(t().d(1.))
         .border_color(rgb(t().p.line_soft))
-        .border_l(t().d(3.))
         .bg(rgb(t().p.panel))
+        .overflow_hidden()
         .shadow(vec![
             BoxShadow::new(t().d(0.), t().d(1.), hsla(0., 0., 0., 0.05)).blur_radius(t().d(3.)),
         ])
+        // demo 是「1px 浅边框 + 3px 强调色左边」；GPUI 的边框只有一种颜色，
+        // 所以左边那条用一根竖条画（跟 `border_l` 视觉一样，还不吃圆角）。
+        .child(div().flex_none().w(t().d(3.)).bg(rgb(t().p.accent)))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(t().d(3.))
+                .flex_1()
+                .min_w(t().d(0.))
+                .px(t().d(10.))
+                .py(t().d(8.))
         .child(
             div()
                 .flex()
@@ -1024,6 +1038,7 @@ pub fn summary_entry(
                         .child(format!("firstKept {head} · 第 {head} 条起原样保留"))
                 }))
                 .child("压缩不删 entry"),
+        ),
         )
         .into_any_element()
 }
