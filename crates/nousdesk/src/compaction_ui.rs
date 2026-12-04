@@ -772,6 +772,16 @@ pub fn popover(
         }
     }
     body.push(div().flex().flex_col().gap(t().d(3.)).children(hist).into_any_element());
+    // 把「这些数字是从哪儿来的」说清楚：引擎没有读设置的口子（只有 POST :id/config），
+    // 所以这里显示的是 Desk 读到的回包；重启后没读过的会话值只能是「引擎默认」。
+    // 宁可写一行小字，也不让「引擎默认」被当成「引擎里真的是默认」。
+    body.push(
+        div()
+            .text_size(t().fs(9.))
+            .text_color(rgb(t().p.faint))
+            .child("会话值没有读端点：这里只显示 Desk 读到的回包；重启后没读过的项写「引擎默认」")
+            .into_any_element(),
+    );
 
     let close = Rc::clone(&hooks.on_close);
     div()
