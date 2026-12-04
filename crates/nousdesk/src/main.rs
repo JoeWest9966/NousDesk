@@ -91,6 +91,8 @@ mod session_nav;
 mod stop_state;
 mod session_state;
 mod compaction_state;
+mod compaction_ui;
+mod commands;
 mod settings;
 mod sound;
 mod slash;

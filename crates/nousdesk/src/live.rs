@@ -740,6 +740,18 @@ impl Live {
         self.0.lock().unwrap().state.placed_inputs()
     }
 
+    /// Desk-A7（#86）：历史加载里见到一条 `pi.compaction` 摘要 —— 更新观察状态
+    /// （清失败用；只增不减，旧帧不复活已清的失败）。
+    ///
+    /// 为什么在 `Live` 而不是 UI：`CompactionState` 住在共享状态机里（一个会话一份），
+    /// UI 手上那份是克隆 —— 在 UI 上补一刀只改本地，下一次 drain 就被覆盖回去。
+    pub fn observe_compaction_summary(&self, entry_id: i64) {
+        let mut state = self.0.lock().unwrap();
+        state.state.observe_compaction_summary(entry_id);
+        // 补出来的变化要让下一次 `drain` 把新视图交给 UI。
+        state.dirty = true;
+    }
+
     /// 前台错误（4xx 发件失败等「这一轮没起来」）：走状态机的 `fail_round`
     /// （红条 + 本轮收场），由下一次 `drain` 取走。
     pub fn fail(&self, message: String) {

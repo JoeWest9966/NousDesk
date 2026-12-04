@@ -543,12 +543,30 @@ pub struct Desktop {
     /// 左栏的搜索框。**单行**的 `InputState`（输入区那个是多行 `TextareaState`）。
     /// 空着 = 不过滤，列表跟没有搜索这回事一样。
     search: Entity<InputState>,
-    /// 输入区 `/` 技能命令的纯 UI 状态（光标注标 / Esc / 在途 / 写失败）。
+    /// 输入区 `/` 面板的纯 UI 状态（光标注标 / Esc / 在途 / 写失败）。
+    /// 光标由 `cmdpal` 管（命令 + 技能一条清单，同一个 ↑↓）。
     slash: crate::slash::Slash,
+    /// `/` 面板的光标与收起（Desk-A7 / #86：命令 + 技能共用一条清单）。
+    cmdpal: crate::commands::Palette,
+    /// Desk-A7（#86）：压缩观察的当前视图。快照归账后从 `Drained.state` 抄一份
+    /// （UI 只读，不在 render 里算状态）。
+    compaction: crate::compaction_state::CompactionView,
+    /// Desk-A7（#86）：会话级压缩设置 —— **只放引擎回包给过的那份**。
+    /// 没有读端点（`wire.md`：只有 `POST :id/config` 一条），所以没写过之前这里是
+    /// `None`，界面说「引擎默认」，绝不编一个数字。切会话就清（别把 A 的设置
+    /// 显示在 B 头上）。
+    compaction_cfg: Option<nous_engine::types::CompactionSettings>,
+    /// 「自动压缩设置」浮层开着没有 / 在不在写 / 写失败那句话。
+    compaction_open: bool,
+    compaction_busy: bool,
+    compaction_error: Option<String>,
+    /// 压缩那张卡的几何（浮层挂在整窗，坐标靠它算，见 `drafts_overlay` 同一个理由）。
+    compaction_anchor: ScrollHandle,
     /// `GET /v1/skills` 的结果。`None` = 还没拿到 / 拿失败；面板此时给一行提示。
     skills: Option<nous_engine::types::Skills>,
-    /// 面板当前过滤出的技能快照。每次 `render` 现算，键盘 ↵ 和点击都认它。
-    slash_items: Vec<nous_engine::types::Skill>,
+    /// 面板当前过滤出的行（命令 + 技能，一条清单）。每次 `render` 现算，
+    /// 键盘 ↵ 和点击都认它 —— 「看到的」和「选中的」不会对不上。
+    slash_rows: Vec<crate::commands::Row>,
     /// `GET /v1/skills` 在不在路上。一次只发一笔，别在 render 里反复点火。
     skills_loading: bool,
     /// 清单拉失败的一句话。有它就不重试（否则「失败 → notify → 再拉」是个死循环）。
@@ -1215,6 +1233,23 @@ impl Desktop {
                         return;
                     }
                 }
+                // Desk-A7（#86）：自动压缩设置开着时 Esc 先收它（demo 的
+                // `document Escape`），不要求输入框聚焦。
+                if key == "escape" {
+                    let closed = weak
+                        .update(app, |this, cx| {
+                            if !this.compaction_open {
+                                return false;
+                            }
+                            this.compaction_close(cx);
+                            true
+                        })
+                        .unwrap_or(false);
+                    if closed {
+                        app.stop_propagation();
+                        return;
+                    }
+                }
                 if key == "escape" {
                     // 资源页的 Esc 逐层退，一次只收一层：
                     // 批量结果面板 → 换类别弹层 → 确认层（归档 / 真删 / 回滚 / 批量三条）
@@ -1493,13 +1528,38 @@ impl Desktop {
                         match key {
                             "up" | "down" => {
                                 let delta = if key == "up" { -1 } else { 1 };
-                                let len = this.slash_items.len();
-                                this.slash.move_by(delta, len);
+                                let len = this.slash_rows.len();
+                                this.cmdpal.move_by(delta, len);
                             }
-                            "escape" => this.slash.dismissed = true,
+                            "escape" => this.cmdpal.dismissed = true,
+                            // Desk-A7（#86）：Tab 补全成完整命令名 / `/技能名`。
+                            "tab" => {
+                                if let Some(text) = this.cmdpal.complete(&this.slash_rows) {
+                                    this.input
+                                        .update(cx, |input, cx| input.set_value(text, window, cx));
+                                    // `set_value` 不发 `Change`：面板自己重算一次。
+                                    this.slash.reset();
+                                    this.refresh_slash(cx);
+                                }
+                            }
                             "enter" => {
-                                let ix = this.slash.cursor;
-                                this.apply_skill(ix, window, cx);
+                                let gate = this.command_gate();
+                                match crate::commands::enter(
+                                    &this.slash_rows,
+                                    this.cmdpal.cursor,
+                                    &gate,
+                                ) {
+                                    crate::commands::Enter::Run(action) => {
+                                        this.run_command(action, window, cx)
+                                    }
+                                    crate::commands::Enter::Skill(ix) => {
+                                        this.apply_skill(ix, window, cx)
+                                    }
+                                    crate::commands::Enter::Blocked(why) => {
+                                        this.notify(why, NoticeKind::Error, cx)
+                                    }
+                                    crate::commands::Enter::Nothing => {}
+                                }
                             }
                             _ => unreachable!(),
                         }
@@ -1662,8 +1722,15 @@ impl Desktop {
             win_geom_at: std::cell::Cell::new(None),
             _quit_save: None,
             slash: crate::slash::Slash::default(),
+            cmdpal: crate::commands::Palette::default(),
+            compaction: crate::compaction_state::CompactionView::default(),
+            compaction_cfg: None,
+            compaction_open: false,
+            compaction_busy: false,
+            compaction_error: None,
+            compaction_anchor: ScrollHandle::new(),
             skills: None,
-            slash_items: vec![],
+            slash_rows: vec![],
             skills_loading: false,
             skills_error: None,
             default_models: None,
@@ -2461,6 +2528,14 @@ impl Desktop {
         self.entries.clear();
         self.entries_error = None;
         self.turn_error = None;
+        // Desk-A7（#86）：压缩观察与设置跟着会话走 —— 视图等这一条的快照回来再填；
+        // 设置缓存清空（没有读端点，宁可显示「引擎默认」，也不把上一条会话的值
+        // 显示在这条头上）。
+        self.compaction = crate::compaction_state::CompactionView::default();
+        self.compaction_cfg = None;
+        self.compaction_open = false;
+        self.compaction_busy = false;
+        self.compaction_error = None;
         // 换会话 = 上一轮的停止过程作废（没有跨会话的停止；在飞的那条由
         // 引擎自己收敛，重连后新会话的快照从头归账）。
         self.stop = crate::stop_state::StopState::default();
@@ -2511,6 +2586,13 @@ impl Desktop {
                         };
                         let placed: std::collections::HashSet<i64> =
                             this.live_state.placed_inputs().into_iter().collect();
+                        // Desk-A7（#86）：这一页里有 `pi.compaction` 摘要 = 见过摘要
+                        // （失败该清；只增不减，翻旧页不会倒退）。
+                        for entry in incoming.iter().filter(|e| e.kind == "pi.compaction") {
+                            if let Some(summary) = entry.id.as_i64() {
+                                this.live_state.observe_compaction_summary(summary);
+                            }
+                        }
                         this.entries = crate::history::replace(&incoming, &optimistic, &placed);
                         this.sync_nav_floor();
                         // D4：气泡卡片的 bytes/mime 真相在 `GET /v1/resources/:id`。
@@ -2567,12 +2649,14 @@ impl Desktop {
     // ── 输入区 `/` 技能命令 ─────────────────────────────────────────
 
     /// 面板在不在场。只看输入框当前内容这一份真相（不另存 query）：
-    /// 整段以 `/` 开头、后面没有空白、且没被 Esc 收起过。
+    /// `/` 开头且是纯 token（技能名），或者整段是某条内置命令的前缀
+    /// （`/compact status` 中间有空格，所以不能只认 token）；没被 Esc 收起过。
     fn slash_visible(&self, cx: &App) -> bool {
-        !self.slash.dismissed
+        !self.cmdpal.dismissed
             && self.selected.is_some()
             && !self.newchat.open
-            && crate::slash::command(&self.input.read(cx).value()).is_some()
+            && !self.cfg.open
+            && crate::commands::query(&self.input.read(cx).value()).is_some()
     }
 
     /// `GET /v1/skills` 只拉一次。失败也不重试 —— render 里若每次失败都 notify，
@@ -2610,18 +2694,39 @@ impl Desktop {
     /// 回来那一刻也得重算，render 天然覆盖两种时机。
     fn refresh_slash(&mut self, cx: &App) {
         if !self.slash_visible(cx) {
-            self.slash_items.clear();
+            self.slash_rows.clear();
             return;
         }
         let value = self.input.read(cx).value().to_string();
-        let q = crate::slash::command(&value).unwrap_or("");
+        let q = crate::commands::query(&value).unwrap_or("");
         let all = self
             .skills
             .as_ref()
             .map(|s| s.skills.as_slice())
             .unwrap_or(&[]);
-        self.slash_items = crate::slash::matches(all, q);
-        self.slash.clamp(self.slash_items.len());
+        // 技能那一半的过滤口径仍只在 `slash::matches`（可加载 + 非 hidden + 排序）。
+        let skills = crate::slash::matches(all, q);
+        self.slash_rows = crate::commands::rows(q, skills).rows;
+        self.cmdpal.clamp(self.slash_rows.len());
+    }
+
+    /// 一条 `/` 命令今天能不能按（`None` = 能）。判定只在 `capability.rs`，
+    /// 这里只把它包成面板认的形状（`&dyn Fn`），不另判一次。
+    fn command_gate(&self) -> impl Fn(crate::commands::Action) -> Option<String> + '_ {
+        move |action| {
+            use crate::commands::Action;
+            let Some(caps) = self.caps.as_ref() else {
+                return Some("还没连上引擎".to_string());
+            };
+            match action {
+                // 手动压缩 / 重试都是「发起一次压缩」，同一件声明（`manual`）。
+                Action::Compact | Action::Retry => {
+                    crate::capability::compaction_manual_reason(caps)
+                }
+                // 只读 / 打开浮层：不需要声明（本地就能回答已经观察到的状态）。
+                Action::Status | Action::Config | Action::Help => None,
+            }
+        }
     }
 
     /// 当前会话挂着哪些技能。**以 `sessions` 为准**（3 秒轮询会把它刷成引擎的真相），
@@ -2654,9 +2759,11 @@ impl Desktop {
         if self.slash.busy {
             return;
         }
-        let Some(skill) = self.slash_items.get(ix) else {
+        // 光标是**一条清单**（命令在前、技能在后）的下标：点到命令不当技能处理。
+        let Some(crate::commands::Row::Skill(skill)) = self.slash_rows.get(ix) else {
             return;
         };
+        let skill = skill.clone();
         let Some(id) = self.selected else { return };
         let Some(engine) = self.engine.clone() else {
             return;
@@ -2692,7 +2799,7 @@ impl Desktop {
                         // `set_value` 不发 `Change`：草稿账自己对齐（命令不算正文）。
                         this.draft_note_cleared(cx);
                         this.slash.reset();
-                        this.slash.dismissed = true;
+                        this.cmdpal.dismissed = true;
                     }
                     Ok(Err(e)) => this.slash.error = Some(format!("没写进去：{e}")),
                     Err(e) => this.slash.error = Some(format!("没写进去：{e}")),
@@ -2703,30 +2810,370 @@ impl Desktop {
         .detach();
     }
 
-    /// 画 `/` 面板（或 `None`）。
+    /// 画 `/` 面板（或 `None`）：内置命令 + 技能，一条清单。
     fn slash_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.slash_visible(cx) {
             return None;
         }
+        // 一条技能都没有时的提示：跟「命令」那一半无关，所以只影响技能段。
         let empty_note = if let Some(e) = &self.skills_error {
-            Some(e.as_str())
+            Some(e.clone())
         } else if self.skills.is_none() {
-            Some("正在等引擎回技能清单")
+            Some("正在等引擎回技能清单".to_string())
         } else {
             None
         };
-        let on_pick: crate::slash::OnPick = std::rc::Rc::new(
-            cx.listener(|this, ix: &usize, window, cx| this.apply_skill(*ix, window, cx)),
-        );
-        Some(crate::slash::panel(
-            self.slash_items.clone(),
-            self.session_skill_names(),
-            self.slash.cursor,
+        let q = crate::commands::query(&self.input.read(cx).value())
+            .unwrap_or("")
+            .to_string();
+        let skills = self
+            .slash_rows
+            .iter()
+            .filter(|row| matches!(row, crate::commands::Row::Skill(_)))
+            .count();
+        let on_pick: crate::commands::OnPick = std::rc::Rc::new(cx.listener(
+            |this, ix: &usize, window, cx| match this
+                .slash_rows
+                .get(*ix)
+                .map(|row| matches!(row, crate::commands::Row::Skill(_)))
+            {
+                Some(true) => this.apply_skill(*ix, window, cx),
+                _ => {
+                    let gate = this.command_gate();
+                    if let crate::commands::Enter::Run(action) = crate::commands::enter(
+                        &this.slash_rows,
+                        *ix,
+                        &gate,
+                    ) {
+                        this.run_command(action, window, cx)
+                    }
+                }
+            },
+        ));
+        let gate = self.command_gate();
+        Some(crate::commands::panel(
+            &q,
+            &self.slash_rows,
+            skills,
+            self.cmdpal.cursor,
+            &gate,
             self.slash.busy,
             self.slash.error.clone(),
-            empty_note.map(str::to_string),
+            empty_note,
             on_pick,
         ))
+    }
+
+    // ── Desk-A7（#86）：压缩卡 / 自动压缩设置 / `/compact` 命令 ─────────
+
+    /// 压缩卡画不画：选中了会话、而且不在「新对话」盘面上。
+    ///
+    /// 不画 = 不占高度（不是画一条空的）：压缩是**输入的伴生状态**，没有会话就
+    /// 没有上下文可压，摆一条空卡只会让人以为能点。
+    fn compaction_visible(&self) -> bool {
+        self.selected.is_some() && !self.newchat.open && !self.settings_open
+    }
+
+    /// 方案 20 那张卡（与输入卡同宽、同左沿，叠在它上面）。
+    fn compaction_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.compaction_visible() {
+            return None;
+        }
+        let on_open = std::rc::Rc::new(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            this.toggle_compaction(cx)
+        }));
+        Some(crate::compaction_ui::card(
+            &self.compaction,
+            &self.compaction_cfg,
+            self.compaction_open,
+            on_open,
+        ))
+    }
+
+    /// 点卡：开 / 关设置浮层。三块浮层不共存（命令面板 / 对话设置）。
+    fn toggle_compaction(&mut self, cx: &mut Context<Self>) {
+        self.compaction_open = !self.compaction_open;
+        if self.compaction_open {
+            self.cmdpal.dismissed = true;
+            self.cfg.open = false;
+            self.compaction_error = None;
+            self.slash.reset();
+        }
+        cx.notify();
+    }
+
+    fn compaction_close(&mut self, cx: &mut Context<Self>) {
+        self.compaction_open = false;
+        cx.notify();
+    }
+
+    /// 写会话级压缩设置：**整份**发回去（引擎是整值替换，漏一个键就把那个键清掉），
+    /// 回来用引擎给的生效值覆盖缓存 —— 不把请求值写上去冒充「已生效」。
+    fn compaction_write(
+        &mut self,
+        next: nous_engine::types::CompactionSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.compaction_busy {
+            return;
+        }
+        let Some(id) = self.selected else {
+            return;
+        };
+        let gate = match self.caps.as_ref() {
+            Some(caps) => crate::capability::compaction_configure_reason(caps),
+            None => Some("还没连上引擎".to_string()),
+        };
+        if let Some(why) = gate {
+            self.compaction_error = Some(why);
+            cx.notify();
+            return;
+        }
+        let Some(engine) = self.engine.clone() else {
+            self.compaction_error = Some("还没连上引擎".to_string());
+            cx.notify();
+            return;
+        };
+        let Some(handle) = crate::TOKIO.get().cloned() else {
+            self.compaction_error = Some("后台线程没就绪".to_string());
+            cx.notify();
+            return;
+        };
+        self.compaction_busy = true;
+        self.compaction_error = None;
+        cx.notify();
+        log::info!("压缩设置：会话 {id} → {next:?}");
+        cx.spawn_in(window, async move |this, cx| {
+            let patch = nous_engine::types::ConfigPatch {
+                compaction: Some(next),
+                ..Default::default()
+            };
+            let got = handle
+                .spawn(async move { engine.config(id, &patch).await })
+                .await;
+            let _ = this.update_in(cx, |this, _window, cx| {
+                this.compaction_busy = false;
+                match got {
+                    Ok(Ok(back)) => {
+                        // 回包是生效值：只覆盖**同一条会话**的缓存（切走了就不写别人头上）。
+                        if this.selected == Some(id) {
+                            this.compaction_cfg = back.compaction;
+                        }
+                        log::info!("压缩设置已生效：会话 {id} → {:?}", back.compaction);
+                    }
+                    Ok(Err(e)) => this.compaction_error = Some(format!("没写进去：{e}")),
+                    Err(e) => this.compaction_error = Some(format!("没写进去：{e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn compaction_step(
+        &mut self,
+        knob: crate::compaction_ui::Knob,
+        delta: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = crate::compaction_ui::step(&self.compaction_cfg, knob, delta);
+        self.compaction_write(next, window, cx);
+    }
+
+    fn compaction_set(
+        &mut self,
+        knob: crate::compaction_ui::Knob,
+        value: Option<i64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = crate::compaction_ui::set(&self.compaction_cfg, knob, value);
+        self.compaction_write(next, window, cx);
+    }
+
+    fn compaction_enabled(
+        &mut self,
+        value: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = crate::compaction_ui::set_enabled(&self.compaction_cfg, value);
+        self.compaction_write(next, window, cx);
+    }
+
+    /// 设置浮层挂在**整窗**这一层（跟配置面板 / 草稿历史同一个理由：塞进输入区，
+    /// 超出那一段的 hitbox 会被裁掉，画得出来点不到）。锚点是卡自己的几何。
+    fn compaction_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.compaction_open || !self.compaction_visible() {
+            return None;
+        }
+        let b = self.compaction_anchor.bounds();
+        // 第一帧卡还没摆好：先不画，下一帧再说（别画到 (0,0)）。
+        let (w, h) = (b.size.width.as_f32(), b.size.height.as_f32());
+        if w <= 0. || h <= 0. {
+            return None;
+        }
+        let vh = window.viewport_size().height.as_f32();
+        let vw = window.viewport_size().width.as_f32();
+        // demo：`right:0; bottom:100%; margin-bottom:7`，宽 404 但不宽过卡片。
+        let width = 404f32.min(w).max(300.);
+        let right = (vw - (b.origin.x.as_f32() + w)).max(8.);
+        let bottom = (vh - b.origin.y.as_f32() + 7.).max(8.);
+        let max_h = (vh - bottom - 8.).max(160.);
+
+        // `cx.listener` 只认「事件在最后一个参数」的签名；这里要的是
+        // `Fn(Knob, i64, &mut Window, &mut App)` 这种多参形状，所以把 listener
+        // 包一层，事件打成一个元组递进去（不改 `Hooks` 的签名）。
+        let close = cx.listener(|this, _: &ClickEvent, _window, cx| {
+            this.compaction_close(cx)
+        });
+        let enabled = cx.listener(|this, value: &Option<bool>, window, cx| {
+            this.compaction_enabled(*value, window, cx)
+        });
+        let step_ev = cx.listener(
+            |this, ev: &(crate::compaction_ui::Knob, i64), window, cx| {
+                this.compaction_step(ev.0, ev.1, window, cx)
+            },
+        );
+        let set_ev = cx.listener(
+            |this,
+             ev: &(crate::compaction_ui::Knob, Option<i64>),
+             window,
+             cx| this.compaction_set(ev.0, ev.1, window, cx),
+        );
+        let hooks = crate::compaction_ui::Hooks {
+            on_close: std::rc::Rc::new(move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+                close(event, window, cx)
+            }),
+            on_enabled: std::rc::Rc::new(
+                move |value: Option<bool>, window: &mut Window, cx: &mut App| {
+                    enabled(&value, window, cx)
+                },
+            ),
+            on_step: std::rc::Rc::new(
+                move |knob: crate::compaction_ui::Knob, delta: i64, window: &mut Window, cx: &mut App| {
+                    step_ev(&(knob, delta), window, cx)
+                },
+            ),
+            on_set: std::rc::Rc::new(
+                move |knob: crate::compaction_ui::Knob,
+                      value: Option<i64>,
+                      window: &mut Window,
+                      cx: &mut App| { set_ev(&(knob, value), window, cx) },
+            ),
+        };
+        let gate = self
+            .caps
+            .as_ref()
+            .and_then(crate::capability::compaction_configure_reason);
+        // 点空白收起（demo 的 `document click`）：一层透明罩子垫在浮层下面。
+        // 罩子本身**不挡**浮层的点击 —— 两者是兄弟，浮层画在后面。
+        let scrim = div()
+            .id(ElementId::Name("compaction-scrim".into()))
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _window, cx| this.compaction_close(cx)),
+            );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .child(scrim)
+                .child(
+                    div()
+                        .absolute()
+                        .right(px(right))
+                        .bottom(px(bottom))
+                        .child(crate::compaction_ui::popover(
+                            &self.compaction,
+                            &self.compaction_cfg,
+                            gate.as_deref(),
+                            self.caps
+                                .as_ref()
+                                .is_some_and(crate::capability::compaction_auto_enabled),
+                            self.compaction_busy,
+                            self.compaction_error.as_deref(),
+                            self.selected,
+                            width,
+                            max_h,
+                            hooks,
+                        )),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// `/compact …` 的一条命令落地。
+    ///
+    /// 手动压缩**没有按钮**，这里是唯一入口。能力门已经拦过一遍（灰行不执行），
+    /// 「没有任何东西在跑」这类判断也照旧留在这里 —— 键盘 Action 和点击走的是
+    /// 同一条函数，不会再各自演化一份。
+    fn run_command(
+        &mut self,
+        action: crate::commands::Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::commands::Action;
+        match action {
+            Action::Compact | Action::Retry => {
+                if let Some(why) = self
+                    .caps
+                    .as_ref()
+                    .and_then(crate::capability::compaction_manual_reason)
+                {
+                    self.notify(why, NoticeKind::Error, cx);
+                    return;
+                }
+                if matches!(action, Action::Retry) && self.compaction.failure.is_none() {
+                    self.notify(
+                        "没有可重试的失败：失败会保留到下一次成功摘要，直接 /compact 就是一次新的压缩",
+                        NoticeKind::Info,
+                        cx,
+                    );
+                    return;
+                }
+                // 端点归插件（`wire.md`）：Desk 还没有这条 `/v1` 调用 —— **不伪造成功**，
+                // 也不在客户端自己起一次压缩（判据：Desk 不发起、不结算）。
+                // 引擎把 `features.compaction.manual` 翻成 true 并挂出路由之后，
+                // 在这里接 `client` 的那一个方法即可（入口/文案/灰态都不用动）。
+                log::warn!("/compact：引擎声明了手动压缩，但 Desk 侧还没有这条 /v1 调用");
+                self.notify(
+                    "手动压缩的 /v1 入口还没接（端点归插件）；现在只能等阈值 / 溢出触发",
+                    NoticeKind::Error,
+                    cx,
+                );
+            }
+            Action::Status => {
+                let line = crate::compaction_ui::status_line(&self.compaction, &self.compaction_cfg);
+                log::info!("/compact status：{line}");
+                self.notify(line, NoticeKind::Info, cx);
+            }
+            Action::Config => {
+                self.compaction_open = true;
+                self.compaction_error = None;
+                self.cfg.open = false;
+                self.notify("自动压缩设置：只改这条会话", NoticeKind::Info, cx);
+            }
+            Action::Help => self.notify(
+                "命令：/compact · /compact status · /compact config · /compact retry · /compact help",
+                NoticeKind::Info,
+                cx,
+            ),
+        }
+        // 命令执行完：面板收掉、输入框清空（`/compact` 不是一条要发出去的消息）。
+        self.cmdpal.dismissed = true;
+        if crate::commands::query(&self.input.read(cx).value()).is_some() {
+            self.input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            // `set_value` 不发 `Change`：草稿账自己对齐（命令不算正文）。
+            self.draft_note_cleared(cx);
+        }
+        cx.notify();
     }
 
     // ── 长粘贴（Desk#63 · demo 08-B「粘贴前询问」） ──────────────
@@ -3118,7 +3565,8 @@ impl Desktop {
         // 每开一次都回到第一页：停在上一条会话看过的那页只会让人困惑。
         self.cfg.tab = None;
         self.cfg.error = None;
-        self.slash.dismissed = true;
+        self.cmdpal.dismissed = true;
+        self.compaction_open = false;
         self.cfg_load(cx);
         self.load_skills(cx);
         // 目录从这条会话自己的 cwd 起，不从面板上次待的地方起。
@@ -4368,6 +4816,12 @@ impl Desktop {
                         };
                         last_change = std::time::Instant::now();
                         idle_snapshot = drained.state.idle_snapshot;
+                        // Desk-A7（#86）：压缩观察面（进行中 / 失败 / 边界）整份跟着
+                        // 快照走 —— 这里只抄，不判（三触发器与失败保留归状态机）。
+                        let compaction_now = drained.state.compaction().clone();
+                        if compaction_now != this.compaction {
+                            this.compaction = compaction_now;
+                        }
                         // Desk-A3（#82）：审批中心能不能答跟着能力表走 —— 判定只在
                         // `capability.rs`（`SignalPolicy::from_caps` 调 `agent_gate`），
                         // 这里只把策略交给 `Live`，不另判一次。
@@ -4434,6 +4888,13 @@ impl Desktop {
                                     && let Some(id) = crate::history::key(entry)
                                 {
                                     this.nav.times.entry(id).or_insert(at);
+                                }
+                            }
+                            // Desk-A7（#86）：历史页里见到 `pi.compaction` 摘要 = 见过摘要，
+                            // 失败该清（补快照窗口没覆盖到的那一刀；只增不减）。
+                            for entry in history.iter().filter(|e| e.kind == "pi.compaction") {
+                                if let Some(summary) = entry.id.as_i64() {
+                                    this.live_state.observe_compaction_summary(summary);
                                 }
                             }
                             crate::history::merge(&mut this.entries, history);
@@ -5559,7 +6020,8 @@ impl Desktop {
         }
         self.drafts_open = true;
         // 三块浮层不共存：`/` 面板和「这条对话的设置」都收掉，免得叠在一起。
-        self.slash.dismissed = true;
+        self.cmdpal.dismissed = true;
+        self.compaction_open = false;
         self.cfg.open = false;
         cx.notify();
     }
@@ -6632,6 +7094,9 @@ impl Desktop {
                 }),
                 cx.listener(|this, _: &ClickEvent, _window, cx| this.stop_generation(cx)),
                 self.slash_panel(cx),
+                // Desk-A7（#86）方案 20：压缩卡（与输入卡同一组、7px 缝）。
+                self.compaction_card(cx),
+                &self.compaction_anchor,
                 // 工具行的三样注入件（设置 / 草稿历史 / 长粘贴钩子）打成一包，
                 // `render` 不再收 14 个散参数。
                 crate::composer::Tools {
@@ -7798,9 +8263,39 @@ impl Desktop {
                 )
                 .into_any_element(),
             "pi.tool-result" => self.tool_card(&e.id.to_string(), None, &text, cx),
-            // Desk-A10（#89）判据 3 / 11：上下文边界与系统提示条**不是**聊天正文。
-            // 摘要 / 系统提示原文再长，也只画一行人话（原文留在导出 / 历史里）。
-            "pi.compaction" | "pi.system" => div()
+            // Desk-A7（#86）判据 8：`pi.compaction` 持摘要 + firstKept，是**上下文事件**，
+            // 不冒充普通 assistant 回答。desk 侧画成一张摘要卡（方案 20 的
+            // `.entrysum`）：正文摘掉 `<summary>` 壳，脚注写 firstKept。
+            // 压缩前后的 token 数不画 —— 那是 usage 记账（判据 12 归 Desk-A8）。
+            "pi.compaction" => {
+                let first_kept = e.parent.as_ref().and_then(|p| {
+                    p.as_i64()
+                        .or_else(|| p.as_str().and_then(|s| s.parse().ok()))
+                });
+                let reason = e
+                    .extra
+                    .get("data")
+                    .and_then(|data| data.get("reason"))
+                    .and_then(|reason| reason.as_str());
+                div()
+                    .flex()
+                    .justify_start()
+                    .px(t().d(12.))
+                    .py(t().d(4.))
+                    .child(
+                        div().max_w(t().d(660.)).min_w(t().d(0.)).child(
+                            crate::compaction_ui::summary_entry(
+                                &text,
+                                &crate::history::key(e).unwrap_or_default(),
+                                first_kept,
+                                reason,
+                            ),
+                        ),
+                    )
+                    .into_any_element()
+            }
+            // Desk-A10（#89）判据 11：系统提示条不是聊天正文（原文留在导出 / 历史里）。
+            "pi.system" => div()
                 .flex()
                 .justify_center()
                 .px(t().d(12.))
@@ -8577,6 +9072,8 @@ impl Render for Desktop {
             .children(self.cfg_overlay(window, cx))
             // 02-C：草稿历史浮层。跟配置面板同一层、同一个理由（hitbox 裁剪）。
             .children(self.drafts_overlay(window, cx))
+            // Desk-A7（#86）：自动压缩设置浮层（锚在压缩卡上）。
+            .children(self.compaction_overlay(window, cx))
             // 「≡ 更多」菜单压在最上面（它自带一层点空白收起的罩子）。
             .children(self.menu_open.then(|| self.render_menu_overlay(cx)))
             // 触发器：保存冲突（挂在整窗，坐标才是窗口坐标）。

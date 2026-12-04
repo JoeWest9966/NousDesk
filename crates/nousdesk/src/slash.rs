@@ -20,20 +20,18 @@
 //! - 不存输入框内容（query 从 `TextareaState::value()` 现读，只有一份真相）。
 //! - 不存技能清单（`Desktop.skills` 是 `GET /v1/skills` 的结果，这里只读）。
 //!
-//! 唯一的状态是「面板眼下指到第几项 / 用户有没有按 Esc 收起 / 有没有请求在途」，
-//! 这些是纯 UI 状态，重启就该没。
-
-// 主题接线：所有硬编码色 / 尺寸都走这里。`t()` 取的是 `Desktop::render`
-// 每帧从 `ActiveSkin` 拍下来的帧内快照，不是第二个真相。
-fn t() -> crate::theme::Skin { crate::theme::cur() }
-
-use std::rc::Rc;
+//! 这里只管**纯逻辑**：命令态的切法、过滤、相对改法，以及「在途 / 写失败」两位
+//! 状态。面板长什么样（命令 + 技能一条清单、光标、↑↓/Tab/↵）归 `commands.rs`。
+//!
+//! `t()` 那套主题接线留在 `commands.rs`：这一层一个颜色都不画。
 
 use nous_engine::types::{RelativeChange, Skill};
 
 /// 命令态的判断，和 query 的切法。
 ///
-/// 规矩：**整段文本以 `/` 开头，且后面一个空白都没有**，才算在打命令。
+/// 规矩：**整段文本以 `/` 开头，且后面一个空白都没有**，才算在打技能命令。
+/// （`/compact status` 这种带空格的内置命令由 [`crate::commands::query`] 接管 ——
+/// 技能名里不允许空格，所以这里不必放宽。）
 /// - `/` → `Some("")`：空 query，列出全部技能。
 /// - `/deep` → `Some("deep")`
 /// - `/deep-dive 帮我查一下` → `None`：一旦打了空格就退出命令态，这段当普通消息。
@@ -122,13 +120,10 @@ pub fn toggle_change(current: &[String], name: &str) -> RelativeChange {
     relative_change(current, &toggle(current, name))
 }
 
-/// 面板的几位纯 UI 状态。
+/// 技能那一半的两位纯 UI 状态。**光标与「Esc 收起」归 [`crate::commands::Palette`]**：
+/// 面板是一条清单（命令 + 技能），光标只能有一个。
 #[derive(Default)]
 pub struct Slash {
-    /// ↑↓ 指到第几项（对 `matches()` 的结果下标）。
-    pub cursor: usize,
-    /// Esc 收起过：这段文本就别再弹了，直到内容变（订阅 `InputEvent::Change` 时清）。
-    pub dismissed: bool,
     /// 有 config 请求在途：面板显示「应用中…」，并挡住连点。
     pub busy: bool,
     /// 写失败的一句话。挂在输入框上方，不占 `turn_error`（那是「这一轮生成失败」）。
@@ -136,186 +131,10 @@ pub struct Slash {
 }
 
 impl Slash {
-    /// 输入框内容变了：高亮回到第一项，Esc 的收起也作废。
+    /// 输入框内容变了 / 面板重算：把那句写失败的话丢掉（新一次输入不带旧错）。
     pub fn reset(&mut self) {
-        self.cursor = 0;
-        self.dismissed = false;
         self.error = None;
     }
-
-    /// 结果条数变了（过滤词变了 / 清单刷新了），cursor 不能越界。
-    pub fn clamp(&mut self, len: usize) {
-        if len == 0 {
-            self.cursor = 0;
-        } else if self.cursor >= len {
-            self.cursor = len - 1;
-        }
-    }
-
-    /// ↑↓ 循环走。`delta` 只给 ±1。
-    pub fn move_by(&mut self, delta: isize, len: usize) {
-        if len == 0 {
-            self.cursor = 0;
-            return;
-        }
-        let cur = self.cursor as isize;
-        let next = (cur + delta).rem_euclid(len as isize);
-        self.cursor = next as usize;
-    }
-}
-
-// ── 面板渲染 ────────────────────────────────────────────────────────────
-//
-// 放在这儿而不是 composer.rs：composer 只管「输入区长什么样」，这一块是
-// 另一件事（一份可点的技能清单）。数据全由调用方做成快照递进来，不持有
-// Entity、不碰 Desktop 字段。
-
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
-
-/// 原 `PANEL_BG = 0xffffff`；由 panel 这个语义槽接管。
-fn panel_bg() -> u32 { t().p.panel }
-/// 原 `LINE = 0xe6e6e6`；由 line 这个语义槽接管。
-fn line() -> u32 { t().p.line }
-/// 原 `TEXT = 0x2b2b2b`；由 text 这个语义槽接管。
-fn text() -> u32 { t().p.text }
-/// 原 `SUB = 0x9a9a9a`；由 muted 这个语义槽接管。
-fn sub() -> u32 { t().p.muted }
-/// 原 `PICK = 0xf1f7f3`；由 accent_soft 这个语义槽接管。
-fn pick() -> u32 { t().p.accent_soft }
-/// 原 `ON = 0x0a7a3f`；由 accent_fg 这个语义槽接管。
-fn on() -> u32 { t().p.accent_fg }
-
-/// 点一行的回调。`&usize` 是被点那项的下标；`Rc` 是为了在每一行里复用同一个闭包。
-pub type OnPick = Rc<dyn Fn(&usize, &mut Window, &mut App) + 'static>;
-
-/// 画面板。`items` 是已经过滤好的，`picked` 是当前会话挂着的技能名。
-pub fn panel(
-    items: Vec<Skill>,
-    picked: Vec<String>,
-    cursor: usize,
-    busy: bool,
-    error: Option<String>,
-    // 一条都没有时给的话（清单没拉到 / 加载中），不写就用「没有匹配的技能」。
-    empty_note: Option<String>,
-    on_pick: OnPick,
-) -> AnyElement {
-    let empty = items.is_empty();
-    let rows: Vec<AnyElement> = items
-        .into_iter()
-        .enumerate()
-        .map(|(ix, skill)| {
-            let active = ix == cursor;
-            let enabled = picked.iter().any(|n| n == &skill.name);
-            let desc = skill.description.clone().unwrap_or_default();
-            let cb = Rc::clone(&on_pick);
-            div()
-                .id(ElementId::Name(format!("slash-row-{ix}").into()))
-                .flex()
-                .items_center()
-                .gap(t().d(8.))
-                .h(t().d(34.))
-                .px(t().d(10.))
-                .when(active, |el| el.bg(rgb(pick())))
-                .hover(|s| s.bg(rgb(pick())))
-                .cursor_pointer()
-                .on_click(move |_event: &ClickEvent, window, cx| cb(&ix, window, cx))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w(t().d(0.))
-                        .child(
-                            div()
-                                .text_size(t().fs(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(text()))
-                                .child(skill.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(t().fs(10.5))
-                                .text_color(rgb(sub()))
-                                .truncate()
-                                .child(desc),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(t().fs(10.5))
-                        .text_color(rgb(if enabled { on() } else { sub() }))
-                        .child(if enabled { "已启用" } else { "启用" }),
-                )
-                .into_any_element()
-        })
-        .collect();
-
-    div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .bg(rgb(panel_bg()))
-        .rounded(t().r(8.))
-        .border(t().d(1.))
-        .border_color(rgb(line()))
-        .shadow(vec![
-            BoxShadow::new(t().d(0.), px(-2.), hsla(0., 0., 0., 0.10)).blur_radius(t().d(10.)),
-        ])
-        .overflow_hidden()
-        // 标题：说清这是「挂到会话」，不是「下一条消息带一下」。
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .h(t().d(28.))
-                .px(t().d(10.))
-                .border_b(t().d(1.))
-                .border_color(rgb(line()))
-                .child(
-                    div()
-                        .text_size(t().fs(11.))
-                        .text_color(rgb(text()))
-                        .child(if busy {
-                            "技能 · 应用中…"
-                        } else {
-                            "技能 · 挂到当前会话"
-                        }),
-                )
-                .child(
-                    div()
-                        .text_size(t().fs(10.))
-                        .text_color(rgb(sub()))
-                        .child("↑↓ 选择 · ↵ 启用/停用 · Esc 取消"),
-                ),
-        )
-        .when_some(error, |el, msg| {
-            el.child(
-                div()
-                    .px(t().d(10.))
-                    .py(t().d(5.))
-                    .text_size(t().fs(10.5))
-                    .text_color(rgb(t().p.danger_fg))
-                    .bg(rgb(t().p.danger_soft))
-                    .child(msg),
-            )
-        })
-        .children(rows)
-        .when(empty, |el| {
-            el.child(
-                div()
-                    .h(t().d(40.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(t().fs(11.))
-                    .text_color(rgb(sub()))
-                    .child(empty_note.unwrap_or_else(|| "没有匹配的技能".into())),
-            )
-        })
-        .into_any_element()
 }
 
 #[cfg(test)]
@@ -415,29 +234,14 @@ mod tests {
     }
 
     #[test]
-    fn 光标_循环和越界() {
-        let mut s = Slash::default();
-        s.move_by(-1, 3);
-        assert_eq!(s.cursor, 2, "从 0 往上要绕到最后一项");
-        s.move_by(1, 3);
-        assert_eq!(s.cursor, 0);
-        s.cursor = 9;
-        s.clamp(2);
-        assert_eq!(s.cursor, 1);
-        s.clamp(0);
-        assert_eq!(s.cursor, 0);
-    }
-    #[test]
-    fn 输入变了就重置收起和高亮() {
+    fn 输入变了就丢掉上次的写失败() {
         let mut s = Slash {
-            cursor: 4,
-            dismissed: true,
+            busy: true,
             error: Some("上次失败了".into()),
-            ..Default::default()
         };
         s.reset();
-        assert_eq!(s.cursor, 0);
-        assert!(!s.dismissed);
         assert!(s.error.is_none());
+        // 在途标记不归它管：请求还在飞的时候不许被一次输入清掉。
+        assert!(s.busy);
     }
 }
