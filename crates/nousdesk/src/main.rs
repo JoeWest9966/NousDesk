@@ -6,6 +6,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+// Desk-A3（#82）：审批中心与 signal 投递（纯 reducer，UI 等 demo 定案）。
+mod approval;
 mod archive_confirm;
 mod archive_menu;
 mod archive_page;

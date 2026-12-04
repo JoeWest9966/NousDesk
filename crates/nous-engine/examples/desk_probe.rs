@@ -13,7 +13,10 @@ use futures_util::StreamExt;
 use nous_engine::sse::{Change, Frame, SseEvent};
 use nous_engine::resource::{pending_unit_count, Repo};
 use nous_engine::types::{CreateSession, Entries};
-use nous_engine::{ElementKind, EngineClient, EngineError, PinClient, PinError, StatsClient};
+use nous_engine::{
+    ElementKind, EngineClient, EngineError, PinClient, PinError, SignalClient, SignalError,
+    SignalResult, StatsClient,
+};
 
 /// Desk 认的合同主版本（探针只用来打诊断，判定在 `capability.rs`）。
 fn nousdesk_contract_hint() -> u32 {
@@ -417,7 +420,9 @@ async fn fs_dirs_checks(client: &EngineClient) {
 }
 
 fn usage() -> ! {
-    eprintln!("用法: desk_probe <host> <token> [--negative] [--reset] [--resync] [--tools] [--elements <私库根>] [--docs]");
+    eprintln!(
+        "用法: desk_probe <host> <token> [--negative] [--reset] [--resync] [--tools] [--approval] [--elements <私库根>] [--docs]"
+    );
     std::process::exit(2);
 }
 
@@ -675,6 +680,183 @@ async fn tools_scenario_checks(client: &EngineClient) {
     );
 }
 
+/// Desk-A3（#82）：审批 / signal 场景的引擎侧断言（`--approval` 模式）。
+///
+/// 场景引擎由 `check-desk.sh` 用 `NOUS_FAUX_SCENARIO=approval` 起（Nous 的 faux
+/// `approval` 场景：`pi.tool` 任务 73 睡在 `app.approval/approve` 上、memo 里已经有
+/// 一个值、还有一个过期 key `old`）。这里钉两件事：
+///
+/// 1. **待办的发现形状**：快照里 `tasks[].state.signals` + `signals[]`（arrived 标志） +
+///    `live.tools` + `checkpoint {phase:"call"}` 就是 Desk 归账的全部依据（`crates/nousdesk` 的
+///    `approval.rs` 用同一份夹具做单测）；
+/// 2. **五个投递结果各出现一次**（`wire.md` 那张表），外加幂等重放与 401 ——「404 当成功」
+///    那种事故在这里先红。
+async fn approval_scenario_checks(client: &EngineClient, host: &str, token: &str) {
+    let mut stream = client.events(1).await.expect("SSE 200").boxed_local();
+    let first: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("SSE 首帧及时")
+        .expect("SSE 有首帧")
+        .expect("首帧可解析");
+    let SseEvent::Snapshot(snapshot) = &first.event else {
+        panic!("approval 场景的首帧不是 snapshot");
+    };
+    let task = snapshot.tasks.iter().find(|task| task.id == 73);
+    let waiting = task.map(nous_engine::Task::waiting).unwrap_or_default();
+    assert_line(
+        task.is_some_and(|task| task.kind.as_deref() == Some("pi.tool"))
+            && waiting
+                .iter()
+                .any(|key| key.signal == "app.approval" && key.key == "approve"),
+        "approval.pending.task",
+        format!("task={task:?}"),
+    );
+    assert_line(
+        task.and_then(|task| task.state.as_ref())
+            .and_then(|state| state.checkpoint.as_ref())
+            .and_then(|checkpoint| checkpoint.get("phase"))
+            .and_then(serde_json::Value::as_str)
+            == Some("call"),
+        "approval.pending.checkpoint",
+        "`pi.tool` + checkpoint phase=call = 工具门的重跑现场",
+    );
+    assert_line(
+        task.and_then(|task| task.state.as_ref())
+            .and_then(|state| state.until)
+            .is_some(),
+        "approval.pending.deadline",
+        "任务 state.until = 引擎的 deadline（客户端只格式化，不改状态）",
+    );
+    // `signals[]` 里同一个 key 有两条：还等着的 + 值已到没消费的。**有一条 arrived 就是到了**。
+    let keys: Vec<&nous_engine::Signal> = snapshot
+        .signals
+        .iter()
+        .filter(|signal| signal.signal == "app.approval" && signal.key == "approve")
+        .collect();
+    assert_line(
+        keys.len() == 2 && keys.iter().any(|signal| signal.arrived),
+        "approval.pending.signals",
+        format!("{}", keys.len()),
+    );
+    // 过期值不进快照（`signals[]` 里没有 key=old），只在 memo 里躺着。
+    assert_line(
+        !snapshot.signals.iter().any(|signal| signal.key == "old"),
+        "approval.pending.expired-absent",
+        "过期 key 不进 signals[]",
+    );
+    let slot = snapshot
+        .live
+        .as_ref()
+        .and_then(|live| live.tools.iter().find(|tool| tool.call_id == "call-approve"));
+    assert_line(
+        slot.is_some_and(|tool| {
+            tool.task_id == Some(73) && tool.status.as_deref() == Some("sleeping")
+        }),
+        "approval.pending.slot",
+        format!("{slot:?}"),
+    );
+    // 能力声明：signals 投得进，approvals 还是 false —— Desk 据此按**只读**渲染
+    // （`SignalPolicy::from_caps`），不凭空画「批准」按钮。
+    let caps = client.capabilities().await.expect("capabilities 可读");
+    let agent = caps.agent().expect("agent 块在");
+    assert_line(
+        agent.features.signals == Some(true),
+        "approval.capability.signals",
+        format!("{:?}", agent.features.signals),
+    );
+    assert_line(
+        agent.features.approvals == Some(false),
+        "approval.capability.approvals",
+        format!(
+            "{:?}（引擎还没接线；Desk 因此只读，不伪造按钮）",
+            agent.features.approvals
+        ),
+    );
+
+    // `SignalClient` 和生产 UI 走同一份实现（token 注入同一处）。
+    let signals = SignalClient::with_token(host, Duration::from_secs(10), Some(token))
+        .expect("客户端建得起来");
+
+    // ── 五个结果各一次 ──
+    // ① duplicate：这个 key 的 memo 里已经有同一版本的值（人已经答过）。
+    let duplicate = signals
+        .deliver("73", "app.approval", "approve", serde_json::json!({ "allow": true }), Some(1), None)
+        .await
+        .expect("duplicate 是 2xx");
+    assert_line(
+        duplicate.outcome() == Some(SignalResult::Duplicate),
+        "approval.signal.duplicate",
+        format!("{duplicate:?}"),
+    );
+    // ② invalid：空 key（400，不是「你没答上来」）。
+    match signals
+        .deliver("73", "app.approval", "", serde_json::json!({ "allow": true }), Some(1), None)
+        .await
+    {
+        Err(SignalError::Engine { status, result, .. }) => assert_line(
+            status == 400 && result.as_deref() == Some("invalid"),
+            "approval.signal.invalid",
+            format!("HTTP {status} result={result:?}"),
+        ),
+        other => assert_line(false, "approval.signal.invalid", format!("{other:?}")),
+    }
+    // ③ closed：过期的 key（deadline 先到）—— 迟到回答不生效。
+    match signals
+        .deliver("73", "app.approval", "old", serde_json::json!({ "allow": true }), Some(1), None)
+        .await
+    {
+        Err(SignalError::Engine { status, result, .. }) => assert_line(
+            status == 409 && result.as_deref() == Some("closed"),
+            "approval.signal.closed",
+            format!("HTTP {status} result={result:?}"),
+        ),
+        other => assert_line(false, "approval.signal.closed", format!("{other:?}")),
+    }
+    // ④ not_found：没这条任务（404 不许当成功）。
+    match signals
+        .deliver("999999", "app.approval", "approve", serde_json::json!({ "allow": true }), Some(1), None)
+        .await
+    {
+        Err(SignalError::Engine { status, result, .. }) => assert_line(
+            status == 404 && result.as_deref() == Some("not_found"),
+            "approval.signal.not_found",
+            format!("HTTP {status} result={result:?}"),
+        ),
+        other => assert_line(false, "approval.signal.not_found", format!("{other:?}")),
+    }
+    // ⑤ delivered：一个还没人答过的 key（值落进 memo；同 key 重投就是 duplicate）。
+    let delivered = signals
+        .deliver("73", "app.approval", "probe-fresh", serde_json::json!({ "allow": true }), Some(1), None)
+        .await
+        .expect("delivered 是 2xx");
+    assert_line(
+        delivered.outcome() == Some(SignalResult::Delivered),
+        "approval.signal.delivered",
+        format!("{delivered:?}"),
+    );
+    let replay = signals
+        .deliver("73", "app.approval", "probe-fresh", serde_json::json!({ "allow": true }), Some(1), None)
+        .await
+        .expect("重放也是 2xx");
+    assert_line(
+        replay.outcome() == Some(SignalResult::Duplicate),
+        "approval.signal.replay.duplicate",
+        "同 (signal, key, version) 重放 = 幂等命中（不产生第二个决定）",
+    );
+    // 负向哨兵：错 token 投不进（401），端点不是敞开的。
+    let bad = SignalClient::with_token(host, Duration::from_secs(10), Some("wrong-token"))
+        .expect("客户端建得起来");
+    match bad
+        .deliver("73", "app.approval", "probe-fresh-2", serde_json::json!({ "allow": true }), Some(1), None)
+        .await
+    {
+        Err(SignalError::Engine { status, .. }) => {
+            assert_line(status == 401, "approval.signal.wrong-token-401", format!("HTTP {status}"))
+        }
+        other => assert_line(false, "approval.signal.wrong-token-401", format!("{other:?}")),
+    }
+}
+
 /// Desk-A11（#90）：重同步场景的引擎侧断言（`--resync` 模式）。
 ///
 /// 场景引擎由 `check-desk.sh` 用 `NOUS_FAUX_SCENARIO=slow-stream` 起（40 token/s 的
@@ -850,12 +1032,16 @@ async fn main() {
     // Desk-A2（#81）：`--tools` 打的是另一个引擎实例（check-desk.sh 用
     // NOUS_FAUX_SCENARIO=nested 起的），验工具时间线的引擎侧形状。
     let mut tools_mode = false;
+    // Desk-A3（#82）：`--approval` 打的是另一个引擎实例（check-desk.sh 用
+    // NOUS_FAUX_SCENARIO=approval 起的），验待办形状与 signal 的五个结果。
+    let mut approval_mode = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--negative" => negative = true,
             "--reset" => reset_mode = true,
             "--resync" => resync_mode = true,
             "--tools" => tools_mode = true,
+            "--approval" => approval_mode = true,
             "--elements" => elements_repo = args.next(),
             "--docs" => docs_ready = true,
             _ => usage(),
@@ -940,6 +1126,13 @@ async fn main() {
     // ── Desk-A2（#81）：工具时间线场景（独立的引擎实例，`--tools`） ──
     if tools_mode {
         tools_scenario_checks(&good).await;
+        println!("DONE");
+        return;
+    }
+
+    // ── Desk-A3（#82）：审批 / signal 场景（独立的引擎实例，`--approval`） ──
+    if approval_mode {
+        approval_scenario_checks(&good, &host, &token).await;
         println!("DONE");
         return;
     }

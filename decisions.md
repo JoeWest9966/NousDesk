@@ -3495,3 +3495,63 @@ terminate 轮 run.last）未由产物覆盖，如实记。
 强类型变体 + `live.rs` 消费它（快照恢复仍是权威，重叠不冲突）；如果工具时间线将来
 需要跨轮持久化（比如「这一轮之前调过什么」），把它从 `live.rs` 挪进 `session_state.rs`
 的第六维度 —— 届时 drain 的克隆语义要重定。
+
+## 2026-12-04 · Desk-A3（#82）：审批中心与 signal 投递 —— 发现靠快照、值域只认两种证据
+
+**选了什么**：
+
+1. **待审批 = 快照里的等待键，不扫文本。** 一条 gate 的身份是
+   `(taskId, signal, version, key)` + **参数指纹**（`crates/nousdesk/src/approval.rs::GateKey`）。
+   来源是 `tasks[].state.signals[]`（唯一来源）+ `tasks[].state.until`（deadline）+
+   `tasks[].state.checkpoint.phase == "call"`（工具门）+ `live.tools[].taskId`（工具名 / 实参）。
+   `approval.rs` 有一条吃**真引擎夹具**（`crates/nous-engine/tests/fixtures/agent/approval.json`）
+   的单测：形状一变那条先红。
+2. **相位只由「引擎回执 + 快照」推进**：`待批 / 只读 / 已到待唤醒 / 提交中 / 已送达 /
+   duplicate / 值不合 schema / 已收场 / 任务不存在 / 没送达 / 已结算 / 不再等待`。
+   `submit()` 是点击与键盘 Action 的**唯一入口**（票面「键盘 Action 与点击同拦」：
+   两道闸都在这一处 —— 相位可答 ∧ 值域合）。
+3. **值域只有两种证据**：等待键自带 JSON Schema（`signals[].schema`，认得出的叶子 =
+   bool / string(+enum) / number / integer，嵌套对象一律不画，宁缺不假），或
+   `capabilities.agent.features.approvals == true`（审批形态 `{allow: bool}`）。
+   **两者都没有 = 只读诊断**。部署引擎现在 `approvals=false`，所以真实桌面上审批卡
+   是只读的 —— 这不是没做完，是引擎还没声明（`wire.md` 那一节）。
+4. **`duplicate` 算「值到了」，`closed` / `not_found` 算「迟到 / 不存在」**，网络错 / 5xx /
+   401 / 看不懂的回包落「没送达」（**不是成功**，可重试）。重试沿用同一个
+   `(task, signal, key, version)` + 同一个值 —— 那条端点没有 `requestId`，幂等锚只有这三元组。
+   `404` 永远不是成功（`坑.md` 98 的先例）。
+5. **参数变了 = 另一条 gate。** 指纹取**实参**（`beforeTool` 改写之后），模型原参数单列
+   （`model_arguments`）与它对照。同一个 key 在参数被改写后重审时，旧答案不生效但「已送达」
+   这个回执仍是真的（条目留在结算区，写明「参数变了：这次重审要按新参数重新批」）。
+6. **本地留 16 条最近结算**（`SETTLED_KEEP`），只为了让票面的七态能看见「已批准 / 已拒绝 /
+   已过期」。它**不是真相**：Desk 重启就没了，真相在引擎盘上（快照 + memo）。
+7. **deadline 只格式化，不改状态。** `remaining_ms / deadline_text(now)` 用引擎的 epoch ms；
+   本地墙钟过了只显示「已到截止（以引擎回执为准）」，相位不动。
+8. **通知按身份去重**：新出现的 gate 记账一次 `Appeared`、结算一次 `Settled`，同一份快照
+   重放不会重复弹（`ApprovalCenter::take_announcements`）。
+9. **跨会话只有 `busy` 这一粒度**：`other_sessions_waiting()` 收 `busy == sleeping|waiting`
+   的会话，措辞只说「在等外部输入」。没有 `GET /v1/tasks`，别把指示升级成「在等审批」。
+10. **fail-closed 只读**：诊断码 `gate_unavailable` 或文案前缀 `审批扩展不可用` 归成
+    `Refusal`，界面上没有「仍然执行」的入口（票点 8）。这是 gate 类扩展熔断时唯一正确的
+    动作：审批者缺席 = 不放行。
+
+**为什么发现要走 `state.signals` 而不是 `live.tools[].status == "sleeping"`**：工具槽的
+`sleeping` 是**显示**（它同时在工具内部 park），等待键才是「等什么、等到什么时候、答什么」。
+`checkpoint.phase` 又比工具名可靠 —— 工具门是 `call` 阶段重跑，park 是 `execute` 里的事。
+
+**为什么 `approvals=false` 还做审批中心**：票面要求「待审批可见、可操作、可恢复」，而
+引擎一旦接线（翻 `true`）Desk 不该再动判定层。现在做的是**数据层 + 投递链路 + 幂等** +
+只读兜底；按钮按能力表翻。反悔点见下。
+
+**反悔点**：
+1. **审批值域 `{allow: bool}` 是从引擎 faux 场景 + `approvals` 声明推的**，不是正式契约。
+   哪天 `wire.md` / capabilities 给出审批 schema（比如 `agent.approvals.schema`），
+   把 `ValueDomain::Approval` 一条删掉、改走 `ValueDomain::Form` 即可（判定只在
+   `approval.rs::domain_for`）。
+2. **`signals[].schema` 是加法键**（现在引擎不发）。若上游决定「schema 走信号注册表、
+   不随键下发」，`schema_of()` 要改成读注册表（那时 `FromPlan` 不用动）。
+3. **本地 request_id 不是引擎锚。** 如果将来 signal 端点加 `requestId`，重试语义应换成
+   「同 requestId 回第一次回执」，`SignalDelivery.request_id` 就从日志 id 升成幂等锚。
+4. **结算区留 16 条**是为了看得见七态。若觉得「已批准」的历史该归到工具卡（而不是审批
+   中心），把 `SETTLED_KEEP` 调小甚至清零，只留工具卡上的终态。
+5. **`other_sessions_waiting` 只认 `busy`。** 若引擎出跨会话待办面（`GET /v1/tasks` 或
+   `sessions[].pendingSignals`），这条函数要换成读那一份 —— 现在的指示**说不了「在等审批」**。
