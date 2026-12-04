@@ -3584,6 +3584,9 @@ impl Desktop {
         // Desk-A4：这一条已经走出了拒收 / 没跑起来的那一轮，面板里那行「同锚重试」
         // 不该再挂在旧账上（真正失败时 `restore_failed_text` 会重新记一条）。
         self.reject = None;
+        // 面板问的是「这句去哪儿」—— 发出去了就有答案了。这里只收状态，
+        // 焦点归调用方那一侧（`delivery_close` 负责把光标还回输入框）。
+        self.delivery.close();
         // 新的一轮：上一轮的停止过程结束（新 send 只在没在生成时能点出来）。
         self.stop = crate::stop_state::StopState::default();
         self.run_live = true;
@@ -4241,14 +4244,28 @@ impl Desktop {
     }
 
     /// 收起面板，**正文不动**（判据 8：不丢话），焦点回输入框。
+    ///
+    /// 幂等：面板已经被 `send_with` 收掉时照样要把光标还回输入框
+    /// （不然「点追问发出去之后键盘落在空气里」）。
     fn delivery_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.delivery.is_open() {
-            return;
+        if self.delivery.is_open() {
+            self.delivery.close();
+            log::info!("投递面板：收起（正文不动）");
         }
-        self.delivery.close();
         let handle = self.input.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
         cx.notify();
+    }
+
+    /// 面板里的「同锚重试」（点那行 / 发件箱 tab 上按 `⏎`）。
+    ///
+    /// 复用红条那颗同一个出口（`retry_last`：同一个锚，重放不落第二条）。
+    /// 发出去了就收面板；没发出去（能力拦下 / 还在生成）就留着这行与红条。
+    fn delivery_retry_reject(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.retry_last(window, cx);
+        if self.reject.is_none() {
+            self.delivery_close(window, cx);
+        }
     }
 
     /// 面板的键盘。返回 `true` = 这个组合归面板（外层 `interceptor` 会
@@ -4316,7 +4333,7 @@ impl Desktop {
                             .is_some_and(|pending| Some(pending.session) == self.selected)
                     {
                         log::info!("投递面板：发件箱 tab 上按下 ⏎ —— 同锚重试");
-                        self.retry_last(window, cx);
+                        self.delivery_retry_reject(window, cx);
                     }
                     true
                 }
@@ -4453,9 +4470,9 @@ impl Desktop {
                 this.delivery.set_tab(*tab);
                 cx.notify();
             })),
-            retry_reject: Rc::new(
-                cx.listener(|this, _: &ClickEvent, window, cx| this.retry_last(window, cx)),
-            ),
+            retry_reject: Rc::new(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.delivery_retry_reject(window, cx)
+            })),
             edit_local: Rc::new(cx.listener(|this, id: &String, _, cx| {
                 // 编辑 / 撤回的**实施**在发件箱抽屉里（那儿能看全文、能改长段文字），
                 // 面板只把人送过去 —— 不在这里长第二个编辑器。
