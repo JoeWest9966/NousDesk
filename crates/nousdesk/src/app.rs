@@ -7919,7 +7919,6 @@ impl Desktop {
                     // 门没开就把引擎那句原话摆在键位旁，不给一个按不动的假键。
                     follow_up_reason: self
                         .disabled_reason(crate::capability::Feature::FollowUp),
-                    can_send,
                     // 静默重试期间每重试一次闪一下（demo 04-B）：0 = 不闪。
                     pulse: self.retry.attempt(),
                     // Desk-A5：键的五态 + 锁输入 + 键下那行小字（都由 `stop_state` 派生）。

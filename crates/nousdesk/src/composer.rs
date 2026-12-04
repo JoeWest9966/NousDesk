@@ -400,12 +400,16 @@ pub fn render(
                                     .children(state.can_follow_up.then(|| {
                                         div().ml(t().d(5.)).child(action_button(
                                             "composer-follow-up",
-                                            "追问",
+                                            "追问".to_string(),
                                             ActionStyle {
                                                 bg: send_bg(),
                                                 fg: t().p.panel,
                                                 enabled: true,
                                                 pad_x: 12.,
+                                                min_w: 0.,
+                                                border: None,
+                                                spinner: false,
+                                                dim_disabled: false,
                                             },
                                             state.pulse,
                                             on_follow_up,
