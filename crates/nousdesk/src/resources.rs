@@ -4033,6 +4033,11 @@ fn ext_state_label(state: Option<&str>) -> String {
 /// 摘要已经就是这句错误（清单不合法时 `summary` 拿 error 垫底）就不重复画；
 /// 旧 JS 有自己那句「需重写」，也不掺进来看上去像另一条故障。
 pub(crate) fn ext_error_line(row: &ExtRow) -> Option<String> {
+    // 只在**真故障 / 需重编**两档画：启用中的扩展就算清单里还挂着上次的错误
+    // （引擎没清 `error`），也不能把它当「现状」摆出来 —— 那是在替引擎说它坏了。
+    if !matches!(row.kind, ExtKind::Failed | ExtKind::Rebuild) {
+        return None;
+    }
     let err = row.error.as_deref()?;
     if row.legacy || row.summary.as_deref() == Some(err) {
         return None;
@@ -4096,8 +4101,9 @@ pub(crate) fn ext_verdict(
             ))
         }
         ExtKind::Stopped => Some(
-            "手动停止：定义已发布、协议兼容，进程没跑 —— 不是故障。\
-             改完清单 / 配置后重载注册表会按盘上现状重新装载。"
+            "手动停止：定义已发布、协议兼容，进程没跑 —— 不是故障（不是你误以为的「加载失败」）。\
+             Desk 这边只观测进程（state / pid），不自己起停；要它重新跑走引擎的装载路径\
+             （⋯ → 重载注册表）。"
                 .to_string(),
         ),
         ExtKind::On => {

@@ -231,6 +231,24 @@ mod tests {
             "",
         );
         assert_eq!(ext_error_line(&dup_rows[0]), None);
+
+        // 启用中、但清单里还挂着上次的错误原文：不当「现状」摆出来（只观测）。
+        let stale = ExtItem {
+            error: Some("上次崩溃留下的原文".into()),
+            ..item("recovered", "native", "running", None, Some("已经跑起来了"))
+        };
+        let stale_rows = ext_rows(
+            exts_only(&Extensions { items: vec![stale], ..Default::default() }),
+            None,
+            None,
+            "",
+        );
+        assert_eq!(stale_rows[0].kind, ExtKind::On);
+        assert_eq!(
+            ext_error_line(&stale_rows[0]),
+            None,
+            "启用中不摆历史错误：那是在替引擎说它现在坏了"
+        );
     }
 
     /// 需重编那句结论要用**行上与内核的真版本号**，不写死「3 / 4」——
