@@ -3801,3 +3801,38 @@ terminate 轮 run.last）未由产物覆盖，如实记。
 3. `ext_history::kind_has_history` 从「只认启用中」放宽到「在私库里发布过」
    （启用中 / 已停止 / 需重编）：回滚是 git 动作，跟进程起没起来无关；否则新拆出的
    两档会被写成「这条不在私库里（…加载失败），没有历史可回」。
+
+---
+
+## Desk-A6R1（#93）：上下文条目级排除 · 只有哑协议层与能力门（2026-12-09）
+
+- **选了什么**：
+  1. **只做协议层与能力门**。`nous-engine` 加 `POST /v1/sessions/{id}/context/exclusions`
+     的请求 / 回执 / 失败拆包（`nous_engine::context`）+ `AgentFeatures::context_exclusions`
+     + `Entry::context_excluded` / `context_excluded_by`；`nousdesk` 加唯一
+     `Feature::ContextExclusions`（进 `Feature::AGENT`、`feature_for_path` 认这条路径）。
+     **不存本地 excluded ids、不做数据层呈现、不做 UI 外观**（那是 #94 / #92 / #95）。
+  2. **忙时 409、不排队**（内核 Nous#167 的语义，Desk 只是不跟它抢生意）：排除改变的是
+     **下一轮**的取材，轮到一半改它只会让人看不懂这一轮的答案。协议层把三档拒绝拆成
+     `ContextRefusalKind::{Invalid, MissingSession, Busy}`：`Invalid` 改请求、
+     `MissingSession` 不许当成功、`Busy` 等这一轮跑完再发（`requestId` 可复用）。
+     `EngineError::retryable()` 对 409 本来就是 false —— **不许**在调用方无条件退避重发。
+  3. **引擎未上线期间登记等票**：`dead_paths.rs` 的 `DeadPath::wait(…, "Nous#167")`，
+     **不**同时进 `ENGINE_ROUTES`。这条与 reset（`Nous#137`）同一个处置：等票期不进
+     `CLIENT_PATHS`（那张表是活路径清单），只进等票台账 —— 源码字面量审计照样把它算进账。
+- **为什么**：
+  - 协议层哑：排除状态是引擎算完的投影（latest-wins 的 `omit` / `replace` 在审计 entry
+    里），客户端再存一份就是第三个真相；重放 / 崩溃恢复都会让它和引擎打架。
+  - 能力门单点：`agent_gate` 的 `match` 有 `other =>` catch-all，**漏一格编译不会红**，
+    只会永远判 `Unknown`；所以这条能力同时钉了「声明 true 亮 / false 与没声明都灰」和
+    「按路径判的入口也走这条门」两组判据（`context_exclusions_gate_follows_the_declaration`）。
+  - 等票不改进活路由表：`/v1/_routes` 与 `routes.json` 夹具里都还没有这条，登记成活路由会
+    让「夹具对表」放过它 —— 那正是这张票要防的假绿。
+- **反悔点**：
+  - 引擎把「排队」做成可声明（`whenBusy` 那样的封闭清单）→ 409 的「不排队」要跟着改，
+    这条决策作废（届时 `ContextRefusal::wait_for_idle` 的语义也要重写）。
+  - 引擎上线这条端点 → `dead_paths.rs` 那条**整条搬进 `ENGINE_ROUTES`**，同时重抓
+    `routes.json` 与 `fixtures/agent/capabilities-agent.json`（不手改夹具）；
+    `scripts/check-desk.sh` 的 `context.dead-path.not-live` 会在同一刻变红提醒。
+  - 若产品要求「排除即时生效于正在跑的这一轮」→ 那是引擎语义的大改（现状明确不做），
+    客户端一侧不要偷偷实现。
