@@ -414,30 +414,6 @@ pub fn render(
                                     .into_any_element()
                             }
                         }),
-                                    },
-                                    state.pulse,
-                                    on_send,
-                                )
-                            } else {
-                                let (bg, fg, border) = stop_key_style(key.tone);
-                                action_button(
-                                    "composer-stop",
-                                    key.label,
-                                    ActionStyle {
-                                        bg,
-                                        fg,
-                                        enabled: key.enabled,
-                                        pad_x: 12.,
-                                        min_w: MIN_STOP_W,
-                                        border,
-                                        spinner: key.spinner,
-                                        dim_disabled: true,
-                                    },
-                                    0,
-                                    on_stop,
-                                )
-                            }
-                        }),
                 )
                 // 键下那行小字（demo 方案 11）：回执 ≠ 终态 / 已停止 / 502。
                 // 有它才不需要 tooltip 解释「为什么按了没反应」。
