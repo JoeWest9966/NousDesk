@@ -767,6 +767,12 @@ impl Live {
         self.0.lock().unwrap().state.placed_inputs()
     }
 
+    /// 当前上下文起点（`snapshot.context.startEntryId`，Desk-A6 / #85）。
+    /// Desk-A6R2（#94）：目录拿它画「起点之前」的灰段 —— **不另存一份边界**。
+    pub fn context_start_entry_id(&self) -> Option<i64> {
+        self.0.lock().unwrap().state.context_start_entry_id()
+    }
+
     /// 引擎队列（Desk-A4 / #83）：`pi.inbox` 数组序 + 按 id 关联的 submission。
     ///
     /// `None` = 这一帧的快照里**没有** `pi.inbox` 文档（部署引擎的 faux 就不写它）——
@@ -2893,6 +2899,104 @@ mod tests {
         assert_eq!(history[0].kind, "pi.user");
         assert_eq!(history[0].text.as_deref(), Some("别的标签页写的"));
         assert!(live.drain().is_none(), "取走之后不重复给");
+    }
+
+    /// Desk-A6R2（#94）判据 1：上下文编辑的 `entry_appended` 帧原样交给历史 ——
+    /// `edits` 一个字节不丢（灰态由 `history::project_context_edit` 按它落地），
+    /// 而且**不需要**第二次 HTTP。
+    #[test]
+    fn 上下文编辑帧的_edits_原样交给历史() {
+        let live = Live::new();
+        live.bind_session(1);
+        feed(
+            &live,
+            SseEvent::EntryAppended {
+                entry: Some(nous_engine::sse::KindEntry {
+                    kind: "pi.context-edit".into(),
+                    extra: std::collections::HashMap::from([
+                        ("id".into(), serde_json::json!(12)),
+                        ("text".into(), serde_json::json!("")),
+                        (
+                            "edits".into(),
+                            serde_json::json!([{ "action": "omit", "target": 11 }]),
+                        ),
+                    ]),
+                }),
+            },
+            5,
+        );
+        let d = live.drain().expect("有增量");
+        let history = d.history.expect("编辑帧要进 history");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].kind, "pi.context-edit");
+        assert_eq!(
+            history[0].extra.get("edits"),
+            Some(&serde_json::json!([{ "action": "omit", "target": 11 }])),
+            "edits 是完整数组，别在这里解码"
+        );
+        assert!(
+            !history[0].extra.contains_key("contextExcluded"),
+            "原始 record 不带投影字段 —— 灰态由目标条目自己落"
+        );
+    }
+
+    /// 判据「fork 后不跨会话泄漏」：子会话的快照**整份替换**上一轮的增量 ——
+    /// 父会话那些审计 / 灰态不会跟着流进来，只认子会话引擎给的投影。
+    #[test]
+    fn 新会话的快照整份替换上一轮的增量() {
+        let live = Live::new();
+        live.bind_session(1);
+        feed(
+            &live,
+            SseEvent::EntryAppended {
+                entry: Some(nous_engine::sse::KindEntry {
+                    kind: "pi.context-edit".into(),
+                    extra: std::collections::HashMap::from([
+                        ("id".into(), serde_json::json!(12)),
+                        (
+                            "edits".into(),
+                            serde_json::json!([{ "action": "omit", "target": 11 }]),
+                        ),
+                    ]),
+                }),
+            },
+            5,
+        );
+        let first = live.drain().expect("父会话的增量").history.unwrap();
+        assert_eq!(first.len(), 1);
+
+        // 换会话：订阅改绑到子会话（`app.rs` 直接换一份 `Live`，这里等价地重绑）；
+        // 新连接第一帧是子会话的快照（fork 点之后的 edit 子会话读不到）。
+        live.bind_session(2);
+        live.ingest_frame(&nous_engine::Frame::with_envelope(
+            SseEvent::Snapshot(Box::new(nous_engine::Snapshot {
+                entries: vec![nous_engine::sse::SnapshotEntry {
+                    id: serde_json::json!(10),
+                    kind: "pi.user".into(),
+                    model: Vec::new(),
+                    extra: std::collections::HashMap::from([
+                        ("text".into(), serde_json::json!("子会话的问题")),
+                        ("contextExcluded".into(), serde_json::json!(false)),
+                        ("contextExcludedBy".into(), serde_json::Value::Null),
+                    ]),
+                }],
+                ..Default::default()
+            })),
+            nous_engine::Envelope {
+                session_id: Some(2),
+                seq: Some(40),
+                seq_from: None,
+            },
+        ));
+        let d = live.drain().expect("快照有变化");
+        let history = d.history.expect("快照带历史");
+        assert_eq!(history.len(), 1, "上一轮的增量被整份替换掉");
+        assert_eq!(history[0].id, serde_json::json!(10));
+        assert!(
+            !history.iter().any(|e| e.kind == "pi.context-edit"),
+            "父会话的排除不跨会话泄漏"
+        );
+        assert!(!history[0].context_excluded());
     }
 
     /// `entry_appended` 发的是**库里的原始 record**：正文在 `model` 里、父指针叫

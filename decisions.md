@@ -3836,3 +3836,43 @@ terminate 轮 run.last）未由产物覆盖，如实记。
     `scripts/check-desk.sh` 的 `context.dead-path.not-live` 会在同一刻变红提醒。
   - 若产品要求「排除即时生效于正在跑的这一轮」→ 那是引擎语义的大改（现状明确不做），
     客户端一侧不要偷偷实现。
+
+## Desk-A6R2（#94）：上下文条目级排除 · 投影消费、目录灰段与导出双视图（2026-12-11）
+
+- **选了什么**：
+  1. **灰态就是每条 entry 上的引擎投影字段**，不另存一张排除表：
+     `contextExcluded` / `contextExcludedBy` 是唯一真相（快照 / `GET …/entries` 给）。
+     `entry_appended` 的 `pi.context-edit` 帧带**完整 `edits`**，落点放在
+     `history::project_context_edit`：`omit` → `true` + `contextExcludedBy:<审计 id>`，
+     `replace` → `false` / `null`。一帧到位，**不再为灰态发第二次 `GET /v1/entries`**；
+     帧走既有通道、不进 16ms 合帧（只合 `message_update`，一次 POST 一帧）。
+  2. **快照 / `GET …/entries` 是权威面**：带投影键的审计条目**不**按 `edits` 本地推
+     （`project_context_edit` 直接跳过）—— 重连 / resync / fork 后整份盖掉本地灰态。
+     latest-wins 按审计 entry id：目标已被更新的审计决定（`contextExcludedBy` 更大）就不回头。
+  3. `Kind::ContextEdit`：`pi.context-edit` 是公开 entry，但不是聊天正文 —— 不出气泡、
+     不占目录轮、导出只在「完整历史」里留一行审计（`edits` 不在 `/v1/entries` 的投影里，
+     不编它做了什么）。左栏摘要给「上下文条目有调整」。
+  4. 目录 `build_nav(..., context_start)` 给每轮三个派生量：`gray: Option<GrayCause>`
+     （整轮都不在当前分支的模型上下文里时的成因）、`gray_segment`（相邻同成因灰轮的段号，
+     判据「连续灰段合并」）、`excluded`（这一轮被条目级排除的正文条数，部分排除只报数）。
+     两种成因**分开**：`Reset`（`snapshot.context.startEntryId` 之前；reset / compaction
+     共用这一个下界，**不新增第二个边界概念**）与 `Excluded`（条目级排除）。
+  5. 导出 `Opts.view: View::{Full, Active}`，**两种不可混称**：`Full` = 一条不丢 +
+     「⚠ 已从模型上下文排除（审计 #N）—— 条目仍在历史里，可恢复」+ 审计行；
+     `Active` = 只导出 `contextExcluded == false` 的条目、不写标注与审计行。
+     文件头各带视图名；头部「N 条消息」只数真消息（边界 / 审计 / 标注都不算）。
+     `Active` 的口径只按**条目级排除**，reset 边界归目录灰段 —— 不在这里再编一套。
+- **为什么**：
+  - 判据 6「不存第二份排除表」：排除的真相是引擎的 latest-wins 投影；客户端再存一份
+    `excluded_ids`，重连 / fork / 多客户端三个入口都会和引擎打架。写回条目自己的投影字段
+    既满足「一帧更新灰态」，又让快照能整份覆盖。
+  - 两种灰因必须分开：`Reset` 是「这条分支的上下文从哪儿开始」（只能 fork / 往回翻），
+    `Excluded` 是「这一条被拿掉了」（restore 就回来）。合并成一种灰会让用户找不到恢复入口。
+  - 导出是审计面：默认完整历史；「仅有效上下文」是另一个明确选择，不偷偷过滤。
+- **反悔点**：
+  - 引擎若把 `entry_appended` 也改成带投影字段（或新增事件族）→ 本地 `edits` 推导整段删掉，
+    只保留 `project_context_edit` 的「带投影键就跳过」分支（调用方不用改）。
+  - 若产品要求「仅有效上下文」也按 reset 起点裁剪 → 给 `Opts` 加 `context_start` 并让
+    `app.rs` 导出前取 `context.startEntryId`；不要偷偷按 `pi.reset` 位置猜。
+  - 若要显示「这条是谁排除的」之外的审计细节（`replace` 换成了什么）→ 需要引擎在
+    `/v1/entries` 的 `pi.context-edit` items 上投影 `edits`（今天没有），客户端不补。

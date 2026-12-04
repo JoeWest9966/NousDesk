@@ -9515,7 +9515,14 @@ impl Desktop {
             .and_then(|id| self.unread.of(id))
             .map(|s| (s.read_at, s.unread > 0))
             .unwrap_or((None, false));
-        self.nav.groups(&self.entries, read_at, has_unread)
+        // #94：灰态的两个来源都在引擎的投影面里 —— 上下文起点（reset / compaction
+        // 下界）与每条 entry 的 `contextExcluded`。Desk 不存第二份。
+        self.nav.groups(
+            &self.entries,
+            read_at,
+            has_unread,
+            self.live_state.context_start_entry_id(),
+        )
     }
 
     /// 滚动容器里，第 `entry_index` 条历史是第几个孩子。

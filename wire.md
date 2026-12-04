@@ -93,8 +93,10 @@ Nous 已重写成 Rust（一个进程 `nous-app`，`board` / `block` / `resolve`
   这条 entry 现在是不是被排除在模型上下文之外，以及**让这次排除生效的**
   `pi.context-edit` entry id。`restore` 之后回到 `false` / `null`；老引擎两个键都缺席
   = 没排除（读法是**缺省即否**，`nous_engine::types::Entry::context_excluded`）。
-  这是引擎算完的投影**结论**，客户端只读：不拿本地集合推导，也不从审计 entry 的
-  `edits` 反算（真相是 latest-wins 的 `omit` / `replace`，推导是引擎的事）。
+  这是引擎算完的投影**结论**。重连 / resync / fork 后**只信这里**（快照整份替换，
+  本地灰态跟着一起被盖掉）。唯一的本地写入是 `entry_appended` 的 `pi.context-edit`
+  帧（Desk-A6R2 / #94）：那帧没有投影键，Desk 把 `edits` 落到**目标条目自己的**
+  这对字段上（latest-wins 按审计 entry id），**不另存一张排除表**。
   `items[]` **不带** `edits` —— 审计原文只能从 `entry_appended` 那帧或投影字段看。
 
 #### entry 边界：七种公开 entry vs 文档 / 任务 record（Desk-A10 / #89，Desk-A6R1 / #93）
@@ -195,6 +197,13 @@ body `{ content, requestId?, waitMs?, whenBusy?, onAbort? }`。
   record（`kind: "pi.context-edit"`，`edits` 是**完整数组**，`replace` 带 `messages`）。
   这一帧**没有**投影字段（`text` / `parent` / `contextExcluded`）—— 重连拿 `snapshot`
   才是权威面。
+- **Desk 侧消费（#94，一帧到位）**：`history::project_context_edit` 按 `edits` 写目标条目
+  —— `omit` → `contextExcluded: true` + `contextExcludedBy: <审计 entry id>`；
+  `replace` → `false` / `null`（正文由引擎从库里读回，Desk 不回传）。写完之后
+  **不再发** `GET /v1/entries` 补灰态。这一帧走既有通道、**不参与 16ms 合帧**
+  （只合 `message_update`），所以一次 POST 一帧、不攒不合并。带投影键的帧（快照）
+  以投影为准，Desk 不再按 `edits` 推一遍。**不存第二份排除表**：灰态就是每条 entry
+  上的那两个字段。迟到的旧审计不许盖掉更新的决定（按 `contextExcludedBy` 比 id）。
 - **fork**：不复制 entry，只写 `parent.at`。排在 fork 点之后的 context edit 子会话读不到；
   排在 fork 点之前（含 fork 点本身）的照旧生效。
 - **compaction**：摘要取材与 `active_messages` 用**同一份** omit / replace，被排除的内容
@@ -305,13 +314,13 @@ body `{ content, requestId?, waitMs?, whenBusy?, onAbort? }`。
 |---|---|---|
 | `session` | `GET /v1/sessions` 里那一条 | 同前 |
 | `generation.message` | 正在生成的半截消息（= `live.generation.message`） | 同前 |
-| `entries` | entry 历史，**新的在前**；唯一的时间源。每条带 `contextExcluded` / `contextExcludedBy` 投影（#93，加法键；老引擎缺席 = 没排除） | 同前 |
+| `entries` | entry 历史，**新的在前**；唯一的时间源。每条带 `contextExcluded` / `contextExcludedBy` 投影（#93，加法键；老引擎缺席 = 没排除）。**#94：这份投影是权威面** —— 重连 / resync / fork 后整份盖掉本地灰态 | 同前 |
 | `live` | **完整 `pi.live`**：`run`（`taskId` / `inputs` / `turns` / `first` / `afterRun` / `yield`）、`generation`（`attempt` / `startedAt` / `message` / `retry` / `deferred`）、`tools`、`nestedTools`、`compactions`、`compactionFailure`、`runFailure`。**这一项缺席 = 这条会话没有 `pi.live` 文档**（空会话 / run 从没跑过），不是 `{}` —— 判据是「`pi.live` 文档在不在」，不是「声明了就必须有」（真机踩过，见 `坑.md`） | 加法键 |
 | `tasks` | 活的 `tasks` 记录（`status != "terminal"`），id 升序 | 加法键 |
 | `submissions` | 还没收场的提交（`queued` / `placed` / `unanswered`），**id 升序 = 队列顺序** | 加法键 |
 | `documents` | 会话作用域文档的当前值 `[{documentId, kind, key, value}]`：`pi.inbox`（队列）/ `pi.agent`（设置）/ `pi.live` / **`pi.usage`（用量账本）** …。`value` 是**引擎原文**，客户端不解释它的业务含义；`/v1/stats/*` 才是用量投影，Desk 不从 `pi.usage` 自己算账单 | 加法键 |
 | `signals` | 还没消费 / 没过期的等待键：`{taskId, signal, version?, key, deadline?, arrived}`。`arrived:true` = 值已到、任务还没消费（early signal） | 加法键 |
-| `context` | 当前上下文起点：`{startEntryId, boundary:{entryId, kind, head}}`。`pi.reset` 的 `head` 是自己；`pi.compaction` 的 `head` 是第一条保留的 entry（库里渲染成 `parent`）；两者都没有 = `startEntryId:null`（从第一条起）。**它只说边界，不是排除集合** —— 条目级排除看 `entries[].contextExcluded`，别拿这个对象推（#93） | 加法键 |
+| `context` | 当前上下文起点：`{startEntryId, boundary:{entryId, kind, head}}`。`pi.reset` 的 `head` 是自己；`pi.compaction` 的 `head` 是第一条保留的 entry（库里渲染成 `parent`）；两者都没有 = `startEntryId:null`（从第一条起）。**它只说边界，不是排除集合** —— 条目级排除看 `entries[].contextExcluded`，别拿这个对象推（#93）。Desk 用它画目录「起点之前」的灰段（`GrayCause::Reset`），与条目级排除（`GrayCause::Excluded`）分开标记（#94） | 加法键 |
 
 **慢消费者：`broadcast::Lagged` 后关流，不 `continue`。** 服务端不替客户端重放补丁流
 （`docs/streaming.md` §2.2：补丁流不是可独立应用的快照）。落后超过通道容量、或未发送
@@ -532,6 +541,8 @@ run 的任务也不在活任务表里 → 整条丢，不许多一条后台失�
 
 **16ms 合帧**：只合允许合的文本/输出增量；状态转换（`tool_execution_start` 等）在
 ingest 时就归账，不等文本窗口。一个 token 一次 `cx.notify()` 仍是这一层最容易犯的错。
+`entry_appended`（含 `pi.context-edit`，Desk-A6R2 / #94）也不进合帧窗口：一帧一次归账
+（一次 POST = 一帧，不攒不合并）。
 
 **性能账**（判据：60 秒工具持续输出下记录帧数/内存，没有每次全量重建）：
 `Live::stats()` 记帧数 / 去重命中 / 工具卡内存，`app.rs` 每 60 秒打一行 `PERF` 日志；
