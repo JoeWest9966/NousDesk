@@ -354,6 +354,8 @@ impl SessionState {
 
     /// 权威快照整份替换（重连 / 权威重拉的落点）。**不做增量合并**。
     pub fn apply_snapshot(&mut self, snap: &SnapshotState) {
+        // 审批通知的基线：**这一帧之前**有没有见过快照（不是这一帧的 seq）。
+        let had_baseline = self.last_seq.is_some();
         self.last_seq = snap.envelope.seq;
 
         // ── 任务 / 等待键 / 上下文 / inbox：整份换掉（快照就是基线）──
@@ -371,7 +373,6 @@ impl SessionState {
             .collect();
         // Desk-A10（#89）：审批 / 等待键**新到达**才通知（重复快照不再响）。
         // 第一次快照只建基线：切进来时本来就挂着的审批不该补响。
-        let had_baseline = self.last_seq.is_some();
         if had_baseline {
             for signal in &snap.signals {
                 if !signal.arrived {
@@ -2063,8 +2064,9 @@ mod tests {
     fn 审批只在状态变化时通知一次() {
         let mut state = SessionState::new(1);
         let mut first = snapshot_state_of(snapshot(run_of(70), vec![], vec![], None));
+        first.envelope.seq = Some(1);
         first.signals = vec![signal(73, "app.approval", "approve", true)];
-        // 第一帧：seq 还没有 → 基线，不通知。
+        // 第一帧：还没有基线，不通知（切进来时挂着的旧审批不补响）。
         state.apply_snapshot(&first);
         assert!(
             state.take_notices().approvals.is_empty(),
@@ -2073,12 +2075,12 @@ mod tests {
 
         // 第二个快照：同一个等待键已经到过 → 不再通知。
         let mut second = first.clone();
-        second.envelope.seq = Some(5);
+        second.envelope.seq = Some(2);
         state.apply_snapshot(&second);
         assert!(state.take_notices().approvals.is_empty(), "重复快照不再响");
 
         // 新的等待键到达 → 一条通知。
-        second.envelope.seq = Some(6);
+        second.envelope.seq = Some(3);
         second
             .signals
             .push(signal(73, "app.approval", "second", true));

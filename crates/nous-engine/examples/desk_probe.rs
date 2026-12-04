@@ -629,14 +629,20 @@ async fn history_scenario_checks(client: &EngineClient) {
     let SseEvent::Snapshot(snapshot) = &first.event else {
         panic!("compaction 场景的首帧不是 snapshot");
     };
-    // 边界（判据 3）：compaction 的起点是摘要 entry 20，head 指向第一条保留 entry 10。
+    // 边界（判据 3）：compaction 的上下文起点是**第一条保留的 entry 10**
+    // （`boundary.entryId` 才是摘要 entry 20）；reset 的起点才是 reset 自己（A6）。
     let context = snapshot.context.as_ref();
     assert_line(
-        context.and_then(|c| c.start_entry_id) == Some(20),
+        context.and_then(|c| c.start_entry_id) == Some(10),
         "history.context.start",
         format!("{:?}", context.and_then(|c| c.start_entry_id)),
     );
     let boundary = context.and_then(|c| c.boundary.as_ref());
+    assert_line(
+        boundary.is_some_and(|b| b.entry_id == Some(20)),
+        "history.context.boundary-entry",
+        format!("{boundary:?}"),
+    );
     assert_line(
         boundary.is_some_and(|b| b.kind.as_deref() == Some("pi.compaction")),
         "history.context.kind",

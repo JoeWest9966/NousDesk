@@ -4379,6 +4379,15 @@ impl Desktop {
                         // 判据 1：增量 / 重连快照带来的条目按 durable id 并进历史
                         // （`entry_appended` 不再等下一次整份重拉）。
                         if let Some(history) = &drained.history {
+                            // 快照 / entry_appended 的原始 record 带 `model[].timestamp`：
+                            // 目录的时间源就补在这里（缺的不编，归「更早」）。
+                            for entry in history {
+                                if let Some(at) = crate::history::entry_time(entry)
+                                    && let Some(id) = crate::history::key(entry)
+                                {
+                                    this.nav.times.entry(id).or_insert(at);
+                                }
+                            }
                             crate::history::merge(&mut this.entries, history);
                             this.sync_nav_floor();
                         }
@@ -6732,6 +6741,15 @@ impl Desktop {
             if text.is_empty() {
                 continue;
             }
+            // Desk-A10（#89）判据 1：重连快照可能把已定稿的 assistant entry 并进了
+            // 历史（onYield 的第一段），同一段不许再以 live 气泡画第二遍。
+            if message.entry_id.as_deref().is_some_and(|id| {
+                self.entries
+                    .iter()
+                    .any(|entry| crate::history::key(entry).as_deref() == Some(id))
+            }) {
+                continue;
+            }
             out.push(self.live_bubble(&text));
         }
         out
@@ -7832,6 +7850,7 @@ fn resource_card_element(
 ///
 /// 抽成纯函数是因为这是这一层唯一容易写错的地方：少算一个就不响了，
 /// 多算一个就响两声，两种都只有真机等一轮跑完才会发现。
+#[cfg(test)]
 fn bumped_sessions(prev: &Unread, next: &Unread, viewing: Option<i64>) -> usize {
     bumped_ids(prev, next, viewing).len()
 }

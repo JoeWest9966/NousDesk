@@ -424,7 +424,7 @@ NOUS_DESKTOP_CONFIG="$HISTORY_WORK/desktop.toml" HOME="$HISTORY_WORK/home" \
   RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
   cargo run --quiet --manifest-path "$ROOT/Cargo.toml" -p nous-engine --example desk_probe -- \
   "http://$HISTORY_ADDR" "$TOKEN" --history 2>&1 | tee "$WORK/history.log"
-for assert_name in history.context.start history.context.kind history.context.head.first-kept \
+for assert_name in history.context.start history.context.boundary-entry history.context.kind history.context.head.first-kept \
                   history.entry.kinds.public history.compaction.entry history.compaction.summary \
                   history.compaction.head history.entries.desc history.last.public-kind \
                   history.unread.read-zero history.unread.monotonic history.unread.waterline; do

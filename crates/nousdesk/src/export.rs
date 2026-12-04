@@ -292,14 +292,26 @@ mod tests {
         .expect("会话 JSON 要能解析")
     }
 
-    fn entry(kind: &str, text: &str) -> Entry {
+    /// 测试里每条 entry 要有**唯一 durable id**（导出按 id 去重；都写 1 会把
+    /// 不同消息当成同一份提交的重放）。
+    fn next_id() -> i64 {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        static NEXT: AtomicI64 = AtomicI64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn entry_with_id(id: i64, kind: &str, text: &str) -> Entry {
         Entry {
-            id: serde_json::json!(1),
+            id: serde_json::json!(id),
             kind: kind.into(),
             text: Some(text.into()),
             parent: None,
             extra: Default::default(),
         }
+    }
+
+    fn entry(kind: &str, text: &str) -> Entry {
+        entry_with_id(next_id(), kind, text)
     }
 
     fn opts() -> Opts {
@@ -534,9 +546,9 @@ mod tests {
         assert_eq!(file_name("周报整理", ""), "周报整理-未标日期.md");
     }
 
-    fn tool_entry(id: i64, call: &str, name: &str, error: bool, text: &str) -> Entry {
+    fn tool_entry(call: &str, name: &str, error: bool, text: &str) -> Entry {
         Entry {
-            id: serde_json::json!(id),
+            id: serde_json::json!(next_id()),
             kind: "pi.tool-result".into(),
             text: Some(text.into()),
             parent: None,
@@ -560,8 +572,8 @@ mod tests {
         let entries = vec![
             entry("pi.user", "做两件事"),
             entry("pi.assistant", "第一段回答"),
-            tool_entry(3, "call-1/a", "search", false, "find x"),
-            tool_entry(4, "call-1", "script", true, "boom"),
+            tool_entry("call-1/a", "search", false, "find x"),
+            tool_entry("call-1", "script", true, "boom"),
             entry("pi.compaction", "<summary>旧上下文摘要</summary>"),
             entry("pi.assistant", "第二段回答"),
         ];
@@ -584,7 +596,7 @@ mod tests {
         }
         assert!(doc.contains("> 摘要：旧上下文摘要"), "{doc}");
         assert!(!doc.contains("**pi.compaction：**"), "摘要不冒充消息：{doc}");
-        assert!(doc.contains("· 4 条消息"), "边界不算消息：{doc}");
+        assert!(doc.contains("· 5 条消息"), "边界不算消息：{doc}");
     }
 
     /// 判据 11：内部文档 / 任务 record 不进导出（哪怕 kind 不认识也不当公开 entry）。
@@ -618,7 +630,10 @@ mod tests {
     #[test]
     fn 导出按_entry_id_去重() {
         let s = sess("去重", None);
-        let entries = vec![entry("pi.user", "同一句"), entry("pi.user", "同一句")];
+        let entries = vec![
+            entry_with_id(77, "pi.user", "同一句"),
+            entry_with_id(77, "pi.user", "同一句"),
+        ];
         let doc = export_markdown(&s, &entries, opts());
         assert_eq!(doc.matches("同一句").count(), 1, "{doc}");
         assert!(doc.contains("· 1 条消息"), "{doc}");

@@ -584,8 +584,16 @@ mod tests {
         assert_eq!(floor, 0);
         assert_eq!(main_from_floor(es.len(), Some(floor)), 0);
         assert_eq!(main_from_floor(es.len(), None), main_from(es.len()));
-        let floor = active_floor(&es[20..]).unwrap();
-        assert_eq!(main_from_floor(40, Some(20)), 20);
-        assert!(main_from_floor(40, Some(20)) < main_from(40));
+        // continue 起的一轮没有用户消息：下限落到上下文边界那条。
+        let mut after: Vec<Entry> = (2..=21)
+            .map(|id| e(id, "pi.assistant", "中间输出"))
+            .collect();
+        let boundary_at = after.len();
+        after.push(e(100, "pi.compaction", "<summary>摘要</summary>"));
+        after.push(e(101, "pi.assistant", "压缩后续写"));
+        let floor = active_floor(&after).unwrap();
+        assert_eq!(floor, boundary_at);
+        assert_eq!(main_from_floor(40, Some(floor)), 20);
+        assert!(main_from_floor(40, Some(floor)) < main_from(40));
     }
 }

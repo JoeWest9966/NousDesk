@@ -66,6 +66,10 @@ pub enum BoundaryKind {
 }
 
 impl BoundaryKind {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "目录边界 chip 等外观 demo 定案")
+    )]
     pub fn label(self) -> &'static str {
         match self {
             Self::Reset => "新上下文",
@@ -121,6 +125,15 @@ pub fn key(entry: &Entry) -> Option<String> {
     }
 }
 
+/// 两条 entry 的载荷是不是一样（`Entry` 没实现 `PartialEq`，我们只比它带的字段）。
+fn same_entry(left: &Entry, right: &Entry) -> bool {
+    left.id == right.id
+        && left.kind == right.kind
+        && left.text == right.text
+        && left.parent == right.parent
+        && left.extra == right.extra
+}
+
 /// 历史顺序：有数字 id 的按 id 升序（引擎的 `EntryId` 全局单调），
 /// 没有身份的乐观气泡永远排最后。非数字 id 按字符串兜底，不 panic。
 pub fn entry_order(left: &Entry, right: &Entry) -> std::cmp::Ordering {
@@ -164,7 +177,7 @@ pub fn merge(entries: &mut Vec<Entry>, incoming: &[Entry]) -> MergeReport {
                     .iter_mut()
                     .find(|existing| key(existing).as_deref() == Some(id.as_str()))
                 {
-                    if entry.text.is_some() || *slot != *entry {
+                    if entry.text.is_some() || !same_entry(slot, entry) {
                         *slot = entry.clone();
                         report.replaced += 1;
                     }
@@ -182,7 +195,7 @@ pub fn merge(entries: &mut Vec<Entry>, incoming: &[Entry]) -> MergeReport {
             None => {
                 if !entries
                     .iter()
-                    .any(|existing| key(existing).is_none() && existing == entry)
+                    .any(|existing| key(existing).is_none() && same_entry(existing, entry))
                 {
                     entries.push(entry.clone());
                     report.added += 1;
@@ -251,7 +264,7 @@ pub fn dedupe(entries: &[Entry]) -> Vec<Entry> {
             None => {
                 if !out
                     .iter()
-                    .any(|existing| key(existing).is_none() && existing == entry)
+                    .any(|existing| key(existing).is_none() && same_entry(existing, entry))
                 {
                     out.push(entry.clone());
                 }
@@ -261,16 +274,21 @@ pub fn dedupe(entries: &[Entry]) -> Vec<Entry> {
     out
 }
 
-/// 真实用户消息到了：撤掉同正文的乐观气泡（只认 `id=null` 的本机形状）。
+/// 真实用户消息到了：撤掉**一条**同正文的乐观气泡（只认 `id=null` 的本机形状）。
+///
+/// 一条真实 entry 只对一条本机气泡；同一句话真发过两次时，第二条真实 entry 到时
+/// 再撤第二条（一次全撤会让屏幕上短暂少一条用户消息）。
 fn drop_matching_optimistic(entries: &mut Vec<Entry>, real: &Entry) -> usize {
     let Some(text) = real.text.as_deref() else {
         return 0;
     };
-    let before = entries.len();
-    entries.retain(|entry| {
-        !(entry.id.is_null() && entry.kind == "pi.user" && entry.text.as_deref() == Some(text))
-    });
-    before - entries.len()
+    let Some(at) = entries.iter().rposition(|entry| {
+        entry.id.is_null() && entry.kind == "pi.user" && entry.text.as_deref() == Some(text)
+    }) else {
+        return 0;
+    };
+    entries.remove(at);
+    1
 }
 
 /// 左栏第二行的摘要 / 会话搜索的预览栏。**同一个来源**，两处不许各写一套。
@@ -368,6 +386,19 @@ pub fn tool_fact(entry: &Entry) -> Option<ToolFact> {
         duration_ms: model.get("durationMs").and_then(serde_json::Value::as_i64),
         call_id,
     })
+}
+
+/// entry 自己的时刻（`model[].timestamp`，epoch ms）。`GET /v1/entries` 不投影时间，
+/// 只有快照与 `entry_appended` 的原始 record 带 —— 有就补进目录的 `times` 表，
+/// 没有就不编日期（归「更早」）。
+pub fn entry_time(entry: &Entry) -> Option<i64> {
+    entry
+        .extra
+        .get("model")?
+        .as_array()?
+        .iter()
+        .filter_map(|message| message.get("timestamp").and_then(serde_json::Value::as_i64))
+        .next()
 }
 
 /// 列表 / 正文里的条目够不够「有话说」：空正文不画（坑.md 7），内部 record 不画。
@@ -490,8 +521,16 @@ mod tests {
         let optimistic = vec![(51, "第一句".to_string()), (52, "排队那句".to_string())];
         let placed = HashSet::from([51]);
         let out = replace(&entries, &optimistic, &placed);
-        assert_eq!(out.len(), 2, "51 已 placed、52 是排队：都不补");
-        assert!(out.iter().all(|entry| !entry.id.is_null()));
+        assert_eq!(out.len(), 3, "51 已 placed 不补；52 是排队，补一条");
+        assert_eq!(
+            out.iter().filter(|entry| entry.id.is_null()).count(),
+            1,
+            "只有未 placed 的 52 是乐观气泡"
+        );
+        assert_eq!(
+            out.last().and_then(|entry| entry.text.as_deref()),
+            Some("排队那句")
+        );
     }
 
     /// 没 placed 但正文已经在历史里：也不补第二条。
@@ -605,5 +644,7 @@ mod tests {
             Some(BoundaryKind::Compaction)
         );
         assert_eq!(classify("pi.user").boundary(), None);
+        assert_eq!(BoundaryKind::Reset.label(), "新上下文");
+        assert_eq!(BoundaryKind::Compaction.label(), "上下文已压缩");
     }
 }

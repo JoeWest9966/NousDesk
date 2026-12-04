@@ -756,7 +756,17 @@ fn entry_of_snapshot(entry: &nous_engine::sse::SnapshotEntry) -> Entry {
 }
 
 /// `entry_appended` 的 `KindEntry`（kind 单列、其余 flatten）→ 历史 `Entry`。
+///
+/// ⚠ `entry_appended` 发的是**库里的原始 record**（`project.rs::entry_events`
+/// `serde_json::to_value(entry)`），不是 `/v1/entries` 的投影：正文在 `model` 里、
+/// 父指针叫 `head`，没有现成的 `text` / `parent`。这里按 `storage::entry_text`
+/// 的同一条规则取最后一条 model 消息的正文；取不到就是空（不编）。
 fn entry_of_kind(entry: &nous_engine::sse::KindEntry) -> Entry {
+    let model_text = entry
+        .extra
+        .get("model")
+        .and_then(model_text)
+        .or_else(|| entry.extra.get("text").and_then(serde_json::Value::as_str).map(str::to_owned));
     Entry {
         id: entry
             .extra
@@ -764,18 +774,33 @@ fn entry_of_kind(entry: &nous_engine::sse::KindEntry) -> Entry {
             .cloned()
             .unwrap_or(serde_json::Value::Null),
         kind: entry.kind.clone(),
-        text: entry
-            .extra
-            .get("text")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned),
+        text: model_text,
         parent: entry
             .extra
             .get("parent")
+            .or_else(|| entry.extra.get("head"))
             .cloned()
             .filter(|value| !value.is_null()),
         extra: entry.extra.clone(),
     }
+}
+
+/// 原始 record 的 `model[].content` → 正文（与引擎 `entry_text` 同一口径：
+/// `content` 可以是字符串，也可以是 `[{type:"text",text}]` 段落数组）。
+fn model_text(model: &serde_json::Value) -> Option<String> {
+    let content = model
+        .as_array()?
+        .last()?
+        .get("content")?;
+    Some(match content {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| part.get("text").and_then(serde_json::Value::as_str))
+            .collect::<Vec<_>>()
+            .join(""),
+        _ => String::new(),
+    })
 }
 
 /// 真正的「帧 → 状态」搬运。**不碰 UI、不碰 IO。**
@@ -2588,6 +2613,37 @@ mod tests {
         assert_eq!(history[0].kind, "pi.user");
         assert_eq!(history[0].text.as_deref(), Some("别的标签页写的"));
         assert!(live.drain().is_none(), "取走之后不重复给");
+    }
+
+    /// `entry_appended` 发的是**库里的原始 record**：正文在 `model` 里、父指针叫
+    /// `head`（不是 `/v1/entries` 投影的 `text` / `parent`）。转换必须按这个形状取。
+    #[test]
+    fn entry_appended_原始_record_取正文与_head() {
+        let live = Live::new();
+        feed(
+            &live,
+            SseEvent::EntryAppended {
+                entry: Some(nous_engine::sse::KindEntry {
+                    kind: "pi.user".into(),
+                    extra: std::collections::HashMap::from([
+                        ("id".into(), serde_json::json!(33)),
+                        (
+                            "model".into(),
+                            serde_json::json!([{
+                                "role": "user",
+                                "timestamp": 1_700_000_000_000i64,
+                                "content": [{ "type": "text", "text": "原始 record 正文" }]
+                            }]),
+                        ),
+                        ("head".into(), serde_json::json!(31)),
+                    ]),
+                }),
+            },
+            3,
+        );
+        let history = live.drain().expect("有增量").history.expect("进历史");
+        assert_eq!(history[0].text.as_deref(), Some("原始 record 正文"));
+        assert_eq!(history[0].parent, Some(serde_json::json!(31)));
     }
 
     /// Desk-A10（#89）判据 6：重连快照里的全量历史也并给 UI（旧的在前），

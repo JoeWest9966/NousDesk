@@ -3495,3 +3495,52 @@ terminate 轮 run.last）未由产物覆盖，如实记。
 强类型变体 + `live.rs` 消费它（快照恢复仍是权威，重叠不冲突）；如果工具时间线将来
 需要跨轮持久化（比如「这一轮之前调过什么」），把它从 `live.rs` 挪进 `session_state.rs`
 的第六维度 —— 届时 drain 的克隆语义要重定。
+
+## Desk-A10（#89）：历史 / 目录 / 导出 / 搜索 / 未读一致性
+
+**选了什么**：
+1. **entry 边界按上游 `EntryKind::ALL` 的六种公开 entry 划**。`pi.live` checkpoint /
+   `pi.memo` / `pi.signal` / `pi.usage` / `pi.ext` / `pi.inbox` / `pi.agent` 是文档 /
+   任务 record，不是 entry：历史不画、目录不计数、导出跳过、搜索不索引。名单只有
+   `crates/nousdesk/src/history.rs::INTERNAL_KINDS` 一处；未知**公开** kind 照原样展示，
+   不静默丢（协议是哑的）。
+2. **历史按 durable `entry.id` 幂等合并**（`history::merge`）。`entry_appended` 增量与
+   重连快照的全量历史都并进当前 `entries`（不整份替换 —— 替换会吞掉乐观气泡）；
+   `GET /v1/entries` 整份替换才走 `history::replace`：按 id 去重，并用
+   `pi.live.run.inputs` 的 submission id 对账乐观气泡（已 placed 的不补，未接管的才补）。
+   真实 `pi.user` 一到就撤同正文的 `id=null` 气泡 —— 屏幕上不并排两条。
+3. **目录不再假设「一个用户消息 = 一轮 = 一条回答」**：`continue` 起的一轮用第一条公开
+   entry 当起点（`synthetic` /「（续跑）」）；一轮里 assistant / 工具 / 写入各自计数，
+   工具按 **callId** 去重；reset 与 compaction 都是边界，但 `NavRound::boundary` 分开记，
+   `reset` 布尔保留给已经落地的 A6 chip。
+4. **KEEP=12 只裁旧轮**：`active_floor`（最后一条用户消息，没有就最后一条上下文边界）
+   在 run 活跃时把主视图下限往前推；不在跑恢复默认。滚动跟随只看「本来就在底部」
+   （`history::follow_bottom`）—— 用户翻旧账时 `entry_appended` / 重连快照 / 压缩边界
+   不把他甩到底部，未读也不因此改变（水位归引擎）。
+5. **导出多 assistant 顺序不变**，compaction 画成压缩边界（摘要只剥 `<summary>` 壳），
+   reset 画成新上下文边界，工具 / 嵌套结果有可读形态（名字 / 嵌套 / 失败 / 围栏正文），
+   未知公开 kind 原样保留；内部 record 跳过。同一 durable entry 只导出一次。
+6. **未读与通知同源**：左栏角标只画 `/v1/unread`；后台心跳比水位上涨时，桌面通知与
+   完成音都从**同一张**上涨会话单发（一次上涨一次提示，重复轮询不再响）。后台任务失败
+   （afterRun / compaction / 后台工具）另发通知、不冒充前台红条、不响完成音；审批 /
+   park 等待键只在 `arrived` 从 false 变 true 时通知一次，第一次快照只建基线。
+   `task_failed` / `submission.unanswered` 的重放由状态机去重（不重复记账 / 不重复红条）。
+7. **会话列表 `last` 按 kind 说人话**：`pi.reset` →「上下文已重置 · handoff」、
+   `pi.compaction` →「上下文已压缩 · 摘要」、`pi.tool-result` →「工具输出 · …」、
+   `pi.system` →「系统提示已更新」，内部 record 空串（退回 `#id · 模型 · 目录`）。
+   搜索预览与左栏第二行**同一个来源**（`history::list_preview`），所以搜的是用户看得见的
+   那句话，不是 checkpoint / memo 载荷。
+
+**为什么**：新增 entry 类型后，聊天主视图、目录、导出、未读、搜索如果各写一套
+「哪些算消息」，必然漂移。把所有口径收在 `history.rs` 的纯函数里，UI 只消费；
+协议层保持哑，不重算引擎的未读水位 / 摘要 / ownership。
+
+**反悔点**：如果上游把内部 record 也作为 entry 暴露（或新增第 7 种公开 entry），
+先改 `history::is_internal` / `classify` 与 `wire.md` 的边界表，再加渲染；
+如果引擎提供「entry 页码 + 稳定 offset」的事件流，`follow_bottom` 的滚动锚可以
+从「贴底才跟随」升级成「按 entry id 恢复」。
+
+**待 demo 定案（外观，未动 Rust）**：`demo/desk-a10-consistency/preview.html` ——
+目录轮次的三种标法（A1 小 chip / A2 点 + 右侧计数 / A3 边界成行）、未读角标的三种形态
+（B1 绿色数字 pill / B2 软底细描边 / B3 圆点 + 幽灵数字）、搜索 / 列表预览的两种表达
+（C1 前缀式 / C2 类型标签 + 正文）。**选完写这里再动 `nav_ui` / 角标 / 列表行的 Rust。**
