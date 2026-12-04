@@ -122,12 +122,6 @@ pub fn matches(query: &str) -> Vec<&'static Spec> {
         .collect()
 }
 
-/// 整段文字是不是某条命令（用于 ↵ 直接执行）。
-pub fn parse(text: &str) -> Option<&'static Spec> {
-    let text = text.trim();
-    COMMANDS.iter().find(|spec| spec.name == text)
-}
-
 /// 技能那一半要不要显示：命令已经能唯一确定（清单里第一条精确命中且查询词不再
 /// 是任何东西的前缀）时就不混技能进去了 —— 打了 `/compact` 还在下面列一排技能
 /// 是噪音。
@@ -139,7 +133,7 @@ pub fn skills_visible(query: &str) -> bool {
 /// 面板里的一行：命令或技能。
 pub enum Row {
     Command(&'static Spec),
-    Skill(Skill),
+    Skill(Box<Skill>),
 }
 
 /// 哪些命令今天真能按（`None` = 能；`Some(理由)` = 灰着，理由照抄能力表）。
@@ -172,7 +166,7 @@ pub fn rows(query: &str, skills: Vec<Skill>) -> Rows {
         Vec::new()
     };
     let count = skills.len();
-    rows.extend(skills.into_iter().map(Row::Skill));
+    rows.extend(skills.into_iter().map(|skill| Row::Skill(Box::new(skill))));
     Rows { rows, skills: count }
 }
 
@@ -498,7 +492,7 @@ fn section_label(text: &str) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::{Enter, Palette, Row, query, skills_visible};
-    use super::{Action, COMMANDS, enter, matches, parse, rows};
+    use super::{Action, COMMANDS, enter, matches, rows};
 
     /// 没有门：全亮。
     fn open(_: Action) -> Option<String> {
@@ -540,17 +534,6 @@ mod tests {
         assert_eq!(names("compact s"), vec!["/compact status"]);
         assert_eq!(names("COMPACT S"), vec!["/compact status"]);
         assert!(names("nope").is_empty());
-    }
-
-    #[test]
-    fn 整段精确命中才算执行() {
-        assert_eq!(parse("/compact").map(|s| s.action), Some(Action::Compact));
-        assert_eq!(
-            parse(" /compact status ").map(|s| s.action),
-            Some(Action::Status)
-        );
-        assert!(parse("/compact status 然后呢").is_none());
-        assert!(parse("/comp").is_none());
     }
 
     #[test]

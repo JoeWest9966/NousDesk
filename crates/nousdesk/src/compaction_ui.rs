@@ -523,12 +523,21 @@ pub fn card(
 
 // ── 设置浮层的渲染 ──────────────────────────────────────────────────────
 
+/// 关掉浮层。
+pub type OnClose = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+/// 三态开关（`None` = 跟引擎默认）。
+pub type OnEnabled = Rc<dyn Fn(Option<bool>, &mut Window, &mut App) + 'static>;
+/// 阈值 −/+（`delta` 只有正负步进）。
+pub type OnStep = Rc<dyn Fn(Knob, i64, &mut Window, &mut App) + 'static>;
+/// 阈值直接设 / 清除（`None` = 交回引擎默认）。
+pub type OnSet = Rc<dyn Fn(Knob, Option<i64>, &mut Window, &mut App) + 'static>;
+
 /// 浮层里的点击回调。全由 `app.rs` 造（这里不知道 `engine` / `session`）。
 pub struct Hooks {
-    pub on_close: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
-    pub on_enabled: Rc<dyn Fn(Option<bool>, &mut Window, &mut App) + 'static>,
-    pub on_step: Rc<dyn Fn(Knob, i64, &mut Window, &mut App) + 'static>,
-    pub on_set: Rc<dyn Fn(Knob, Option<i64>, &mut Window, &mut App) + 'static>,
+    pub on_close: OnClose,
+    pub on_enabled: OnEnabled,
+    pub on_step: OnStep,
+    pub on_set: OnSet,
 }
 
 /// 自动压缩设置浮层（demo 的 `.cfgpop`）。`gated` = 配置能力灰着的理由。
@@ -555,7 +564,6 @@ pub fn popover(
     let seg = |label: &str, value: Option<bool>, current: Option<bool>| -> AnyElement {
         let on = value == current;
         let cb = Rc::clone(&hooks.on_enabled);
-        let value = value;
         div()
             .id(ElementId::Name(
                 format!("cmp-enabled-{}", label).into(),

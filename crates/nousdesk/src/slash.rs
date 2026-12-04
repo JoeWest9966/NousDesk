@@ -27,26 +27,6 @@
 
 use nous_engine::types::{RelativeChange, Skill};
 
-/// 命令态的判断，和 query 的切法。
-///
-/// 规矩：**整段文本以 `/` 开头，且后面一个空白都没有**，才算在打技能命令。
-/// （`/compact status` 这种带空格的内置命令由 [`crate::commands::query`] 接管 ——
-/// 技能名里不允许空格，所以这里不必放宽。）
-/// - `/` → `Some("")`：空 query，列出全部技能。
-/// - `/deep` → `Some("deep")`
-/// - `/deep-dive 帮我查一下` → `None`：一旦打了空格就退出命令态，这段当普通消息。
-///
-/// 为什么不学 pi CLI 收参数（`args`）：Nous 的 `/` 是改会话配置、不是拼一条消息，
-/// 拼出来的参数无处可去；而「写了一半才发现想发一句以 / 开头的话」必须留得出路。
-/// 面板在打到空格那一刻消失，就是给用户的反馈。
-pub fn command(text: &str) -> Option<&str> {
-    let rest = text.strip_prefix('/')?;
-    if rest.chars().any(char::is_whitespace) {
-        return None;
-    }
-    Some(rest)
-}
-
 /// 面板里能选的技能。
 ///
 /// 两条过滤跟新对话盘面（`board.rs::skill_list`）完全一致，别自己另立一套：
@@ -142,7 +122,7 @@ mod tests {
     // 精确导入，不用 `use super::*`：父模块顶上那句 `use gpui_kit::*` 会把
     // GPUI 的同名 `#[test]` 属性宏带进来，遮蔽 Rust 内置的 `#[test]` ——
     // 症状是「recursion limit reached while expanding #[test]」。
-    use super::{Slash, command, matches, relative_change, toggle, toggle_change};
+    use super::{Slash, matches, relative_change, toggle, toggle_change};
     use nous_engine::types::Skill;
     use serde_json::json;
 
@@ -156,18 +136,6 @@ mod tests {
             "load": { "state": load },
         }))
         .unwrap()
-    }
-
-    #[test]
-    fn 命令态只在纯_token时成立() {
-        assert_eq!(command("/"), Some(""));
-        assert_eq!(command("/deep"), Some("deep"));
-        assert_eq!(command("/Deep-Dive"), Some("Deep-Dive"));
-        assert_eq!(command(""), None);
-        assert_eq!(command("你好 /deep"), None);
-        assert_eq!(command("/deep 帮我查"), None);
-        assert_eq!(command("/deep\n换行"), None);
-        assert_eq!(command("/深 挖"), None);
     }
 
     #[test]
