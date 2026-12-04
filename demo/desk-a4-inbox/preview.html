@@ -2,471 +2,1921 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>NousDesk Desk-A4 · 忙时发送 / 队列状态 / 失败恢复（六态）</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NousDesk · Desk-A4 忙时投递 &amp; 本地发件箱 · 十方案</title>
 <style>
-  @font-face { font-family: InterFallback; src: local("Inter"), local("Manrope"), local("Noto Sans CJK SC"), local("Source Han Sans SC"); }
-  :root{
-    --rail:#2e2e2e; --list-bg:#f7f7f7; --panel:#ffffff; --well:#f2f2f2;
-    --text:#1a1a1a; --text-2:#333333; --muted:#8a8a8a; --faint:#b8bdc4;
-    --accent:#07c160; --accent-fg:#ffffff; --accent-soft:#e8f7ef; --accent-tint:#c9ecd8;
-    --danger:#e64340; --danger-soft:#fdecec; --warn:#f0a020; --warn-soft:#fdf3e2;
-    --line:#e6e6e6; --line-soft:#efefef; --disabled:#e9e9e9; --disabled-fg:#b2b2b2;
-    --titlebar:#f7f7f7; --surface:#fafafa;
-  }
-  *{box-sizing:border-box; margin:0}
+  /* ══════════════════════════════════════════════════════════════
+     底座：所有方案共用的三栏骨架 + 默认皮 token（照 theme.rs 的
+     Palette::DEFAULT 抄，一个值都没改）。变体皮在下面按方案挂。
+     ══════════════════════════════════════════════════════════════ */
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{-webkit-text-size-adjust:100%}
   body{
-    font-family: InterFallback, system-ui, sans-serif;
-    background:#e9e9e9; color:var(--text);
-    padding:28px 32px 64px; -webkit-font-smoothing:antialiased;
+    font-family:'Inter','Manrope','Noto Sans CJK SC','Source Han Sans SC','PingFang SC','Microsoft YaHei',sans-serif;
+    background:#e9e9e9; color:#1a1a1a; font-size:13px; line-height:1.5;
+    padding:26px 24px 80px; -webkit-font-smoothing:antialiased;
   }
-  h1{font-size:18px; font-weight:600; letter-spacing:-.01em; margin-bottom:4px}
-  .sub{font-size:12.5px; color:#666; margin-bottom:6px}
-  .tabs{display:flex; gap:8px; margin-bottom:18px}
-  .tabs button{
-    font:inherit; font-size:12.5px; padding:7px 14px; border-radius:8px; cursor:pointer;
-    border:1px solid #d5d5d5; background:#fff; color:#333;
-  }
-  .tabs button[aria-selected="true"]{background:#1a1a1a; border-color:#1a1a1a; color:#fff}
-  .note{font-size:12px; color:#555; margin:10px 0 22px; line-height:1.6; max-width:780px}
-  .note b{color:#1a1a1a}
+  .page{width:1168px;margin:0 auto}
+  h1{font-size:19px;font-weight:600;letter-spacing:-.01em}
+  .lede{font-size:12.5px;color:#5f5f5f;margin-top:5px;line-height:1.65}
+  .lede code{font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:11.5px;background:#dcdcdc;border-radius:3px;padding:1px 4px}
 
-  /* ── 窗口外壳：微信骨架（标题栏 + 窄图标条 + 列表 + 主内容） ── */
+  /* ── 顶部方案切换器：01–10 + 一句话 ── */
+  .switcher{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:18px 0 8px}
+  .switcher button{
+    text-align:left;font:inherit;cursor:pointer;border:1px solid #d3d3d3;background:#fff;
+    border-radius:9px;padding:9px 10px 10px;display:flex;flex-direction:column;gap:3px;
+    transition:border-color .12s,background .12s,transform .12s;
+  }
+  .switcher button:hover{border-color:#9a9a9a;transform:translateY(-1px)}
+  .switcher button[aria-selected="true"]{background:#1a1a1a;border-color:#1a1a1a;color:#fff}
+  .switcher button[aria-selected="true"] .intent{color:#b9b9b9}
+  .switcher .no{font-size:10.5px;font-weight:600;letter-spacing:.06em;color:#8a8a8a;font-variant-numeric:tabular-nums}
+  .switcher button[aria-selected="true"] .no{color:#7ddca4}
+  .switcher .name{font-size:12.5px;font-weight:600}
+  .switcher .intent{font-size:10.5px;color:#6d6d6d;line-height:1.45}
+
+  /* ── 状态图例 ── */
+  .legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin:14px 0 4px;font-size:11px;color:#4a4a4a}
+  .legend span{display:inline-flex;align-items:center;gap:5px}
+  .legend i{width:9px;height:9px;border-radius:2px;display:inline-block}
+  .lg-local{background:#9a9a9a}.lg-acc{background:#07c160}.lg-steer{background:#e8a33d}
+  .lg-keep{background:#2e7d32}.lg-withdraw{background:#d32f2f}.lg-reject{background:#c0392b}
+
+  .scene{display:none}
+  .scene.on{display:block}
+
+  /* ── 方案说明标题 ── */
+  .cap{margin:26px 0 6px;display:flex;flex-direction:column;gap:7px;max-width:1120px}
+  .cap-h{display:flex;align-items:center;gap:10px}
+  .cap-h .no{
+    font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:.06em;
+    background:#1a1a1a;color:#fff;border-radius:5px;padding:3px 7px;
+  }
+  .cap-h h2{font-size:15px;font-weight:600;letter-spacing:-.01em}
+  .cap-h .tag{font-size:10.5px;color:#5f5f5f;border:1px solid #c9c9c9;border-radius:99px;padding:2px 8px}
+  .cap-p{font-size:12px;color:#444;line-height:1.7;max-width:900px}
+  .cap-p b{color:#1a1a1a;font-weight:600}
+  .cap-where{font-size:11px;color:#6b6b6b;font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace}
+  .chips{display:flex;flex-wrap:wrap;gap:5px;list-style:none;margin-top:2px}
+  .chips li{font-size:10.5px;color:#3d3d3d;background:#fff;border:1px solid #d8d8d8;border-radius:99px;padding:2px 8px;white-space:nowrap}
+  .chips li.hot{border-color:#e5b23a;background:#fffaf0}
+  .stage{display:flex;justify-content:center;padding:14px 0 0}
+
+  /* ══════════════ 窗口外壳 ══════════════ */
   .win{
-    width:1060px; background:var(--panel); border-radius:10px; overflow:hidden;
-    box-shadow:0 12px 34px rgba(0,0,0,.16); border:1px solid #dcdcdc;
+    width:1120px;height:664px;flex:none;display:flex;flex-direction:column;overflow:hidden;
+    background:var(--panel);border:1px solid var(--win-border);border-radius:var(--win-r);
+    box-shadow:var(--win-shadow);
   }
-  .titlebar{
-    height:34px; display:flex; align-items:center; gap:0;
-    background:var(--titlebar); border-bottom:1px solid var(--line); padding:0 10px;
+  .tb{
+    height:36px;flex:none;display:flex;align-items:center;gap:9px;padding-left:12px;
+    background:var(--tb-bg);border-bottom:1px solid var(--line);color:var(--text);font-size:11.5px;
   }
-  .brand{font-size:11.5px; font-weight:600; letter-spacing:.02em; color:#333}
-  .titlebar .spacer{flex:1}
-  .titlebar .pill{
-    font-size:11px; color:var(--muted); border:1px solid var(--line);
-    border-radius:6px; padding:2px 8px; background:var(--panel); cursor:pointer;
-  }
-  .titlebar .pill b{color:var(--warn); font-weight:600}
-  .body{display:flex; height:560px}
-  .rail{
-    width:56px; background:var(--rail); display:flex; flex-direction:column;
-    align-items:center; gap:6px; padding:10px 0;
-  }
-  .rail .ic{
-    width:34px; height:34px; border-radius:9px; display:grid; place-items:center;
-    color:#9a9a9a; font-size:15px;
-  }
-  .rail .ic[aria-current="true"]{background:#3a3a3a; color:#fff}
-  .list{
-    width:230px; background:var(--list-bg); border-right:1px solid var(--line);
-    padding:8px; overflow:hidden;
-  }
-  .lrow{
-    display:flex; gap:8px; align-items:center; padding:8px; border-radius:8px;
-    font-size:12.5px; color:var(--text-2);
-  }
-  .lrow[aria-current="true"]{background:#e3e3e3; color:var(--text); font-weight:500}
-  .lrow .av{
-    width:30px; height:30px; border-radius:8px; background:#dcdcdc; flex:none;
-    display:grid; place-items:center; font-size:12px; color:#777;
-  }
-  .lrow .t{flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
-  .main{flex:1; display:flex; flex-direction:column; min-width:0; background:var(--panel)}
+  .tb .brand{font-weight:600;letter-spacing:.03em}
+  .tb .sess{color:var(--muted);font-size:11.5px;display:flex;align-items:center;gap:6px}
+  .tb .grow{flex:1}
+  .tb .wbtns{display:flex;height:36px}
+  .tb .wbtns span{width:34px;display:grid;place-items:center;color:var(--muted);font-size:11px}
+  .tb .wbtns span:hover{background:var(--hover);color:var(--text)}
+  .tb .wbtns span.x:hover{background:#e81123;color:#fff}
+  .body{flex:1;display:flex;min-height:0}
 
-  /* ── 聊天区 ── */
-  .chat{flex:1; overflow:hidden; padding:16px 18px 8px; display:flex; flex-direction:column; gap:10px}
-  .round{display:flex; flex-direction:column; gap:10px}
-  .row{display:flex; gap:8px; align-items:flex-end; max-width:78%}
-  .row.me{align-self:flex-end; flex-direction:row-reverse}
-  .row .av{
-    width:28px; height:28px; border-radius:8px; flex:none;
-    display:grid; place-items:center; font-size:11px;
-  }
-  .row.me .av{background:#07c160; color:#fff}
-  .row.bot .av{background:#e8e8e8; color:#666}
-  .bubble{
-    padding:8px 12px; border-radius:12px; font-size:13px; line-height:1.6;
-    max-width:100%; white-space:pre-wrap; word-break:break-word;
-  }
-  .row.me .bubble{background:#95ec69; color:#1a1a1a; border-bottom-right-radius:4px}
-  .row.bot .bubble{background:#f0f0f0; color:#1a1a1a; border-bottom-left-radius:4px}
-  .bubble.typing{color:var(--muted)}
-  .cursor{display:inline-block; width:2px; height:14px; background:var(--muted);
-    vertical-align:-2px; animation:blink 1s step-end infinite}
+  /* ── 左：窄图标条 60px ── */
+  .rail{width:60px;flex:none;background:var(--rail);display:flex;flex-direction:column;align-items:center;padding:9px 0;gap:2px}
+  .rail .av{width:32px;height:32px;border-radius:8px;background:var(--rail-hover);color:#fff;display:grid;place-items:center;font-size:11px;font-weight:600;margin-bottom:7px}
+  .rail .ic{width:36px;height:34px;display:grid;place-items:center;border-radius:8px;color:var(--rail-idle)}
+  .rail .ic[aria-current="true"]{background:var(--rail-hover);color:#fff}
+  .rail .split{height:1px;width:22px;background:var(--rail-hover);margin:4px 0}
+  .i{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round}
+  .i.sm{width:14px;height:14px}
+
+  /* ── 中：会话列表 280px ── */
+  .list{width:280px;flex:none;background:var(--list);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+  .lsearch{margin:9px 9px 5px;height:27px;border-radius:6px;background:var(--surface);color:var(--faint);font-size:12px;display:flex;align-items:center;gap:6px;padding:0 8px}
+  .lrows{overflow:hidden;padding:2px 6px}
+  .lrow{display:flex;gap:9px;align-items:center;padding:8px 8px;border-radius:8px}
+  .lrow[aria-current="true"]{background:var(--selected)}
+  .skin-mono .row .av{color:#000}
+  .skin-cyber .row .av{color:#fff}
+  .skin-mono .lrow .av{color:#000}
+  .skin-amber .lrow .av{color:var(--on-accent)}
+  .lrow .av{width:32px;height:32px;border-radius:7px;flex:none;display:grid;place-items:center;color:#fff;font-size:11.5px;font-weight:600;background:var(--avatar)}
+  .lrow .txt{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+  .lrow .nm{font-size:13px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .lrow .pv{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .lrow .mt{display:flex;flex-direction:column;align-items:flex-end;gap:4px;font-size:10px;color:var(--faint);flex:none}
+  .badge{min-width:16px;height:16px;border-radius:8px;background:var(--badge);color:#fff;font-size:10px;font-weight:600;display:grid;place-items:center;padding:0 4px}
+  .badge.dim{background:var(--disabled)}
+
+  /* ── 右：主内容区 ── */
+  .main{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--chat)}
+  .chat{flex:1;min-height:0;display:flex;flex-direction:column;gap:11px;padding:14px 18px 6px;overflow:hidden}
+  .chat > *{flex:0 0 auto}
+  .row{display:flex;gap:8px;max-width:76%;align-items:flex-start}
+  .row.me{align-self:flex-end;flex-direction:row-reverse}
+  .row .col > *{flex:0 0 auto}
+  .row .av{width:28px;height:28px;border-radius:7px;flex:none;display:grid;place-items:center;font-size:10.5px;font-weight:600;color:#fff;background:var(--avatar)}
+  .row .col{display:flex;flex-direction:column;gap:4px;min-width:0}
+  .row.me .col{align-items:flex-end}
+  .bub{background:var(--other);color:var(--text);border:1px solid var(--line-soft);border-radius:8px;padding:7px 10px;font-size:13px;line-height:1.5}
+  .row.me .bub{background:var(--me);border-color:transparent}
+  .meta-line{font-size:10.5px;color:var(--faint);font-variant-numeric:tabular-nums}
+  .cursor{display:inline-block;width:2px;height:13px;background:var(--accent);vertical-align:-2px;margin-left:2px;animation:blink 1.05s steps(1) infinite}
   @keyframes blink{50%{opacity:0}}
-  .meta{font-size:10.5px; color:var(--faint); align-self:flex-end; padding:0 4px}
 
-  /* ── 引擎排队条（方案里唯一的「引擎真相」指示） ── */
-  .qstrip{
-    display:flex; gap:8px; align-items:center; flex-wrap:wrap;
-    padding:8px 12px; margin:0 18px; border-radius:10px;
-    background:var(--accent-soft); border:1px solid var(--accent-tint);
-  }
-  .qstrip .qlabel{font-size:11px; color:#0c8a4e; font-weight:600; flex:none}
-  .qchip{
-    display:inline-flex; gap:6px; align-items:center; font-size:11.5px;
-    background:#fff; border:1px solid var(--accent-tint); border-radius:6px;
-    padding:3px 8px; color:#0c8a4e;
-  }
-  .qchip .mode{
-    font-size:10px; font-weight:700; border-radius:3px; padding:1px 4px;
-    background:var(--accent); color:#fff; letter-spacing:.02em;
-  }
-  .qchip.st {background:var(--warn-soft); border-color:#f3d9a4; color:#96650f}
-  .qchip.st .mode{background:var(--warn)}
-  .qchip.fu {background:var(--accent-soft); border-color:var(--accent-tint); color:#0c8a4e}
-  .qchip.fu .mode{background:var(--accent)}
-  .qchip.bad{background:var(--danger-soft); border-color:#f6c9c7; color:#a33}
-  .qchip.bad .mode{background:var(--danger)}
-  .qstrip .empty{font-size:11px; color:#0c8a4e; opacity:.75}
+  /* ── 输入区（照 composer.rs：浅灰 well + 白卡 + 工具条） ── */
+  .well{flex:none;padding:8px 10px 10px;background:var(--well)}
+  .card{background:var(--panel);border:1px solid var(--hairline);border-radius:12px;box-shadow:var(--card-shadow);padding:10px 12px 4px}
+  .card .input{font-size:13.5px;line-height:20px;min-height:40px;color:var(--text)}
+  .card .input .ph{color:var(--faint)}
+  .bar{display:flex;align-items:center;gap:3px;padding:2px 0 6px}
+  .tools{display:flex;align-items:center;gap:1px;color:var(--tool)}
+  .tools .ti{width:28px;height:28px;display:grid;place-items:center;border-radius:5px}
+  .tools .ti.wide{width:34px;gap:0;display:flex;justify-content:center}
+  .tools .ti.off{color:var(--disabled)}
+  .grow{flex:1}
+  .send{height:26px;padding:0 13px;border-radius:4px;background:var(--accent);color:var(--on-accent);font-size:12.5px;display:grid;place-items:center;font-weight:500}
+  .stop{height:26px;padding:0 11px;border-radius:4px;background:var(--surface);color:var(--danger);font-size:12.5px;display:flex;align-items:center;gap:5px;border:1px solid var(--line)}
+  .hintrow{font-size:10.5px;color:var(--faint);padding:0 2px 2px}
+  .kbd{font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:10px;border:1px solid var(--line-strong);border-bottom-width:2px;border-radius:4px;padding:0 3px;color:var(--text2);background:var(--panel)}
 
-  /* ── Composer（照 demo2 1 号规格书：真字号真栏宽） ── */
-  .composer{
-    background:var(--well); padding:8px 10px 10px; position:relative;
+  /* ══════════════ 六套皮（照 theme.rs 的 Palette，按方案语义挂） ══════════════ */
+  .skin-default{
+    --rail:#2e2e2e; --rail-hover:#3a3a3a; --rail-idle:#9a9a9a;
+    --list:#f7f7f7; --chat:#ededed; --panel:#fff; --panel-alt:#fafafa; --surface:#f6f6f6;
+    --overlay:#fff; --me:#95ec69; --other:#fff;
+    --text:#1a1a1a; --text2:#333; --muted:#999; --faint:#aaa; --on-accent:#fff;
+    --line:#e6e6e6; --line-strong:#e2e2e2; --line-soft:#eee; --hairline:rgba(0,0,0,.05);
+    --accent:#07c160; --accent-hover:#06ad56; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f; --accent-tint:rgba(7,193,96,.13);
+    --danger:#d32f2f; --danger-soft:#fff1f0; --danger-fg:#c0392b; --warn:#c77700; --warn-soft:#fff8ee;
+    --ok:#079c50; --ok-fg:#2e7d32; --badge:#fa5151; --disabled:#b2b2b2; --avatar:#7ba7d7;
+    --hover:#f2f2f2; --selected:#d9d9d9; --well:#f2f2f2; --tool:#4d5156; --code:#f4f4f4;
+    --win-r:10px; --win-border:#dcdcdc; --win-shadow:0 16px 44px rgba(0,0,0,.16); --card-shadow:0 1px 3px rgba(0,0,0,.08);
+    --tb-bg:#f7f7f7; --radius:8px; --scrim:rgba(0,0,0,.16);
   }
-  .card{
-    background:var(--panel); border-radius:12px; border:1px solid rgba(0,0,0,.05);
-    box-shadow:0 1px 3px rgba(0,0,0,.08); overflow:hidden;
+  .skin-mono{
+    --rail:#000; --rail-hover:#141414; --rail-idle:#6b6b6b;
+    --list:#000; --chat:#000; --panel:#000; --panel-alt:#0a0a0a; --surface:#0a0a0a;
+    --overlay:#0a0a0a; --me:#1a1a1a; --other:#0a0a0a;
+    --text:#fff; --text2:#d2d2d2; --muted:#b0b0b0; --faint:#8a8a8a; --on-accent:#000;
+    --line:#fff; --line-strong:#fff; --line-soft:#2a2a2a; --hairline:rgba(255,255,255,.22);
+    --accent:#fff; --accent-hover:#e6e6e6; --accent-soft:#1a1a1a; --accent-fg:#fff; --accent-tint:rgba(255,255,255,.1);
+    --danger:#ff4d4d; --danger-soft:#2a0f0f; --danger-fg:#ff4d4d; --warn:#fff; --warn-soft:#1a1a1a;
+    --ok:#fff; --ok-fg:#fff; --badge:#ff4d4d; --disabled:#5f5f5f; --avatar:#fff;
+    --hover:#141414; --selected:#1f1f1f; --well:#0d0d0d; --tool:#d2d2d2; --code:#141414;
+    --win-r:0; --win-border:#000; --win-shadow:0 16px 44px rgba(0,0,0,.3); --card-shadow:none;
+    --tb-bg:#000; --radius:0; --scrim:rgba(0,0,0,.55);
   }
-  .input{
-    min-height:44px; max-height:172px; overflow-y:auto; padding:10px 12px 4px;
-    font-size:13.5px; line-height:20px; color:var(--text);
+  .skin-paper{
+    --rail:#f0f0ee; --rail-hover:#e6e6e3; --rail-idle:#9298a0;
+    --list:#fbfbfa; --chat:#fbfbfa; --panel:#fff; --panel-alt:#f5f5f3; --surface:#f5f5f3;
+    --overlay:#fff; --me:#f0f0ee; --other:#fff;
+    --text:#171a1c; --text2:#62686d; --muted:#9298a0; --faint:#b9bec3; --on-accent:#fff;
+    --line:#e6e6e3; --line-strong:#d8d8d4; --line-soft:#efefec; --hairline:rgba(0,0,0,.06);
+    --accent:#171a1c; --accent-hover:#2e3236; --accent-soft:#f5f5f3; --accent-fg:#171a1c; --accent-tint:rgba(23,26,28,.06);
+    --danger:#c4362b; --danger-soft:#f8eae8; --danger-fg:#c4362b; --warn:#a9761d; --warn-soft:#f8f1e3;
+    --ok:#2c8a5e; --ok-fg:#2c8a5e; --badge:#c4362b; --disabled:#b9bec3; --avatar:#171a1c;
+    --hover:#f5f5f3; --selected:#ececea; --well:#f5f5f3; --tool:#4a4f53; --code:#f5f5f3;
+    --win-r:3px; --win-border:#d8d8d4; --win-shadow:0 14px 40px rgba(0,0,0,.14); --card-shadow:0 1px 2px rgba(0,0,0,.06);
+    --tb-bg:#fff; --radius:2px; --scrim:rgba(0,0,0,.16);
   }
-  .input[contenteditable]:empty::before{
-    content:attr(data-ph); color:var(--faint);
+  .skin-industrial{
+    --rail:#e9e6e0; --rail-hover:#dedad3; --rail-idle:#8d8a82;
+    --list:#f4f2ee; --chat:#f4f2ee; --panel:#fff; --panel-alt:#efece7; --surface:#fff;
+    --overlay:#fff; --me:#efece7; --other:#fff;
+    --text:#14150f; --text2:#5f5d55; --muted:#8d8a82; --faint:#b9b6ad; --on-accent:#fff;
+    --line:#14150f; --line-strong:#14150f; --line-soft:#d8d5cd; --hairline:#14150f;
+    --accent:#14150f; --accent-hover:#2a2b22; --accent-soft:#efece7; --accent-fg:#14150f; --accent-tint:rgba(20,21,15,.1);
+    --danger:#a8281c; --danger-soft:#f6e6e3; --danger-fg:#a8281c; --warn:#8a6113; --warn-soft:#f4ecdc;
+    --ok:#1d6b46; --ok-fg:#1d6b46; --badge:#a8281c; --disabled:#b9b6ad; --avatar:#14150f;
+    --hover:#efece7; --selected:#e6e2da; --well:#efece7; --tool:#14150f; --code:#efece7;
+    --win-r:0; --win-border:#14150f; --win-shadow:0 14px 40px rgba(0,0,0,.16); --card-shadow:none;
+    --tb-bg:#fff; --radius:0; --scrim:rgba(0,0,0,.18);
   }
-  .genhint{
-    padding:6px 12px 2px; font-size:11px; color:var(--gen-hint,#8a8a8a);
+  .skin-cyber{
+    --rail:#2a2d30; --rail-hover:#34383b; --rail-idle:#8a9095;
+    --list:#303336; --chat:#232628; --panel:#34373a; --panel-alt:#2d3033; --surface:#3b3e42;
+    --overlay:#35383c; --me:#3d4145; --other:#34373a;
+    --text:#e8eaec; --text2:#b0b4b8; --muted:#83888d; --faint:#5c6166; --on-accent:#1a0f06;
+    --line:#454a4e; --line-strong:#575d62; --line-soft:#393d40; --hairline:rgba(255,255,255,.09);
+    --accent:#ff6b1a; --accent-hover:#ff8038; --accent-soft:#3d2a1c; --accent-fg:#ff8a4d; --accent-tint:rgba(255,107,26,.16);
+    --danger:#ff4d3d; --danger-soft:#3a1d1a; --danger-fg:#ff7a6a; --warn:#ffb020; --warn-soft:#3a2e14;
+    --ok:#4dd08a; --ok-fg:#6ee0a0; --badge:#ff4d3d; --disabled:#5c6166; --avatar:#4a4f54;
+    --hover:#383c3f; --selected:#40454a; --well:#1f2224; --tool:#b0b4b8; --code:#3b3e42;
+    --win-r:0; --win-border:#575d62; --win-shadow:0 18px 46px rgba(0,0,0,.4); --card-shadow:0 1px 3px rgba(0,0,0,.3);
+    --tb-bg:#2d3033; --radius:0; --scrim:rgba(0,0,0,.55);
   }
-  .bar{
-    display:flex; align-items:center; gap:8px; padding:2px 8px 8px;
+  .skin-amber{
+    --rail:#090806; --rail-hover:#17150f; --rail-idle:#6f6656;
+    --list:#0d0c0a; --chat:#0d0c0a; --panel:#12110e; --panel-alt:#17150f; --surface:#17150f;
+    --overlay:#12110e; --me:#241f14; --other:#17150f;
+    --text:#f0e9dc; --text2:#d6c9ae; --muted:#b4a88e; --faint:#968c78; --on-accent:#14110c;
+    --line:#251f18; --line-strong:#322a1f; --line-soft:#1c1712; --hairline:rgba(232,163,61,.18);
+    --accent:#e8a33d; --accent-hover:#f2b455; --accent-soft:#2a2113; --accent-fg:#e8a33d; --accent-tint:rgba(232,163,61,.15);
+    --danger:#d8705f; --danger-soft:#2a1712; --danger-fg:#d8705f; --warn:#e8a33d; --warn-soft:#2a2113;
+    --ok:#7fb489; --ok-fg:#7fb489; --badge:#d8705f; --disabled:#6b6354; --avatar:#e8a33d;
+    --hover:#17150f; --selected:#211d15; --well:#0a0908; --tool:#d6c9ae; --code:#17150f;
+    --win-r:0; --win-border:#322a1f; --win-shadow:0 18px 46px rgba(0,0,0,.5); --card-shadow:0 1px 3px rgba(0,0,0,.5);
+    --tb-bg:#0a0908; --radius:0; --scrim:rgba(0,0,0,.6);
   }
-  .tools{display:flex; align-items:center; gap:8px; opacity:.4}
-  .tools .ic{width:28px; height:28px; display:grid; place-items:center; color:#4d5156; font-size:15px}
-  .tools .wide{width:34px}
-  .grow{flex:1; min-width:0; font-size:10px; color:var(--faint);
-    overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:0 4px}
-  .send{
-    height:26px; padding:0 14px; border-radius:4px; font-size:12.5px;
-    background:var(--accent); color:#fff; cursor:pointer; flex:none;
-  }
-  .send.idle{background:var(--disabled); color:var(--disabled-fg); cursor:default}
-  .stop{
-    height:26px; padding:0 12px; border-radius:4px; font-size:12.5px;
-    background:var(--well); color:var(--danger); cursor:pointer; flex:none;
-  }
-
-  /* ── 忙时发送选择（本次 demo 的核心新控件） ── */
-  .busychoice{
-    display:none; align-items:center; gap:10px; flex-wrap:wrap;
-    padding:6px 12px 0; font-size:11.5px; color:var(--muted);
-  }
-  .busychoice.show{display:flex}
-  .seg{display:inline-flex; border:1px solid var(--line); border-radius:6px; overflow:hidden}
-  .seg button{
-    font:inherit; font-size:11.5px; padding:4px 10px; border:none; background:#fff;
-    color:var(--text-2); cursor:pointer;
-  }
-  .seg button+button{border-left:1px solid var(--line)}
-  .seg button[aria-pressed="true"]{background:#1a1a1a; color:#fff}
-  .seg button[disabled]{opacity:.4; cursor:default}
-  .busychoice .why{font-size:11px; color:var(--muted)}
-
-  /* ── 失败恢复 ── */
-  .failbar{
-    display:none; align-items:center; gap:10px; margin:8px 18px 0;
-    background:var(--danger-soft); border:1px solid #f6c9c7; border-radius:8px;
-    padding:7px 10px; font-size:12px; color:#a33;
-  }
-  .failbar.show{display:flex}
-  .failbar .retry{
-    margin-left:auto; font:inherit; font-size:11.5px; padding:3px 10px;
-    border-radius:4px; border:1px solid #f6c9c7; background:#fff; color:#a33; cursor:pointer;
-  }
-
-  /* ── 发件箱抽屉（浮层，340px） ── */
-  .drawer{
-    position:absolute; top:8px; right:8px; width:340px; max-height:420px;
-    background:var(--panel); border:1px solid var(--line); border-radius:10px;
-    box-shadow:0 12px 30px rgba(0,0,0,.18); display:flex; flex-direction:column;
-    overflow:hidden; z-index:5;
-  }
-  .drawer .head{
-    display:flex; align-items:center; gap:8px; padding:0 14px; height:38px;
-    border-bottom:1px solid var(--line-soft); background:var(--surface); flex:none;
-  }
-  .drawer .head .t{font-size:12.5px; font-weight:600}
-  .drawer .head .s{flex:1; font-size:11px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
-  .drawer .list{flex:1; overflow-y:auto}
-  .drow{
-    padding:9px 14px; border-bottom:1px solid var(--line-soft); display:flex; flex-direction:column; gap:4px;
-  }
-  .drow .r1{display:flex; gap:6px; align-items:center; font-size:11px; color:var(--muted)}
-  .drow .r1 .sess{overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1}
-  .drow .r2{font-size:12.5px; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
-  .drow .r3{display:flex; gap:8px; align-items:center; font-size:11px; color:var(--muted)}
-  .drow .r3 .grow{flex:1}
-  .drow .chip{
-    font-size:11px; padding:1px 5px; border-radius:4px; cursor:pointer;
-    color:var(--link,#576b95); text-decoration:none;
-  }
-  .drow .chip.danger{color:var(--danger)}
-  .drow .chip.off{color:var(--faint); cursor:default; text-decoration:none}
-  .badge{
-    font-size:10px; font-weight:700; border-radius:3px; padding:1px 4px; color:#fff; flex:none;
-  }
-  .badge.local{background:#8a8a8a}
-  .badge.engine{background:var(--accent)}
-  .badge.engine.st{background:var(--warn)}
-  .badge.engine.bad{background:var(--danger)}
-  .drawer .empty{padding:18px 14px; font-size:11.5px; color:var(--muted); line-height:1.7}
-
-  .cap{margin-top:26px; display:flex; flex-direction:column; gap:10px; max-width:1060px}
-  .cap .blk{
-    background:#fff; border:1px solid var(--line); border-radius:10px; padding:12px 16px;
-    font-size:12.5px; color:#333; line-height:1.7;
-  }
-  .cap .blk h3{font-size:13px; font-weight:600; margin-bottom:6px}
-  .cap .blk ul{margin:6px 0 0 1.2em}
-  .cap .blk li{margin:3px 0}
-  code{background:#f2f2f2; border-radius:4px; padding:1px 5px; font-size:11.5px}
 </style>
 </head>
 <body>
-<h1>Desk-A4 · Inbox / Composer 与本地发件箱 v2</h1>
-<div class="sub">微信的骨架 + Tesla 的设计语言 · Composer 忙时发送 / 队列状态 / 失败恢复 · 真字号（正文 13.5 / 按钮 12.5 / 队列条 11.5）真栏宽（内容区 774 / 抽屉 340）</div>
+<svg style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true"><defs>
+  <symbol id="i-chat" viewBox="0 0 20 20"><path d="M3 4.2h14v9.2H8.4L5 16.5v-3.1H3z"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 20 20"><path d="M3 3h6v6H3zM11 3h6v6h-6zM3 11h6v6H3zM11 11h6v6h-6z"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 20 20"><path d="M11 2 4 11h6l-1 7 7-9.5h-5z"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 20 20"><path d="M2 5h6l2 2h8v9H2z"/></symbol>
+  <symbol id="i-cube" viewBox="0 0 20 20"><path d="M10 2 2 6.5v7L10 18l8-4.5v-7zM2 6.5 10 11l8-4.5M10 11v7"/></symbol>
+  <symbol id="i-db" viewBox="0 0 20 20"><ellipse cx="10" cy="4.5" rx="6.5" ry="2.6"/><path d="M3.5 4.5v11c0 1.4 2.9 2.6 6.5 2.6s6.5-1.2 6.5-2.6v-11"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3"/><path d="M10 2v2.4M10 15.6V18M2 10h2.4M15.6 10H18M4.4 4.4l1.7 1.7M13.9 13.9l1.7 1.7M15.6 4.4l-1.7 1.7M6.1 13.9l-1.7 1.7"/></symbol>
+  <symbol id="i-info" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M10 9.2v5M10 6.2v.1"/></symbol>
+  <symbol id="i-smile" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M6.9 8.1v.1M13.1 8.1v.1M6.7 11.8c.9 1.5 2.1 2.2 3.3 2.2s2.4-.7 3.3-2.2"/></symbol>
+  <symbol id="i-hex" viewBox="0 0 20 20"><path d="M10 2.6 16.4 6.3v7.4L10 17.4 3.6 13.7V6.3z"/><path d="M10 7.2v5.6"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 20 20"><path d="M14.4 6 8.2 12.2a2.4 2.4 0 0 0 3.4 3.4L17.5 9.6a4.3 4.3 0 0 0-6-6L5 10"/></symbol>
+  <symbol id="i-scissors" viewBox="0 0 20 20"><circle cx="5.6" cy="14.4" r="2.1"/><circle cx="14.4" cy="14.4" r="2.1"/><path d="M7.1 12.9 15 3.2M12.9 12.9 5 3.2"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 20 20"><rect x="8" y="2.6" width="4" height="9" rx="2"/><path d="M5.4 10.2a4.6 4.6 0 0 0 9.2 0M10 14.8v2.6"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 20 20"><path d="M10 2v9.5M6.2 6h7.6M8.2 11.5h3.6L10 17z"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 20 20"><path d="M3.5 8h8.2a4.2 4.2 0 0 1 0 8.4H7"/><path d="M6.8 4.2 3 8l3.8 3.8"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M10 6v4.4l3 1.9"/></symbol>
+  <symbol id="i-check" viewBox="0 0 20 20"><path d="M4 10.6 8.1 14.6 16 5.4"/></symbol>
+  <symbol id="i-x" viewBox="0 0 20 20"><path d="M5 5l10 10M15 5 5 15"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 20 20"><path d="M5.2 7.6 10 12.4l4.8-4.8"/></symbol>
+  <symbol id="i-turn" viewBox="0 0 20 20"><path d="M6 3v7.4a3.2 3.2 0 0 0 3.2 3.2H15"/><path d="M11.4 10.4 15 13.6l-3.6 3.2"/></symbol>
+  <symbol id="i-queue" viewBox="0 0 20 20"><path d="M3 5h14M3 10h10M3 15h5"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 20 20"><path d="M3 17l.9-3.6 9-9 3.6 3.6-9 9zM11.6 5.5l2.9 2.9"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 20 20"><path d="M16.2 6.2A6.6 6.6 0 1 0 17 11"/><path d="M16.6 2.6v4h-4"/></symbol>
+  <symbol id="i-ban" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M5 5l10 10"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 20 20"><path d="M10 3 2.6 16.4h14.8z"/><path d="M10 8.2v3.6M10 14.2v.1"/></symbol>
+  <symbol id="i-stack" viewBox="0 0 20 20"><path d="M10 2.8 17 6.4 10 10 3 6.4z"/><path d="M3 10.6 10 14.2l7-3.6M3 14.2 10 17.8l7-3.6"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 20 20"><path d="M3.6 6h12.8M8 6V3.8h4V6M5.6 6l.9 11h7l.9-11"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 20 20"><path d="M3 10h13M11 5l5 5-5 5"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 20 20"><path d="M4.5 2.5v15M4.5 3.5h10l-1.6 3.7 1.6 3.8h-10"/></symbol>
+</defs></svg>
 
-<div class="tabs" role="tablist">
-  <button aria-selected="true" onclick="tab('a')">方案 A · 忙时选择行（分段控件）</button>
-  <button aria-selected="false" onclick="tab('b')">方案 B · 发送键长按语义（默认追问）</button>
-</div>
+<div class="page">
+  <h1>Desk-A4 · 忙时投递与本地发件箱 · 十个方案</h1>
+  <p class="lede">
+    同一件事的十种做法：忙时回车到底去哪儿、排队的真相在哪儿、停止时留还是撤、409 之后话回到哪儿。
+    底座是现有皮的<b>三栏骨架</b>（图标条 60px · 会话 280px · 聊天底 <code>#ededed</code>）与
+    <code>theme.rs</code> 的真实 token；颜色可以按方案换皮，骨架不动。
+    <br>steer 在部署引擎上<b>未声明</b>（<code>capabilities.agent.features.steer = false</code>）：
+    本页凡虚线 / 带「未声明」的插话口都是禁用形态，实线是引擎接线后的样子 —— 两边都画，免得落地时再猜。
+  </p>
 
-<p class="note">
-<b>这一版想干什么</b>：忙的时候回车到底把这句话送到哪儿 —— 引擎 inbox 的 <code>steer</code>（插进当前 run）或 <code>followUp</code>（随后追问）。
-六态全在这一个画布里：<b>① 本地待发</b>（离线进发件箱，抽屉里可编辑/撤回）、<b>② 引擎排队</b>（已受理，引擎为真相，队列条显示）、<b>③ 插话</b>、<b>④ 随后追问</b>、<b>⑤ 停止保留</b>（abort 后排队项留着）、<b>⑥ 停止撤销</b>（abort 后撤掉）。
-本地发件箱与引擎 inbox 是两份状态，界面分开说清：<b>灰色徽章 = 本地未送达</b>，<b>绿色/黄色徽章 = 引擎已排队</b>。远端没有单独撤销端点时，本地「撤回」只对本地条目生效，不谎称撤销了远端。
-</p>
-
-<!-- ═══════════════ 方案 A：分段控件 ═══════════════ -->
-<div id="win-a" class="win">
-  <div class="titlebar">
-    <span class="brand">NousDesk</span><span class="spacer"></span>
-    <span class="pill">发件箱 <b>2</b></span>
+  <div class="switcher" role="tablist" aria-label="方案">
+    <button role="tab" data-go="s01" aria-selected="true"><span class="no">01</span><span class="name">投递侧栏</span><span class="intent">队列做成常驻第三栏，状态不用在聊天里猜</span></button>
+    <button role="tab" data-go="s02"><span class="no">02</span><span class="name">气泡即状态</span><span class="intent">待发/排队/撤销全部长在气泡本体上</span></button>
+    <button role="tab" data-go="s03"><span class="no">03</span><span class="name">Composer 一身多职</span><span class="intent">不新增面板，状态压进输入框的形态里</span></button>
+    <button role="tab" data-go="s04"><span class="no">04</span><span class="name">托盘与两张表</span><span class="intent">本地待发和引擎回执各一张表，列对齐</span></button>
+    <button role="tab" data-go="s05"><span class="no">05</span><span class="name">投递管线仪表</span><span class="intent">把每条消息画成走管线的方块与灯位</span></button>
+    <button role="tab" data-go="s06"><span class="no">06</span><span class="name">投稿树</span><span class="intent">中栏改成树：run 是父，投递是子节点</span></button>
+    <button role="tab" data-go="s07"><span class="no">07</span><span class="name">Ctrl K 投递面板</span><span class="intent">忙时回车弹意图面板，纯键盘、零常驻</span></button>
+    <button role="tab" data-go="s08"><span class="no">08</span><span class="name">存稿夹</span><span class="intent">未寄出的话当成稿纸存稿，卡片叠着放</span></button>
+    <button role="tab" data-go="s09"><span class="no">09</span><span class="name">悬浮投递日志</span><span class="intent">右下一块可折叠浮窗，按事件日志读</span></button>
+    <button role="tab" data-go="s10"><span class="no">10</span><span class="name">下一轮预演</span><span class="intent">分屏：右边先演「现在停，下一轮收到什么」</span></button>
   </div>
-  <div class="body">
-    <div class="rail">
-      <div class="ic" aria-current="true">✉</div><div class="ic">▦</div><div class="ic">★</div>
-      <div class="ic">⚙</div><div class="ic">ⓘ</div>
-    </div>
-    <div class="list">
-      <div class="lrow" aria-current="true"><div class="av">A</div><div class="t">Agent 对齐周会</div></div>
-      <div class="lrow"><div class="av">B</div><div class="t">j1900 部署清单</div></div>
-      <div class="lrow"><div class="av">C</div><div class="t">写作 · 周报</div></div>
-    </div>
-    <div class="main">
-      <div class="chat">
-        <div class="round">
-          <div class="row bot"><div class="av">AI</div><div class="bubble">好的，我先把三栏布局对一遍，再看 Composer 的忙时语义。</div></div>
-          <div class="row me"><div class="av">我</div><div class="bubble">对，重点是回车在忙时不能石沉大海。</div></div>
-          <div class="row bot"><div class="av">AI</div><div class="bubble">正在核对 inbox 契约<span class="cursor"></span></div></div>
-        </div>
-      </div>
 
-      <!-- ② 引擎排队条：引擎已受理的 steer/followUp -->
-      <div class="qstrip" id="qstrip-a">
-        <span class="qlabel">引擎排队 2</span>
-        <span class="qchip fu"><span class="mode">followUp</span>追问：锚复用了吗？</span>
-        <span class="qchip st"><span class="mode">steer</span>插一句：先看 A 方案</span>
-      </div>
-
-      <div class="composer">
-        <div class="card">
-          <div class="input" contenteditable="true" data-ph="忙时也可以发 —— 选好去向再回车"></div>
-          <!-- ③④ 忙时发送选择 -->
-          <div class="busychoice show" id="bc-a">
-            <span>忙时发送：</span>
-            <span class="seg" role="group" aria-label="忙时去向">
-              <button aria-pressed="false" onclick="pick(this)">插话 steer</button>
-              <button aria-pressed="true" onclick="pick(this)">随后追问 followUp</button>
-              <button aria-pressed="false" disabled title="引擎未声明 steer">插话（不可用）</button>
-            </span>
-            <span class="why" id="bcwhy-a">引擎收 followUp（queue 别名）；steer 未声明时灰掉，不悄悄换行为</span>
-          </div>
-          <div class="genhint">正在生成 —— 按上面选的去向发送，或点「停止」</div>
-          <div class="bar">
-            <span class="tools">
-              <span class="ic">⬡</span><span class="ic">📁</span><span class="ic wide">✂⌄</span><span class="ic">🎤</span>
-            </span>
-            <span class="grow">表情 / 更多 / 文件 / 截图 / 语音：引擎暂不支持，按钮已禁用</span>
-            <span class="stop">停 止</span>
-          </div>
-        </div>
-      </div>
-
-      <!-- ⑧ 失败恢复：409 拒绝后正文回输入框 -->
-      <div class="failbar show" id="fail-a">
-        <span>引擎拒收：ConversationBusy（409）—— 正文已回到输入框，不自动重试</span>
-        <button class="retry">用同一锚重试</button>
-      </div>
-    </div>
-
-    <!-- ① 本地待发抽屉 -->
-    <div class="drawer" id="drawer-a">
-      <div class="head">
-        <span class="t">发件箱</span>
-        <span class="s">2 条 · 恢复连接后按序发送</span>
-        <span style="cursor:pointer;color:var(--muted)">✕</span>
-      </div>
-      <div class="list">
-        <div class="drow">
-          <div class="r1"><span class="badge local">本地</span><span class="sess">Agent 对齐周会</span></div>
-          <div class="r2">离线时发的这条：引擎还没受理，本机保存中</div>
-          <div class="r3"><span>刚刚 · 18 字 · 第 1 次尝试</span><span class="grow"></span>
-            <span class="chip">编辑</span><span class="chip">立即发送</span><span class="chip danger">撤回</span></div>
-        </div>
-        <div class="drow">
-          <div class="r1"><span class="badge local">本地</span><span class="sess">Agent 对齐周会</span></div>
-          <div class="r2">第二条离线消息（同锚复用，重启后同顺序）</div>
-          <div class="r3"><span>2 分钟前 · 9 字 · 第 1 次尝试</span><span class="grow"></span>
-            <span class="chip">编辑</span><span class="chip">立即发送</span><span class="chip danger">撤回</span></div>
-        </div>
-      </div>
-    </div>
+  <div class="legend">
+    <span><i class="lg-local"></i>本地待发（引擎未受理）</span>
+    <span><i class="lg-acc"></i>引擎已受理 · followUp</span>
+    <span><i class="lg-steer"></i>steer（未声明 / 接线后）</span>
+    <span><i class="lg-keep"></i>停止 · keep</span>
+    <span><i class="lg-withdraw"></i>停止 · withdraw</span>
+    <span><i class="lg-reject"></i>409 拒收 · 正文回输入框</span>
+    <span style="color:#777">同一份场景：会话「Agent 对齐周会」14:28–14:32，两条离线、两条已受理、一次 409。</span>
   </div>
-</div>
 
-<!-- ═══════════════ 方案 B：默认追问 + 键位语义 ═══════════════ -->
-<div id="win-b" class="win" style="display:none; margin-top:26px">
-  <div class="titlebar">
-    <span class="brand">NousDesk</span><span class="spacer"></span>
-    <span class="pill">发件箱 <b>2</b></span>
-  </div>
-  <div class="body">
-    <div class="rail">
-      <div class="ic" aria-current="true">✉</div><div class="ic">▦</div><div class="ic">★</div>
-      <div class="ic">⚙</div><div class="ic">ⓘ</div>
-    </div>
-    <div class="list">
-      <div class="lrow" aria-current="true"><div class="av">A</div><div class="t">Agent 对齐周会</div></div>
-      <div class="lrow"><div class="av">B</div><div class="t">j1900 部署清单</div></div>
-      <div class="lrow"><div class="av">C</div><div class="t">写作 · 周报</div></div>
-    </div>
-    <div class="main">
-      <div class="chat">
-        <div class="round">
-          <div class="row bot"><div class="av">AI</div><div class="bubble">先核对三栏布局。</div></div>
-          <div class="row me"><div class="av">我</div><div class="bubble">回车在忙时不能石沉大海。</div></div>
-          <div class="row bot"><div class="av">AI</div><div class="bubble">正在核对 inbox 契约<span class="cursor"></span></div></div>
-        </div>
-      </div>
+<style>
+  /* 共用小件（十个方案都用，但形态各自改） */
+  .mk{
+    display:inline-grid;place-items:center;width:14px;height:14px;border-radius:50%;
+    font-size:9.5px;font-style:normal;font-weight:600;font-variant-numeric:tabular-nums;
+    background:var(--text);color:var(--panel);flex:none;line-height:1;
+  }
+  .chip{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;border-radius:99px;padding:2px 7px;border:1px solid var(--line-strong);color:var(--text2);white-space:nowrap}
+  .chip.acc{background:var(--accent-soft);border-color:transparent;color:var(--accent-fg)}
+  .chip.gray{background:var(--hover);border-color:transparent;color:var(--muted)}
+  .chip.bad{background:var(--danger-soft);border-color:transparent;color:var(--danger-fg)}
+  .chip.warn{background:var(--warn-soft);border-color:transparent;color:var(--warn)}
+  .chip.dash{border-style:dashed;color:var(--disabled);border-color:var(--disabled)}
+  .mono{font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
+  .btn{font-size:11.5px;border-radius:6px;padding:3px 9px;border:1px solid var(--line-strong);background:var(--panel);color:var(--text2);display:inline-flex;align-items:center;gap:4px}
+  .btn.key{background:var(--text);color:var(--panel);border-color:var(--text)}
+  .btn.ghost{border-color:transparent;background:transparent;color:var(--muted)}
+  .btn.danger{color:var(--danger);border-color:var(--line-strong)}
+  .btn.pk{background:var(--accent);color:var(--on-accent);border-color:transparent}
+  .hr{height:1px;background:var(--line);margin:0}
+</style>
 
-      <div class="qstrip">
-        <span class="qlabel">引擎排队 2</span>
-        <span class="qchip fu"><span class="mode">followUp</span>追问：锚复用了吗？</span>
-        <span class="qchip st"><span class="mode">steer</span>插一句：先看 A 方案</span>
-      </div>
+<!-- ═══════════════════════════════════════════════════════════════
+     01 · 投递侧栏 —— 队列是常驻的第三栏
+     ═══════════════════════════════════════════════════════════════ -->
+<section class="scene on" id="s01">
+<style>
+  #s01 .main{flex-direction:row}
+  #s01 .chatcol{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--chat)}
+  #s01 .deliver{width:300px;flex:none;background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+  #s01 .dhead{padding:8px 12px 7px;border-bottom:1px solid var(--line)}
+  #s01 .dhead .t{display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600}
+  #s01 .dhead .t .n{font-size:10.5px;font-weight:600;color:var(--muted);background:var(--hover);border-radius:99px;padding:1px 6px}
+  #s01 .dhead .s{font-size:10.5px;color:var(--muted);margin-top:3px;font-variant-numeric:tabular-nums}
+  #s01 .dbody{flex:1;overflow:hidden;padding:4px 0 6px}
+  #s01 .grp{padding:5px 12px 2px;font-size:10px;letter-spacing:.04em;color:var(--muted);display:flex;align-items:center;gap:5px}
+  #s01 .grp .ln{flex:1;height:1px;background:var(--line-soft)}
+  #s01 .it{display:flex;gap:7px;padding:6px 12px 7px;border-bottom:1px solid var(--line-soft);position:relative}
+  #s01 .it:last-child{border-bottom:0}
+  #s01 .it .rail-{width:3px;border-radius:2px;background:var(--line-strong);flex:none}
+  #s01 .it.q .rail-{background:var(--accent)}
+  #s01 .it.st .rail-{background:var(--warn)}
+  #s01 .it.loc .rail-{background:var(--disabled)}
+  #s01 .it.bad .rail-{background:var(--danger)}
+  #s01 .it .body-{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+  #s01 .it .top{display:flex;align-items:center;gap:5px;font-size:10.5px;color:var(--muted)}
+  #s01 .it .tx{font-size:11.5px;line-height:1.4;color:var(--text)}
+  #s01 .it .low{display:flex;align-items:center;gap:6px;font-size:10px;color:var(--faint);font-variant-numeric:tabular-nums}
+  #s01 .it .acts{display:flex;gap:5px;margin-top:2px}
+  #s01 .it .acts .btn{font-size:10px;padding:1px 6px;white-space:nowrap}
+  #s01 .dfoot{flex:none;border-top:1px solid var(--line);padding:8px 12px;display:flex;flex-direction:column;gap:6px}
+  #s01 .dfoot .lbl{font-size:10px;color:var(--muted)}
+  #s01 .seg{display:flex;background:var(--surface);border-radius:7px;padding:2px;gap:2px}
+  #s01 .seg span{flex:1;text-align:center;font-size:10.5px;padding:3px 0;border-radius:5px;color:var(--muted);white-space:nowrap}
+  #s01 .seg span.on{background:var(--panel);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.1)}
+  #s01 .seg span.off{color:var(--disabled)}
+  #s01 .rejectbar{margin:0 10px 6px;padding:5px 9px;border-radius:7px;background:var(--danger-soft);border:1px solid rgba(211,47,47,.25);font-size:11px;color:var(--danger-fg);display:flex;align-items:center;gap:6px}
+  #s01 .rejectbar .grow{flex:1}
+  #s01 .card .ring{outline:1px solid var(--danger);outline-offset:3px;border-radius:5px}
+  #s01 .busyline{display:flex;align-items:center;gap:4px;font-size:9.5px;color:var(--muted);padding:0 1px 3px;white-space:nowrap;overflow:hidden}
+  #s01 .busyline .on{color:var(--accent-fg);background:var(--accent-soft);border-radius:99px;padding:0 6px}
+  #s01 .busyline .off{color:var(--disabled);border:1px dashed var(--disabled);border-radius:99px;padding:0 6px}
+</style>
 
-      <div class="composer">
-        <div class="card">
-          <div class="input" contenteditable="true" data-ph="回车 = 随后追问（默认）；点「插话」改去向"></div>
-          <div class="busychoice show">
-            <span>忙时发送：</span>
-            <span class="seg" role="group" aria-label="忙时去向">
-              <button aria-pressed="false" onclick="pick(this)" title="插进当前 run 下一步">插话</button>
-              <button aria-pressed="true" onclick="pick(this)">随后追问</button>
-            </span>
-            <span class="why">回车 = 当前选中项；steer 未声明时这一组只亮 followUp</span>
-          </div>
-          <div class="genhint">正在生成 —— 回车按上面选的去向发送</div>
-          <div class="bar">
-            <span class="tools">
-              <span class="ic">⬡</span><span class="ic">📁</span><span class="ic wide">✂⌄</span><span class="ic">🎤</span>
-            </span>
-            <span class="grow">表情 / 更多 / 文件 / 截图 / 语音：引擎暂不支持，按钮已禁用</span>
-            <span class="stop">停 止</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="failbar show">
-        <span>引擎拒收：validation（400）—— 正文已回到输入框，不自动重试</span>
-        <button class="retry">用同一锚重试</button>
-      </div>
-    </div>
-
-    <div class="drawer">
-      <div class="head">
-        <span class="t">发件箱</span>
-        <span class="s">2 条 · 恢复连接后按序发送</span>
-        <span style="cursor:pointer;color:var(--muted)">✕</span>
-      </div>
-      <div class="list">
-        <div class="drow">
-          <div class="r1"><span class="badge local">本地</span><span class="sess">Agent 对齐周会</span></div>
-          <div class="r2">离线时发的这条：引擎还没受理，本机保存中</div>
-          <div class="r3"><span>刚刚 · 18 字 · 第 1 次尝试</span><span class="grow"></span>
-            <span class="chip">编辑</span><span class="chip">立即发送</span><span class="chip danger">撤回</span></div>
-        </div>
-        <div class="drow">
-          <div class="r1"><span class="badge local">本地</span><span class="sess">Agent 对齐周会</span></div>
-          <div class="r2">第二条离线消息（同锚复用，重启后同顺序）</div>
-          <div class="r3"><span>2 分钟前 · 9 字 · 第 1 次尝试</span><span class="grow"></span>
-            <span class="chip">编辑</span><span class="chip">立即发送</span><span class="chip danger">撤回</span></div>
-        </div>
-      </div>
-    </div>
-  </div>
-</div>
-
-<!-- ═══════════════ 六态对照说明 ═══════════════ -->
 <div class="cap">
-  <div class="blk">
-    <h3>六态对照（判据）</h3>
-    <ul>
-      <li><b>① 本地待发</b>：离线 / 5xx 退避用尽 → 进发件箱（灰色「本地」徽章）。可编辑（换锚）、可撤回（只删本地条目，不谎称撤销远端）、按 <code>created_at</code> 顺序补发。</li>
-      <li><b>② 引擎排队</b>：已受理（202）→ 引擎为真相。Composer 上方队列条按引擎 inbox 数组序显示（steer 黄 / followUp 绿），不按 id 重排。</li>
-      <li><b>③ 插话 steer</b>：插进当前 run 下一步（postTools 边界）。引擎未声明时灰掉（方案 A 第三颗），不悄悄换成排队。</li>
-      <li><b>④ 随后追问 followUp</b>：排到 run 之后。部署引擎已收（<code>queue</code> 别名）；默认项。</li>
-      <li><b>⑤ 停止保留</b>：abort 时 <code>onAbort: "keep"</code> 的排队项留着，答下一轮 —— 队列条上该项不消失。</li>
-      <li><b>⑥ 停止撤销</b>：abort 时 <code>onAbort: "withdraw"</code>（缺省）的排队项撤掉 —— 队列条上该项标成已撤销（红），不留在下一轮。</li>
-    </ul>
+  <div class="cap-h"><span class="no">01</span><h2>投递侧栏</h2><span class="tag">常驻 · 集中</span></div>
+  <p class="cap-p"><b>想干什么：</b>把「还没到引擎的话」和「引擎已受理的话」做成主区右侧一条常驻的 300px 投递栏，按生命周期分组（引擎队列 → 本机待发），409 那条贴着输入框，每条左边一根状态色条。聊天区因此窄 300px，换来的是<b>不用滚回气泡</b>就能看见谁在等、等到哪一步、为什么被拒。停止时的 keep/withdraw 是这一栏底部的一组开关，不塞进 composer。</p>
+  <p class="cap-where">位置：主内容区右侧 300px 常驻栏；会话列表 280 不动。皮：默认。</p>
+  <ul class="chips">
+    <li>① 本机待发 ×2</li><li>② 引擎队列 followUp</li><li class="hot">③ steer 未声明（虚线 + 理由）</li>
+    <li>④ 随后追问 = 队列项</li><li>⑤ 停止保留</li><li>⑥ 停止撤销</li><li>⑦ 409 正文回输入框</li>
+  </ul>
+</div>
+
+<div class="stage">
+<div class="win skin-default">
+  <div class="tb">
+    <span class="brand">NousDesk</span>
+    <span class="sess"><svg class="i sm"><use href="#i-chat"/></svg>Agent 对齐周会</span>
+    <span class="grow"></span>
+    <span class="chip gray mono">engine 0.9.4 · contract 1</span>
+    <span class="chip bad">离线 00:41</span>
+    <span class="wbtns"><span>—</span><span>□</span><span class="x">×</span></span>
   </div>
-  <div class="blk">
-    <h3>失败恢复（判据 8）</h3>
-    <p>409 ConversationBusy / ConversationIdle / validation 等拒绝：<b>不自动重试</b>，红条说引擎原话，正文回到输入框（可编辑），「用同一锚重试」按钮幂等重发 —— 不落第二条。</p>
-  </div>
-  <div class="blk">
-    <h3>两份状态不混（判据 4）</h3>
-    <p>本地 outbox 只装<b>尚未被引擎 durable 受理</b>的话；引擎已受理的 followUp/steer 以引擎 inbox 为真相。抽屉里引擎已受理的条目（若展示）标「引擎」徽章且<b>没有撤回按钮</b> —— 远端没有单独撤销端点时不放假按钮。</p>
+  <div class="body">
+    <div class="rail">
+      <div class="av">J</div>
+      <div class="ic" aria-current="true"><svg class="i"><use href="#i-chat"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-grid"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-bolt"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-folder"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-cube"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-db"/></svg></div>
+      <div class="split"></div>
+      <div class="ic"><svg class="i"><use href="#i-gear"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-info"/></svg></div>
+    </div>
+    <div class="list">
+      <div class="lsearch"><svg class="i sm"><use href="#i-queue"/></svg>搜索</div>
+      <div class="lrows">
+        <div class="lrow" aria-current="true"><div class="av">A</div><div class="txt"><div class="nm">Agent 对齐周会</div><div class="pv">正在核对 inbox 契约…</div></div><div class="mt"><span>14:32</span><span class="badge">3</span></div></div>
+        <div class="lrow"><div class="av" style="background:#c9a227">J</div><div class="txt"><div class="nm">j1900 部署清单</div><div class="pv">我：先把 outbox v2 的迁移跑了</div></div><div class="mt"><span>14:12</span><span class="badge dim">2</span></div></div>
+        <div class="lrow"><div class="av" style="background:#6b8e6f">D</div><div class="txt"><div class="nm">Desk-A4 抽屉评审</div><div class="pv">12 条待办已拆</div></div><div class="mt"><span>昨天</span></div></div>
+        <div class="lrow"><div class="av" style="background:#9a7fb0">W</div><div class="txt"><div class="nm">写作 · 周报</div><div class="pv">稿子周四发你</div></div><div class="mt"><span>昨天</span></div></div>
+        <div class="lrow"><div class="av" style="background:#7ba7d7">D</div><div class="txt"><div class="nm">Nous 内核 · D1</div><div class="pv">steer 还没接线</div></div><div class="mt"><span>周一</span></div></div>
+        <div class="lrow"><div class="av" style="background:#b08a7f">R</div><div class="txt"><div class="nm">发布 0.3.0</div><div class="pv">打包脚本过了</div></div><div class="mt"><span>周一</span></div></div>
+      </div>
+    </div>
+    <div class="main">
+      <div class="chatcol">
+        <div class="chat">
+          <div class="row"><div class="av">AI</div><div class="col"><div class="bub">三栏骨架定了：图标条 60、列表 280、聊天底 #ededed。忙时发送这版还是「回车暂不发送」。</div><div class="meta-line">14:28</div></div></div>
+          <div class="row me"><div class="av">我</div><div class="col"><div class="bub">离线那两条必须重启后还在：同锚、同序、同策略。</div></div></div>
+          <div class="row"><div class="av">AI</div><div class="col"><div class="bub">正在核对 inbox 契约：queued 与 placed 分开记，abort 按 onAbort 走 —— 每个 submission 独立结算，不再是一个 pending。<span class="cursor"></span></div><div class="meta-line">14:30</div></div></div>
+          <div class="row me"><div class="av">我</div><div class="col"><div class="bub">右边这一栏就是我要的：本机的和引擎的分开摆，别混在一个 pending 里。</div><div class="meta-line">14:31</div></div></div>
+          <div class="row"><div class="av">AI</div><div class="col"><div class="bub" style="opacity:.65">嗯。等这一轮答完，7c1e04 那条会先起跑；两条离线的在恢复连接后按 created_at 补。</div><div class="meta-line">14:32</div></div></div>
+        </div>
+        <div class="well">
+          <div class="rejectbar"><i class="mk">7</i><svg class="i sm"><use href="#i-warn"/></svg><span style="flex:1"><b>409 ConversationBusy</b> · 未入队，正文已回填</span><span class="btn" style="background:transparent;border-color:rgba(211,47,47,.35);color:inherit;white-space:nowrap">同锚重试</span></div>
+          <div class="card" style="margin-top:8px">
+            <div class="busyline"><span>忙时</span><span class="kbd">⏎</span><span>followUp</span><span style="color:var(--faint)">·</span><span class="kbd" style="color:var(--disabled)">Alt ⏎</span><span style="color:var(--disabled)">插话（features.steer=false，未声明）</span></div>
+            <div class="input ring"><span>先别动 outbox 的盘格式，等 D1 的 409 语义定下来再说。这条刚从拒收里回来。</span></div>
+            <div class="bar">
+              <span class="tools">
+                <span class="ti"><svg class="i"><use href="#i-smile"/></svg></span>
+                <span class="ti"><svg class="i"><use href="#i-hex"/></svg></span>
+                <span class="ti"><svg class="i"><use href="#i-clip"/></svg></span>
+              </span>
+              <span class="grow"></span>
+              <span class="stop"><svg class="i sm"><use href="#i-ban"/></svg>停止</span>
+              <span class="send" style="margin-left:6px">追问</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="deliver">
+        <div class="dhead">
+          <div class="t"><svg class="i sm"><use href="#i-queue"/></svg>投递<span class="n">4</span><span class="grow"></span><span class="chip gray" style="font-size:10px">抽屉化 Ctrl+J</span></div>
+          <div class="s">引擎已受理 2 · 本机待发 2 · 拒收 1（见输入框上方）</div>
+        </div>
+        <div class="dbody">
+          <div class="grp"><span>引擎队列</span><span class="ln"></span><span class="mono">按 engine 顺序</span></div>
+          <div class="it q">
+            <div class="rail-"></div>
+            <div class="body-">
+              <div class="top"><span class="chip acc"><svg class="i sm"><use href="#i-turn"/></svg>followUp</span><span class="mono">#1</span><span>onAbort keep</span><i class="mk">2</i><i class="mk">5</i></div>
+              <div class="tx">锚复用了吗？</div>
+              <div class="low"><span class="mono">anchor 7c1e04</span><span>·</span><span>14:30:52</span><span>·</span><span>run 之后起跑</span></div>
+            </div>
+          </div>
+          <div class="it st">
+            <div class="rail-"></div>
+            <div class="body-">
+              <div class="top"><span class="chip dash"><svg class="i sm"><use href="#i-turn"/></svg>steer</span><span class="chip warn">未声明</span><i class="mk">3</i></div>
+              <div class="tx" style="color:var(--muted)">先看抽屉那条 409</div>
+              <div class="low"><span class="mono">anchor 9ab2f0</span><span>·</span><span>没发出去：features.steer=false</span></div>
+            </div>
+          </div>
+
+          <div class="grp"><span>本机待发</span><span class="ln"></span><span class="mono">created_at ↑</span></div>
+          <div class="it loc">
+            <div class="rail-"></div>
+            <div class="body-">
+              <div class="top"><span class="chip gray">离线</span><span>第 1 次</span><i class="mk">1</i><i class="mk">6</i></div>
+              <div class="tx">先别动 outbox 的盘格式，等 D1 的 409 语义定下来再说。</div>
+              <div class="low"><span class="mono">anchor 4f2a91</span><span>·</span><span>14:31:06</span><span>·</span><span>28 字</span></div>
+              <div class="acts"><span class="btn"><svg class="i sm"><use href="#i-pencil"/></svg>编辑换锚</span><span class="btn">立即发送</span><span class="btn danger">撤回</span></div>
+            </div>
+          </div>
+          <div class="it loc">
+            <div class="rail-"></div>
+            <div class="body-">
+              <div class="top"><span class="chip gray">离线</span><span>第 2 次</span></div>
+              <div class="tx">第二次还是连不上 j1900，回来再看。</div>
+              <div class="low"><span class="mono">anchor 5d80b3</span><span>·</span><span>14:31:20</span><span>·</span><span>backoff 8s</span></div>
+              <div class="acts"><span class="btn"><svg class="i sm"><use href="#i-pencil"/></svg>编辑换锚</span><span class="btn">立即发送</span><span class="btn danger">撤回</span></div>
+            </div>
+          </div>
+
+        </div>
+        <div class="dfoot">
+          <div class="lbl">现在停止，排队这两条怎么办</div>
+          <div class="seg"><span class="on">保留 keep ×1</span><span>撤销 withdraw ×1</span></div>
+          <div class="lbl" style="color:var(--faint)">本地待发不参与 abort：引擎没见过它们。</div>
+        </div>
+      </div>
+    </div>
   </div>
 </div>
+</div>
+</section>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     02 · 气泡即状态 —— 不新增任何面板，状态长在气泡上
+     ═══════════════════════════════════════════════════════════════ -->
+<section class="scene" id="s02">
+<style>
+  #s02 .chat{gap:5px;padding:8px 16px 2px}
+  #s02 .row{max-width:74%}
+  #s02 .well{padding:6px 8px 8px}
+  #s02 .card{padding:7px 10px 3px}
+  #s02 .card .input{min-height:30px}
+  #s02 .bar{padding:1px 0 4px}
+  #s02 .legendbar{padding:4px 14px 0;font-size:9.5px}
+  /* 本机待发：半透明 + 斜纹 + 虚线，一眼「还没出去」 */
+  #s02 .bub.local{
+    background:
+      repeating-linear-gradient(135deg,rgba(255,255,255,.045) 0 5px,rgba(255,255,255,0) 5px 10px),
+      var(--me);
+    border:1px dashed var(--muted) !important;
+    color:var(--text2);
+  }
+  #s02 .bub.local .stamp{display:flex;align-items:center;flex-wrap:wrap;gap:3px 5px;font-size:9.5px;color:var(--muted);margin-top:4px;font-variant-numeric:tabular-nums;white-space:nowrap}
+  #s02 .bub.local .stamp b{color:var(--muted);font-weight:500}
+  /* 引擎已受理：左沿一条实色 + 角标 */
+  #s02 .bub.queued{border-left:2px solid var(--accent) !important;background:var(--me);position:relative}
+  #s02 .bub.queued .ribbon{
+    display:inline-block;margin-bottom:3px;font-size:8.5px;letter-spacing:.02em;white-space:nowrap;
+    background:var(--accent);color:var(--on-accent);border-radius:99px;padding:0 5px;font-variant-numeric:tabular-nums;
+  }
+  #s02 .bub.kept{border:1px solid var(--ok) !important;background:rgba(77,208,138,.10);color:var(--text)}
+  #s02 .bub.kept .tag{display:flex;gap:5px;align-items:center;font-size:10px;color:var(--ok-fg);margin-top:5px}
+  #s02 .bub.gone{background:transparent !important;border:1px dashed var(--line-strong) !important;color:var(--faint)}
+  #s02 .bub.gone .tx{text-decoration:line-through;text-decoration-thickness:1px;text-decoration-color:var(--danger)}
+  #s02 .bub.gone .tag{display:flex;gap:5px;align-items:center;font-size:10px;color:var(--danger-fg);margin-top:5px}
+  #s02 .ins{display:flex;align-items:center;gap:7px;margin:1px 0 1px 36px;color:var(--warn)}
+  #s02 .ins .ln{flex:1;height:1px;background:linear-gradient(90deg,var(--warn),transparent);opacity:.7}
+  #s02 .ins .ln.l{background:linear-gradient(270deg,var(--warn),transparent)}
+  #s02 .ins .pill{display:flex;align-items:center;gap:6px;font-size:10.5px;border:1px dashed var(--warn);border-radius:99px;padding:3px 9px;color:var(--warn);white-space:nowrap}
+  #s02 .stopline{display:flex;align-items:center;gap:8px;margin:6px 0 2px;font-size:10.5px;color:var(--danger-fg)}
+  #s02 .stopline .ln{flex:1;height:1px;background:linear-gradient(90deg,transparent,var(--danger),transparent);opacity:.55}
+  #s02 .stopline .pill{display:flex;align-items:center;gap:6px;border:1px solid var(--danger);border-radius:99px;padding:2px 9px;background:var(--danger-soft)}
+  #s02 .well{background:var(--well)}
+  #s02 .send{background:var(--accent);color:var(--on-accent)}
+  #s02 .splitsend{display:flex;align-items:stretch;border-radius:4px;overflow:hidden}
+  #s02 .splitsend .a{background:var(--danger-soft);color:var(--danger-fg);border:1px solid var(--danger);border-right:0;border-radius:4px 0 0 4px;font-size:11.5px;padding:4px 9px;display:flex;align-items:center;gap:5px}
+  #s02 .splitsend .b{background:var(--accent-soft);color:var(--accent-fg);border:1px solid var(--accent);border-radius:0 4px 4px 0;font-size:11.5px;padding:4px 9px;display:flex;align-items:center;gap:5px}
+  #s02 .busyhint{display:flex;align-items:center;gap:8px;font-size:10.5px;color:var(--muted);padding:0 2px 4px}
+  #s02 .busyhint .kb{border:1px solid var(--line-strong);border-bottom-width:2px;border-radius:4px;padding:0 4px;font-size:9.5px;color:var(--text2)}
+  #s02 .rej{display:flex;align-items:center;gap:6px;font-size:10.5px;color:var(--danger-fg);background:var(--danger-soft);border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:5px 12px}
+  #s02 .legendbar{padding:6px 16px 0;font-size:10px;color:var(--faint);display:flex;gap:12px}
+</style>
+
+<div class="cap">
+  <div class="cap-h"><span class="no">02</span><h2>气泡即状态</h2><span class="tag">内联 · 零面板</span></div>
+  <p class="cap-p"><b>想干什么：</b>一条消息的三种命运（还在本机 / 引擎收了 / 被撤了）直接画在<b>它自己的气泡</b>上：本机待发是虚线斜纹、引擎受理是左沿一条实色加队列号、停止撤销是<b>原地划掉</b>而不删行。好处是「我说过什么」和「它到哪儿了」永远是同一个东西；代价是队列顺序靠角标读，长队列不好扫。零新增面板，聊天区宽度一寸不让。</p>
+  <p class="cap-where">位置：聊天流内联；composer 只多一枚「停止＝撤销｜保留」双键。皮：赛博（钢灰 + 唯一一条橙，正好给状态）。</p>
+  <ul class="chips">
+    <li>① 虚线斜纹气泡</li><li>② 左沿 + 队列角标</li><li class="hot">③ run 中间的插话条</li><li>④ followUp 角标「等这一轮」</li>
+    <li>⑤ keep 气泡变实心</li><li>⑥ withdraw 原地划掉</li><li>⑦ 409 正文回填</li>
+  </ul>
+</div>
+
+<div class="stage">
+<div class="win skin-cyber">
+  <div class="tb">
+    <span class="brand">NousDesk</span>
+    <span class="sess">Agent 对齐周会</span>
+    <span class="grow"></span>
+    <span class="chip" style="border-color:var(--line-strong);color:var(--text2)">投递 4</span>
+    <span class="chip bad">离线 00:41</span>
+    <span class="wbtns"><span>—</span><span>□</span><span class="x">×</span></span>
+  </div>
+  <div class="body">
+    <div class="rail">
+      <div class="av">J</div>
+      <div class="ic" aria-current="true"><svg class="i"><use href="#i-chat"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-grid"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-bolt"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-folder"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-cube"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-db"/></svg></div>
+      <div class="split"></div>
+      <div class="ic"><svg class="i"><use href="#i-gear"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-info"/></svg></div>
+    </div>
+    <div class="list">
+      <div class="lsearch"><svg class="i sm"><use href="#i-queue"/></svg>搜索</div>
+      <div class="lrows">
+        <div class="lrow" aria-current="true"><div class="av">A</div><div class="txt"><div class="nm">Agent 对齐周会</div><div class="pv">正在核对 inbox 契约…</div></div><div class="mt"><span>14:32</span><span class="badge">3</span></div></div>
+        <div class="lrow"><div class="av" style="background:#6b5a2a">J</div><div class="txt"><div class="nm">j1900 部署清单</div><div class="pv">我：先把 outbox v2 的迁移跑了</div></div><div class="mt"><span>14:12</span><span class="badge dim">2</span></div></div>
+        <div class="lrow"><div class="av" style="background:#4a4f54">D</div><div class="txt"><div class="nm">Desk-A4 抽屉评审</div><div class="pv">12 条待办已拆</div></div><div class="mt"><span>昨天</span></div></div>
+        <div class="lrow"><div class="av" style="background:#4a4f54">W</div><div class="txt"><div class="nm">写作 · 周报</div><div class="pv">稿子周四发你</div></div><div class="mt"><span>昨天</span></div></div>
+        <div class="lrow"><div class="av" style="background:#4a4f54">D</div><div class="txt"><div class="nm">Nous 内核 · D1</div><div class="pv">steer 还没接线</div></div><div class="mt"><span>周一</span></div></div>
+      </div>
+    </div>
+    <div class="main">
+      <div class="legendbar"><span style="color:var(--muted)">图例</span><span>╌ 本机待发</span><span>▎引擎受理</span><span>⌁ 插话（未声明）</span><span>✕ 原地撤销</span></div>
+      <div class="chat">
+        <div class="row me"><div class="av">我</div><div class="col"><div class="bub">离线那两条必须重启后还在，同锚、同序、同策略。</div><div class="meta-line">14:29</div></div></div>
+        <div class="row"><div class="av">AI</div><div class="col"><div class="bub" style="border-color:var(--line)">queued 与 placed 分开记，abort 按 onAbort 走<span class="cursor"></span></div><div class="meta-line">14:30</div></div></div>
+
+        <!-- ③ 插话：run 的 postTools 边界 -->
+        <div class="ins">
+          <span class="ln"></span>
+          <span class="pill"><svg class="i sm"><use href="#i-turn"/></svg>插话 · 先看抽屉那条 409 · 未声明，没发出去</span>
+        </div>
+
+        <!-- ② 引擎受理的 followUp：气泡本体带队列角标 -->
+        <div class="row me"><div class="av">我</div><div class="col">
+          <div class="bub queued"><span class="ribbon">队列 #1 · followUp · 7c1e04</span>锚复用了吗？<br><span style="font-size:9.5px;color:var(--muted)">14:30:52 · 等这一轮答完</span></div>
+        </div></div>
+
+        <!-- ① 本机待发两条 -->
+        <div class="row me"><div class="av">我</div><div class="col">
+          <div class="bub local">先别动 outbox 的盘格式，等 D1 的 409 语义定下来再说。
+            <div class="stamp"><svg class="i sm"><use href="#i-clock"/></svg><b>本机待发 · 未送达</b><span class="mono">4f2a91 · 14:31:06</span></div>
+          </div>
+        </div></div>
+        <div class="row me"><div class="av">我</div><div class="col">
+          <div class="bub local">第二次还是连不上 j1900，回来再看。
+            <div class="stamp"><svg class="i sm"><use href="#i-clock"/></svg><b>本机待发 · 第 2 次</b><span class="mono">5d80b3 · backoff 8s</span></div>
+          </div>
+        </div></div>
+
+        <!-- ⑤⑥ 停止：保留 / 撤销 都在原地 -->
+        <div class="stopline"><span class="ln"></span><span class="pill"><svg class="i sm"><use href="#i-ban"/></svg>14:32 已停止 · keep 1 · withdraw 1</span><span class="ln"></span></div>
+        <div class="row me"><div class="av">我</div><div class="col">
+          <div class="bub kept">那先按 keep：这条没答的话，下一轮接着答。<span style="font-size:9.5px;color:var(--ok-fg);white-space:nowrap;margin-left:6px">✓ 保留 · 进下一轮</span></div>
+        </div></div>
+        <div class="row me"><div class="av">我</div><div class="col">
+          <div class="bub gone"><span class="tx">插一句：先看 A 方案那条 409</span><span style="font-size:9.5px;color:var(--danger-fg);white-space:nowrap;margin-left:6px">↺ 撤销 · 不送</span></div>
+        </div></div>
+      </div>
+
+      <div class="rej"><svg class="i sm"><use href="#i-warn"/></svg><span><b>409 ConversationBusy</b> · 正文已回到输入框（下面这段就是它）· 不自动重试 · 锚 f0b3c7 留着</span></div>
+      <div class="well">
+        <div class="card">
+          <div class="input"><span>先别动 outbox 的盘格式，等 D1 的 409 语义定下来再说。</span>
+            <div style="font-size:9.5px;color:var(--faint);padding-top:2px">忙时 <span class="kbd">⏎</span> followUp · <span class="kbd">Alt ⏎</span> 插话（engine 未声明 → 不发送，给理由）</div>
+          </div>
+          <div class="bar">
+            <span class="tools">
+              <span class="ti"><svg class="i"><use href="#i-smile"/></svg></span>
+              <span class="ti"><svg class="i"><use href="#i-hex"/></svg></span>
+              <span class="ti"><svg class="i"><use href="#i-clip"/></svg></span>
+            </span>
+            <span class="grow"></span>
+            <span class="splitsend" style="margin-right:8px">
+              <span class="a" title="短按停止：onAbort=withdraw"><svg class="i sm"><use href="#i-ban"/></svg>停止·撤销</span>
+              <span class="b" title="Alt+停止：onAbort=keep"><svg class="i sm"><use href="#i-pin"/></svg>保留</span>
+            </span>
+            <span class="send">追问</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+</section>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     03 · Composer 一身多职 —— 不新增面板，状态压进输入框
+     ═══════════════════════════════════════════════════════════════ -->
+<section class="scene" id="s03">
+<style>
+  #s03{--hud:#8a8a8a}
+  #s03 .tb .hud{font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:10px;letter-spacing:.04em;color:var(--muted);display:flex;gap:12px}
+  #s03 .tb .hud b{color:var(--text);font-weight:600}
+  #s03 .chat{padding:12px 18px 4px;gap:8px}
+  #s03 .bub{border-color:var(--line-soft);border-radius:0;padding:6px 9px;font-size:12.5px}
+  #s03 .row.me .bub{background:var(--me);border:1px solid var(--line-soft)}
+  #s03 .well{padding:0;background:transparent}
+  /* Composer = 一台仪表面板：账本行 + 输入 + 环形停止 */
+  #s03 .console{flex:none;margin:0 10px 8px;border:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column}
+  #s03 .console > *{flex:0 0 auto}
+  #s03 .cons-head{display:flex;align-items:center;gap:8px;height:24px;padding:0 10px;border-bottom:1px solid var(--line);font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:10px;letter-spacing:.05em;color:var(--muted)}
+  #s03 .cons-head .b{color:var(--text)}
+  #s03 .ledger{border-bottom:1px solid var(--line)}
+  #s03 .lrow3{display:flex;align-items:center;gap:8px;height:21px;padding:0 10px;font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:10.5px;border-bottom:1px solid var(--line-soft);white-space:nowrap}
+  #s03 .lrow3:last-child{border-bottom:0}
+  #s03 .lrow3 .dot{width:7px;height:7px;border:1px solid var(--text);flex:none}
+  #s03 .lrow3.loc .dot{background:transparent}
+  #s03 .lrow3.acc .dot{background:var(--text)}
+  #s03 .lrow3.rej{color:var(--danger-fg)}
+  #s03 .lrow3.rej .dot{border-color:var(--danger);background:transparent;position:relative}
+  #s03 .lrow3.rej .dot::after{content:"";position:absolute;inset:1px;border-top:1px solid var(--danger);transform:rotate(-45deg)}
+  #s03 .lrow3 .tag{color:var(--muted)}
+  #s03 .lrow3 .tx{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--text2)}
+  #s03 .lrow3 .num{color:var(--faint);font-size:9.5px}
+  /* 输入：左右两片模式柄 */
+  #s03 .inwrap{display:flex;align-items:stretch;min-height:68px}
+  #s03 .handle{width:30px;flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:8.5px;padding:0;letter-spacing:.04em;font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;border-right:1px solid var(--line-soft);color:var(--muted)}
+  #s03 .handle .vw{writing-mode:vertical-rl;display:block;flex:none;line-height:1;white-space:nowrap}
+  #s03 .handle.r{border-right:0;border-left:1px solid var(--line-soft);background:var(--accent-soft);color:var(--accent-fg)}
+  #s03 .handle.l{border-right-style:dashed;color:var(--disabled);background:repeating-linear-gradient(45deg,transparent 0 4px,var(--panel-alt) 4px 5px)}
+  #s03 .inmain{flex:1;min-width:0;display:flex;flex-direction:column;padding:8px 10px 0}
+  #s03 .inmain .in{font-size:13.5px;line-height:20px;flex:1;color:var(--text)}
+  #s03 .inmain .why{font-size:9.5px;color:var(--faint);letter-spacing:.02em;font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;padding-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #s03 .inbar{display:flex;align-items:center;gap:6px;height:24px;border-top:1px solid var(--line-soft);margin:0 -10px;padding:0 8px;font-size:9.5px;color:var(--faint);font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;white-space:nowrap}
+  #s03 .ringstop{width:38px;height:38px;flex:none;margin:5px 9px 3px;border-radius:50%;
+    background:conic-gradient(var(--text) 0 62%,var(--line) 62% 100%);display:grid;place-items:center;position:relative}
+  #s03 .ringstop::before{content:"";position:absolute;inset:4px;background:var(--panel);border-radius:50%}
+  #s03 .ringstop .lb{position:relative;font-size:11px;letter-spacing:.04em}
+  #s03 .ringcap{font-size:8px;color:var(--muted);letter-spacing:.02em;text-align:center;line-height:1.4;padding:0 6px 4px;font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace}
+  #s03 .rejectflag{display:flex;align-items:center;gap:6px;font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:10px;color:var(--danger-fg);padding:5px 10px;border-bottom:1px solid var(--line);background:var(--danger-soft)}
+</style>
+
+<div class="cap">
+  <div class="cap-h"><span class="no">03</span><h2>Composer 一身多职</h2><span class="tag">单控件 · 仪表形态</span></div>
+  <p class="cap-p"><b>想干什么：</b>不新增任何面板：输入区本身就是投递台。上面一条等宽字体的<b>账本</b>（一行一条 submission：本地 / 已受理 / 被拒），下面输入框的<b>左右两片边沿就是模式柄</b>——左沿虚线 = 插话（未声明，灰），右沿实线 = 随后追问；右下角一颗<b>环形停止键</b>，短按撤销、按住 0.6 秒保留，环上的百分比就是按住进度。全部状态靠字形和进度表达，没有第二个容器。</p>
+  <p class="cap-where">位置：主区底部，Composer 从 100px 长到 190px；聊天区上移。皮：单色（状态机不需要颜色，唯一允许的红给 409）。</p>
+  <ul class="chips">
+    <li>① 账本行 LOCAL ×2</li><li>② 账本行 QUEUED</li><li class="hot">③ 左沿虚线柄（禁用）</li><li>④ 右沿实线柄 followUp</li>
+    <li>⑤ 环形按住 = keep</li><li>⑥ 短按 = withdraw</li><li>⑦ 顶部 409 标志行 + 正文回填</li>
+  </ul>
+</div>
+
+<div class="stage">
+<div class="win skin-mono">
+  <div class="tb">
+    <span class="brand">NOUSDESK</span>
+    <span class="sess">/ agent-对齐周会</span>
+    <span class="grow"></span>
+    <span class="hud"><span>LOCAL <b>2</b></span><span>QUEUE <b>1</b></span><span>REJECT <b>1</b></span><span>RUN <b>1</b></span></span>
+    <span class="wbtns"><span>—</span><span>□</span><span class="x">×</span></span>
+  </div>
+  <div class="body">
+    <div class="rail">
+      <div class="av">J</div>
+      <div class="ic" aria-current="true"><svg class="i"><use href="#i-chat"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-grid"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-bolt"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-folder"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-cube"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-db"/></svg></div>
+      <div class="split"></div>
+      <div class="ic"><svg class="i"><use href="#i-gear"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-info"/></svg></div>
+    </div>
+    <div class="list">
+      <div class="lsearch"><svg class="i sm"><use href="#i-queue"/></svg>搜索</div>
+      <div class="lrows">
+        <div class="lrow" aria-current="true"><div class="av">A</div><div class="txt"><div class="nm">Agent 对齐周会</div><div class="pv">正在核对 inbox 契约…</div></div><div class="mt"><span>14:32</span><span class="badge" style="background:#fff;color:#000">3</span></div></div>
+        <div class="lrow"><div class="av" style="background:#333">J</div><div class="txt"><div class="nm">j1900 部署清单</div><div class="pv">我：先把 outbox v2 的迁移跑了</div></div><div class="mt"><span>14:12</span><span class="badge dim" style="background:#333;color:#999">2</span></div></div>
+        <div class="lrow"><div class="av" style="background:#333">D</div><div class="txt"><div class="nm">Desk-A4 抽屉评审</div><div class="pv">12 条待办已拆</div></div><div class="mt"><span>昨天</span></div></div>
+        <div class="lrow"><div class="av" style="background:#333">W</div><div class="txt"><div class="nm">写作 · 周报</div><div class="pv">稿子周四发你</div></div><div class="mt"><span>昨天</span></div></div>
+        <div class="lrow"><div class="av" style="background:#333">N</div><div class="txt"><div class="nm">Nous 内核 · D1</div><div class="pv">steer 还没接线</div></div><div class="mt"><span>周一</span></div></div>
+      </div>
+    </div>
+    <div class="main">
+      <div class="chat">
+        <div class="row"><div class="av">AI</div><div class="col"><div class="bub">一个 pending 代表全部输入，是这版最大的谎：本地没寄出的和引擎排队的，结算方式完全不同。</div></div></div>
+        <div class="row me"><div class="av">我</div><div class="col"><div class="bub">先看输入框上方那条账本：离线 41 秒，锚 4f2a91 / 5d80b3。</div></div></div>
+        <div class="row"><div class="av">AI</div><div class="col"><div class="bub">三栏骨架定了：图标条 60、列表 280、聊天底 #ededed。忙时发送这版还是「回车暂不发送」。</div></div></div>
+        <div class="row me"><div class="av">我</div><div class="col"><div class="bub">账本里 409 那条为什么不排进队列？</div></div></div>
+        <div class="row"><div class="av">AI</div><div class="col"><div class="bub">它没被 durable 受理，正文退回来重发才安全；自动重试会造第二条。</div></div></div>
+        <div class="row me"><div class="av">我</div><div class="col"><div class="bub">那停止的时候，keep 和 withdraw 在账本里各自留一行。</div></div></div>
+        <div class="row me"><div class="av">我</div><div class="col"><div class="bub">离线那两条必须重启后还在，同锚、同序、同策略。</div></div></div>
+        <div class="row"><div class="av">AI</div><div class="col"><div class="bub">正在核对 inbox 契约：queued 与 placed 分开记，abort 按 onAbort 走<span class="cursor"></span></div></div></div>
+      </div>
+
+      <div class="console">
+        <div class="cons-head"><span class="b">COMPOSER</span><span>/ 投递账本</span><span class="grow"></span><span>anchor f0b3c7 · sent-at 未定</span></div>
+        <div class="rejectflag"><svg class="i sm"><use href="#i-warn"/></svg>409 ConversationBusy · 未入队 · 正文已回填 · 不自动重试</div>
+        <div class="ledger">
+          <div class="lrow3 loc"><span class="dot"></span><span>LOCAL</span><span class="tag">4f2a91</span><span class="tx">先别动 outbox 的盘格式，等 D1 的 409 语义定下来再说。</span><span class="num">第1次 · 14:31:06</span><i class="mk">1</i></div>
+          <div class="lrow3 loc"><span class="dot"></span><span>LOCAL</span><span class="tag">5d80b3</span><span class="tx">第二次还是连不上 j1900，回来再看。</span><span class="num">第2次 · backoff 8s</span></div>
+          <div class="lrow3 acc"><span class="dot"></span><span>QUEUED</span><span class="tag">7c1e04</span><span class="tx">锚复用了吗？</span><span class="num">followUp · keep · #1</span><i class="mk">2</i><i class="mk">4</i></div>
+          <div class="lrow3 rej"><span class="dot"></span><span>REJECT</span><span class="tag">f0b3c7</span><span class="tx">这条没进队列：ConversationBusy</span><span class="num">14:31:44</span><i class="mk">7</i></div>
+        </div>
+        <div class="inwrap">
+          <div class="handle l" title="steer 未声明"><svg class="i sm"><use href="#i-turn"/></svg><span class="vw">插话</span></div>
+          <div class="inmain">
+            <div class="in">先别动 outbox 的盘格式，等 D1 的 409 语义定下来再说。</div>
+            <div class="why">右沿 = followUp（engine 已收）· 左沿 = steer（features.steer=false，拖不过去）</div>
+            <div class="inbar">
+              <span>⏎ followUp</span><span>·</span><span>Shift ⏎ 换行</span><span style="flex:1"></span><span>3 条各自结算</span>
+            </div>
+          </div>
+          <div class="handle r" title="followUp（引擎已收）"><svg class="i sm"><use href="#i-turn"/></svg><span class="vw">追问</span></div>
+          <div>
+            <div class="ringstop" title="短按 = onAbort withdraw；按住 600ms = keep"><span class="lb">停</span></div>
+            <div class="ringcap">短按撤销<br>按住 0.6s 保留</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+</section>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     04 · 托盘与两张表 —— 本地待发 / 引擎回执分开成两张表
+     ═══════════════════════════════════════════════════════════════ -->
+<section class="scene" id="s04">
+<style>
+  #s04 .chat{flex:none;height:176px;padding:12px 18px 4px;gap:7px;background:var(--chat)}
+  #s04 .bub{border-radius:2px;border-color:var(--line);font-size:12.5px}
+  #s04 .row.me .bub{background:var(--me)}
+  #s04 .composerline{flex:none;border-top:1px solid var(--line);border-bottom:1px solid var(--line);background:var(--panel);padding:6px 12px;display:flex;align-items:center;gap:8px}
+  #s04 .composerline .in{flex:1;font-size:13px;line-height:20px;color:var(--text);padding:3px 0}
+  #s04 .composerline .in::after{content:"";display:inline-block;width:1px;height:13px;background:var(--text);vertical-align:-2px;margin-left:2px;animation:blink 1.05s steps(1) infinite}
+  #s04 .tray{flex:1;min-height:0;background:var(--panel);display:flex;flex-direction:column}
+  #s04 .trayhead{display:flex;align-items:center;gap:10px;padding:7px 12px;border-bottom:1px solid var(--line)}
+  #s04 .trayhead .t{font-size:12px;font-weight:600;letter-spacing:.02em}
+  #s04 .trayhead .s{font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+  #s04 .tabs2{display:flex;gap:0;margin-left:auto;border:1px solid var(--line-strong);border-radius:2px;overflow:hidden}
+  #s04 .tabs2 span{font-size:11px;padding:3px 10px;color:var(--muted);background:var(--panel)}
+  #s04 .tabs2 span.on{background:var(--text);color:var(--panel)}
+  #s04 .grid{display:grid;grid-template-columns:22px 58px 90px 1fr 62px 38px 58px 98px;padding-right:2px;align-items:center;gap:0}
+  #s04 .thead{position:sticky;top:0;background:var(--panel-alt);border-bottom:1px solid var(--line);font-size:9.5px;letter-spacing:.05em;color:var(--muted);height:22px;text-transform:uppercase}
+  #s04 .thead > span{padding:0 4px;display:flex;align-items:center;gap:3px;white-space:nowrap}
+  #s04 .thead .sort{color:var(--text)}
+  #s04 .trow{height:39px;border-bottom:1px solid var(--line-soft);font-size:11.5px;color:var(--text2)}
+  #s04 .trow:hover{background:var(--panel-alt)}
+  #s04 .trow > *{padding:0 5px;min-width:0}
+  #s04 .trow .ck{width:11px;height:11px;border:1px solid var(--line-strong);display:inline-block;border-radius:1px}
+  #s04 .trow .ck.on{background:var(--text);border-color:var(--text);position:relative}
+  #s04 .trow .ck.on::after{content:"";position:absolute;left:2px;top:1px;width:5px;height:3px;border-left:1px solid var(--panel);border-bottom:1px solid var(--panel);transform:rotate(-45deg)}
+  #s04 .trow .tx{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text)}
+  #s04 .trow .num{font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-variant-numeric:tabular-nums;font-size:10px;color:var(--muted);white-space:nowrap}
+  #s04 .trow .acts{display:flex;gap:3px;justify-content:flex-end;white-space:nowrap}
+  #s04 .trow .acts .b{font-size:9.5px;border:1px solid var(--line-strong);border-radius:2px;padding:1px 4px;color:var(--text2);background:var(--panel);white-space:nowrap}
+  #s04 .trow .acts .b.d{color:var(--danger)}
+  #s04 .sec{display:flex;align-items:center;gap:7px;padding:6px 12px 4px;font-size:10px;letter-spacing:.06em;color:var(--muted);text-transform:uppercase;border-top:1px solid var(--line)}
+  #s04 .sec .badge2{font-size:9.5px;border:1px solid var(--line-strong);border-radius:2px;padding:0 4px;color:var(--text2);letter-spacing:0;text-transform:none}
+  #s04 .sec .r{margin-left:auto;text-transform:none;letter-spacing:0;font-size:10px;color:var(--faint)}
+  #s04 .trow.rej{background:var(--danger-soft)}
+  #s04 .trow.rej .tx{color:var(--danger-fg)}
+  #s04 .trow.loc .mode{color:var(--text);border:1px solid var(--line-strong);border-radius:2px;padding:0 4px;font-size:9.5px}
+  #s04 .trow.eng .mode{background:var(--text);color:var(--panel);border-radius:2px;padding:0 4px;font-size:9.5px}
+  #s04 .trow.err .mode{border:1px dashed var(--line-strong);color:var(--muted);border-radius:2px;padding:0 4px;font-size:9.5px}
+  #s04 .trayfoot{margin-top:auto;flex:none;display:flex;align-items:center;gap:8px;padding:7px 12px;border-top:1px solid var(--line);background:var(--panel-alt);font-size:10.5px;color:var(--muted)}
+  #s04 .trayfoot .b{font-size:11px;border:1px solid var(--text);background:var(--text);color:var(--panel);border-radius:2px;padding:3px 10px}
+  #s04 .trayfoot .b.g{background:transparent;color:var(--text2);border-color:var(--line-strong)}
+</style>
+
+<div class="cap">
+  <div class="cap-h"><span class="no">04</span><h2>托盘与两张表</h2><span class="tag">表格 · 列对齐 · 批量</span></div>
+  <p class="cap-p"><b>想干什么：</b>把「本地待发」当<b>可编辑的草稿表</b>（勾选、批量重发、行内编辑换锚），把「引擎回执」当<b>只读的结算表</b>（模式、队列序、onAbort、结算结果都在列里）。两张表上下摆在同一个托盘里，列宽对齐、数字用等宽 —— 适合一次离线攒了七八条、需要逐条核对锚和尝试次数的场景。缺点是最不像聊天软件，像运维控制台。</p>
+  <p class="cap-where">位置：主区下半部托盘（≈300px），聊天压在 176px；会话列表 280 不动。皮：纸（黑线表格 + 暖白底）。</p>
+  <ul class="chips">
+    <li>① 本地表可编辑可勾选</li><li>② 引擎表只读</li><li class="hot">③ steer 行 = 虚线模式 + 未声明理由</li><li>④ followUp 队列序 #1</li>
+    <li>⑤ keep / ⑥ withdraw 各一列</li><li>⑦ 409 作为红色结算行</li><li>锚只显示前 6 位，悬停看全</li>
+  </ul>
+</div>
+
+<div class="stage">
+<div class="win skin-paper">
+  <div class="tb">
+    <span class="brand">NousDesk</span>
+    <span class="sess">Agent 对齐周会</span>
+    <span class="grow"></span>
+    <span class="chip gray mono" style="font-size:10px">outbox v2 · 2 条</span>
+    <span class="chip bad">离线 00:41</span>
+    <span class="wbtns"><span>—</span><span>□</span><span class="x">×</span></span>
+  </div>
+  <div class="body">
+    <div class="rail">
+      <div class="av">J</div>
+      <div class="ic" aria-current="true"><svg class="i"><use href="#i-chat"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-grid"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-bolt"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-folder"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-cube"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-db"/></svg></div>
+      <div class="split"></div>
+      <div class="ic"><svg class="i"><use href="#i-gear"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-info"/></svg></div>
+    </div>
+    <div class="list">
+      <div class="lsearch"><svg class="i sm"><use href="#i-queue"/></svg>搜索</div>
+      <div class="lrows">
+        <div class="lrow" aria-current="true"><div class="av">A</div><div class="txt"><div class="nm">Agent 对齐周会</div><div class="pv">正在核对 inbox 契约…</div></div><div class="mt"><span>14:32</span><span class="badge">3</span></div></div>
+        <div class="lrow"><div class="av" style="background:#a9761d">J</div><div class="txt"><div class="nm">j1900 部署清单</div><div class="pv">我：先把 outbox v2 的迁移跑了</div></div><div class="mt"><span>14:12</span><span class="badge dim">2</span></div></div>
+        <div class="lrow"><div class="av" style="background:#2c8a5e">D</div><div class="txt"><div class="nm">Desk-A4 抽屉评审</div><div class="pv">12 条待办已拆</div></div><div class="mt"><span>昨天</span></div></div>
+        <div class="lrow"><div class="av" style="background:#62686d">W</div><div class="txt"><div class="nm">写作 · 周报</div><div class="pv">稿子周四发你</div></div><div class="mt"><span>昨天</span></div></div>
+        <div class="lrow"><div class="av" style="background:#171a1c">N</div><div class="txt"><div class="nm">Nous 内核 · D1</div><div class="pv">steer 还没接线</div></div><div class="mt"><span>周一</span></div></div>
+      </div>
+    </div>
+    <div class="main">
+      <div class="chat">
+        <div class="row"><div class="av">AI</div><div class="col"><div class="bub">三栏骨架定了。忙时发送这版还是「回车暂不发送」。</div><div class="meta-line">14:28</div></div></div>
+        <div class="row me"><div class="av">我</div><div class="col"><div class="bub">离线那两条必须重启后还在，同锚、同序、同策略。</div><div class="meta-line">14:29</div></div></div>
+        <div class="row"><div class="av">AI</div><div class="col"><div class="bub">正在核对 inbox 契约：queued 与 placed 分开记，abort 按 onAbort 走<span class="cursor"></span></div><div class="meta-line">14:30</div></div></div>
+      </div>
+
+      <div class="composerline">
+        <span class="mono" style="font-size:10px;color:var(--danger)">409</span>
+        <div class="in">先别动 outbox 的盘格式，等 D1 的 409 语义定下来再说。</div>
+        <span class="chip gray" style="font-size:10px">忙时 → followUp</span>
+        <span class="chip dash" style="font-size:10px">插话 未声明</span>
+        <span class="btn" style="font-size:11px">停止</span>
+        <span class="btn pk" style="font-size:11px">追问</span>
+      </div>
+
+      <div class="tray">
+        <div class="trayhead">
+          <span class="t">托盘</span>
+          <span class="s">本机 2 条 · 引擎 2 条 · 结算 1 条</span>
+          <div class="tabs2"><span class="on">全部</span><span>本机</span><span>引擎</span></div>
+        </div>
+
+        <div class="sec"><span>本机待发</span><span class="badge2">outbox.json v2</span><span class="r">按 created_at ↑ · 编辑正文换锚，重试复用原锚</span></div>
+        <div class="grid thead">
+          <span></span><span class="sort">时间 ▾</span><span>会话</span><span>正文</span><span>策略</span><span>尝试</span><span>锚</span><span style="justify-content:flex-end">操作</span>
+        </div>
+        <div class="grid trow loc">
+          <span><i class="ck on"></i></span>
+          <span class="num">14:31:06</span>
+          <span class="tx">Agent 对齐周会</span>
+          <span class="tx" title="先别动 outbox 的盘格式，等 D1 的 409 语义定下来再说。">先别动 outbox 的盘格式，等 D1 的 409 语义定下来再说。</span>
+          <span><i class="mode">followUp</i></span>
+          <span class="num">1</span>
+          <span class="num">4f2a91</span>
+          <span class="acts"><i class="b">编辑</i><i class="b">发送</i><i class="b d">撤回</i></span>
+        </div>
+        <div class="grid trow loc">
+          <span><i class="ck on"></i></span>
+          <span class="num">14:31:20</span>
+          <span class="tx">Agent 对齐周会</span>
+          <span class="tx" title="第二次还是连不上 j1900，回来再看。">第二次还是连不上 j1900，回来再看。</span>
+          <span><i class="mode">followUp</i></span>
+          <span class="num">2</span>
+          <span class="num">5d80b3</span>
+          <span class="acts"><i class="b">编辑</i><i class="b">发送</i><i class="b d">撤回</i></span>
+        </div>
+        <div class="grid trow err">
+          <span></span>
+          <span class="num">—</span>
+          <span class="tx">Agent 对齐周会</span>
+          <span class="tx" style="color:var(--muted)">插一句：先看 A 方案那条 409</span>
+          <span><i class="mode">steer</i></span>
+          <span class="num">0</span>
+          <span class="num">9ab2f0</span>
+          <span class="acts"><span class="num" style="color:var(--muted)">未声明 → 未发</span></span>
+        </div>
+
+        <div class="sec"><span>引擎回执</span><span class="badge2">只读 · 引擎为真相</span><span class="r">inbox 顺序由引擎给，客户端不重排</span></div>
+        <div class="grid thead">
+          <span></span><span>受理于</span><span>会话</span><span>正文 / 结算</span><span>模式</span><span>#</span><span>onAbort</span><span style="justify-content:flex-end">操作</span>
+        </div>
+        <div class="grid trow eng">
+          <span></span>
+          <span class="num">14:30:52</span>
+          <span class="tx">Agent 对齐周会</span>
+          <span class="tx">锚复用了吗？</span>
+          <span><i class="mode">followUp</i></span>
+          <span class="num">1</span>
+          <span class="num">keep</span>
+          <span class="acts"><span class="num" style="color:var(--faint)">无撤销端点</span></span>
+        </div>
+        <div class="grid trow eng">
+          <span></span>
+          <span class="num">14:32:01</span>
+          <span class="tx">abort 结算</span>
+          <span class="tx">keep 1（7c1e04 留到下一轮）· withdraw 1（9ab2f0 已撤销）</span>
+          <span><i class="mode">settle</i></span>
+          <span class="num">—</span>
+          <span class="num">keep / withdraw</span>
+          <span class="acts"><span class="num" style="color:var(--faint)">只读</span></span>
+        </div>
+        <div class="grid trow rej">
+          <span></span>
+          <span class="num">14:31:44</span>
+          <span class="tx">Agent 对齐周会</span>
+          <span class="tx"><b>409 ConversationBusy</b> · 没进队列 · 正文在输入框</span>
+          <span><i class="mode" style="border-style:solid">reject</i></span>
+          <span class="num">—</span>
+          <span class="num">—</span>
+          <span class="acts"><i class="b" style="border-color:var(--danger);color:var(--danger)">同锚重试</i></span>
+        </div>
+
+        <div class="trayfoot">
+          <span>已勾选 2 条</span>
+          <span style="color:var(--faint)">|</span>
+          <span class="b">全部重发（2）</span>
+          <span class="b g">撤回勾选</span>
+          <span class="grow" style="flex:1"></span>
+          <span>恢复连接后按序补发 · 会话条数与 entries 条数都不许变</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+</section>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     05 · 投递管线仪表 —— 每条消息是走管线的一块 + 灯位
+     ═══════════════════════════════════════════════════════════════ -->
+<section class="scene" id="s05">
+<style>
+  #s05 .main{background:var(--chat)}
+  #s05 .pipe{flex:none;background:var(--panel-alt);border-bottom:1px solid var(--line);padding:9px 14px 10px}
+  #s05 .pipehead{display:flex;align-items:center;gap:8px;font-size:10px;letter-spacing:.12em;color:var(--muted);font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace}
+  #s05 .pipehead b{color:var(--accent);letter-spacing:.1em}
+  #s05 .stages{display:grid;grid-template-columns:1.15fr 1fr 1.1fr 1fr;gap:0;margin-top:7px;position:relative}
+  #s05 .stage5{position:relative;padding:0 7px 0 0;min-height:112px}
+  #s05 .stage5 + .stage5{border-left:1px dashed var(--line-strong);padding-left:12px}
+  #s05 .sh{display:flex;align-items:center;gap:6px;font-size:9.5px;letter-spacing:.1em;color:var(--muted);font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;margin-bottom:6px}
+  #s05 .led{width:6px;height:6px;border-radius:50%;background:var(--line-strong)}
+  #s05 .led.on{background:var(--accent);box-shadow:0 0 6px var(--accent)}
+  #s05 .led.rd{background:var(--danger);box-shadow:0 0 6px var(--danger);animation:blink .9s steps(1) infinite}
+  #s05 .led.gr{background:var(--ok);box-shadow:0 0 6px var(--ok)}
+  #s05 .blk{background:var(--panel);border:1px solid var(--line);border-left:2px solid var(--line-strong);padding:5px 7px;margin-bottom:5px;font-size:10.5px;color:var(--text2);position:relative}
+  #s05 .blk .tx{font-size:11px;color:var(--text);line-height:1.4;display:block;margin-bottom:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #s05 .blk .an{font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:9.5px;color:var(--faint);display:flex;gap:6px;align-items:center}
+  #s05 .blk .an .tag{border:1px solid var(--line-strong);padding:0 3px;letter-spacing:.04em}
+  #s05 .blk.loc{border-left-color:var(--disabled)}
+  #s05 .blk.acc{border-left-color:var(--accent)}
+  #s05 .blk.run{border-left-color:var(--ok)}
+  #s05 .blk.err{border-left-color:var(--danger);background:var(--danger-soft)}
+  #s05 .blk.err .tx{color:var(--danger-fg)}
+  #s05 .blk.off{border-left-style:dashed;opacity:.65}
+  #s05 .flow{position:absolute;right:-7px;top:50%;color:var(--line-strong);font-size:11px}
+  #s05 .chat{padding:10px 16px 4px;gap:7px}
+  #s05 .bub{border-radius:3px;font-size:12.5px;border-color:var(--line)}
+  #s05 .row.me .bub{background:var(--me)}
+  #s05 .ribbonbar{flex:none;border-top:1px solid var(--line);background:var(--panel);padding:5px 12px;display:flex;align-items:center;gap:10px;font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:10px;color:var(--muted);overflow:hidden}
+  #s05 .ribbonbar .itl{display:flex;align-items:center;gap:5px;white-space:nowrap;color:var(--text2)}
+  #s05 .ribbonbar .itl s{text-decoration-color:var(--danger)}
+  #s05 .well{padding:7px 10px 9px;background:var(--well)}
+  #s05 .card{border-radius:3px}
+  #s05 .send{border-radius:3px;background:var(--accent);color:var(--on-accent)}
+  #s05 .stop{border-radius:3px;background:transparent;border-color:var(--line-strong)}
+</style>
+
+<div class="cap">
+  <div class="cap-h"><span class="no">05</span><h2>投递管线仪表</h2><span class="tag">仪表 · 灯位 · 方块</span></div>
+  <p class="cap-p"><b>想干什么：</b>把投递画成一条<b>四段管线</b>（本机 → 已受理 → 排队 → 运行），每条消息是一块带锚号的方块，停在哪一段、有没有灯亮一目了然；409 就是<b>打回第一段并闪红</b>的方块。底部一条等宽字体的 ledger 带常驻，show 出「停止后会保留哪块、撤销哪块」。这是给「三条消息并发、两条离线、一条被拒」这种烂摊子准备的可观测性，日常单条对话会显得像机架面板。</p>
+  <p class="cap-where">位置：主区顶部 130px 管线 + 底部 30px ledger 带；聊天夹在中间。皮：琥珀（暗底 + 单一琥珀灯，状态用灯不靠色块）。</p>
+  <ul class="chips">
+    <li>① 第一段两块（LOCAL 灯灭）</li><li>② 第三段 followUp 方块</li><li class="hot">③ 插话方块虚线 + 未声明</li><li>④ 排队序 #1 写在锚行</li>
+    <li>⑤ keep 绿灯</li><li>⑥ withdraw 划掉</li><li>⑦ 409 打回第一段闪红</li>
+  </ul>
+</div>
+
+<div class="stage">
+<div class="win skin-amber">
+  <div class="tb">
+    <span class="brand">NousDesk</span>
+    <span class="sess">Agent 对齐周会</span>
+    <span class="grow"></span>
+    <span class="chip gray mono" style="font-size:10px">link: offline 41s</span>
+    <span class="wbtns"><span>—</span><span>□</span><span class="x">×</span></span>
+  </div>
+  <div class="body">
+    <div class="rail">
+      <div class="av">J</div>
+      <div class="ic" aria-current="true"><svg class="i"><use href="#i-chat"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-grid"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-bolt"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-folder"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-cube"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-db"/></svg></div>
+      <div class="split"></div>
+      <div class="ic"><svg class="i"><use href="#i-gear"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-info"/></svg></div>
+    </div>
+    <div class="list">
+      <div class="lsearch"><svg class="i sm"><use href="#i-queue"/></svg>搜索</div>
+      <div class="lrows">
+        <div class="lrow" aria-current="true"><div class="av">A</div><div class="txt"><div class="nm">Agent 对齐周会</div><div class="pv">正在核对 inbox 契约…</div></div><div class="mt"><span>14:32</span><span class="badge">3</span></div></div>
+        <div class="lrow"><div class="av" style="background:#3a2e14">J</div><div class="txt"><div class="nm">j1900 部署清单</div><div class="pv">我：先把 outbox v2 的迁移跑了</div></div><div class="mt"><span>14:12</span><span class="badge dim" style="background:#251f18;color:#968c78">2</span></div></div>
+        <div class="lrow"><div class="av" style="background:#211d15">D</div><div class="txt"><div class="nm">Desk-A4 抽屉评审</div><div class="pv">12 条待办已拆</div></div><div class="mt"><span>昨天</span></div></div>
+        <div class="lrow"><div class="av" style="background:#211d15">W</div><div class="txt"><div class="nm">写作 · 周报</div><div class="pv">稿子周四发你</div></div><div class="mt"><span>昨天</span></div></div>
+        <div class="lrow"><div class="av" style="background:#211d15">N</div><div class="txt"><div class="nm">Nous 内核 · D1</div><div class="pv">steer 还没接线</div></div><div class="mt"><span>周一</span></div></div>
+      </div>
+    </div>
+    <div class="main">
+      <div class="pipe">
+        <div class="pipehead"><b>DELIVERY</b><span>·</span><span>4 submissions</span><span class="grow" style="flex:1"></span><span>anchor ≠ requestId 变化时换锚</span></div>
+        <div class="stages">
+          <div class="stage5">
+            <div class="sh"><i class="led"></i>01 LOCAL · 本机 <span style="color:var(--accent)">2</span></div>
+            <div class="blk loc"><span class="tx">先别动 outbox 的盘格式，等 D1 的 409 语义定下来再说。</span><span class="an"><span class="tag">LOCAL</span>4f2a91<span>第1次</span></span></div>
+            <div class="blk loc"><span class="tx">第二次还是连不上 j1900，回来再看。</span><span class="an"><span class="tag">LOCAL</span>5d80b3<span>backoff 8s</span></span></div>
+            <div class="blk err"><span class="tx">先别动 outbox 的盘格式…（被拒后回填）</span><span class="an"><span class="tag">409 BUSY</span>f0b3c7<span>未入队</span></span></div>
+            <div class="flow">→</div>
+          </div>
+          <div class="stage5">
+            <div class="sh"><i class="led on"></i>02 ACCEPTED <span style="color:var(--accent)">2</span></div>
+            <div class="blk acc"><span class="tx">锚复用了吗？</span><span class="an"><span class="tag">followUp</span>7c1e04</span></div>
+            <div class="blk acc off"><span class="tx">插一句：先看抽屉那条 409</span><span class="an"><span class="tag">steer</span>9ab2f0<span>未声明·没进</span></span></div>
+            <div class="flow">→</div>
+          </div>
+          <div class="stage5">
+            <div class="sh"><i class="led on"></i>03 QUEUED <span style="color:var(--accent)">1</span></div>
+            <div class="blk acc"><span class="tx">锚复用了吗？</span><span class="an"><span class="tag">#1</span>onAbort keep</span></div>
+            <div class="flow">→</div>
+          </div>
+          <div class="stage5">
+            <div class="sh"><i class="led gr"></i>04 RUNNING</div>
+            <div class="blk run"><span class="tx">正在核对 inbox 契约…</span><span class="an"><span class="tag">run</span>14:30 起<span class="cursor" style="background:var(--ok)"></span></span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="chat">
+        <div class="row"><div class="av">AI</div><div class="col"><div class="bub">三栏骨架定了。忙时发送这版还是「回车暂不发送」。</div></div></div>
+        <div class="row me"><div class="av">我</div><div class="col"><div class="bub">离线那两条必须重启后还在，同锚、同序、同策略。</div></div></div>
+        <div class="row"><div class="av">AI</div><div class="col"><div class="bub">queued 与 placed 分开记，abort 按 onAbort 走 —— 每个 submission 独立结算。<span class="cursor"></span></div></div></div>
+        <div class="row me"><div class="av">我</div><div class="col"><div class="bub">那两条离线的先别动：重启后必须同锚同序回来。</div></div></div>
+        <div class="row"><div class="av">AI</div><div class="col"><div class="bub">收到。ledger 里已经按 created_at 排好，恢复连接后逐条补发。</div></div></div>
+        <div style="align-self:center;font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:9.5px;letter-spacing:.08em;color:var(--danger-fg);border:1px dashed var(--danger);padding:2px 9px">14:31:44 STOPPED · KEEP 1 · WITHDRAW 1</div>
+      </div>
+
+      <div class="ribbonbar">
+        <span style="letter-spacing:.1em;color:var(--accent)">LEDGER</span>
+        <span class="itl"><i class="led" style="background:var(--disabled)"></i>LOCAL 4f2a91</span>
+        <span class="itl"><i class="led" style="background:var(--disabled)"></i>LOCAL 5d80b3</span>
+        <span class="itl"><i class="led gr"></i>keep 7c1e04 → 下一轮</span>
+        <span class="itl"><i class="led rd"></i><s>withdraw 9ab2f0</s></span>
+        <span class="itl" style="color:var(--danger-fg)"><i class="led rd"></i>409 f0b3c7</span>
+      </div>
+
+      <div class="well">
+        <div class="card">
+          <div class="input"><span style="color:var(--faint)">忙时发送：</span>先别动 outbox 的盘格式，等 D1 的 409 语义定下来再说。</div>
+          <div class="bar">
+            <span class="tools"><span class="ti"><svg class="i"><use href="#i-smile"/></svg></span><span class="ti"><svg class="i"><use href="#i-hex"/></svg></span><span class="ti"><svg class="i"><use href="#i-clip"/></svg></span></span>
+            <span class="grow"></span>
+            <span class="chip acc" style="margin-right:6px">followUp</span>
+            <span class="chip dash" style="margin-right:6px">steer 未声明</span>
+            <span class="stop"><svg class="i sm"><use href="#i-ban"/></svg>停止</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+</section>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     06 · 投稿树 —— 中栏不再是会话列表，是 submission 树
+     ═══════════════════════════════════════════════════════════════ -->
+<section class="scene" id="s06">
+<style>
+  #s06 .list{background:var(--list);border-right:1px solid var(--line)}
+  #s06 .tree{flex:1;min-height:0;overflow:hidden;padding:4px 0 8px;font-size:12px}
+  #s06 .tnode{display:flex;align-items:center;gap:6px;height:25px;padding:0 8px 0 10px;position:relative;color:var(--text2);white-space:nowrap}
+  #s06 .tnode .cv{width:11px;font-size:8px;color:var(--muted);flex:none;text-align:center}
+  #s06 .tnode .ic{width:12px;height:12px;flex:none;color:var(--muted)}
+  #s06 .tnode .lbl{overflow:hidden;text-overflow:ellipsis}
+  #s06 .tnode .r{margin-left:auto;font-size:10px;color:var(--faint);font-variant-numeric:tabular-nums}
+  #s06 .tnode.session{font-size:12.5px;color:var(--text);font-weight:500;height:28px}
+  #s06 .tnode.session[aria-current="true"]{background:var(--selected)}
+  #s06 .tnode.run{color:var(--text);font-weight:500}
+  #s06 .tnode.sub{font-size:11.5px;height:24px;color:var(--text2)}
+  #s06 .tnode.sub .dot{width:5px;height:5px;flex:none;border:1px solid var(--text2);border-radius:50%;margin:0 3px}
+  #s06 .tnode.sub.acc .dot{background:var(--accent);border-color:var(--accent)}
+  #s06 .tnode.sub.loc .dot{border-radius:0;border-style:dashed;background:transparent}
+  #s06 .tnode.sub.off{color:var(--disabled)}
+  #s06 .tnode.sub.off .lbl{text-decoration:line-through;text-decoration-color:var(--danger)}
+  #s06 .tnode.sub.err{color:var(--danger)}
+  #s06 .tnode.sub.err .dot{background:var(--danger);border-color:var(--danger);border-radius:0}
+  /* 树线：缩进 + 竖线 */
+  #s06 .tnode.l1{padding-left:26px}
+  #s06 .tnode.l2{padding-left:46px}
+  #s06 .tnode.l2::before{content:"";position:absolute;left:32px;top:0;bottom:0;width:1px;background:var(--line-strong)}
+  #s06 .tnode.l2::after{content:"";position:absolute;left:32px;top:50%;width:8px;height:1px;background:var(--line-strong)}
+  #s06 .tdiv{height:1px;background:var(--line);margin:5px 10px}
+  #s06 .chat{padding:12px 18px 4px;gap:8px}
+  #s06 .bub{border-radius:0;border-color:var(--line);font-size:12.5px}
+  #s06 .row.me .bub{background:var(--me)}
+  #s06 .foldbar{display:flex;align-items:center;gap:7px;font-size:10.5px;color:var(--danger);margin:1px 0 0 36px;border:1px solid var(--danger);padding:3px 8px;width:max-content;background:var(--panel)}
+  #s06 .well{padding:8px 10px 10px;background:var(--well)}
+  #s06 .card{border-radius:0;border-color:var(--line)}
+  #s06 .send{border-radius:0}
+  #s06 .stopbtns{display:flex;gap:0;border:1px solid var(--line-strong)}
+  #s06 .stopbtns span{font-size:11px;padding:3px 9px;display:flex;align-items:center;gap:4px;color:var(--text2);background:var(--panel)}
+  #s06 .stopbtns span + span{border-left:1px solid var(--line-strong)}
+  #s06 .stopbtns span.w{color:var(--danger)}
+  #s06 .stopbtns span.k{background:var(--text);color:var(--panel);border-color:var(--text)}
+</style>
+
+<div class="cap">
+  <div class="cap-h"><span class="no">06</span><h2>投稿树</h2><span class="tag">树 · 层级 · 折叠</span></div>
+  <p class="cap-p"><b>想干什么：</b>把 submission 的<b>从属关系</b>画成树：会话 → 这一轮 run → 这一轮里被投递的东西（已答的、插话的、排队的、还在本机的），下一次 run 是同级的下一个节点。停止就是一次<b>折叠动作</b>：withdraw 的节点划掉、keep 的节点标「留到下一次」。中栏因此从「会话列表」变成「会话 + 投递结构」，最适合回答「这条话到底会进哪一轮」；代价是会话来多了树会很长，需要折叠。</p>
+  <p class="cap-where">位置：中栏 280px 由列表改树（会话仍是第一层）；主区不变。皮：工业（直角 + 黑线，树线 1px 才立得住）。</p>
+  <ul class="chips">
+    <li>① 本机节点 ×2（虚线方点）</li><li>② followUp 挂在 run 下</li><li class="hot">③ steer 节点划线 + 未声明</li><li>④ 下一轮节点</li>
+    <li>⑤ keep 节点实心</li><li>⑥ withdraw 节点划掉</li><li>⑦ 409 红色方点节点</li>
+  </ul>
+</div>
+
+<div class="stage">
+<div class="win skin-industrial">
+  <div class="tb">
+    <span class="brand">NousDesk</span>
+    <span class="sess">Agent 对齐周会</span>
+    <span class="grow"></span>
+    <span class="chip gray mono" style="font-size:10px">5 nodes · 1 run</span>
+    <span class="chip bad">离线 00:41</span>
+    <span class="wbtns"><span>—</span><span>□</span><span class="x">×</span></span>
+  </div>
+  <div class="body">
+    <div class="rail">
+      <div class="av">J</div>
+      <div class="ic" aria-current="true"><svg class="i"><use href="#i-chat"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-grid"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-bolt"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-folder"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-cube"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-db"/></svg></div>
+      <div class="split"></div>
+      <div class="ic"><svg class="i"><use href="#i-gear"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-info"/></svg></div>
+    </div>
+
+    <div class="list">
+      <div class="lsearch"><svg class="i sm"><use href="#i-queue"/></svg>搜索（会话 / 正文 / 锚）</div>
+      <div class="tree">
+        <div class="tnode session" aria-current="true"><span class="cv">▾</span><div class="av" style="width:18px;height:18px;border-radius:2px;font-size:9px">A</div><span class="lbl">Agent 对齐周会</span><span class="r">3</span></div>
+
+        <div class="tnode run l1"><span class="cv">▾</span><svg class="ic i"><use href="#i-bolt"/></svg><span class="lbl">run · 14:28 生成中</span><span class="r">1</span></div>
+        <div class="tnode sub l2 acc"><span class="dot"></span><span class="lbl">我 14:29 · 离线两条必须…</span><span class="r">✓</span></div>
+        <div class="tnode sub l2 off"><span class="dot"></span><span class="lbl">steer · 先看抽屉那条 409</span><span class="r">未声明</span></div>
+        <div class="tnode sub l2 acc"><span class="dot"></span><span class="lbl">followUp · 锚复用了吗？</span><span class="r">#1</span></div>
+        <div class="tnode sub l2 loc"><span class="dot"></span><span class="lbl">local · 先别动 outbox 盘…</span><span class="r">4f2a91</span></div>
+        <div class="tnode sub l2 loc"><span class="dot"></span><span class="lbl">local · 第二次还是连不上…</span><span class="r">5d80b3</span></div>
+
+        <div class="tnode run l1"><span class="cv">▾</span><svg class="ic i"><use href="#i-check"/></svg><span class="lbl">已停止 14:32 · keep 1</span><span class="r">withdraw 1</span></div>
+        <div class="tnode sub l2 err"><span class="dot"></span><span class="lbl">409 ConversationBusy · 正文回填</span><span class="r">f0b3c7</span></div>
+
+        <div class="tdiv"></div>
+        <div class="tnode session"><span class="cv">▸</span><div class="av" style="width:18px;height:18px;border-radius:2px;font-size:9px;background:#8a6113">J</div><span class="lbl">j1900 部署清单</span><span class="r">2</span></div>
+        <div class="tnode session"><span class="cv">▸</span><div class="av" style="width:18px;height:18px;border-radius:2px;font-size:9px;background:#1d6b46">D</div><span class="lbl">Desk-A4 抽屉评审</span><span class="r"></span></div>
+        <div class="tnode session"><span class="cv">▸</span><div class="av" style="width:18px;height:18px;border-radius:2px;font-size:9px;background:#5f5d55">W</div><span class="lbl">写作 · 周报</span><span class="r"></span></div>
+        <div class="tnode session"><span class="cv">▸</span><div class="av" style="width:18px;height:18px;border-radius:2px;font-size:9px">N</div><span class="lbl">Nous 内核 · D1</span><span class="r"></span></div>
+      </div>
+    </div>
+
+    <div class="main">
+      <div class="chat">
+        <div class="row"><div class="av">AI</div><div class="col"><div class="bub">三栏骨架定了。忙时发送这版还是「回车暂不发送」。</div><div class="meta-line">14:28</div></div></div>
+        <div class="row me"><div class="av">我</div><div class="col"><div class="bub">离线那两条必须重启后还在，同锚、同序、同策略。</div><div class="meta-line">14:29 · ✓ 已进本轮</div></div></div>
+        <div class="row"><div class="av">AI</div><div class="col"><div class="bub">queued 与 placed 分开记，abort 按 onAbort 走 —— 每个 submission 独立结算。<span class="cursor"></span></div><div class="meta-line">14:30</div></div></div>
+        <div class="foldbar"><svg class="i sm"><use href="#i-ban"/></svg>14:32 停止 → 折叠：withdraw 1（划掉）· keep 1（挂到下一次 run）</div>
+        <div class="row me"><div class="av">我</div><div class="col"><div class="bub">锚复用了吗？<span class="chip acc" style="margin-left:5px">下一轮 #1</span></div></div></div>
+        <div class="row"><div class="av">AI</div><div class="col"><div class="bub">下一轮起跑时，先答 keep 那条，再答 followUp 那条。切走的那条不进任何一轮。</div></div></div>
+        <div class="row me"><div class="av">我</div><div class="col"><div class="bub">树上看，就是 run 下面挂子节点：划掉的、标 #1 的、还在本机的，各自归位。</div></div></div>
+        <div class="row"><div class="av">AI</div><div class="col"><div class="bub">对。划掉的那条（withdraw）不会出现在下一轮，连锚一起留在历史里。</div></div></div>
+      </div>
+      <div class="well">
+        <div class="card">
+          <div class="input">先别动 outbox 的盘格式，等 D1 的 409 语义定下来再说。</div>
+          <div class="bar">
+            <span class="tools"><span class="ti"><svg class="i"><use href="#i-smile"/></svg></span><span class="ti"><svg class="i"><use href="#i-clip"/></svg></span></span>
+            <span class="grow"></span>
+            <span class="chip dash" style="margin-right:6px">插话未声明</span>
+            <div class="stopbtns"><span class="w"><svg class="i sm"><use href="#i-undo"/></svg>停止并撤销</span><span class="k"><svg class="i sm"><use href="#i-pin"/></svg>停止并保留</span></div>
+            <span class="send" style="margin-left:6px">追问</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+</section>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     07 · Ctrl K 投递面板 —— 忙时回车弹意图面板，纯键盘，零常驻
+     ═══════════════════════════════════════════════════════════════ -->
+<section class="scene" id="s07">
+<style>
+  #s07 .main{position:relative}
+  #s07 .chat{padding:14px 18px 4px}
+  #s07 .scrim{position:absolute;inset:0;background:rgba(0,0,0,.3);z-index:3;display:flex;align-items:flex-start;justify-content:center;padding-top:16px;overflow:hidden}
+  #s07 .pal{width:536px;background:var(--overlay);border:1px solid rgba(0,0,0,.1);border-radius:12px;box-shadow:0 24px 60px rgba(0,0,0,.28);overflow:hidden}
+  #s07 .pal-head{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line)}
+  #s07 .pal-head .t{font-size:12.5px;font-weight:600}
+  #s07 .pal-head .esc{margin-left:auto;font-size:10px;color:var(--muted);display:flex;gap:4px;align-items:center}
+  #s07 .pal-q{margin:7px 12px 4px;padding:6px 9px;border-radius:8px;font-size:12px;background:var(--surface);font-size:12.5px;color:var(--text);display:flex;gap:8px;align-items:flex-start;line-height:1.5}
+  #s07 .pal-q .anchor{margin-left:auto;font-size:9.5px;color:var(--faint);white-space:nowrap}
+  #s07 .pal-tabs{display:flex;gap:2px;padding:2px 12px 0}
+  #s07 .pal-tabs span{font-size:11px;padding:4px 9px;border-radius:6px 6px 0 0;color:var(--muted);display:flex;gap:5px;align-items:center}
+  #s07 .pal-tabs span.on{background:var(--panel);color:var(--text);border:1px solid var(--line);border-bottom-color:var(--panel);font-weight:500;position:relative;top:1px}
+  #s07 .opts{padding:0 8px 4px;border-top:1px solid var(--line);margin:0 12px}
+  #s07 .opt{display:flex;align-items:center;gap:9px;padding:4px 8px;border-radius:7px;font-size:12px;color:var(--text2)}
+  #s07 .opt[aria-selected="true"]{background:var(--accent-soft);color:var(--text)}
+  #s07 .opt[aria-selected="true"] .nm{font-weight:600}
+  #s07 .opt .keys{display:flex;gap:3px;flex:none;min-width:44px}
+  #s07 .opt .nm{font-size:12px}
+  #s07 .opt .ds{font-size:10.5px;color:var(--muted)}
+  #s07 .opt .r{margin-left:auto;font-size:10px;color:var(--faint)}
+  #s07 .opt.dis{color:var(--disabled)}
+  #s07 .opt.dis .nm{text-decoration:none}
+  #s07 .opt.dis .ds{color:var(--disabled)}
+  #s07 .opt .why{margin-left:auto;font-size:9.5px;border:1px dashed var(--disabled);color:var(--disabled);border-radius:99px;padding:1px 6px;white-space:nowrap}
+  #s07 .cap7{display:flex;gap:6px;font-size:9.5px;border:1px solid var(--line-strong);border-bottom-width:2px;border-radius:4px;padding:0 4px;color:var(--text2);background:var(--panel)}
+  #s07 .box-head{display:flex;align-items:center;gap:7px;padding:5px 12px 3px;font-size:10.5px;color:var(--muted);border-top:1px solid var(--line);margin-top:2px}
+  #s07 .boxrow{display:flex;align-items:center;gap:8px;padding:4px 12px;font-size:11px;border-bottom:1px solid var(--line-soft)}
+  #s07 .boxrow:last-child{border-bottom:0}
+  #s07 .boxrow .tx{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text2)}
+  #s07 .boxrow .an{font-size:9.5px;color:var(--faint);font-variant-numeric:tabular-nums}
+  #s07 .boxrow .b{font-size:10px;border:1px solid var(--line-strong);border-radius:5px;padding:1px 6px;color:var(--text2)}
+  #s07 .boxrow.rej{background:var(--danger-soft)}
+  #s07 .boxrow.rej .tx{color:var(--danger-fg)}
+  #s07 .pal-foot{display:flex;align-items:center;gap:8px;padding:5px 12px;margin-top:auto;background:var(--panel-alt);border-top:1px solid var(--line);font-size:10px;color:var(--muted)}
+  #s07 .toast{position:absolute;left:14px;bottom:88px;z-index:4;background:var(--overlay);border:1px solid var(--line);border-radius:9px;box-shadow:0 8px 24px rgba(0,0,0,.16);padding:7px 10px;font-size:11px;color:var(--text2);display:flex;gap:7px;align-items:center;max-width:340px}
+  #s07 .toast b{color:var(--danger-fg)}
+  #s07 .well{padding:8px 10px 10px}
+  #s07 .busyln{font-size:10px;color:var(--muted);padding:0 2px 4px;display:flex;gap:8px;align-items:center}
+</style>
+
+<div class="cap">
+  <div class="cap-h"><span class="no">07</span><h2>Ctrl K 投递面板</h2><span class="tag">模态 · 键盘 · 零常驻</span></div>
+  <p class="cap-p"><b>想干什么：</b>忙时回车<b>不直接发送</b>，先把「这条话想去哪儿」当成一次显式选择：弹一块 536px 面板，四个选项各带键位，↑↓ 选、⏎ 确认、esc 退回输入框。第二个 tab 是发件箱，同样只靠键盘。好处是忙时不会误发、每个选项都能写清理由（steer 未声明就灰在一行里并给出能力名）；代价是每次都要多按一下 —— 所以它只出现在「不能直接发」的忙时，空闲时回车还是直接发。</p>
+  <p class="cap-where">位置：主区居中模态 + 遮罩；下面 composer 保持原样，正文不丢。皮：默认（唯一用绿色强调的一套，因为它是「正常操作」而不是异常态）。</p>
+  <ul class="chips">
+    <li>① 发件箱 tab 里 2 条本地</li><li>② followUp 作为默认项</li><li class="hot">③ steer 禁用行 + 能力理由</li><li>④ 「等这一轮结束」= 本机待发</li>
+    <li>⑤⑥ 停止策略在下一次面板里选</li><li>⑦ 409 toast + 回填</li><li>esc 退回输入框</li>
+  </ul>
+</div>
+
+<div class="stage">
+<div class="win skin-default">
+  <div class="tb">
+    <span class="brand">NousDesk</span>
+    <span class="sess">Agent 对齐周会</span>
+    <span class="grow"></span>
+    <span class="chip gray mono" style="font-size:10px">Ctrl K 投递</span>
+    <span class="chip bad">离线 00:41</span>
+    <span class="wbtns"><span>—</span><span>□</span><span class="x">×</span></span>
+  </div>
+  <div class="body">
+    <div class="rail">
+      <div class="av">J</div>
+      <div class="ic" aria-current="true"><svg class="i"><use href="#i-chat"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-grid"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-bolt"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-folder"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-cube"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-db"/></svg></div>
+      <div class="split"></div>
+      <div class="ic"><svg class="i"><use href="#i-gear"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-info"/></svg></div>
+    </div>
+    <div class="list">
+      <div class="lsearch"><svg class="i sm"><use href="#i-queue"/></svg>搜索</div>
+      <div class="lrows">
+        <div class="lrow" aria-current="true"><div class="av">A</div><div class="txt"><div class="nm">Agent 对齐周会</div><div class="pv">正在核对 inbox 契约…</div></div><div class="mt"><span>14:32</span><span class="badge">3</span></div></div>
+        <div class="lrow"><div class="av" style="background:#c9a227">J</div><div class="txt"><div class="nm">j1900 部署清单</div><div class="pv">我：先把 outbox v2 的迁移跑了</div></div><div class="mt"><span>14:12</span><span class="badge dim">2</span></div></div>
+        <div class="lrow"><div class="av" style="background:#6b8e6f">D</div><div class="txt"><div class="nm">Desk-A4 抽屉评审</div><div class="pv">12 条待办已拆</div></div><div class="mt"><span>昨天</span></div></div>
+        <div class="lrow"><div class="av" style="background:#9a7fb0">W</div><div class="txt"><div class="nm">写作 · 周报</div><div class="pv">稿子周四发你</div></div><div class="mt"><span>昨天</span></div></div>
+        <div class="lrow"><div class="av">N</div><div class="txt"><div class="nm">Nous 内核 · D1</div><div class="pv">steer 还没接线</div></div><div class="mt"><span>周一</span></div></div>
+      </div>
+    </div>
+    <div class="main">
+      <div class="chat">
+        <div class="row"><div class="av">AI</div><div class="col"><div class="bub">三栏骨架定了。忙时发送这版还是「回车暂不发送」。</div><div class="meta-line">14:28</div></div></div>
+        <div class="row me"><div class="av">我</div><div class="col"><div class="bub">离线那两条必须重启后还在，同锚、同序、同策略。</div><div class="meta-line">14:29</div></div></div>
+        <div class="row"><div class="av">AI</div><div class="col"><div class="bub">queued 与 placed 分开记，abort 按 onAbort 走 —— 每个 submission 独立结算。<span class="cursor"></span></div><div class="meta-line">14:30</div></div></div>
+        <div class="row me"><div class="av">我</div><div class="col"><div class="bub" style="opacity:.55">锚复用了吗？<span class="chip acc" style="margin-left:5px">ordered #1</span></div></div></div>
+      </div>
+
+      <div class="well">
+        <div class="busyln"><svg class="i sm"><use href="#i-bolt"/></svg>忙时：<span class="kbd">⏎</span> 打开投递面板 · <span class="kbd">Ctrl ⏎</span> 追问一条就发</div>
+        <div class="card">
+          <div class="input">先别动 outbox 的盘格式，等 D1 的 409 语义定下来再说。</div>
+          <div class="bar">
+            <span class="tools"><span class="ti"><svg class="i"><use href="#i-smile"/></svg></span><span class="ti"><svg class="i"><use href="#i-hex"/></svg></span><span class="ti"><svg class="i"><use href="#i-clip"/></svg></span></span>
+            <span class="grow"></span>
+            <span class="stop"><svg class="i sm"><use href="#i-ban"/></svg>停止</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="scrim">
+        <div class="pal">
+          <div class="pal-head"><svg class="i sm" style="color:var(--accent)"><use href="#i-turn"/></svg><span class="t">这条话去哪儿</span><span class="esc">esc 留在输入框 <svg class="i sm"><use href="#i-x"/></svg></span></div>
+          <div class="pal-q"><svg class="i sm" style="color:var(--muted);margin-top:2px"><use href="#i-chat"/></svg><span>先别动 outbox 的盘格式，等 D1 的 409 语义定下来再说。</span><span class="anchor mono">anchor f0b3c7<br>409 回填</span></div>
+          <div class="pal-tabs"><span class="on"><svg class="i sm"><use href="#i-turn"/></svg>投递去向</span><span>发件箱 · 2</span></div>
+          <div class="opts">
+            <div class="opt" aria-selected="true">
+              <span class="keys"><span class="cap7">⏎</span></span>
+              <span><span class="nm">随后追问 · followUp</span><br><span class="ds">排在这一轮之后答，引擎已受理（whenBusy=followUp）</span></span>
+              <span class="r mono">queue #1</span>
+            </div>
+            <div class="opt dis" aria-selected="false">
+              <span class="keys"><span class="cap7">Alt ⏎</span></span>
+              <span><span class="nm">插话 · steer</span><br><span class="ds">插进当前 run 的下一步（postTools 边界）</span></span>
+              <span class="why">features.steer = false</span>
+            </div>
+            <div class="opt">
+              <span class="keys"><span class="cap7">⇥</span></span>
+              <span><span class="nm">等这一轮结束 · 本机待发</span><br><span class="ds">不发出去，先落 outbox.json（离线也走这条）</span></span>
+              <span class="r mono">第 3 条</span>
+            </div>
+            <div class="opt">
+              <span class="keys"><span class="cap7">⌫</span></span>
+              <span><span class="nm">不发，留在输入框</span><br><span class="ds">正文不变，锚作废；下次发送重新生成</span></span>
+            </div>
+          </div>
+
+          <div class="box-head"><svg class="i sm"><use href="#i-queue"/></svg><span>发件箱 · 按 created_at 补发</span><span style="margin-left:auto" class="mono">Ctrl+2</span></div>
+          <div class="boxrow"><span class="chip gray">离线</span><span class="tx">先别动 outbox 的盘格式，等 D1 的 409 语义定下来再说。</span><span class="an">4f2a91 · 14:31</span><span class="b">编辑</span><span class="b">撤回</span></div>
+          <div class="boxrow"><span class="chip gray">离线</span><span class="tx">第二次还是连不上 j1900，回来再看。</span><span class="an">5d80b3 · 14:31</span><span class="b">编辑</span><span class="b">撤回</span></div>
+          <div class="boxrow rej"><span class="chip bad">409</span><span class="tx">ConversationBusy · 正文已回填输入框</span><span class="an">f0b3c7</span><span class="b" style="border-color:var(--danger);color:var(--danger)">同锚重试</span></div>
+
+          <div class="pal-foot"><span class="cap7">↑↓</span><span>选择</span><span class="cap7">⏎</span><span>确认</span><span class="cap7">esc</span><span>取消</span><span style="margin-left:auto;color:var(--muted)">2 条已存 outbox.json · 重启后同锚同序补发</span></div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+</div>
+</section>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     08 · 存稿夹 —— 未寄出的话是稿纸，叠成卡片
+     ═══════════════════════════════════════════════════════════════ -->
+<section class="scene" id="s08">
+<style>
+  #s08 .chat{
+    background:
+      repeating-linear-gradient(180deg,transparent 0 27px,rgba(23,26,28,.055) 27px 28px),
+      var(--chat);
+    background-position:0 6px;
+    padding:12px 18px 178px;gap:10px;position:relative;
+  }
+  #s08 .chat::before{content:"";position:absolute;left:26px;top:0;bottom:0;width:1px;background:rgba(196,54,43,.22)}
+  #s08 .note{max-width:70%;background:var(--panel);border:1px solid var(--line-strong);border-radius:2px;padding:6px 9px 7px;font-size:12.5px;line-height:1.55;box-shadow:1px 1px 0 rgba(23,26,28,.06);position:relative}
+  #s08 .row.me{align-self:flex-end}
+  #s08 .row.me .note{background:#fffef8}
+  #s08 .row.me .av{background:var(--text)}
+  #s08 .note .by{font-size:9.5px;color:var(--muted);letter-spacing:.04em;margin-bottom:2px;display:flex;gap:6px;align-items:center}
+  #s08 .draft{background:#fffdf4;border-style:dashed;border-color:#b9b6ad}
+  #s08 .draft .pg{position:absolute;right:-1px;bottom:-1px;font-size:9px;color:var(--muted);border-left:1px solid var(--line-strong);border-top:1px solid var(--line-strong);padding:0 4px;background:var(--panel-alt);font-variant-numeric:tabular-nums}
+  #s08 .draft .pencil{position:absolute;left:-3px;top:-7px;color:var(--muted)}
+  #s08 .deck{position:absolute;right:16px;bottom:8px;width:292px;height:196px;z-index:2}
+  #s08 .dk{position:absolute;left:0;right:0;background:#fffdf6;border:1px solid var(--line-strong);border-radius:3px;box-shadow:3px 3px 0 rgba(23,26,28,.08),0 10px 24px rgba(0,0,0,.09);padding:9px 11px}
+  #s08 .dk.c2{top:0;left:14px;right:-8px;transform:rotate(1.4deg);height:162px;background:#f6f3ea;z-index:0}
+  #s08 .dk.c1{top:10px;transform:rotate(-.7deg);height:180px;z-index:1}
+  #s08 .dk .dh{display:flex;align-items:center;gap:6px;font-size:10px;letter-spacing:.04em;color:var(--muted);border-bottom:1px dashed var(--line-strong);padding-bottom:5px;margin-bottom:6px}
+  #s08 .dk .dh .t{font-size:10.5px;color:var(--text);letter-spacing:.02em}
+  #s08 .dk .dh .pg{margin-left:auto;font-variant-numeric:tabular-nums}
+  #s08 .dk .dtx{font-size:12px;line-height:1.55;color:var(--text);height:52px;overflow:hidden}
+  #s08 .dk .dmet{display:flex;align-items:center;gap:5px;font-size:9px;line-height:1.5;color:var(--faint);margin-top:3px;font-variant-numeric:tabular-nums}
+  #s08 .dk .dact{display:flex;gap:5px;margin-top:6px}
+  #s08 .dk .dact .b{font-size:10px;border:1px solid var(--line-strong);border-radius:2px;padding:1px 6px;color:var(--text2);background:var(--panel)}
+  #s08 .dk .dact .b.k{background:var(--text);color:var(--panel);border-color:var(--text)}
+  #s08 .stamp{position:absolute;right:56px;top:4px;border:1.5px solid var(--danger);color:var(--danger);font-size:8.5px;letter-spacing:.1em;padding:1px 4px;transform:rotate(-6deg);opacity:.9;font-weight:600;border-radius:2px;background:rgba(196,54,43,.05)}
+  #s08 .well{padding:8px 10px 10px;background:var(--well)}
+  #s08 .card{border-radius:2px;border-color:var(--line-strong);box-shadow:none;background:var(--panel)}
+  #s08 .ruler{display:flex;align-items:flex-end;gap:10px;border-bottom:1px solid var(--line-strong);padding-bottom:3px;margin-bottom:6px}
+  #s08 .ruler .in{flex:1;font-size:13.5px;line-height:24px;color:var(--text)}
+  #s08 .ruler .in2{font-size:9.5px;color:var(--muted);letter-spacing:.06em;white-space:nowrap}
+  #s08 .bset{display:flex;gap:6px;align-items:center}
+  #s08 .bset .b{font-size:11.5px;border:1px solid var(--line-strong);border-radius:2px;padding:3px 9px;color:var(--text2);background:var(--panel)}
+  #s08 .bset .b.k{background:var(--text);color:var(--panel);border-color:var(--text)}
+  #s08 .bset .b.d{color:var(--danger)}
+  #s08 .busyln{font-size:10px;color:var(--muted);display:flex;gap:8px;align-items:center;padding:0 2px 4px}
+</style>
+
+<div class="cap">
+  <div class="cap-h"><span class="no">08</span><h2>存稿夹</h2><span class="tag">稿纸 · 卡片叠层 · 拟物</span></div>
+  <p class="cap-p"><b>想干什么：</b>把「还没寄出去的话」当<b>纸</b>：聊天区是稿纸（横线 + 红色页边线），未送达的那两条是虚线稿纸便笺、右下角带页码；发件箱是<b>一叠卡片</b>（角度差 1°，前一张压后一张），最上面那张可编辑可投递，后面的露一条边提示还有几条。被 409 打回的那张盖一枚红章。它把「草稿 / 待寄 / 已寄」这件事用办公桌的隐喻讲清楚，代价是占地方、不适合一次二十条。</p>
+  <p class="cap-where">位置：聊天区右下角 286×186 的卡片叠；输入区做成稿纸的一行「落款」。皮：纸（暖白 + 黑线 + 直角，本来就为纸感准备的一套）。</p>
+  <ul class="chips">
+    <li>① 虚线稿纸便笺 + 页码 p.1</li><li>② 引擎受理的一条已经落成正文</li><li class="hot">③ 插话是便笺上被划掉的一行</li><li>④ 追问排在本轮之后（批注）</li>
+    <li>⑤ keep 卡片切到「下一轮」</li><li>⑥ withdraw = 撕掉（撕角）</li><li>⑦ 409 红章</li>
+  </ul>
+</div>
+
+<div class="stage">
+<div class="win skin-paper">
+  <div class="tb">
+    <span class="brand">NousDesk</span>
+    <span class="sess">Agent 对齐周会</span>
+    <span class="grow"></span>
+    <span class="chip gray mono" style="font-size:10px">存稿 2 · 第 3 张被拒</span>
+    <span class="chip bad">离线 00:41</span>
+    <span class="wbtns"><span>—</span><span>□</span><span class="x">×</span></span>
+  </div>
+  <div class="body">
+    <div class="rail">
+      <div class="av">J</div>
+      <div class="ic" aria-current="true"><svg class="i"><use href="#i-chat"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-grid"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-bolt"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-folder"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-cube"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-db"/></svg></div>
+      <div class="split"></div>
+      <div class="ic"><svg class="i"><use href="#i-gear"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-info"/></svg></div>
+    </div>
+    <div class="list">
+      <div class="lsearch"><svg class="i sm"><use href="#i-queue"/></svg>搜索</div>
+      <div class="lrows">
+        <div class="lrow" aria-current="true"><div class="av">A</div><div class="txt"><div class="nm">Agent 对齐周会</div><div class="pv">正在核对 inbox 契约…</div></div><div class="mt"><span>14:32</span><span class="badge">3</span></div></div>
+        <div class="lrow"><div class="av" style="background:#a9761d">J</div><div class="txt"><div class="nm">j1900 部署清单</div><div class="pv">我：先把 outbox v2 的迁移跑了</div></div><div class="mt"><span>14:12</span><span class="badge dim">2</span></div></div>
+        <div class="lrow"><div class="av" style="background:#2c8a5e">D</div><div class="txt"><div class="nm">Desk-A4 抽屉评审</div><div class="pv">12 条待办已拆</div></div><div class="mt"><span>昨天</span></div></div>
+        <div class="lrow"><div class="av" style="background:#62686d">W</div><div class="txt"><div class="nm">写作 · 周报</div><div class="pv">稿子周四发你</div></div><div class="mt"><span>昨天</span></div></div>
+        <div class="lrow"><div class="av" style="background:#171a1c">N</div><div class="txt"><div class="nm">Nous 内核 · D1</div><div class="pv">steer 还没接线</div></div><div class="mt"><span>周一</span></div></div>
+      </div>
+    </div>
+    <div class="main">
+      <div class="chat">
+        <div class="row"><div class="av">AI</div><div class="note"><div class="by">AI · 14:28</div>三栏骨架定了。忙时发送这版还是「回车暂不发送」。</div></div>
+        <div class="row me"><div class="av">我</div><div class="note"><div class="by">我 · 14:29 ✓ 已送达</div>离线那两条必须重启后还在，同锚、同序、同策略。</div></div>
+        <div class="row"><div class="av">AI</div><div class="note"><div class="by">AI · 14:30 · 正在写</div>queued 与 placed 分开记，abort 按 onAbort 走<span class="cursor"></span></div></div>
+        <div class="row me"><div class="av">我</div><div class="note" style="background:#fbf7ea"><div class="by">我 · 14:30:52 · 引擎已收 followUp #1</div>锚复用了吗？</div></div>
+
+
+        <div class="deck">
+          <div class="dk c2"></div>
+          <div class="dk c1">
+            <div class="dh"><svg class="i sm"><use href="#i-pencil"/></svg><span class="t">存稿夹</span><span>· 2 张</span><span class="pg">p.1 / 2</span></div>
+            <div class="dtx">先别动 outbox 的盘格式，等 D1 的 409 语义定下来再说。</div>
+            <div class="dmet"><span class="mono">anchor 4f2a91</span><span>·</span><span>14:31:06</span><span>·</span><span>第 1 次</span></div>
+            <div class="dmet"><span>followUp</span><span>·</span><span>背页 <span class="mono">5d80b3</span></span><span>·</span><span>backoff 8s</span></div>
+            <div class="dmet" style="color:var(--muted)"><s>划掉：插一句：先看 A 方案那条 409</s><span>· steer 未声明</span></div>
+            <div class="dact"><span class="b k">投递</span><span class="b">改稿（换锚）</span><span class="b d">撕掉</span><span class="b" style="margin-left:auto;border:0;color:var(--faint)">下一张 →</span></div>
+            <div class="stamp">409 拒收</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="well">
+        <div class="busyln"><svg class="i sm"><use href="#i-pin"/></svg>停止时：<b style="color:var(--text);font-weight:500">保留</b> 的那张会钉到下一轮首页；<b style="color:var(--danger);font-weight:500">撤销</b> 的直接撕角。</div>
+        <div class="card">
+          <div class="ruler">
+            <div class="in">先别动 outbox 的盘格式，等 D1 的 409 语义定下来再说。</div>
+            <div class="in2">落款 · 14:32</div>
+          </div>
+          <div class="bar">
+            <span class="tools"><span class="ti"><svg class="i"><use href="#i-smile"/></svg></span><span class="ti"><svg class="i"><use href="#i-clip"/></svg></span><span class="ti"><svg class="i"><use href="#i-scissors"/></svg></span></span>
+            <span class="grow"></span>
+            <span class="bset"><span class="b">存稿</span><span class="b d"><svg class="i sm"><use href="#i-undo"/></svg>停止·撕</span><span class="b"><svg class="i sm"><use href="#i-pin"/></svg>停止·留</span><span class="b k">投递</span></span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+</section>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     09 · 悬浮投递日志 —— 右下浮窗，按事件读，可收成胶囊
+     ═══════════════════════════════════════════════════════════════ -->
+<section class="scene" id="s09">
+<style>
+  #s09 .main{position:relative}
+  #s09 .chat{padding:14px 18px 4px}
+  #s09 .bub{border-radius:2px;font-size:12.5px;border-color:var(--line)}
+  #s09 .row.me .bub{background:var(--me)}
+  #s09 .float{position:absolute;right:14px;bottom:98px;width:346px;background:var(--overlay);border:1px solid var(--line-strong);box-shadow:0 18px 44px rgba(0,0,0,.45);z-index:4;display:flex;flex-direction:column}
+  #s09 .float .fl-head{display:flex;align-items:center;gap:7px;height:30px;padding:0 9px;border-bottom:1px solid var(--line);cursor:grab;background:var(--panel-alt)}
+  #s09 .float .fl-head .dots{display:flex;gap:2px;margin-right:2px}
+  #s09 .float .fl-head .dots i{width:2px;height:2px;background:var(--muted);border-radius:50%;box-shadow:0 4px 0 var(--muted),0 8px 0 var(--muted)}
+  #s09 .float .fl-head .t{font-size:11px;letter-spacing:.06em;color:var(--text)}
+  #s09 .float .fl-head .n{font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:9.5px;color:var(--accent);border:1px solid var(--line-strong);padding:0 4px}
+  #s09 .float .fl-head .grow{flex:1}
+  #s09 .float .fl-head .col{width:18px;height:18px;display:grid;place-items:center;color:var(--muted);border:1px solid var(--line-strong)}
+  /* 主行是「待发」两条（可操作），下面是只读事件流 */
+  #s09 .pend{padding:5px 0 2px;border-bottom:1px solid var(--line)}
+  #s09 .prow{display:flex;gap:7px;padding:5px 9px;align-items:flex-start}
+  #s09 .prow .l{width:6px;height:6px;margin-top:5px;flex:none;border:1px solid var(--muted)}
+  #s09 .prow.loc .l{background:transparent;border-style:dashed}
+  #s09 .prow.acc .l{background:var(--accent);border-color:var(--accent)}
+  #s09 .prow .c{flex:1;min-width:0}
+  #s09 .prow .tx{font-size:11.5px;line-height:1.4;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #s09 .prow .mt{display:flex;gap:5px;align-items:center;font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:9px;color:var(--faint);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #s09 .prow .mt b{color:var(--muted);font-weight:400}
+  #s09 .prow .ab{display:flex;gap:3px;flex:none}
+  #s09 .prow .ab .b{font-size:9px;border:1px solid var(--line-strong);padding:0 3px;color:var(--text2);line-height:15px}
+  #s09 .prow .ab .b.d{color:var(--danger)}
+  #s09 .log{padding:3px 0 2px;border-top:1px solid var(--line);max-height:150px;overflow:hidden;background:var(--panel)}
+  #s09 .log .lt{display:flex;align-items:center;gap:5px;padding:4px 9px;font-size:9.5px;color:var(--muted);letter-spacing:.06em}
+  #s09 .lline{display:flex;gap:6px;padding:2px 9px;font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:9.5px;line-height:1.5;white-space:nowrap;color:var(--text2)}
+  #s09 .lline .ts{color:var(--faint)}
+  #s09 .lline .v{width:52px;flex:none;letter-spacing:.04em}
+  #s09 .lline .v.q{color:var(--accent)}
+  #s09 .lline .v.o{color:var(--text2)}
+  #s09 .lline .v.r{color:var(--danger-fg)}
+  #s09 .lline .v.a{color:var(--warn)}
+  #s09 .lline .an{color:var(--faint);margin-left:auto}
+  #s09 .abortrow{display:flex;align-items:center;gap:5px;padding:4px 9px 5px;border-top:1px solid var(--line-soft)}
+  #s09 .abortrow .b9{font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:9px;padding:1px 5px;white-space:nowrap}
+  #s09 .abortrow .k{color:var(--ok-fg);border:1px solid var(--ok)}
+  #s09 .abortrow .w{color:var(--danger-fg);border:1px dashed var(--danger)}
+  #s09 .fl-foot{display:flex;align-items:center;gap:8px;padding:5px 9px;border-top:1px solid var(--line);font-size:9px;color:var(--faint);background:var(--panel-alt)}
+  /* 收起后的胶囊 */
+  #s09 .capsule{display:none;position:absolute;right:14px;bottom:98px;z-index:4;align-items:center;gap:7px;
+    background:var(--overlay);border:1px solid var(--line-strong);box-shadow:0 10px 26px rgba(0,0,0,.4);padding:5px 10px;font-size:10.5px;color:var(--text2)}
+  #s09 .capsule i{width:6px;height:6px;border-radius:50%;background:var(--accent)}
+  #s09 .capsule .m{font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:9.5px;color:var(--faint)}
+  #s09 .float.closed{display:none}
+  #s09 .float.closed ~ .capsule{display:flex}
+  #s09 .well{padding:8px 10px 10px}
+  #s09 .card{border-radius:3px}
+  #s09 .send{border-radius:3px;background:var(--accent);color:var(--on-accent)}
+</style>
+
+<div class="cap">
+  <div class="cap-h"><span class="no">09</span><h2>悬浮投递日志</h2><span class="tag">浮窗 · 事件流 · 可收起</span></div>
+  <p class="cap-p"><b>想干什么：</b>把投递做成一块<b>可拖、可收</b>的右下浮窗：上半是「还在本机的两条」（能编辑/补发/撤回），下半是<b>只读事件流</b>——每行一个动词（QUEUED / OUTBOX / REJECT / ABORT）带毫秒时间戳和锚，读起来像日志而不是列表。收起后只剩一枚胶囊「投递 2 · 已撤销 1」，不挡聊天。它回答的是「刚才到底发生了哪几步」，代价是同时只能看清三四行。</p>
+  <p class="cap-where">位置：主区右下角浮层（346px），composer 不变；标题栏只留计数。皮：赛博（浮窗在钢灰上盖一层浅钢色，橙只点「已受理」和数字）。</p>
+  <ul class="chips">
+    <li>① 浮窗上半两条本机</li><li>② 浮窗内 followUp 待发项</li><li class="hot">③ 事件流 STEER 拒绝行</li><li>④ followUp 排在本轮</li>
+    <li>⑤⑥ ABORT keep/withdraw 两行</li><li>⑦ REJECT 409 行</li><li>收起成胶囊（点标题右箭头）</li>
+  </ul>
+</div>
+
+<div class="stage">
+<div class="win skin-cyber">
+  <div class="tb">
+    <span class="brand">NousDesk</span>
+    <span class="sess">Agent 对齐周会</span>
+    <span class="grow"></span>
+    <span class="chip gray mono" style="font-size:10px">投递 2 · 队列 1</span>
+    <span class="chip bad">离线 00:41</span>
+    <span class="wbtns"><span>—</span><span>□</span><span class="x">×</span></span>
+  </div>
+  <div class="body">
+    <div class="rail">
+      <div class="av">J</div>
+      <div class="ic" aria-current="true"><svg class="i"><use href="#i-chat"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-grid"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-bolt"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-folder"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-cube"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-db"/></svg></div>
+      <div class="split"></div>
+      <div class="ic"><svg class="i"><use href="#i-gear"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-info"/></svg></div>
+    </div>
+    <div class="list">
+      <div class="lsearch"><svg class="i sm"><use href="#i-queue"/></svg>搜索</div>
+      <div class="lrows">
+        <div class="lrow" aria-current="true"><div class="av">A</div><div class="txt"><div class="nm">Agent 对齐周会</div><div class="pv">正在核对 inbox 契约…</div></div><div class="mt"><span>14:32</span><span class="badge">3</span></div></div>
+        <div class="lrow"><div class="av" style="background:#6b5a2a">J</div><div class="txt"><div class="nm">j1900 部署清单</div><div class="pv">我：先把 outbox v2 的迁移跑了</div></div><div class="mt"><span>14:12</span><span class="badge dim">2</span></div></div>
+        <div class="lrow"><div class="av" style="background:#4a4f54">D</div><div class="txt"><div class="nm">Desk-A4 抽屉评审</div><div class="pv">12 条待办已拆</div></div><div class="mt"><span>昨天</span></div></div>
+        <div class="lrow"><div class="av" style="background:#4a4f54">W</div><div class="txt"><div class="nm">写作 · 周报</div><div class="pv">稿子周四发你</div></div><div class="mt"><span>昨天</span></div></div>
+        <div class="lrow"><div class="av" style="background:#4a4f54">N</div><div class="txt"><div class="nm">Nous 内核 · D1</div><div class="pv">steer 还没接线</div></div><div class="mt"><span>周一</span></div></div>
+      </div>
+    </div>
+    <div class="main">
+      <div class="chat">
+        <div class="row"><div class="av">AI</div><div class="col"><div class="bub">三栏骨架定了。忙时发送这版还是「回车暂不发送」。</div><div class="meta-line">14:28</div></div></div>
+        <div class="row me"><div class="av">我</div><div class="col"><div class="bub">日志里每一步都要能对上锚，别只写「发送中」。</div><div class="meta-line">14:29</div></div></div>
+        <div class="row me"><div class="av">我</div><div class="col"><div class="bub" style="border-left:2px solid var(--accent)">锚复用了吗？<span class="chip acc" style="margin-left:5px">#1</span></div><div class="meta-line mono">14:30:52 · anchor 7c1e04</div></div></div>
+        <div class="row"><div class="av">AI</div><div class="col"><div class="bub">右下那块浮窗按事件流写：QUEUED / OUTBOX / REJECT / ABORT，一行一步。<span class="cursor"></span></div><div class="meta-line">14:31</div></div></div>
+        <div style="align-self:center;font-size:9.5px;color:var(--danger-fg);border:1px dashed var(--danger);padding:2px 9px;font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace">14:32:01 ABORT · keep 1 · withdraw 1</div>
+        <div class="row"><div class="av">AI</div><div class="col"><div class="bub" style="opacity:.6">下一轮先答 keep 那条，再答 followUp 那条；划掉的词条不进任何一轮。</div></div></div>
+      </div>
+
+      <div class="well">
+        <div class="card">
+          <div class="input">先别动 outbox 的盘格式，等 D1 的 409 语义定下来再说。</div>
+          <div class="bar">
+            <span class="tools"><span class="ti"><svg class="i"><use href="#i-smile"/></svg></span><span class="ti"><svg class="i"><use href="#i-clip"/></svg></span></span>
+            <span class="grow"></span>
+            <span class="chip acc" style="margin-right:6px">followUp</span>
+            <span class="stop"><svg class="i sm"><use href="#i-ban"/></svg>停止</span>
+            <span class="send" style="margin-left:6px">追问</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="float" id="fl9">
+        <div class="fl-head">
+          <span class="dots"><i></i></span>
+          <span class="t">投递日志</span><span class="n">2+3</span>
+          <span class="grow"></span>
+          <span class="col" data-act="collapse9" title="收起">▾</span>
+        </div>
+        <div class="pend">
+          <div class="prow loc">
+            <i class="l"></i>
+            <div class="c">
+              <div class="tx">先别动 outbox 的盘格式，等 D1 的 409 语义定下来再说。</div>
+              <div class="mt"><b>LOCAL</b><span>4f2a91 · 14:31 · 第1次</span></div>
+            </div>
+            <div class="ab"><span class="b">编辑</span><span class="b">发</span><span class="b d">撤</span></div>
+          </div>
+          <div class="prow loc">
+            <i class="l"></i>
+            <div class="c">
+              <div class="tx">第二次还是连不上 j1900，回来再看。</div>
+              <div class="mt"><b>LOCAL</b><span>5d80b3 · backoff 8s</span></div>
+            </div>
+            <div class="ab"><span class="b">编辑</span><span class="b">发</span><span class="b d">撤</span></div>
+          </div>
+          <div class="prow acc">
+            <i class="l"></i>
+            <div class="c">
+              <div class="tx">锚复用了吗？</div>
+              <div class="mt"><b>QUEUED</b><span>7c1e04 · followUp #1 · keep</span></div>
+            </div>
+            <div class="ab"><span class="b" style="color:var(--faint);border-color:var(--line)">无撤销端点</span></div>
+          </div>
+        </div>
+        <div class="abortrow">
+          <span class="b9 k">keep 7c1e04 → 下一轮</span>
+          <span class="b9 w"><s>撤销 9ab2f0</s></span>
+          <span style="margin-left:auto;font-size:9px;color:var(--faint)">14:32:01</span>
+        </div>
+        <div class="log">
+          <div class="lt"><svg class="i sm"><use href="#i-clock"/></svg>事件 · 只读（引擎为真相）</div>
+          <div class="lline"><span class="ts">14:30:52</span><span class="v q">QUEUED</span><span>followUp</span><span>锚复用了吗？</span><span class="an">7c1e04</span></div>
+          <div class="lline"><span class="ts">14:30:59</span><span class="v a">STEER↓</span><span>先看抽屉那条 409</span><span class="an">未声明</span></div>
+          <div class="lline"><span class="ts">14:31:06</span><span class="v o">OUTBOX</span><span>先别动 outbox 的盘格式…</span><span class="an">4f2a91</span></div>
+          <div class="lline"><span class="ts">14:31:44</span><span class="v r">REJECT</span><span>409 ConversationBusy</span><span class="an">f0b3c7</span></div>
+          <div class="lline"><span class="ts">14:32:01</span><span class="v q">ABORT</span><span>onAbort keep / withdraw 各 1</span></div>
+        </div>
+        <div class="fl-foot"><span>日志不参与发送判定 · 只显示引擎事件与本地尝试</span><span class="grow" style="flex:1"></span><span class="mono">scroll</span></div>
+      </div>
+      <div class="capsule"><i></i><span>投递 2 · 撤销 1</span><span class="m">7c1e04 ↑</span><span style="color:var(--accent)">▴</span></div>
+    </div>
+  </div>
+</div>
+</div>
+</section>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     10 · 下一轮预演 —— 分屏：左边发生，右边演「接下来会收到什么」
+     ═══════════════════════════════════════════════════════════════ -->
+<section class="scene" id="s10">
+<style>
+  #s10 .main{flex-direction:row}
+  #s10 .stream{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--chat);position:relative}
+  #s10 .chat{padding:10px 16px 2px;gap:6px}
+  #s10 .row{max-width:80%}
+  #s10 .preview{width:302px;flex:none;background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+  #s10 .pv-head{padding:10px 12px 8px;border-bottom:1px solid var(--line)}
+  #s10 .pv-head .t{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600}
+  #s10 .pv-head .t .tag{font-size:9.5px;font-weight:500;color:var(--accent-fg);background:var(--accent-soft);border-radius:99px;padding:1px 6px}
+  #s10 .pv-head .s{font-size:10.5px;color:var(--muted);margin-top:3px;line-height:1.45}
+  #s10 .pv-list{flex:1;overflow:hidden;padding:8px 10px 4px;display:flex;flex-direction:column;gap:7px}
+  #s10 .pv{border:1px solid var(--line);border-radius:8px;padding:7px 9px;display:flex;gap:8px;position:relative;background:var(--panel-alt)}
+  #s10 .pv .num{width:15px;height:15px;border-radius:50%;background:var(--text);color:var(--panel);font-size:9.5px;display:grid;place-items:center;flex:none;margin-top:1px}
+  #s10 .pv .c{flex:1;min-width:0}
+  #s10 .pv .tx{font-size:11.5px;line-height:1.45;color:var(--text)}
+  #s10 .pv .mt{font-size:9.5px;color:var(--faint);margin-top:3px;display:flex;gap:5px;align-items:center;font-variant-numeric:tabular-nums}
+  #s10 .pv.keep{border-color:var(--ok);background:rgba(7,156,80,.06)}
+  #s10 .pv.keep .num{background:var(--ok)}
+  #s10 .pv.gone{opacity:.62;border-style:dashed}
+  #s10 .pv.gone .tx{text-decoration:line-through;text-decoration-color:var(--danger)}
+  #s10 .pv.gone .num{background:var(--danger)}
+  #s10 .pv.local{border-style:dashed}
+  #s10 .pv.local .num{background:var(--disabled)}
+  #s10 .pv .why{font-size:9px;color:var(--muted);border:1px solid var(--line);border-radius:99px;padding:0 5px;white-space:nowrap}
+  #s10 .pv-foot{border-top:1px solid var(--line);padding:8px 12px 10px;display:flex;flex-direction:column;gap:6px}
+  #s10 .pv-foot .l{font-size:9.5px;letter-spacing:.04em;color:var(--muted)}
+  #s10 .pvseg{display:flex;border:1px solid var(--line-strong);border-radius:7px;overflow:hidden}
+  #s10 .pvseg span{flex:1;text-align:center;font-size:10.5px;padding:4px 0;color:var(--text2);background:var(--panel)}
+  #s10 .pvseg span.on{background:var(--text);color:var(--panel)}
+  #s10 .pv-note{font-size:9.5px;color:var(--faint);line-height:1.5}
+  #s10 .arrowtag{position:absolute;right:0;top:0;color:var(--accent);font-size:9px}
+  #s10 .link2{align-self:flex-end;display:flex;align-items:center;gap:4px;font-size:9.5px;color:var(--muted);margin:-4px 6px 0 0}
+  #s10 .link2 .ln{width:26px;height:1px;background:var(--line-strong)}
+  #s10 .steerline{display:flex;align-items:center;gap:6px;margin:0 0 0 32px;color:var(--warn);font-size:10px}
+  #s10 .steerline .ln{flex:1;height:1px;border-top:1px dashed var(--warn)}
+  #s10 .well{padding:8px 10px 10px}
+  #s10 .card{border-radius:10px}
+  #s10 .stopgroup{display:flex;border:1px solid var(--line-strong);border-radius:5px;overflow:hidden;margin-right:6px}
+  #s10 .stopgroup span{font-size:10.5px;padding:3px 7px;color:var(--text2);background:var(--panel)}
+  #s10 .stopgroup span + span{border-left:1px solid var(--line-strong)}
+</style>
+
+<div class="cap">
+  <div class="cap-h"><span class="no">10</span><h2>下一轮预演</h2><span class="tag">分屏 · 预览 · 决策前可见</span></div>
+  <p class="cap-p"><b>想干什么：</b>主区分两半：左边是正在发生的流，右边是<b>「现在停，下一轮会收到什么」的预演</b>——keep 的排第一、followUp 排第二、withdraw 划掉、本机待发不参与。左下切「停止＝保留 / 撤销」，右边的预演<b>当场重排</b>，所以「这条话去了哪儿」在按下去之前就看得见。代价是主区少 302px，并且「下一轮」这种概念要求用户理解 run 的边界。</p>
+  <p class="cap-where">位置：主区右侧 302px 预演栏；聊天流左移。皮：默认（这是最需要「正常感」的一套，绿只给 keep 与受理）。</p>
+  <ul class="chips">
+    <li>① 预演里 local 标注「先补发，不进这一轮」</li><li>② followUp 排第二</li><li class="hot">③ run 中间的插话虚线箭头</li><li>④ 起跑时机写在行内</li>
+    <li>⑤ keep 排第一</li><li>⑥ withdraw 划掉并注明不送</li><li>⑦ 409 后正文仍在输入框（左下）</li>
+  </ul>
+</div>
+
+<div class="stage">
+<div class="win skin-default">
+  <div class="tb">
+    <span class="brand">NousDesk</span>
+    <span class="sess">Agent 对齐周会</span>
+    <span class="grow"></span>
+    <span class="chip gray mono" style="font-size:10px">预演 · 4 条</span>
+    <span class="chip bad">离线 00:41</span>
+    <span class="wbtns"><span>—</span><span>□</span><span class="x">×</span></span>
+  </div>
+  <div class="body">
+    <div class="rail">
+      <div class="av">J</div>
+      <div class="ic" aria-current="true"><svg class="i"><use href="#i-chat"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-grid"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-bolt"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-folder"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-cube"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-db"/></svg></div>
+      <div class="split"></div>
+      <div class="ic"><svg class="i"><use href="#i-gear"/></svg></div>
+      <div class="ic"><svg class="i"><use href="#i-info"/></svg></div>
+    </div>
+    <div class="list">
+      <div class="lsearch"><svg class="i sm"><use href="#i-queue"/></svg>搜索</div>
+      <div class="lrows">
+        <div class="lrow" aria-current="true"><div class="av">A</div><div class="txt"><div class="nm">Agent 对齐周会</div><div class="pv">正在核对 inbox 契约…</div></div><div class="mt"><span>14:32</span><span class="badge">3</span></div></div>
+        <div class="lrow"><div class="av" style="background:#c9a227">J</div><div class="txt"><div class="nm">j1900 部署清单</div><div class="pv">我：先把 outbox v2 的迁移跑了</div></div><div class="mt"><span>14:12</span><span class="badge dim">2</span></div></div>
+        <div class="lrow"><div class="av" style="background:#6b8e6f">D</div><div class="txt"><div class="nm">Desk-A4 抽屉评审</div><div class="pv">12 条待办已拆</div></div><div class="mt"><span>昨天</span></div></div>
+        <div class="lrow"><div class="av" style="background:#9a7fb0">W</div><div class="txt"><div class="nm">写作 · 周报</div><div class="pv">稿子周四发你</div></div><div class="mt"><span>昨天</span></div></div>
+        <div class="lrow"><div class="av">N</div><div class="txt"><div class="nm">Nous 内核 · D1</div><div class="pv">steer 还没接线</div></div><div class="mt"><span>周一</span></div></div>
+      </div>
+    </div>
+
+    <div class="main">
+      <div class="stream">
+        <div class="chat">
+          <div class="row me"><div class="av">我</div><div class="col"><div class="bub">离线那两条必须重启后还在，同锚、同序、同策略。</div><div class="meta-line">14:29 · 已答</div></div></div>
+          <div class="row"><div class="av">AI</div><div class="col"><div class="bub">queued 与 placed 分开记，abort 按 onAbort 走<span class="cursor"></span></div></div></div>
+
+          <div class="steerline"><span>⌁ 插话 · 先看抽屉那条 409</span><span class="ln"></span><span style="color:var(--disabled)">steer 未声明，插不进去</span></div>
+
+          <div class="row me"><div class="av">我</div><div class="col">
+            <div class="bub" style="background:rgba(7,156,80,.10);border:1px solid var(--ok)">那先按 keep：这条没答的话，下一轮接着答。<span class="chip acc" style="margin-left:5px;font-size:9px">⑤ keep</span></div>
+          </div></div>
+          <div class="row me"><div class="av">我</div><div class="col">
+            <div class="bub" style="background:transparent;border:1px dashed var(--line-strong);color:var(--faint)"><s>插一句：先看 A 方案那条 409</s><span class="chip bad" style="margin-left:5px;font-size:9px">⑥ withdraw</span></div>
+          </div></div>
+
+          <div class="row me"><div class="av">我</div><div class="col">
+            <div class="bub" style="border-left:2px solid var(--accent)">锚复用了吗？<span class="chip acc" style="margin-left:5px">followUp #1</span></div>
+            <div class="meta-line mono">14:30:52 · anchor 7c1e04 · onAbort keep</div>
+          </div></div>
+          <div class="row me"><div class="av">我</div><div class="col">
+            <div class="bub" style="background:transparent;border:1px dashed var(--muted);color:var(--text2)">先别动 outbox 的盘格式，409 语义等 D1 定。<span class="chip gray" style="margin-left:5px">本机</span></div>
+            <div class="meta-line mono">14:31:06 · anchor 4f2a91 · 第 1 次</div>
+          </div></div>
+        </div>
+
+        <div style="flex:none;display:flex;align-items:center;gap:6px;font-size:10px;color:var(--danger-fg);background:var(--danger-soft);border-top:1px solid var(--line);padding:4px 12px">
+          <svg class="i sm"><use href="#i-warn"/></svg><span><b>409 ConversationBusy</b> · 未入队 · 正文已回填 · 不自动重试 · 锚 f0b3c7 留着</span>
+        </div>
+        <div class="well">
+          <div class="card">
+            <div class="input">先别动 outbox 的盘格式，等 D1 的 409 语义定下来再说。</div>
+            <div class="bar">
+              <span class="tools"><span class="ti"><svg class="i"><use href="#i-smile"/></svg></span><span class="ti"><svg class="i"><use href="#i-clip"/></svg></span></span>
+              <span class="grow"></span>
+              <span class="chip dash" style="margin-right:6px">插话 未声明</span>
+              <span class="stopgroup"><span><svg class="i sm"><use href="#i-ban"/></svg>停止·撤销</span><span><svg class="i sm"><use href="#i-pin"/></svg>保留</span></span>
+              <span class="send">追问</span>
+            </div>
+          </div>
+        </div>
+
+      </div>
+
+      <div class="preview">
+        <div class="pv-head">
+          <div class="t"><svg class="i sm"><use href="#i-turn"/></svg>下一轮预演<span class="tag">如果现在停</span></div>
+          <div class="s">按引擎 inbox 顺序推演：keep → followUp，withdraw 不进。只演不写。</div>
+        </div>
+        <div class="pv-list">
+          <div class="pv keep">
+            <span class="num">1</span>
+            <div class="c"><div class="tx">那先按 keep：这条没答的话，下一轮接着答。</div>
+              <div class="mt"><span class="chip acc" style="padding:0 5px;font-size:9px">keep</span><span>停止时留下 · 先答</span></div></div>
+          </div>
+          <div class="pv">
+            <span class="num">2</span>
+            <div class="c"><div class="tx">锚复用了吗？</div>
+              <div class="mt"><span class="chip acc" style="padding:0 5px;font-size:9px">followUp #1</span><span class="mono">7c1e04</span><span class="why">本轮答完起跑</span></div></div>
+          </div>
+          <div class="pv gone">
+            <span class="num">3</span>
+            <div class="c"><div class="tx">插一句：先看 A 方案那条 409</div>
+              <div class="mt"><span class="chip bad" style="padding:0 5px;font-size:9px">withdraw</span><span>已撤销 · 不送</span></div></div>
+          </div>
+          <div class="pv local">
+            <span class="num">4</span>
+            <div class="c"><div class="tx">先别动 outbox 的盘格式…</div>
+              <div class="mt"><span class="chip gray" style="padding:0 5px;font-size:9px">local</span><span>还没被受理</span><span class="why">先补发，不进这一轮</span></div></div>
+          </div>
+        </div>
+        <div class="pv-foot">
+          <div class="l">停止方式（决定预演第 1 行）</div>
+          <div class="pvseg"><span class="on">保留 keep</span><span>撤销 withdraw</span></div>
+          <div class="pv-note">改这一组，上面的预演立刻重排；引擎没接 onAbort 时这一组只亮缺省值，不假装生效。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+</section>
+
+</div><!-- /page -->
 
 <script>
-  function tab(v){
-    document.querySelectorAll('.tabs button').forEach(b=>{
-      b.setAttribute('aria-selected', b.textContent.includes(v==='a'?'方案 A':'方案 B'));
+  const scenes = Array.from(document.querySelectorAll('.scene'));
+  const tabs = Array.from(document.querySelectorAll('.switcher button'));
+  function show(id, push){
+    scenes.forEach(s => s.classList.toggle('on', s.id === id));
+    tabs.forEach(b => b.setAttribute('aria-selected', String(b.dataset.go === id)));
+    // 用 #p01 而不是 #s01：后者会让浏览器自己滚到那个 section，把标题栏顶掉
+    if (push) history.replaceState(null, '', '#p' + id.slice(1));
+    requestAnimationFrame(() => window.scrollTo(0, 0));
+  }
+  tabs.forEach(b => b.addEventListener('click', () => show(b.dataset.go, true)));
+  const start = 's' + location.hash.replace('#p','');
+  if (scenes.some(s => s.id === start)) show(start);
+
+  // 09：浮窗收起 / 展开
+  document.querySelectorAll('[data-act="collapse9"]').forEach(el => {
+    el.addEventListener('click', () => {
+      const fl = document.getElementById('fl9');
+      fl.classList.toggle('closed');
+      el.textContent = fl.classList.contains('closed') ? '▴' : '▾';
     });
-    document.getElementById('win-a').style.display = v==='a'?'':'none';
-    document.getElementById('win-b').style.display = v==='b'?'block':'none';
-  }
-  function pick(btn){
-    btn.parentElement.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed','false'));
-    btn.setAttribute('aria-pressed','true');
-  }
-  // 队列条演示：⑤/⑥ 停止语义切换
-  const qs = document.querySelectorAll('.qstrip');
-  let stopped = false;
-  document.querySelectorAll('.stop').forEach(s=>s.addEventListener('click',()=>{
-    stopped = !stopped;
-    qs.forEach(q=>{
-      q.innerHTML = stopped
-        ? '<span class="qlabel">已停止 · 保留 1 · 撤销 1</span>'+
-          '<span class="qchip fu"><span class="mode">followUp</span>追问：锚复用了吗？<span style="opacity:.6">→ 下一轮答</span></span>'+
-          '<span class="qchip bad"><span class="mode">steer</span>插一句：先看 A 方案<span style="opacity:.6">→ 已撤销</span></span>'
-        : '<span class="qlabel">引擎排队 2</span>'+
-          '<span class="qchip fu"><span class="mode">followUp</span>追问：锚复用了吗？</span>'+
-          '<span class="qchip st"><span class="mode">steer</span>插一句：先看 A 方案</span>';
-    }));
-  }));
+  });
+  document.querySelectorAll('.capsule').forEach(c => {
+    c.addEventListener('click', () => {
+      document.getElementById('fl9').classList.remove('closed');
+      const btn = document.querySelector('[data-act="collapse9"]');
+      if (btn) btn.textContent = '▾';
+    });
+  });
+
+  // 方向键切方案
+  addEventListener('keydown', e => {
+    if (e.target.closest('input,textarea,[contenteditable]')) return;
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+    const i = tabs.findIndex(b => b.getAttribute('aria-selected') === 'true');
+    const n = (i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length;
+    show(tabs[n].dataset.go, true);
+  });
 </script>
 </body>
 </html>
