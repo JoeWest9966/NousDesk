@@ -100,6 +100,8 @@ mod templates;
 mod templates_graph;
 mod text_clip;
 mod theme;
+// Desk-A2（#81）：工具时间线的呈现口径（状态 → 类别 / 耗时 / park 说法 / 父子分组）。
+mod tool_ui;
 mod trigger_history;
 // 触发器「流水」宽层（Desk#65）：纯逻辑那一半（游标 / 筛选 / 展开 / 空态）。
 mod trigger_fires;
