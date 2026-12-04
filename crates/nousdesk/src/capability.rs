@@ -478,11 +478,8 @@ pub fn agent_gate_reason(caps: &Capabilities, feature: Feature) -> Option<String
 /// truthy 会把「看得见但停不掉」说成能停）。
 ///
 /// 今天部署引擎 `abort: false` —— 查询存在是为了引擎翻成 true 时 Desk 不需要
-/// 再动判定层；UI 入口（后台任务面板那颗「停止」）等 demo 定案 + 引擎接线后接。
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "后台任务面板入口（demo/desk-a5-stop 定案 + 引擎声明后消费）")
-)]
+/// 再动判定层；UI 入口 = 范围摘要行 / 台账里那组「后台常驻」灰行 + 判据
+/// （demo/desk-a5-stop 方案 11 定案后消费）。
 pub fn background_tasks_abort_enabled(caps: &Capabilities) -> bool {
     caps.agent()
         .is_some_and(|agent| agent.background_tasks().abort)

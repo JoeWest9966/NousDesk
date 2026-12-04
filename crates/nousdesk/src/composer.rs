@@ -58,10 +58,22 @@ fn send_bg() -> u32 { t().p.accent } // 发送可用
 fn send_bg_idle() -> u32 { t().p.disabled } // 发送不可用
 /// 原 `SEND_TEXT_IDLE = 0xb2b2b2`；由 disabled 这个语义槽接管。
 fn send_text_idle() -> u32 { t().p.disabled }
-/// 原 `STOP_BG = 0xf2f2f2`；由 hover 这个语义槽接管。
-fn stop_bg() -> u32 { t().p.hover }
-/// 原 `STOP_TEXT = 0xe64340`；由 danger 这个语义槽接管。
-fn stop_text() -> u32 { t().p.danger }
+/// demo 方案 11 的停止键最小宽度（`key-width>=104` 那条自测）。
+pub(crate) const MIN_STOP_W: f32 = 104.;
+
+/// 停止键的五态配色（bg / fg / 描边）——**只在这里**把 `Tone` 翻成主题槽。
+///
+/// demo 的 `.p11-key`：默认深底浅字、warn 描边、ok 主色、bad 危险色。
+fn stop_key_style(tone: crate::stop_state::Tone) -> (u32, u32, Option<u32>) {
+    use crate::stop_state::Tone;
+    match tone {
+        Tone::Neutral => (t().p.text, t().p.panel, Some(t().p.text)),
+        Tone::Warn => (t().p.panel, t().p.warn, Some(t().p.warn)),
+        Tone::Ok => (t().p.accent, t().p.on_accent, Some(t().p.accent)),
+        Tone::Bad => (t().p.danger, t().p.on_accent, Some(t().p.danger)),
+        Tone::Gray => (t().p.disabled, t().p.on_accent, Some(t().p.disabled)),
+    }
+}
 
 // demo 里 textarea / hint 都是 13.5px。行高是 Textarea 组件写死的 1.25rem = 20px，
 // 不随字号变（gpui 的 rem 基准固定 16px），所以这里不能按 1.6 倍字号自己算。
@@ -70,7 +82,7 @@ const LINE_HEIGHT: f32 = 20.0;
 
 /// 调用方告诉输入区的事。全是**只读**快照，没有回调之外的交互。
 pub struct State {
-    /// 正在生成。true 时右下角是「停止」，工具行变淡。
+    /// 正在生成。true 时工具行变淡（右下角那颗由 [`State::stop`] 决定）。
     pub streaming: bool,
     /// 输入框里有非空白文字。false 时「发送」是灰的（视觉上按不动）。
     pub can_send: bool,
@@ -79,6 +91,24 @@ pub struct State {
     /// 每加一次就换一个 `ElementId`，动画才会**重播**一次 —— 一次重试一次脉冲，
     /// 不是循环闪。重试期间这块位置上是「停止」那颗（正在生成），脉冲就给它。
     pub pulse: u32,
+    /// Desk-A5（#84 · demo 方案 11）：右下角那颗键的五态 + 键下那行小字。
+    pub stop: Stop,
+}
+
+/// 右下角那颗键的视图（**已由 `stop_state` 派生好**，composer 不再判一次）。
+///
+/// demo 方案 11 的五态只换这一颗键：■ 停止 / 停止中 / 收尾 0:12 / 发送 /
+/// ↻ 重试停止；继续跑（continuing）回到「■ 停止」。键宽 ≥ 104px。
+///
+/// **不做**「忙时 reset 排队」的提示：那属于会话 reset / 队列列（A6 · #162 接管），
+/// 这颗键只表达「停止 / 停止中 / 收尾 / 重试 / 发送」五态与输入锁。
+pub struct Stop {
+    pub key: crate::stop_state::KeyView,
+    /// 停止在飞：输入暂存（Enter 先锁着）。
+    pub locks_input: bool,
+    /// 键下方那行小字（回执 ≠ 终态 / 已停止 / 502 …）。
+    pub hint: String,
+    pub hint_tone: crate::stop_state::Tone,
 }
 
 /// 粘贴钩子 + 输入区上方那条选择条（Desk#63 · demo 08-B「粘贴前询问」）。
@@ -219,15 +249,20 @@ pub fn render(
                             body_bar.1,
                         )),
                 )
-                // ── 生成中的提示：回车这时不该发出去，得让人知道为什么 ──
-                .when(state.streaming, |el| {
+                // ── 生成中 / 停止在飞的提示：回车这时不该发出去，得让人知道为什么 ──
+                .when(state.streaming || state.stop.locks_input, |el| {
+                    let note = if state.stop.locks_input {
+                        "停止在飞，输入暂存（Enter 先锁着）"
+                    } else {
+                        "正在生成，回车暂不发送（可以点「停止」，或者等它说完）"
+                    };
                     el.child(
                         div()
                             .px(t().d(12.))
                             .pb(t().d(2.))
                             .text_size(t().fs(11.))
                             .text_color(rgb(gen_hint()))
-                            .child("正在生成，回车暂不发送（可以点「停止」，或者等它说完）"),
+                            .child(note),
                     )
                 })
                 // ── 工具行 + 右下角发送 / 停止（都压在卡片内底部） ──
@@ -270,41 +305,65 @@ pub fn render(
                                 .when(dimmed, |el| el.opacity(0.4))
                                 .child(tool_icon_button(ToolIcon::Voice)),
                         )
-                        .child(if state.streaming {
-                            action_button(
-                                "composer-stop",
-                                "停 止",
-                                ActionStyle {
-                                    bg: stop_bg(),
-                                    fg: stop_text(),
-                                    enabled: true,
-                                    pad_x: 12.,
-                                },
-                                state.pulse,
-                                on_stop,
-                            )
-                        } else {
-                            action_button(
-                                "composer-send",
-                                "发送",
-                                ActionStyle {
-                                    bg: if state.can_send {
-                                        send_bg()
-                                    } else {
-                                        send_bg_idle()
+                        .child({
+                            // 键是「发送」还是「停止 / 重试」由 `KeyView::send` 决定
+                            // （`stop_state` 一处真相，composer 不再自己看 streaming）。
+                            let key = state.stop.key.clone();
+                            if key.send {
+                                action_button(
+                                    "composer-send",
+                                    key.label,
+                                    ActionStyle {
+                                        bg: if state.can_send {
+                                            send_bg()
+                                        } else {
+                                            send_bg_idle()
+                                        },
+                                        fg: if state.can_send {
+                                            t().p.panel
+                                        } else {
+                                            send_text_idle()
+                                        },
+                                        enabled: state.can_send,
+                                        pad_x: 14.,
+                                        min_w: 0.,
+                                        border: None,
+                                        spinner: false,
+                                        dim_disabled: false,
                                     },
-                                    fg: if state.can_send {
-                                        t().p.panel
-                                    } else {
-                                        send_text_idle()
+                                    state.pulse,
+                                    on_send,
+                                )
+                            } else {
+                                let (bg, fg, border) = stop_key_style(key.tone);
+                                action_button(
+                                    "composer-stop",
+                                    key.label,
+                                    ActionStyle {
+                                        bg,
+                                        fg,
+                                        enabled: key.enabled,
+                                        pad_x: 12.,
+                                        min_w: MIN_STOP_W,
+                                        border,
+                                        spinner: key.spinner,
+                                        dim_disabled: true,
                                     },
-                                    enabled: state.can_send,
-                                    pad_x: 14.,
-                                },
-                                state.pulse,
-                                on_send,
-                            )
+                                    0,
+                                    on_stop,
+                                )
+                            }
                         }),
+                )
+                // 键下那行小字（demo 方案 11）：回执 ≠ 终态 / 已停止 / 502。
+                // 有它才不需要 tooltip 解释「为什么按了没反应」。
+                .child(
+                    div()
+                        .px(t().d(12.))
+                        .pb(t().d(7.))
+                        .text_size(t().fs(10.))
+                        .text_color(rgb(crate::theme::tone_color(state.stop.hint_tone)))
+                        .child(state.stop.hint.clone()),
                 ),
         )
 }
@@ -446,6 +505,15 @@ struct ActionStyle {
     fg: u32,
     enabled: bool,
     pad_x: f32,
+    /// 最小宽度（demo 方案 11：停止键 ≥ 104px，发送键沿用原尺寸 = 0）。
+    min_w: f32,
+    /// 描边色（停止键的 warn / 默认态要一圈边；`None` = 不画）。
+    border: Option<u32>,
+    /// 键上那颗细 spinner（只有「停止中」转）。
+    spinner: bool,
+    /// 灰态降一点不透明度（demo 的 `.p11-key[disabled] { opacity: .85 }`）。
+    /// 只在停止键上开：发送键的灰态已有自己的色槽，再叠透明度会发脏。
+    dim_disabled: bool,
 }
 
 /// 底行按钮。用 `div` 手搓而不是 `Button`：这里的尺寸/圆角/四态色值都是
@@ -456,7 +524,7 @@ struct ActionStyle {
 /// 底色沿 `warn` 上下走一遍（0.5s，35% 处最亮），不是循环动画。
 fn action_button(
     id: &'static str,
-    label: &'static str,
+    label: String,
     style: ActionStyle,
     pulse: u32,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -466,20 +534,32 @@ fn action_button(
         fg,
         enabled,
         pad_x,
+        min_w,
+        border,
+        spinner,
+        dim_disabled,
     } = style;
     let base = div()
         .flex()
         .items_center()
         .justify_center()
+        .gap(t().d(5.))
         .h(t().d(26.))
         .px(px(pad_x))
+        .when(min_w > 0., |el| el.min_w(px(min_w)))
         .rounded(t().r(4.))
         .bg(rgb(bg))
+        .when_some(border, |el, border| {
+            el.border(t().d(1.)).border_color(rgb(border))
+        })
         .text_size(t().fs(12.5))
         .text_color(rgb(fg))
+        .when(!enabled && dim_disabled, |el| el.opacity(0.85))
         .id(ElementId::Name(id.into()))
-        .when(enabled, |el| el.cursor_pointer())
-        .on_click(on_click)
+        // 灰态**不挂** on_click：请求中 / 收尾中再点是噪音，键盘 Action 也走同一道门
+        // （`stop_generation` 里 `stop.begin()` 返回 false）。demo 判据 9。
+        .when(enabled, |el| el.cursor_pointer().on_click(on_click))
+        .when(spinner, |el| el.child(busy_spinner(fg)))
         .child(label);
     if pulse == 0 {
         return base.into_any_element();
@@ -492,6 +572,27 @@ fn action_button(
         move |el, delta| el.bg(rgb(pulse_color(bg, warn, pulse_curve(delta)))),
     )
     .into_any_element()
+}
+
+/// 请求中那颗细 spinner（demo 方案 11 的 `.p11-spin`）。
+///
+/// GPUI 这一版没有 `transform: rotate`，所以用 900ms 的透明度脉冲表达「在转」；
+/// 静态的圆环会被误读成「卡住了」。收尾中（Settling）**不转** —— 那时在等引擎，
+/// 不是本机在做事（demo 判据 `spinner-off-in-settling`）。
+fn busy_spinner(color: u32) -> AnyElement {
+    div()
+        .w(t().d(9.))
+        .h(t().d(9.))
+        .flex_none()
+        .rounded_full()
+        .border(t().d(1.4))
+        .border_color(rgb(color))
+        .with_animation(
+            ElementId::Name("composer-stop-spinner".into()),
+            Animation::new(std::time::Duration::from_millis(900)).repeat(),
+            |el, delta| el.opacity(0.35 + 0.65 * pulse_curve(delta)),
+        )
+        .into_any_element()
 }
 
 /// 脉冲的强度曲线：0 → 1（35%）→ 0。照 demo 04-B 那三帧关键帧
