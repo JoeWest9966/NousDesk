@@ -330,7 +330,9 @@ pub fn build_nav(
 /// 两种成因分开：起点之前（[`GrayCause::Reset`]）与条目级排除
 /// （[`GrayCause::Excluded`]）。**不新增第二个边界概念** —— 起点就是引擎
 /// `snapshot.context.startEntryId` 那一个下界（reset / compaction 共用）。
-fn gray_cause(entry: &Entry, context_start: Option<i64>) -> Option<GrayCause> {
+/// #95 起也由 `context_edit.rs` 复用（目录勾选 / 气泡灰标 / 可恢复集合都得跟
+/// 这里判同一个成因），所以是 `pub(crate)` —— **判定只有这一份**。
+pub(crate) fn gray_cause(entry: &Entry, context_start: Option<i64>) -> Option<GrayCause> {
     if let (Some(start), Some(id)) = (context_start, entry.id.as_i64())
         && id < start
     {
