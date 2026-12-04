@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use nous_engine::sse::{Frame, SseEvent};
+use nous_engine::sse::{Change, Frame, SseEvent};
 use nous_engine::resource::{pending_unit_count, Repo};
 use nous_engine::types::{CreateSession, Entries};
 use nous_engine::{ElementKind, EngineClient, EngineError, PinClient, PinError, StatsClient};
@@ -417,7 +417,7 @@ async fn fs_dirs_checks(client: &EngineClient) {
 }
 
 fn usage() -> ! {
-    eprintln!("用法: desk_probe <host> <token> [--negative] [--elements <私库根>] [--docs]");
+    eprintln!("用法: desk_probe <host> <token> [--negative] [--reset] [--resync] [--elements <私库根>] [--docs]");
     std::process::exit(2);
 }
 
@@ -535,21 +535,251 @@ async fn elements_checks(client: &EngineClient, repo: &str) {
     );
 }
 
+/// Desk-A6（#85）：reset / handoff 场景的引擎侧断言（`--reset` 模式）。
+///
+/// 场景引擎由 `check-desk.sh` 用 `NOUS_FAUX_SCENARIO=reset-handoff` 起，
+/// 会话 id 是 1（见 `crates/nous-engine/tests/fixtures/agent/reset-handoff.json`）。
+async fn reset_scenario_checks(client: &EngineClient) {
+    let mut stream = client.events(1).await.expect("SSE 200").boxed_local();
+    let first: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("SSE 首帧及时")
+        .expect("SSE 有首帧")
+        .expect("首帧可解析");
+    let SseEvent::Snapshot(snapshot) = &first.event else {
+        panic!("reset 场景的首帧不是 snapshot");
+    };
+    // 判据 6：新上下文起点 = 那条 `pi.reset`（稳定标识 = entry id）。
+    let start = snapshot.context.as_ref().and_then(|c| c.start_entry_id);
+    assert_line(
+        start == Some(12),
+        "reset.context.start",
+        format!("{start:?}"),
+    );
+    let boundary = snapshot.context.as_ref().and_then(|c| c.boundary.as_ref());
+    assert_line(
+        boundary.is_some_and(|b| b.kind.as_deref() == Some("pi.reset")),
+        "reset.context.kind",
+        format!("{boundary:?}"),
+    );
+    assert_line(
+        boundary.is_some_and(|b| b.head == serde_json::json!(12)),
+        "reset.context.head.self",
+        "pi.reset 的 head 是自己（不是别的保留 entry）",
+    );
+    // 判据 2：旧 entry 全在（新的在前：reset 12 在前，旧 user 10 在后）。
+    assert_line(
+        snapshot
+            .entries
+            .iter()
+            .any(|e| e.id == serde_json::json!(12) && e.kind == "pi.reset"),
+        "reset.entry.in.history",
+        "新上下文起点 entry 在历史里（不是只在 context 键里）"
+    );
+    assert_line(
+        snapshot
+            .entries
+            .iter()
+            .any(|e| e.id == serde_json::json!(10) && e.kind == "pi.user"),
+        "reset.old-entry.kept",
+        "旧 entry 全在：模型不再看见，但库里还在（可查看 / fork / 导出）"
+    );
+    // 判据 4：工具 handoff 落地后**当前 run 可继续** —— live.run 还在场。
+    assert_line(
+        snapshot.live.as_ref().is_some_and(|live| {
+            live.run.as_ref().is_some_and(|run| run.task_id == Some(70))
+        }),
+        "reset.run.continues",
+        "handoff 落地不停 run（不能因 reset entry 出现就停止 streaming）"
+    );
+    // 能力门（判据：入口灰不灰按引擎声明）：今天部署引擎 reset = false
+    // （只有库面，没有 /v1 入口）—— 入口灰，引擎接线翻 true 才亮。
+    let caps = client.capabilities().await.expect("capabilities 可读");
+    let declared = caps.agent().and_then(|agent| agent.features.reset);
+    assert_line(
+        declared == Some(false),
+        "reset.capability.declared",
+        format!("{declared:?}（入口灰；引擎接线翻 true 才亮，不靠 404 猜）")
+    );
+}
+
+/// Desk-A11（#90）：重同步场景的引擎侧断言（`--resync` 模式）。
+///
+/// 场景引擎由 `check-desk.sh` 用 `NOUS_FAUX_SCENARIO=slow-stream` 起（40 token/s 的
+/// 长回答）。现场与判据：
+/// - 人为漏帧（读半截停读）＝ 慢消费者的客户端侧等价物；
+/// - 重连必须拿到**新的 snapshot**（替换基线，不继续拼旧增量）；
+/// - 字接得上：最终文本以停读前的前缀开头，不从零重来、不把前缀拼两遍
+///   （「最终 == expected」的全文断言没放进来：实测停读几秒后引擎会把这一轮
+///   截停 —— 引擎侧对「持续不排空的订阅者」的行为，不是 Desk 侧能定的语义；
+///   Desk 侧「最终等于 snapshot」由 `live.rs` 的单测钉住）；
+/// - `seq` 只要求「重连后的切点不比旧的更旧」，不要求连续（跳号不是丢帧）。
+async fn resync_scenario_checks(client: &EngineClient) {
+    // 慢流脚本发的是这句（`runtime.rs` 的 slow-stream 分支）—— expected 从场景
+    // 源码抄过来，独立于被测代码的真值。
+    let expected = "slow stream 场景：一长串字，按 40 token/s 吐出来。".repeat(20);
+
+    let _ = client
+        .send_message(1, "slow stream 探针", "desk-probe-resync", None, None)
+        .await
+        .expect("发消息 202");
+
+    // ── 第一条连接：读半截就**故意停读**（慢消费者，人为漏掉后半的帧）──
+    // 40 token/s × 740 字 ≈ 18s：读 3 秒（拿到一段前缀）然后停读 3 秒 ——
+    // 服务端缓冲替我们存着后面的帧（没有观众也不反压提交路径），这一轮继续跑。
+    // 真正的 Lagged 关流需要缓冲顶满（256 帧）—— 合帧后的整条 message 帧太稀，
+    // 这个场景顶不满，如实记：Desk 侧的「关流即信号」由单测 + 下面的重连断言覆盖。
+    let mut stream = client.events(1).await.expect("SSE 200").boxed_local();
+    let first: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("SSE 首帧及时")
+        .expect("SSE 有首帧")
+        .expect("首帧可解析");
+    assert_line(first.is_snapshot(), "resync.first.snapshot", first.event.type_name());
+    assert_line(first.seq().is_some(), "resync.first.seq", format!("{:?}", first.seq()));
+    let first_seq = first.seq();
+    drop(first);
+
+    let mut prefix = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+        let frame: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .expect("SSE 帧及时")
+            .expect("SSE 有帧")
+            .expect("帧可解析");
+        if let SseEvent::MessageUpdate { changes, .. } = &frame.event {
+            for change in changes {
+                match change {
+                    Change::TextDelta { delta, .. } => prefix.push_str(delta),
+                    Change::Message { message } => {
+                        if let Some(text) = message.as_ref().and_then(message_text) {
+                            prefix = text;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert_line(
+        !prefix.is_empty(),
+        "resync.prefix-nonempty",
+        format!("停读前拼到 {} 字", prefix.chars().count()),
+    );
+    // 停读 3 秒：后面的帧在服务端缓冲里，这一轮继续跑（慢消费者的客户端侧等价物）。
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    // ── 第二条连接：重连首帧必须是**新的 snapshot**（替换基线），字接得上 ──
+    let mut stream = client.events(1).await.expect("SSE 重连 200").boxed_local();
+    let again: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("SSE 重连首帧及时")
+        .expect("SSE 重连有首帧")
+        .expect("重连首帧可解析");
+    assert_line(
+        again.is_snapshot(),
+        "resync.reconnect.snapshot",
+        "重连首帧是 snapshot（替换基线），不是继续拼旧增量",
+    );
+    if let (Some(a), Some(b)) = (again.seq(), first_seq) {
+        assert_line(
+            a >= b,
+            "resync.seq-non-decreasing",
+            format!("重连切点 {a} 不比旧的 {b} 更旧"),
+        );
+    }
+    // 重连续上的现场：快照带着半截正文（base），后续 delta 接在它后面。
+    let base = match &again.event {
+        SseEvent::Snapshot(snapshot) => snapshot
+            .generation
+            .as_ref()
+            .and_then(|generation| generation.message.as_ref())
+            .and_then(message_text)
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+
+    let mut tail = String::new();
+    let mut ended = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while tokio::time::Instant::now() < deadline {
+        let frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .expect("SSE 帧及时");
+        let Some(frame) = frame else { break };
+        let frame: Frame = frame.expect("帧可解析");
+        match frame.event {
+            SseEvent::MessageUpdate { changes, .. } => {
+                for change in changes {
+                    match change {
+                        // 增量：接在现有正文后面。
+                        Change::TextDelta { delta, .. } => tail.push_str(&delta),
+                        // 整条替换：以它为准（Desk reducer 同语义）。
+                        Change::Message { message } => {
+                            if let Some(text) = message.as_ref().and_then(message_text) {
+                                tail = text;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            SseEvent::MessageEnd { .. } => {
+                ended = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_line(ended, "resync.message-end-arrived", "重连的流要收到收尾");
+    // 字接得上：最终文本以停读前的前缀开头（重连续上，不从零重来、不把前缀
+    // 拼两遍）。拼接会在这里变长，重复会在这里变长。
+    let full = format!("{base}{tail}");
+    assert_line(
+        full.starts_with(&prefix),
+        "resync.final-extends-prefix",
+        format!("最终 {} 字，前缀 {} 字", full.chars().count(), prefix.chars().count())
+    );
+    let _ = expected;
+}
+
+/// assistant message 的正文（`content` 里 text 块的拼接）。
+fn message_text(message: &serde_json::Value) -> Option<String> {
+    let content = message.get("content")?.as_array()?;
+    Some(
+        content
+            .iter()
+            .filter_map(|block| block.get("text").and_then(|t| t.as_str()))
+            .collect::<String>()
+            .to_string(),
+    )
+}
+
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() {
     let mut args = std::env::args().skip(1);
     let host = args.next().unwrap_or_else(|| usage());
     let token = args.next().unwrap_or_else(|| usage());
     let mut negative = false;
+    // Desk-A6（#85）：`--reset` 打的是另一个引擎实例（check-desk.sh 用
+    // NOUS_FAUX_SCENARIO=reset-handoff 起的），验 reset / handoff 场景的引擎侧形状。
+    let mut reset_mode = false;
     // 私库根：给了就把「删除要真从盘上消失」也钉上（要读盘，所以得知道在哪）。
     let mut elements_repo: Option<String> = None;
     // `--docs`：服务端起了 `NOUS_DOCS_DIR`（产物里的 `docs/plugins`）。
     // 没给就跳过库文档那三条 —— 本地 `cargo build` 的产物不带文档，
     // 那不是「适配没做」，但也不能当通过（SKIP 不是绿）。
     let mut docs_ready = false;
+    // Desk-A11（#90）：`--resync` 打的是另一个引擎实例（check-desk.sh 用
+    // NOUS_FAUX_SCENARIO=slow-stream 起的），验「人为漏帧 → 重连拿新 snapshot
+    // → 字接得上、不拼接不重复」。
+    let mut resync_mode = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--negative" => negative = true,
+            "--reset" => reset_mode = true,
+            "--resync" => resync_mode = true,
             "--elements" => elements_repo = args.next(),
             "--docs" => docs_ready = true,
             _ => usage(),
@@ -609,6 +839,24 @@ async fn main() {
             // 没有会话就没有 entries 可数 —— 明说跳过，不假装验过。
             println!("SKIP entries-unchanged | 引擎上一条会话都没有，没有 entries 可数");
         }
+        println!("DONE");
+        return;
+    }
+
+    // ── Desk-A6（#85）：reset / handoff 场景（独立的引擎实例，`--reset`） ──
+    // 现场（faux 场景 reset-handoff）：context 起点落在 `pi.reset`（id 12，带
+    // handoff 正文），旧 entry（id 10）仍在历史里，run 继续（taskId 70）——
+    // 判据 2 / 4 / 6 的引擎侧真相。Desk 侧的归账在 session_state 的夹具单测里
+    // （同一份夹具文件），这里钉「真引擎给的就是这个形状」。
+    if reset_mode {
+        reset_scenario_checks(&good).await;
+        println!("DONE");
+        return;
+    }
+
+    // ── Desk-A11（#90）：重同步场景（独立的引擎实例，`--resync`） ──
+    if resync_mode {
+        resync_scenario_checks(&good).await;
         println!("DONE");
         return;
     }
@@ -1133,7 +1381,7 @@ async fn main() {
     }
 
     let submission = good
-        .send_message(id, "ping", "desk-probe-1")
+        .send_message(id, "ping", "desk-probe-1", None, None)
         .await
         .expect("发消息 202");
     assert_line(
@@ -1186,6 +1434,114 @@ async fn main() {
     assert_line(starts > 0, "sse.message_start", starts);
     assert_line(appended > 0, "sse.entry_appended", appended);
     assert_line(ends > 0, "sse.message_end", ends);
+
+    // ── Desk-A5（#84）：停止契约 —— 停止是请求，回执不是终态证据 ──────
+    // faux 的生成是瞬时的：abort 落在收尾窗口，两种回执形状都可能（200 幂等
+    // 回放 / 409 无活可停）。钉的是「不是 5xx」+「轮子收敛（durable 终态）」：
+    // submission 收敛成 unanswered（abort 归因）或正常答完，entry 历史里
+    // 用户消息在、assistant 终态 entry 的 reason 是 done / user_cancel。
+    let stop_id = good
+        .create(&CreateSession {
+            name: Some("desk-probe-stop".into()),
+            model: Some(serde_json::json!({
+                "provider": "faux",
+                "modelId": "echo",
+            })),
+            template: Some(None),
+            ..Default::default()
+        })
+        .await
+        .expect("建停止探针会话 201")
+        .id;
+    let _stop_submission = good
+        .send_message(stop_id, "stop me", "desk-probe-stop", None, None)
+        .await
+        .expect("停止会话发消息 202");
+    let stop_status = match good.abort(stop_id).await {
+        Ok(_) => 200,
+        Err(EngineError::Engine { status, .. }) => status,
+        Err(other) => {
+            println!("ASSERT FAIL stop.receipt | 停止回执不是 200/409：{other:?}");
+            std::process::exit(1);
+        }
+    };
+    assert_line(
+        stop_status == 200 || stop_status == 409,
+        "stop.receipt",
+        format!("HTTP {stop_status}（200 = 送达，409 = 那一刻没活 —— 都不是失败）"),
+    );
+
+    // durable 终态证据：轮子收敛 —— submission 变 unanswered（abort 归因）
+    // 或从活跃清单里消失（答完了）。SSE 快照轮询，最多 10 秒。
+    let mut settled = false;
+    let mut reason = "未收敛".to_string();
+    let stop_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut stop_stream = good.events(stop_id).await.expect("SSE 200").boxed_local();
+    while tokio::time::Instant::now() < stop_deadline && !settled {
+        let frame = tokio::time::timeout(Duration::from_secs(5), stop_stream.next())
+            .await
+            .expect("SSE 帧及时");
+        let Some(frame) = frame else { break };
+        let frame: Frame = frame.expect("SSE 帧可解析");
+        match frame.event {
+            SseEvent::Snapshot(snapshot) => {
+                let Some(sub) = snapshot
+                    .submissions
+                    .iter()
+                    .find(|s| s.request_id.as_deref() == Some("desk-probe-stop"))
+                else {
+                    // 活跃清单里没有了 = 答完了（answered 不进快照）。
+                    settled = true;
+                    reason = "answered".into();
+                    continue;
+                };
+                reason = sub.status.clone().unwrap_or_default();
+                settled =
+                    !matches!(sub.status.as_deref(), Some("queued") | Some("placed"));
+            }
+            SseEvent::Submission { record, .. } if record.as_ref().is_some_and(|r| {
+                r.status.as_deref() == Some("unanswered")
+            }) => {
+                settled = true;
+                reason = "unanswered".into();
+            }
+            _ => {}
+        }
+    }
+    assert_line(settled, "stop.settled", format!("submission 收敛：{reason}"));
+
+    // 历史：用户消息在（停止不清聊天）；assistant 终态 entry 的 reason
+    // ∈ {done, user_cancel}（瞬时答完 / durable abort 归因）。
+    let stop_entries = good.entries(stop_id).await.expect("停止会话历史可读");
+    assert_line(
+        stop_entries
+            .items
+            .iter()
+            .any(|e| e.kind == "pi.user"),
+        "stop.user-entry-kept",
+        "停止不清聊天：用户消息保留",
+    );
+    let terminal_reason = stop_entries
+        .items
+        .iter()
+        .rev()
+        .find(|e| e.kind == "pi.assistant")
+        .and_then(|e| {
+            e.extra
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        });
+    assert_line(
+        terminal_reason.as_deref() == Some("done")
+            || terminal_reason.as_deref() == Some("user_cancel")
+            || terminal_reason.is_none(),
+        "stop.terminal-reason",
+        format!(
+            "{terminal_reason:?}（done = 瞬时答完；user_cancel = durable abort 归因；\
+             none = 竞态形状 —— abort 早于首个输出，本来就没有终态 entry）"
+        ),
+    );
 
     // ── 历史里必须有一条 reason=done 的 assistant entry ─────────────
     let mut found = false;

@@ -103,7 +103,7 @@ fn client(base: &str) -> EngineClient {
 async fn send_message_posts_camel_case_request_id() {
     let (base, rx) = fake_once(202, r#"{"submissionId":"s-1","status":"queued"}"#).await;
     let sub = client(&base)
-        .send_message(7, "帮我把周报导出成 Markdown", "desk-42-1234")
+        .send_message(7, "帮我把周报导出成 Markdown", "desk-42-1234", None, None)
         .await
         .unwrap();
     assert_eq!(sub.status, "queued");
@@ -161,7 +161,7 @@ async fn retry_after_502_reuses_the_same_request_id() {
     let client = client(&base);
 
     let anchor = "desk-1700000000000000000-4242";
-    let first = client.send_message(7, "hi", anchor).await.unwrap_err();
+    let first = client.send_message(7, "hi", anchor, None, None).await.unwrap_err();
     assert!(
         matches!(first, EngineError::Engine { status: 502, .. }),
         "502 应该是 Engine{{status:502}}，不是 {first:?}"
@@ -169,7 +169,7 @@ async fn retry_after_502_reuses_the_same_request_id() {
     // 判据在协议层：这一条错**值得**重发。
     assert!(first.retryable(), "502 该重试：{first}");
 
-    let sub = client.send_message(7, "hi", anchor).await.unwrap();
+    let sub = client.send_message(7, "hi", anchor, None, None).await.unwrap();
     assert_eq!(sub.status, "queued");
 
     let (_, r1) = rx1.await.unwrap();
@@ -181,11 +181,43 @@ async fn retry_after_502_reuses_the_same_request_id() {
     assert_eq!(r1.path, r2.path);
 }
 
+/// Desk-A4（#83）：忙时语义按 Nous 契约发送 —— `whenBusy` / `onAbort` 进 body，
+/// camelCase，未给的键**不出现**（缺席 = 引擎默认 `queue` / `withdraw`）。
+/// 部署引擎收 `queue` / `interrupt` / `followUp`；`steer` / `reject` 会被 400
+/// （那正是能力门要拦下的 —— 协议层只负责「按契约发」，不发就别发）。
+#[tokio::test]
+async fn send_message_posts_when_busy_and_on_abort_per_contract() {
+    let (base, rx) = fake_once(202, r#"{"submissionId":"s-3","status":"queued"}"#).await;
+    let sub = client(&base)
+        .send_message(7, "插一句", "desk-43-1", Some("followUp"), Some("keep"))
+        .await
+        .unwrap();
+    assert_eq!(sub.status, "queued");
+    let req = rx.await.unwrap();
+    let body: serde_json::Value = serde_json::from_str(&req.body).unwrap();
+    assert_eq!(body["whenBusy"], "followUp");
+    assert_eq!(body["onAbort"], "keep");
+    assert_eq!(body["requestId"], "desk-43-1");
+
+    // 都不给：body 里不许多出两个键（缺席 = 引擎默认，显式发 null 会被当值）。
+    let (base, rx) = fake_once(202, r#"{"submissionId":"s-4","status":"queued"}"#).await;
+    client(&base)
+        .send_message(7, "平常一句", "desk-43-2", None, None)
+        .await
+        .unwrap();
+    let req = rx.await.unwrap();
+    let body: serde_json::Value = serde_json::from_str(&req.body).unwrap();
+    assert!(
+        body.get("whenBusy").is_none() && body.get("onAbort").is_none(),
+        "没给的键不该出现在 body：{body}"
+    );
+}
+
 /// 4xx 是「问错了」，重发只会拿到同样的答案：不该重试。
 #[tokio::test]
 async fn not_found_is_not_retryable() {
     let (base, rx) = fake_once(404, r#"{"error":"没有这条会话"}"#).await;
-    let err = client(&base).send_message(7, "hi", "desk-1").await.unwrap_err();
+    let err = client(&base).send_message(7, "hi", "desk-1", None, None).await.unwrap_err();
     assert!(matches!(err, EngineError::Engine { status: 404, .. }), "{err:?}");
     assert!(!err.retryable(), "404 不该重试：{err}");
     let _ = rx.await.unwrap();
@@ -199,7 +231,7 @@ async fn connection_refused_is_retryable() {
     let port = listener.local_addr().unwrap().port();
     drop(listener);
     let err = client(&format!("http://127.0.0.1:{port}/"))
-        .send_message(7, "hi", "desk-1")
+        .send_message(7, "hi", "desk-1", None, None)
         .await
         .unwrap_err();
     assert!(matches!(err, EngineError::Http(_)), "{err:?}");

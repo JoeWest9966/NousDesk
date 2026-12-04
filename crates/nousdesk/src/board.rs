@@ -591,6 +591,7 @@ impl Desktop {
             skills: Some(skills),
             template: Some(self.newchat.template.clone()),
             read_only: Some(self.newchat.read_only),
+            compaction: None, // Desk-A7：压缩设置走设置面板的专用入口，不跟建会话混发
             machine: None,
             cwd: None,
         };

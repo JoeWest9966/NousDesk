@@ -76,6 +76,7 @@ mod recent;
 mod rename_box;
 mod resource_write;
 mod resources;
+mod resync;
 mod retry;
 #[cfg(test)]
 mod resources_probe_tests;
@@ -83,6 +84,9 @@ mod resources_probe_tests;
 mod resources_tests;
 mod search;
 mod session_nav;
+mod stop_state;
+mod session_state;
+mod compaction_state;
 mod settings;
 mod sound;
 mod slash;

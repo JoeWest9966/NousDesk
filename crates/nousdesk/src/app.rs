@@ -294,6 +294,17 @@ impl ListIndex {
     }
 }
 
+/// 聊天区底部那条红条（`turn_error`）：两种来源，重试语义不同。
+///
+/// - `Message`：这一轮生成失败 —— 重试 = 把上一条**原样**再发一遍（同锚重放）；
+/// - `Stop`（Desk-A5）：停止请求失败（网络 / HTTP）—— 重试 = **原样再发一次 abort**。
+///   引擎自己的幂等顶住重复（已有终态回同一个回执），Desk 不自造业务字段。
+#[derive(Debug, Clone)]
+enum TurnError {
+    Message(String),
+    Stop(String),
+}
+
 /// 最近一次「发出去的」那条消息（Desk#61）。
 ///
 /// 锚只在这里生成一次，之后**重发、重试、红条上的「重试」全部原样复用** ——
@@ -424,11 +435,14 @@ pub struct Desktop {
     /// **这一轮生成失败**（模型 400、task_failed、没答上来）：画在聊天区底部，
     /// 带「重试」。跟 `error`（连引擎失败、带「改哪个配置文件」提示）不是一条通道 ——
     /// 把「模型订阅过期」说成「连不上 + 去改配置」会把用户带到沟里（真踩过）。
-    turn_error: Option<String>,
+    ///
+    /// Desk-A5（#84）：停止失败也是这一条通道（`Stop` 变体，重试 = 原样再发一次
+    /// abort，**不新造业务字段** —— 引擎自己的幂等：已有终态回同一个回执）。
+    turn_error: Option<TurnError>,
     pub(crate) loading: bool,
     input: Entity<TextareaState>,
-    /// 正在生成的那条助手消息（流式）。
-    live: Option<String>,
+    /// 正在生成的那几条助手消息（流式；onYield 的多段各一条，#80）。
+    live_messages: Vec<crate::session_state::MessageState>,
     /// 共享给 tokio 任务的流式状态。
     live_state: Live,
     /// 有没有一条流正在跑，防止重复点火。
@@ -439,6 +453,17 @@ pub struct Desktop {
     pending: Option<Pending>,
     /// 静默幂等重试（Desk#61）：此刻在不在退避、第几次、这一轮还作不作数。
     retry: crate::retry::State,
+    /// Desk-A5（#84）：停止的本地状态机（可停止 / 请求中 / 收尾中 / 已停止 / 失败）。
+    /// 停止是请求：收据与状态以引擎事件为准（run/task durable 终态），不凭本地布尔。
+    stop: crate::stop_state::StopState,
+    /// run 还在场吗（快照归账后更新；afterRun 期间 run 在场、输入区可发 ——
+    /// 停止的可见性判据「run 在场」而不是 `streaming`，后者不含 afterRun）。
+    run_live: bool,
+    /// 乐观气泡账：submissionId（durable）→ 本地插的那条用户气泡正文。
+    /// Desk-A5：abort 撤回排队输入（`onAbort: withdraw`）时凭它撤气泡 ——
+    /// 靠 durable id 关联，不用正文匹配（同一条正文可以发两次）。
+    /// `keep` 的项留在表里，下一轮被答时历史整份替换气泡，不重复。
+    optimistic: std::collections::HashMap<i64, String>,
     /// 聊天区的滚动位置：新消息进来要跟着到底。
     scroll: ScrollHandle,
     /// 左栏会话列表的滚动句柄（列表以前是 `overflow_hidden`，压根不能滚）。
@@ -768,6 +793,32 @@ pub struct Desktop {
     pub(crate) nav: SessionNav,
     /// 触发器工作台（清单 / 详情 / 代码 / 向导）。数据来自 n8qkkj，不是 qrd3wh。
     pub(crate) triggers: crate::triggers::State,
+}
+
+/// 读流那只 tokio 任务的收尾原因（Desk-A11 / #90 把「传输断」与「重同步断」分开）。
+#[derive(Debug)]
+enum ReadOutcome {
+    /// 传输层断了（网络 / reset / 连不上）。
+    Transport(String),
+    /// JSON 解析错误：一帧看不懂。**断流重连拿新 snapshot**，不保留已知不完整的
+    /// 状态（判据 6）；与传输层分开记 —— 传输是网络的事，解析错是协议漂了。
+    Parse(String),
+    /// 看不懂但会改关键状态的帧 → 主动断流重连（判据 3/4）。
+    Resync(String),
+}
+
+impl ReadOutcome {
+    fn is_resync(&self) -> bool {
+        matches!(self, Self::Resync(_))
+    }
+}
+
+impl std::fmt::Display for ReadOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Transport(why) | Self::Parse(why) | Self::Resync(why) => why.fmt(f),
+        }
+    }
 }
 
 impl Desktop {
@@ -1569,11 +1620,14 @@ impl Desktop {
             route_drift: Vec::new(),
             engine_node: None,
             device: None,
-            live: None,
+            live_messages: vec![],
             live_state: Live::new(),
             streaming: false,
             pending: None,
             retry: crate::retry::State::default(),
+            stop: crate::stop_state::StopState::default(),
+            run_live: false,
+            optimistic: std::collections::HashMap::new(),
             scroll: ScrollHandle::new(),
             list_scroll: ScrollHandle::new(),
             presets_scroll: ScrollHandle::new(),
@@ -2396,6 +2450,11 @@ impl Desktop {
         self.entries.clear();
         self.entries_error = None;
         self.turn_error = None;
+        // 换会话 = 上一轮的停止过程作废（没有跨会话的停止；在飞的那条由
+        // 引擎自己收敛，重连后新会话的快照从头归账）。
+        self.stop = crate::stop_state::StopState::default();
+        self.run_live = false;
+        self.optimistic.clear();
         // 长粘贴那条属于**哪条会话**就跟着哪条会话：切走只是收进暂存，切回来还在。
         // 以前这里无条件 `paste = None`，`Bar::Ask` 暂存的几千字被静默丢掉
         // （违反 decisions「取消是唯一允许粘贴文本消失的出口」）。
@@ -2426,6 +2485,22 @@ impl Desktop {
                     Some(Ok(entries)) => {
                         // 引擎给的新的在前，聊天区要旧的在上。
                         this.entries = entries.items.into_iter().rev().collect();
+                        // Desk-A11（#90）判据 7：历史整份替换时，**未 durable 的乐观气泡
+                        // 不许被吞掉** —— 正在跑的轮子里本地插的那条（id=null）还没落
+                        // 引擎账，整份替换不能把它抹掉（重连 / 重拉历史中途它还在飞）；
+                        // 已 durable 的话引擎回包里带真 id，重插的永远是 null，不存在
+                        // 重复插入。轮子收场后的那次重拉不在这个分支里（乐观账已清）。
+                        if this.run_live || this.streaming {
+                            for text in this.optimistic.values() {
+                                this.entries.push(nous_engine::types::Entry {
+                                    id: serde_json::Value::Null,
+                                    kind: "pi.user".into(),
+                                    text: Some(text.clone()),
+                                    parent: None,
+                                    extra: Default::default(),
+                                });
+                            }
+                        }
                         // D4：气泡卡片的 bytes/mime 真相在 `GET /v1/resources/:id`。
                         // entries 到手后再按正文里的引用补元数据（缓存命中不重复拉）。
                         this.load_resource_refs(cx);
@@ -3357,10 +3432,20 @@ impl Desktop {
         if self.slash_visible(cx) {
             return false;
         }
-        // 生成中**不发**：回车这时只想接着写，不该把半句话塞进队列。
-        // 引擎的 `whenBusy` 值域还没确认，先不传 —— 确认了只需要在这一个入口加分支。
-        if self.streaming {
-            log::info!("正在生成，这一句不发（回车被拦下）");
+        // ── 忙时发送语义（Desk-A4）──
+        // 生成中**可以**发，但语义必须明确：能力门（capability.rs）说了算，
+        // 这里只消费判定，不悄悄换行为：
+        // - followUp 可用 → 按「随后追问」发（引擎 queue 别名，忙时排队）；
+        // - steer 可用 → 需要 UI 选择（选择控件 demo 定案后接；没接前明确拦下）；
+        // - 都不支持 → 退回明确拦下（Composer 那行「正在生成」提示照旧）。
+        let was_busy = self.streaming;
+        let (busy, abort) = if was_busy {
+            self.busy_send_policy()
+        } else {
+            (None, crate::outbox::AbortPolicy::Withdraw)
+        };
+        if self.streaming && busy.is_none() {
+            log::info!("正在生成且能力不支持忙时发送，这一句不发（回车被拦下）");
             return false;
         }
         let Some(id) = self.selected else {
@@ -3423,18 +3508,24 @@ impl Desktop {
             },
         };
         // 锚归这一条消息：后面的自动重试、红条上的「重试」都从这里取。
+        // Desk-A4：忙时策略在发送时现算（能力门说了算），随条目入队存档。
         self.pending = Some(Pending {
             session: id,
             text: text.clone(),
             anchor: anchor.clone(),
         });
-        self.live = Some(String::new());
+        self.live_messages.clear();
         self.live_tools.clear();
         // **不换 Live**：常连的合帧循环靠 `Arc::ptr_eq` 认身份，换掉会让循环退场。
         self.live_state.reset_round();
         self.streaming = true;
         self.turn_error = None;
         self.user_stopped = false;
+        // 新的一轮：上一轮的停止过程结束（新 send 只在没在生成时能点出来）。
+        self.stop = crate::stop_state::StopState::default();
+        self.run_live = true;
+        // 历史整份重画（`select_session(force)` 会拉），乐观气泡账清空。
+        self.optimistic.clear();
         // 回执**不看焦点**：手刚离开回车，响的读就是这一刻。默认开（`sound.toml` 可关）。
         crate::sound::chime(self.sound, crate::sound::Cue::Send, true);
 
@@ -3445,8 +3536,29 @@ impl Desktop {
         let live = self.live_state.clone();
         cx.notify();
 
-        self.spawn_send(engine, id, text, anchor, live, cx);
+        self.spawn_send(engine, id, text, anchor, busy, abort, was_busy, live, cx);
         true
+    }
+
+    /// 忙时发送策略（Desk-A4）：能力门唯一判定（`capability.rs`），这里只消费。
+    ///
+    /// 返回 `(busy, abort)`：`busy = None` = 此刻不该发（能力不支持忙时语义）。
+    /// 部署引擎：`followUp` 已收（`queue` 别名）；`steer` 还没接线
+    /// （`agent.features.steer = false`）—— steer 亮了也要等选择控件落地，
+    /// 不许「支持就默认插话」这种悄悄换行为。
+    fn busy_send_policy(&self) -> (Option<crate::outbox::BusyPolicy>, crate::outbox::AbortPolicy) {
+        if self.feature_enabled(crate::capability::Feature::FollowUp) {
+            log::info!("忙时发送：按「随后追问」排队（followUp）");
+            return (
+                Some(crate::outbox::BusyPolicy::FollowUp),
+                crate::outbox::AbortPolicy::Withdraw,
+            );
+        }
+        if self.feature_enabled(crate::capability::Feature::Steer) {
+            // steer 能力在、选择控件还没落地（demo 定案后接）：明确拦下，不默认插话。
+            log::info!("忙时发送：steer 能力在但选择控件未落地，这一句不发");
+        }
+        (None, crate::outbox::AbortPolicy::Withdraw)
     }
 
     /// 发消息 + **静默幂等重试**（Desk#61，demo 04-B）+ **离线进发件箱**（Desk#60，03-B）。
@@ -3464,16 +3576,23 @@ impl Desktop {
     /// 用户按停止、换会话、又发一条新的 → `retry.alive(token)` 不成立：**收尾时先校验
     /// token**，对不上就一个字都不许改（既不写红条，也不去清别人新一轮的 `retry` /
     /// `streaming` / `live`）。
+    // Desk-A4：`busy` / `abort` / `was_busy` 三根线跟着锚走，与 `outbox.rs` 的
+    // `row()` 同款手法（参数到 10，收包要动调用点，暂 allow）。
+    #[allow(clippy::too_many_arguments, reason = "Desk-A4：策略线跟着锚走")]
     fn spawn_send(
         &mut self,
         engine: std::sync::Arc<nous_engine::EngineClient>,
         id: i64,
         text: String,
         anchor: String,
+        busy: Option<crate::outbox::BusyPolicy>,
+        abort: crate::outbox::AbortPolicy,
+        was_busy: bool,
         live: Live,
         cx: &mut Context<Self>,
     ) {
         let token = self.retry.begin(Some(id));
+        let mut delivered: Option<nous_engine::types::Submission> = None;
         cx.spawn(async move |this, cx| {
             let Some(handle) = crate::TOKIO.get().cloned() else {
                 return;
@@ -3483,17 +3602,23 @@ impl Desktop {
                 // 一次 `send_message` = 一次 HTTP：循环在**这一层**，不塞进协议层
                 // （塞进去的话 `Submission` 回执会被循环吞掉，发件箱的送达确认就没了）。
                 // 三分支与锚的复制都收在 `retry::send_once`（和发件箱那条循环共用）。
+                // Desk-A4：忙时策略原样带进每次重发（同锚同策略，重放不落第二条）。
                 let outcome = crate::retry::send_once(
                     handle.clone(),
                     engine.clone(),
                     id,
                     text.clone(),
                     anchor.clone(),
+                    busy.as_ref().map(|b| b.as_str().to_string()),
+                    Some(abort.as_str().to_string()),
                 )
                 .await;
                 let err = match outcome {
                     // 送达：正文走 SSE，这一轮的回执不用。
-                    crate::retry::Outcome::Delivered => break SendEnd::Sent,
+                    crate::retry::Outcome::Delivered(submission) => {
+                        delivered = Some(submission);
+                        break SendEnd::Sent
+                    }
                     crate::retry::Outcome::Failed(e) => e,
                     crate::retry::Outcome::Unknown(why) => {
                         // 不是「发不出去」，也**不是送达**：结果未知，交给收尾那条路。
@@ -3545,12 +3670,29 @@ impl Desktop {
                 }
                 this.retry.idle();
                 match end {
-                    SendEnd::Sent => {}
+                    SendEnd::Sent => {
+                        // Desk-A5：乐观气泡账 —— submissionId（durable）→ 本地插的
+                        // 那条用户气泡正文。abort 撤回排队输入（withdraw）时凭它撤
+                        // 气泡；keep 的项留在队列里，下一轮被答时历史整份替换。
+                        if let Some(submission) = delivered
+                            && let Some(sid) = submission.submission_id.as_i64()
+                        {
+                            this.optimistic.insert(sid, text.clone());
+                        }
+                    }
                     // 进发件箱：**不出红条**（它是「晚点到」，不是「失败」），也
                     // **不在聊天里留乐观气泡**（重连后历史里会有真的那条）。
-                    SendEnd::Queued(err) => this.outbox_after_send(id, &text, &anchor, &err, cx),
-                    // 4xx 才落红条（`live.fail` → 16ms 合帧那条通道）。
-                    SendEnd::Failed(err) => live.fail(err.to_string()),
+                    // Desk-A4：策略随条目入队（同策略恢复）。
+                    SendEnd::Queued(err) => {
+                        this.outbox_after_send(id, &text, &anchor, busy, abort, was_busy, &err, cx)
+                    }
+                    // 4xx（409 ConversationBusy / ConversationIdle / validation 等拒绝）：
+                    // **不自动重试**（`after_failure` 已判 Fail），红条照旧，
+                    // 但正文回到可编辑 / 可重发位置（判据 8：不丢话）。
+                    SendEnd::Failed(err) => {
+                        this.restore_failed_text(id, &text, &err, cx);
+                        live.fail(err.to_string());
+                    }
                     // 结果未知：不弹红条、不置 Sent、不入队（锚还是那一个，用户重试
                     // 会是同一个锚 → 引擎当重放，不会落第二条）。
                     SendEnd::Unknown(why) => {
@@ -3561,6 +3703,27 @@ impl Desktop {
             });
         })
         .detach();
+    }
+
+    /// 4xx 拒绝后的正文恢复（Desk-A4 判据 8）：撤回乐观气泡 + 正文回输入框。
+    ///
+    /// 「可编辑 / 可重发位置」= 输入框（`draft_fill` 下一帧填，`set_value` 要 `&Window`）。
+    /// 不自动重试：红条上的「重试」按钮用**同一个锚**重发（幂等，不会落第二条）。
+    /// 只在当前还选着这条会话时回填 —— 切走了就留在 `pending`，重试时取。
+    fn restore_failed_text(
+        &mut self,
+        session: i64,
+        text: &str,
+        err: &EngineError,
+        cx: &mut Context<Self>,
+    ) {
+        self.drop_optimistic(text);
+        log::warn!("发消息被拒（{err}）：正文回到输入框，不自动重试");
+        if self.selected == Some(session) {
+            self.draft_fill = Some(text.to_string());
+            self.draft_fill_is_new = false;
+        }
+        cx.notify();
     }
 
     /// 退避前：把「↻ 重试中」立起来，返回 false = 这一轮已经不该重试了
@@ -3583,23 +3746,37 @@ impl Desktop {
     ///    （票面 §3：重连后历史里会来真的那条，两条并排就是假的）；
     /// 2. **把“正在生成”收掉** —— 并没有任何一轮在跑，输入区要回到能发的样子；
     /// 3. 落盘 —— 不落盘就只是「内存里的一个列表」，重启就没了。
+    #[allow(clippy::too_many_arguments, reason = "Desk-A4：策略线跟着条目走")]
     fn outbox_after_send(
         &mut self,
         session: i64,
         text: &str,
         anchor: &str,
+        busy: Option<crate::outbox::BusyPolicy>,
+        abort: crate::outbox::AbortPolicy,
+        was_busy: bool,
         err: &EngineError,
         cx: &mut Context<Self>,
     ) {
         self.drop_optimistic(text);
-        self.streaming = false;
-        self.live = None;
-        self.live_tools.clear();
-        let n = self.outbox.enqueue(crate::outbox::Item::new(
+        if !was_busy {
+            // 新一轮根本没跑起来（离线 / 没连上）：「正在生成」收掉，输入区回到能发。
+            self.streaming = false;
+            self.live_messages.clear();
+            self.live_tools.clear();
+        }
+        // was_busy（忙时 followUp 发送失败）：**这一轮还在跑** —— 不动 streaming /
+        // live 状态，只撤这一条消息的乐观气泡；队列里留着，下一边界再试。
+        // Desk-A4：策略随条目入队 —— 重启恢复时同策略补发（离线时选了
+        // 「随后追问」，重启后不能悄悄变成普通排队）。
+        let busy = busy.unwrap_or(crate::outbox::BusyPolicy::Queue);
+        let n = self.outbox.enqueue(crate::outbox::Item::with_policy(
             session,
             text,
             anchor.to_string(),
             crate::local_store::now_secs(),
+            busy,
+            abort,
         ));
         log::warn!("消息进发件箱（会话 {session}，第 {n} 条）：{err}");
         self.outbox_persist("入队");
@@ -3771,6 +3948,8 @@ impl Desktop {
                 };
                 let (session, text, anchor) = (job.session, job.text.clone(), job.anchor.clone());
                 // 一次 `send_message` = 一次 HTTP，锚原样复用：重放不会落第二条。
+                // Desk-A4：忙时 / abort 策略从**条目**读（入队时存的），不靠 UI 现猜 ——
+                // 重启恢复后同策略补发。
                 // 三分支的收口与 `spawn_send` 共用 `retry::send_once`。
                 let outcome = crate::retry::send_once(
                     handle.clone(),
@@ -3778,6 +3957,8 @@ impl Desktop {
                     session,
                     text,
                     anchor,
+                    Some(job.busy.as_str().to_string()),
+                    job.on_abort().map(|s| s.to_string()),
                 )
                 .await;
                 let cont = this
@@ -3814,7 +3995,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> bool {
         match outcome {
-            crate::retry::Outcome::Delivered => {
+            crate::retry::Outcome::Delivered(_) => {
                 self.outbox.remove(&job.id);
                 let left = self.outbox.len();
                 log::info!(
@@ -3932,17 +4113,21 @@ impl Desktop {
             return;
         }
         self.stream_for = Some(id);
-        self.live = None;
+        self.live_messages.clear();
         self.live_state = Live::new();
+        // 这份 Live 属于哪条会话：之后信封 sessionId 对不上的帧整条丢弃
+        // （切会话后旧会话的回包不写进新会话，#80 判据）。
+        self.live_state.bind_session(id);
         // 换会话 = 主动换订阅：不把上一条会话的「断了 / 倒计时」带过来。
         // `Offline` 不画状态条（没断过就不说断），新的一圈连上就转 `Online`。
         self.link = Link::Offline;
         self.link_flash = None;
         let live = self.live_state.clone();
-        // `#79`：看不懂但会改关键状态的帧，冷却窗口跨重连共用一份 —— 每次重连都重置的话，
-        // 引擎每次都发那种帧就会变成重连风暴。`(seq, 上次重连时刻)`。
-        let resync_gate: std::sync::Arc<std::sync::Mutex<Option<(i64, std::time::Instant)>>> =
-            Default::default();
+        // `#79` → Desk-A11（#90）：看不懂但会改关键状态的帧，冷却窗口跨重连共用一份 ——
+        // 每次重连都重置的话，引擎每次都发那种帧就会变成重连风暴。
+        // 纯判定结构（冷却 3 秒 + 同一条 seq 只认一次）拎在 `resync.rs` 里钉单元测试。
+        let resync_gate: std::sync::Arc<std::sync::Mutex<crate::resync::ResyncGate>> =
+            std::sync::Arc::new(std::sync::Mutex::new(crate::resync::ResyncGate::new()));
 
         // 读流：断了就退避重连，直到这个会话不再被选中。
         cx.spawn(async move |this, cx| {
@@ -3980,15 +4165,16 @@ impl Desktop {
                             }
                             Err(e) => {
                                 let _ = up_tx.send(None);
-                                return Some(e.to_string());
+                                return Some(ReadOutcome::Transport(e.to_string()));
                             }
                         };
                         // `#79`：看不懂但会改关键状态的帧 → **断开这条流**，让外面那条
                         // 重连循环拿一份新 `snapshot`（替换基线）。不在这里自己重连：
                         // 两条读循环共用一份 `Live` 会把正文灌两遍。
                         //
-                        // 冷却 3 秒 + 「同一条 seq 只认一次」：引擎若每次提交都发一条我们
-                        // 不认识的 `run_*`，不冷却就是 10 次/秒的重连风暴。
+                        // 冷却 3 秒 + 「同一条 seq 只认一次」（`resync.rs` 的纯状态机）：
+                        // 引擎若每次提交都发一条我们不认识的 `run_*`，不冷却就是 10 次/秒
+                        // 的重连风暴。
                         while let Some(item) = stream.next().await {
                             match item {
                                 // 带信封的帧（`sessionId` + `seq`）。
@@ -3998,40 +4184,41 @@ impl Desktop {
                                     if let Some(request) = live.take_resync() {
                                         let seq = request.seq.unwrap_or(-1);
                                         let now = std::time::Instant::now();
-                                        let stale = {
-                                            let mut gate = resync_gate.lock().unwrap();
-                                            let stale = gate.is_some_and(|(last_seq, at)| {
-                                                last_seq == seq
-                                                    && now.duration_since(at)
-                                                        < std::time::Duration::from_secs(3)
-                                            });
-                                            if !stale {
-                                                *gate = Some((seq, now));
-                                            }
-                                            stale
-                                        };
-                                        if !stale {
+                                        let stale = resync_gate
+                                            .lock()
+                                            .unwrap()
+                                            .should_trigger(seq, now);
+                                        if stale {
+                                            log::debug!(
+                                                "重同步请求（{} seq={:?}）在冷却窗口内，跳过",
+                                                request.event,
+                                                request.seq
+                                            );
+                                        } else {
                                             log::warn!(
                                                 "看不懂的帧会改关键状态（{} seq={:?}）：断开重连拿新快照",
                                                 request.event,
                                                 request.seq
                                             );
-                                            return Some(format!(
+                                            return Some(ReadOutcome::Resync(format!(
                                                 "需要重同步（{}）：主动重连",
                                                 request.event
-                                            ));
+                                            )));
                                         }
-                                        log::debug!(
-                                            "重同步请求（{} seq={:?}）在冷却窗口内，跳过",
-                                            request.event,
-                                            request.seq
-                                        );
                                     }
                                 }
+                                // JSON 解析错误（Desk-A11 判据 6）：一帧看不懂 → 断流重连拿
+                                // 新 snapshot，**不保留已知不完整的状态**。与传输层分开记：
+                                // 传输是网络的事，解析错是协议漂了，两个日志要能分辨。
+                                Err(nous_engine::SseError::Parse(msg)) => {
+                                    return Some(ReadOutcome::Parse(msg));
+                                }
                                 // 读超时 / 连接被 reset：传输层。
-                                Err(e) => return Some(e.to_string()),
+                                Err(e) => return Some(ReadOutcome::Transport(e.to_string())),
                             }
                         }
+                        // 流正常结束（服务端关流 —— 慢消费者 `Lagged` 也走这条：#156
+                        // 之后「关流本身就是信号」）。重连拿新 `snapshot`，不猜缺了哪帧。
                         None
                     })
                 };
@@ -4051,8 +4238,9 @@ impl Desktop {
 
                 // ── ② 等这只任务收尾（连不上的话它立刻就回来了）──
                 match task.await {
-                    Ok(None) => log::info!("SSE 结束：会话 {id}"),
-                    Ok(Some(why)) => {
+                    Ok(None) => log::info!("SSE 结束：会话 {id}（重连拿新 snapshot）"),
+                    Ok(Some(outcome)) => {
+                        let why = outcome.to_string();
                         if opened.is_some() {
                             log::warn!("SSE 中断：{id}：{why}");
                         } else {
@@ -4060,6 +4248,19 @@ impl Desktop {
                         }
                         // 传输层的事，不是这一轮生成失败（不出红条、不放错误音）。
                         live.note_transport(&why);
+                        // Desk-A11（#90）判据 4：重同步触发的断流**立即**重连 ——
+                        // 引擎是主动关的（看不懂的关键帧），等退避只是白等；
+                        // 状态条上的倒计时照样给连接态反馈（`link_down` 下面走）。
+                        if outcome.is_resync()
+                            && this
+                                .update(cx, |this, cx| {
+                                    this.retry_link_now(cx);
+                                    true
+                                })
+                                .unwrap_or(false)
+                        {
+                            log::info!("重同步断流：倒计时掐到 0，下一片就去连");
+                        }
                     }
                     Err(e) => {
                         // tokio 那边的任务没跑完（runtime 在退）：同样不算生成失败。
@@ -4079,14 +4280,22 @@ impl Desktop {
         })
         .detach();
 
-        // UI 侧 16ms 一帧：把攒下的字写进气泡。
+        // UI 侧 16ms 一帧：把状态机归好账的变化写进界面（#80）。
         let live = self.live_state.clone();
         cx.spawn(async move |this, cx| {
-            // 看门狗：这一轮最后一条「有新东西」的时刻。
+            // 看门狗**只剩一条**：快照明说「此刻没有 run、没有正在生成的消息」时，
+            // 8 秒还没动静就判「这一轮没起来」。
+            //
+            // 「在线 30 秒无正文就失败」的通用判定**已删**（#80 判据 9）：sleeping /
+            // waiting / park / 长 afterRun 都不是文本超时 —— 那些局面里 run 在场，
+            // 状态机的 `idle_snapshot` 是 false，看门狗根本不点火。真正的传输健康
+            // 归 `nous_engine::link`（状态条上的倒计时）。
             let mut last_change = std::time::Instant::now();
             // 收到过「此刻没在生成」的快照。上游报错时失败事件可能早于我们订阅，
             // 之后这条流只剩一个空 snapshot —— 不设上限就会永远停在「停止」。
             let mut idle_snapshot = false;
+            // Desk-A11（#90）判据：60 秒工具持续输出下记录帧数 / 内存（可解释的测量）。
+            let mut last_perf_log = std::time::Instant::now();
             loop {
                 Timer::after(Duration::from_millis(16)).await;
                 let alive = this
@@ -4094,6 +4303,22 @@ impl Desktop {
                     .unwrap_or(false);
                 if !alive {
                     break;
+                }
+                // 每 60 秒一行性能账：帧数 / 去重命中 / 工具卡内存。静止时也打 ——
+                // 「一帧都没有」本身就是证据（没流量 vs 有流量要能分辨）。
+                if last_perf_log.elapsed() >= Duration::from_secs(60) {
+                    let stats = live.stats();
+                    log::info!(
+                        "PERF SSE 会话 {id} · 60s 帧 {}（去重 {}）· 工具卡 {} 张 / {} 字节（截断 {}）· 嵌套 {} 个 / {} 字节",
+                        stats.frames,
+                        stats.dupes_dropped,
+                        stats.tool_runs,
+                        stats.tool_bytes,
+                        stats.truncated,
+                        stats.nested_runs,
+                        stats.nested_bytes
+                    );
+                    last_perf_log = std::time::Instant::now();
                 }
                 let drained = live.drain();
                 let mut reload = false;
@@ -4105,85 +4330,100 @@ impl Desktop {
                             return false;
                         }
                         let Some(drained) = drained else {
-                            // 没有新事件：把「永远等下去」变成一句能重试的话。
-                            //
-                            // 但**流断着的时候不判**：没输出是因为连接没了，不是模型卡住 ——
-                            // 那种时候该出现的是状态条上的倒计时，不是「30 秒没有任何输出」
-                            // 的红条（Desk#62 把这两件事分开了）。
-                            if this.streaming && this.link.is_online() {
-                                let limit = if idle_snapshot {
-                                    Duration::from_secs(8)
-                                } else {
-                                    Duration::from_secs(30)
-                                };
-                                if last_change.elapsed() > limit {
-                                    this.live = None;
-                                    this.streaming = false;
-                                    if !this.user_stopped {
-                                        let why = if idle_snapshot {
-                                            "这一轮没有跑起来（引擎那边没有正在生成的消息）"
-                                        } else {
-                                            "30 秒没有任何输出"
-                                        };
-                                        log::warn!("{why}，判定本轮失败");
-                                        // 你看着屏幕时，红条自己会跳出来；不看着才需要声音。
-                                        crate::sound::chime(
-                                            this.sound,
-                                            crate::sound::Cue::Error,
-                                            !this.focused,
-                                        );
-                                        this.turn_error = Some(format!("{why}，可以重试"));
-                                    }
-                                    cx.notify();
+                            // 没有新事件：「这一轮没起来」是唯一还剩的看门狗。
+                            // 流断着的时候不判：没输出是因为连接没了，不是模型卡住
+                            // （Desk#62：那种时候该出现的是状态条上的倒计时）。
+                            if this.streaming && this.link.is_online() && idle_snapshot
+                                && last_change.elapsed() > Duration::from_secs(8)
+                            {
+                                this.live_messages.clear();
+                                this.streaming = false;
+                                if !this.user_stopped {
+                                    log::warn!("这一轮没有跑起来（引擎那边没有正在生成的消息）");
+                                    // 你看着屏幕时，红条自己会跳出来；不看着才需要声音。
+                                    crate::sound::chime(
+                                        this.sound,
+                                        crate::sound::Cue::Error,
+                                        !this.focused,
+                                    );
+                                    this.turn_error = Some(TurnError::Message("这一轮没有跑起来，可以重试".to_string()));
                                 }
+                                cx.notify();
                             }
                             return true;
                         };
                         last_change = std::time::Instant::now();
-                        if drained.idle_snapshot && drained.text.is_empty() && !drained.done {
-                            idle_snapshot = true;
-                        }
-                        if let Some(err) = drained.error {
-                            this.live = None;
+                        idle_snapshot = drained.state.idle_snapshot;
+                        // Desk-A5（#84）：run 在场与否 + 任务带 `abortRequested` ——
+                        // 停止状态机的 durable 证据（重连 / Desk 重启 / 引擎重启后
+                        // 恢复同一个停止过程；只有这份证据能写「已停止」）。
+                        let (run_live, abort_requested) = drained.state.stop_evidence();
+                        this.run_live = run_live;
+                        this.stop.observe_evidence(!run_live, abort_requested);
+                        // ── 前台失败 → 红条（#80：归因到这一轮的才走这条通道）──
+                        if let Some(why) = drained.notices.foreground_error.clone() {
+                            this.live_messages.clear();
                             this.streaming = false;
                             if this.user_stopped {
                                 // 用户按了停止：流被掐断是**预期**，别弹红条。
-                                log::info!("停止后流断开，按预期忽略：{err}");
+                                log::info!("停止后流断开，按预期忽略：{why}");
                             } else {
-                                log::warn!("生成失败：{err}");
+                                log::warn!("生成失败：{why}");
                                 crate::sound::chime(
                                     this.sound,
                                     crate::sound::Cue::Error,
                                     !this.focused,
                                 );
-                                this.turn_error = Some(err);
+                                this.turn_error = Some(TurnError::Message(why));
                             }
                             cx.notify();
                             return true;
                         }
-                        this.live = Some(drained.text);
+                        // ── 后台任务失败：只记账，不动前台 ──
+                        // afterRun / compaction / 后台工具的失败不许把已答的
+                        // submission retroactively 改成失败（#80 判据 5/6）。
+                        for (task_id, why) in &drained.notices.background_failures {
+                            log::warn!("后台任务失败（taskId={task_id}，不动前台）：{why}");
+                        }
+                        // Desk-A5（#84）：被 abort 撤回的排队输入（`onAbort: withdraw`）
+                        // —— 撤掉对应的乐观气泡；`keep` 的项不在这张单里，留在队列里
+                        // 下一轮被答（历史整份替换，不重复气泡）。
+                        for submission_id in &drained.notices.submission_withdrawn {
+                            if let Some(text) = this.optimistic.remove(submission_id) {
+                                this.drop_optimistic(&text);
+                            }
+                        }
+                        // ── 消息正文（onYield 的多段各一条气泡）──
+                        this.live_messages = drained.state.messages.clone();
                         // 工具卡片：这一轮调过哪些工具，SSE 里是带名字的（`ToolRun.name`）。
-                        // 以前 `Drained.tools` 没人看，所以 `live.rs` 里那两个字段一直是死代码。
                         this.live_tools = drained.tools;
                         // SSE 首帧带来的时间戳：按天分组目录靠它，不自己编日期。
                         if let Some(times) = drained.times {
                             this.nav.times = times;
                         }
                         this.scroll.scroll_to_bottom();
-                        if drained.done {
-                            // 一轮结束：交出去，历史以引擎为准重拉一遍。流不关，继续等下一轮。
-                            // **只在窗口不在前台时响**：正看着它跑完，视觉反馈已经够了；
-                            // 而"发出去、切去干活、回来看见跑完了"正是这一声的全部意义。
-                            crate::sound::chime(
-                                this.sound,
-                                crate::sound::Cue::Done,
-                                !this.focused,
-                            );
+                        // ── 本轮收场：交出去，历史以引擎为准重拉一遍 ──
+                        // 完成音的判据是「答过了」+ run 收场，不是每条 message_end
+                        // （#80 判据 10：一条 message_end ≠ 整轮完成）。
+                        if drained.notices.run_settled {
                             this.streaming = false;
-                            idle_snapshot = false;
-                            reload = true;
+                            this.stop = crate::stop_state::StopState::default();
+                            this.run_live = false;
+                            // 历史整份重画，乐观气泡账清空（keep 项下一轮由历史接管）。
+                            this.optimistic.clear();
                             // 转成历史之前先收起来：历史版会按引擎的说法重画一遍。
+                            this.live_messages.clear();
                             this.live_tools.clear();
+                            if drained.notices.answered && !this.user_stopped {
+                                // **只在窗口不在前台时响**：正看着它跑完，视觉反馈已经够了；
+                                // 而"发出去、切去干活、回来看见跑完了"正是这一声的全部意义。
+                                crate::sound::chime(
+                                    this.sound,
+                                    crate::sound::Cue::Done,
+                                    !this.focused,
+                                );
+                            }
+                            reload = true;
                         }
                         cx.notify();
                         true
@@ -4194,7 +4434,6 @@ impl Desktop {
                 }
                 if reload {
                     let _ = this.update(cx, |this, cx| {
-                        this.live = None;
                         this.select_session(id, true, cx);
                     });
                 }
@@ -4203,20 +4442,36 @@ impl Desktop {
         .detach();
     }
 
-    /// 「停止」：`POST /v1/sessions/:id/abort`，把当前这一轮掐掉。
+    /// 「停止」：`POST /v1/sessions/:id/abort` —— **停止是请求**，收据与状态以引擎
+    /// 事件为准（Desk-A5 / #84）。
     ///
-    /// 先改 UI 再发请求（按钮立刻变回「发送」，不等网络）；掐完以**引擎历史为准**
-    /// 重拉一次 —— 引擎已经落下的半截回答要显示出来。失败只记日志：停止是「少做事」，
-    /// 网络抖一下没必要吓用户。
+    /// 旧版在请求**前**就置 `streaming=false`、放停止音，失败只写日志，随后立刻
+    /// 重拉历史。durable abort 落地后这些全不成立：
+    /// - 回执（200 / 409）**不是终态证据** —— 慢 afterTool / afterRun 会延长真实
+    ///   停止时间，只有 run / task 的 durable 终态（快照 `live.run` 缺席）才写
+    ///   「已停止」；
+    /// - 半截正文与工具输出**保留**：停止不是清空聊天，收场交给 run_settled
+    ///   那条通道（历史以引擎为准重拉）；
+    /// - 失败**真实可见且可重试**（红条 `TurnError::Stop`，重试 = 原样再发一次
+    ///   abort，引擎幂等顶住重复），不许只写日志。
     fn stop_generation(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.selected else { return };
         let Some(engine) = self.engine.clone() else {
             return;
         };
-        if !self.streaming {
+        // 停止的可见性 = run 在场（afterRun 期间 run 还在、输入区可发，停止按钮
+        // 照样该在 —— 判据 10）。`streaming` 不含 afterRun，不能只认它。
+        if !self.streaming && !self.run_live {
             return;
         }
-        self.streaming = false;
+        // 重复点击不重复发请求（请求中 / 收尾中 / 已停止都是噪音）；失败期间
+        // 再点 = 重试（同一个停止过程）。
+        if !self.stop.begin() {
+            return;
+        }
+        // 半截正文与工具卡**不清**：停止不是清空聊天，收场等 durable 终态。
+        // 输入区锁着（`stop.locks_input`）—— 停止没完成不许发下一条。
+        self.streaming = true;
         self.user_stopped = true;
         // 正在退避的那一轮就此作废：退避任务拿旧 token 回来会自己退场，
         // 不会再补一条红条（用户是主动停的，不是失败）。
@@ -4228,14 +4483,29 @@ impl Desktop {
             let Some(handle) = crate::TOKIO.get().cloned() else {
                 return;
             };
-            match handle.spawn(async move { engine.abort(id).await }).await {
-                Ok(Ok(resp)) => log::info!("停止成功：{resp}"),
-                Ok(Err(e)) => log::warn!("停止失败（不打扰用户）：{e}"),
-                Err(e) => log::warn!("停止任务没跑完：{e}"),
-            }
+            let spawned = handle.spawn(async move { engine.abort(id).await }).await;
             let _ = this.update(cx, |this, cx| {
-                this.live = None;
-                this.select_session(id, true, cx);
+                // 回执分类（200 = 送达 / 409 = 没活可停 / 其余 = 真失败）——
+                // `on_receipt` 只对「请求中」生效：换会话 / 又发了一条之后回来的
+                // 迟到回执一个字都不改（状态机已不在 Requesting）。
+                // `handle.spawn` 的外层是 tokio 任务本身（Err = 任务没跑完），
+                // 内层才是 HTTP 结果 —— 两层都翻成 Receipt。
+                let receipt = match &spawned {
+                    Ok(Ok(_)) => crate::stop_state::Receipt::Ok,
+                    Ok(Err(e)) => crate::stop_state::classify_err(e),
+                    Err(e) => crate::stop_state::Receipt::Failed(e.to_string()),
+                };
+                if this.selected == Some(id) {
+                    this.stop.on_receipt(receipt.clone());
+                    if let crate::stop_state::Receipt::Failed(message) = receipt {
+                        // 判据 7：真实可见 + 可重试（红条重试 = 原样再发 abort）。
+                        log::warn!("停止失败（红条 + 可重试）：{message}");
+                        this.turn_error = Some(TurnError::Stop(message));
+                    } else {
+                        log::info!("停止请求送达（等 durable 终态）：{receipt:?}");
+                    }
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -4499,7 +4769,7 @@ impl Desktop {
         self.entries_error = None;
         self.turn_error = None;
         self.retry.idle();
-        self.live = None;
+        self.live_messages.clear();
         self.live_state = Live::new();
         self.stream_for = None;
         // 主动断开：不是「断了」，状态条不该跳出来。
@@ -6152,7 +6422,12 @@ impl Desktop {
             )
             // 这一轮的失败就地显示：红条 + 重试 + 收起。不占左栏那条「连不上引擎」的通道。
             // 按钮左锚、文字放最后（GPUI 里长文字会把它右边的东西顶出屏幕）。
-            .when_some(self.turn_error.clone(), |el, message| {
+            .when_some(self.turn_error.clone(), |el, error| {
+                // Desk-A5：停止失败也走这条红条（重试 = 原样再发一次 abort）。
+                let (message, is_stop) = match error {
+                    TurnError::Message(m) => (m, false),
+                    TurnError::Stop(m) => (m, true),
+                };
                 el.child(
                     div()
                         .flex()
@@ -6175,8 +6450,12 @@ impl Desktop {
                                 .text_size(t().fs(12.))
                                 .text_color(rgb(t().p.on_accent))
                                 .cursor_pointer()
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.retry_last(window, cx)
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    if is_stop {
+                                        this.stop_generation(cx)
+                                    } else {
+                                        this.retry_last(window, cx)
+                                    }
                                 }))
                                 .child("重 试"),
                         )
@@ -6365,29 +6644,37 @@ impl Desktop {
         for t in &self.live_tools {
             out.push(self.tool_card(&format!("live-{}", t.id), Some(&t.name), &t.output, cx));
         }
-        // 正在生成的那条：跟助手气泡同一个样子，只是文字还在长。
-        if let Some(live) = &self.live {
-            if !live.is_empty() {
-                out.push(
-                    div()
-                        .flex()
-                        .justify_start()
-                        .px(t().d(12.))
-                        .py(t().d(4.))
-                        .child(
-                            div()
-                                .max_w(t().d(480.))
-                                .px(t().d(12.))
-                                .py(t().d(8.))
-                                .rounded(t().r(6.))
-                                .bg(rgb(t().p.bubble_other))
-                                .child(live.clone()),
-                        )
-                        .into_any_element(),
-                );
+        // 正在生成的消息：跟助手气泡同一个样子，只是文字还在长。
+        // onYield 的多段各一条（#80：一条 assistant message 结束 ≠ 整轮结束，
+        // 上一段不清、下一段不提前结束）。
+        for message in &self.live_messages {
+            let text = message.text();
+            if text.is_empty() {
+                continue;
             }
+            out.push(self.live_bubble(&text));
         }
         out
+    }
+
+    /// 正在生成的那条助手消息的气泡：跟 `bubble` 同一个样子（同一套间距 / 圆角 /
+    /// 底色），只是文字还在长。抽出来是因为 onYield 会一次画多条。
+    fn live_bubble(&self, text: &str) -> AnyElement {
+        div()
+            .flex()
+            .justify_start()
+            .px(t().d(12.))
+            .py(t().d(4.))
+            .child(
+                div()
+                    .max_w(t().d(480.))
+                    .px(t().d(12.))
+                    .py(t().d(8.))
+                    .rounded(t().r(6.))
+                    .bg(rgb(t().p.bubble_other))
+                    .child(text.to_string()),
+            )
+            .into_any_element()
     }
 
     // ── 会话内跳转：目录 + 历史抽屉（J + 9） ────────────────────────────
@@ -6708,12 +6995,19 @@ impl Desktop {
     fn session_row(&self, s: &Session, q: &str, cx: &mut Context<Self>) -> AnyElement {
         // 预览是最后一条 entry 的原文，带换行/连续空白是常态（工具输出整段）。
         // 摊平成一行，配合 `.truncate()` 才是微信那种单行摘要。
+        // Desk-A6（#85）判据 9：列表摘要能表达边界 —— 最后一条是 `pi.reset` 时
+        // 画成「上下文已重置 · handoff 摘要」，不拿交接说明冒充一条用户消息。
         let preview = s
             .last
             .as_ref()
-            .and_then(|l| l.text.as_deref())
-            // markdown 记号在这一层摘掉：预览是给人扫的，不是给渲染器看的（`preview.rs`）。
-            .map(|t| crate::preview::plain(t))
+            .map(|l| {
+                let text = l.text.as_deref().map(crate::preview::plain).unwrap_or_default();
+                if l.kind == "pi.reset" {
+                    format!("上下文已重置 · {text}")
+                } else {
+                    text
+                }
+            })
             .unwrap_or_default();
         let selected = self.selected == Some(s.id);
         // `busy` 是 `"queued" | "running" | <task kind> | null`，不是布尔（`wire.md`）。

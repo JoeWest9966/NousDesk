@@ -91,11 +91,18 @@ Nous 已重写成 Rust（一个进程 `nous-app`，`board` / `block` / `resolve`
 
 ### POST /v1/sessions/:id/messages
 
-body `{ content, requestId?, waitMs?, whenBusy? }`。
+body `{ content, requestId?, waitMs?, whenBusy?, onAbort? }`。
 
 - `requestId` 是幂等锚：重连重发同一句拿到同一次提交，不会答两遍。**桌面端一定要传**。
 - 不传 `waitMs` 时立即回 `202 { submissionId, status: "queued" }`，真正的流走 SSE。
   桌面端就按这条来：发消息 → 拿 202 → 靠 SSE 收内容。别用 `waitMs` 等同步。
+- Desk-A4（#83）：忙时发送带 `whenBusy`（取值域以 `capabilities.agent.whenBusy` 的
+  封闭清单为准；部署引擎收 `queue` / `interrupt` / `followUp`，`followUp` 是 `queue`
+  的别名；`steer` / `reject` 回 400 —— Desk 的能力门把它们拦在发送之前）。
+  `onAbort`（`withdraw` / `keep`）按 `SubmissionDraft` 契约发；部署引擎的 HTTP
+  `SubmitBody` 还没这个字段（未知字段被忽略），引擎接线后自然生效。
+  **旧值迁移**（`queue` / `interrupt` → 新值域）由 Nous #156 决定，Desk 不自造映射：
+  能力门说收哪个就发哪个。
 
 ### GET /v1/sessions/:id/events —— SSE
 
@@ -108,9 +115,9 @@ body `{ content, requestId?, waitMs?, whenBusy? }`。
 | `snapshot` | `generation?.message`；`entries[].model[].timestamp`；另有 `live` / `tasks` / `submissions` / `documents` / `signals` / `context`（见「首帧」一节） | 重连第一帧 + **完整基线**（同一读事务、同一 `seq` 切点）。**`entries` 是唯一的时间源**：`/v1/entries` 不给时间（引擎的 `activity.json` 只按会话记一个时刻），按天分组目录读这里 |
 | `message_start` | `message.role === "assistant"`；`messageId` | user/system 也发，只有 assistant 该开口一个气泡 |
 | `message_update` | `changes[]`；`messageId` | 见下 |
-| `message_end` | `entry.kind === "pi.assistant"` 时收尾；`entryId` | 助手气泡结束，把攒的字定稿 |
+| `message_end` | `entry.kind === "pi.assistant"` 时收尾；`entryId` | 助手气泡结束，把攒的字定稿。**一条 message_end ≠ 整轮结束**（Desk-A1 #80）：整轮收场看 run 没了——`run_end`（未知关键帧）触发权威重拉，新快照里 `live.run` 缺席才是终态真相 |
 | `entry_appended` | `entry.kind` | 别的标签页 / 客户端加的东西；`pi.user` `pi.tool-result` 才补 |
-| `submission` | `record.status === "unanswered"` 时弹错误；`submissionId` `requestId` | `record.reason` / `record.detail` 是「没答上来」的原因 |
+| `submission` | `record.status === "unanswered"` 时弹错误；`submissionId` `requestId` | `record.reason` / `record.detail` 是「没答上来」的原因。Desk-A1 按 reason 分语义：`turn_limit`（轮数上限）/ `reset`（会话重置）/ `abort`（按预期中止，不出红条）/ `model_error` / 真 unanswered——**不全部画成同一种红错** |
 | `task_failed` | `message` `taskId` | **只在任务进入终态且 `outcome.status == "failed"` 时发**；中途状态与成功的终态都不发。**不带前台/后台归属** —— 后台任务（afterRun / compaction）失败不许被当成前台这一轮失败 |
 | `tool_execution_start` | `toolCallId` `toolName`（嵌套的另有 `parentCallId`） | 开一个工具卡片 |
 | `tool_execution_update` | `toolCallId` `output` | `output.append` / `output.set` 追加 / 覆盖 |
@@ -150,6 +157,11 @@ body `{ content, requestId?, waitMs?, whenBusy? }`。
 
 #### 首帧 `snapshot`：完整基线（#156，Desk#79 承接）
 
+> **Desk-A1（#80）起，这份基线是桌面侧状态机的唯一权威**：SSE connection 归
+> `nous_engine::link`；run / message / submission / task / inbox 五个维度全部从
+> 「快照整份替换 + 增量事件」归账（`crates/nousdesk/src/session_state.rs`，纯 reducer）。
+> 旧模型 `streaming + done` 两个布尔已删：一条 assistant message 结束 ≠ 整轮结束。
+
 `snapshot` 是**替换基线**，不是叠加。它在**同一个读事务**里取下面这些，信封上的 `seq`
 就是那个切点（不存在「快照到 N、另一个 GET 读到 N+10」）：
 
@@ -169,6 +181,36 @@ body `{ content, requestId?, waitMs?, whenBusy? }`。
 （`docs/streaming.md` §2.2：补丁流不是可独立应用的快照）。落后超过通道容量、或未发送
 字节撞 1MB 硬顶，这条 SSE 连接就被关闭；客户端重连拿一份新 `snapshot`。没有
 `resync_required` 事件 —— 关流本身就是信号，少一种客户端必须解释的帧。
+
+### Reset / Handoff（Desk-A6 / #85）
+
+`reset()` 开一个新上下文：**模型不再看见旧 entry，旧 entry 留在库里**（可查看 / fork /
+导出）。它不是删除、归档或 compaction（那三件事各有各的入口；`pi.compaction` 的边界
+见 Desk-A7 / #86）。
+
+**HTTP 面（Desk 侧预期，引擎未接线）**：`POST /v1/sessions/:id/reset`，body
+`{ handoff?, requestId }`，回 `{ submissionId, entryId, status }` —— 与 Nous durable
+`session::commands::reset()` 的 `ResetRequest` / `ResetOutcome` 逐键对齐：
+
+- `handoff: None` = 从零开始；`Some(text)` = 带交接说明（引擎原样写进 `pi.reset`
+  entry 的 `model`，role user —— **Desk 不自己拼摘要**）；
+- `requestId` 是幂等锚（同锚重放 = 第一次的回执）；
+- 空闲落地：`status: "done"`、`entryId` = 新建的 `pi.reset` entry；忙时排队：
+  `status: "queued"`、`entryId: null`，落地由引擎在工具轮边界做 —— 当前 run 以
+  `unanswered` + reason `reset` 结算（**不是模型故障**，Desk 不出红条），排队输入
+  在新 context 里跑。
+
+⚠️ **今天部署引擎（Nous main）没有这个端点**：`capabilities.agent.features.reset`
+与 `features.handoff` 都是 `false`（「只有库面，没有 /v1 入口」）。Desk 的手动 reset
+入口按声明灰掉（理由「服务端未声明这个功能」），引擎接线翻 true 才亮 —— **不靠 404
+猜**。路径若上游另选，改 `client.rs::reset_session` 一处。
+
+**历史里的边界（客户端渲染依据）**：`GET /v1/entries` 与快照 `entries[]` 里的
+`pi.reset` entry：`{id, kind:"pi.reset", text: handoff 正文或 null, parent, head: <自己的 id>}`。
+`context.startEntryId` 就是它 —— Desk 拿 entry id 画上下文分隔线（旧 entry 在下方
+照常可查看）。工具 `control.handoff` 自动落地时写同一条 reset，**run 继续**（下一次
+模型请求进新上下文）；本轮所有调用都带 `terminate` 时 run 在 handoff 之后结束 ——
+两种收尾按引擎事件显示，Desk 不推。
 
 `message_update` 的 `changes[]` —— **全集来自 pi-durable 的 `MessageChange`**
 （`node_modules/@earendil-works/pi-durable/dist/harness/events.d.ts`），不是猜的：
@@ -276,6 +318,34 @@ state；schema 不匹配走 `task_too_old` 同构拒绝，不静默降级。
 > 为空；`51fa761b` 那份产物连 `agent` 块都没有）。强类型按 Nous#145 票体契约建，
 > 等会跑扩展的引擎产物出现后补真夹具（同 `pi.inbox` 的做法）。
 
+#### `pi.compaction`：压缩的观察面（Desk-A7 / #86，spec §8.7 / D2 #151 已落）
+
+Desk 对压缩**只观察、不发起、不结算**。三样事实全在快照里（加法键）：
+
+- **`live.compactions[]`**（数组，缺席 = 没有压缩在跑）：每一项
+  `{ taskId, trigger (manual|threshold|overflow), blocking, attempt, retry? }`，
+  `retry` 是 `{ at, error }`（下一次摘要尝试前的退避）。`blocking: true` =
+  有一次生成在等它（阻塞阈值压缩：失败 = 生成失败，**不发请求**）。
+- **`live.compactionFailure`**（对象，缺席 = 没有失败）：`{ taskId, trigger, error }`，
+  **保留最近一次失败直到有一次压缩产出摘要**。阻塞失败时那条生成以
+  `unanswered` + `model_error` + detail `Compaction failed: <error>` 结算 ——
+  原文在提交上，Desk 不重写、不另起一条红条。
+- **`entries` 里的 `pi.compaction` entry**：摘要。`kind = "pi.compaction"`，
+  `head` 是第一条原样保留的 entry id（数字），`data.reason` 是触发器。
+  entry 不可变、压缩**不删 entry**；按 entry id 界的读取在压缩前后不变。
+  Desk 把它当**上下文事件**呈现（不是普通 assistant 回答）。
+
+四条 Desk 侧纪律（判据）：
+
+1. **快照整份替换**：进行中的运行与失败记录跟着快照换；`last_summary_entry`
+   只增不减 —— 重放 / 迟到的旧帧不可能把已清的失败复活（旧结果不覆盖新切点）。
+2. **失败清掉只发生在见过摘要之后**（快照 entries 窗口里的 `pi.compaction`，
+   历史加载 `GET /v1/entries` 递进来的补刀）。
+3. **取消与 stale 不由 Desk 区分**：两者都是「运行离场且无摘要」，引擎判定
+   （切得最远者生效）；Desk 只呈现「没了」，不猜是哪一种。
+4. **溢出 → 压缩 → 自动重试一次由引擎负责**：Desk 不把这串套进普通消息重试，
+   不产生第二次尝试。
+
 #### 未知事件：保留 type 与 payload，关键族触发权威重拉（Desk#79）
 
 `crates/nous-engine/src/sse.rs` 的 `SseEvent::Other { type_name, payload }` 保留**原始
@@ -296,7 +366,46 @@ state；schema 不匹配走 `task_too_old` 同构拒绝，不静默降级。
 已有的重连循环连上去拿新 `snapshot`（`app.rs::start_stream`）。两条约束：
 **不自己开第二条读循环**（两份读循环共用一个 `Live` 会把正文灌两遍），
 **冷却 3 秒 + 同一条 `seq` 只认一次**（引擎若每次提交都发一条我们不认识的关键帧，
-不冷却就是重连风暴）。更完整的重同步语义（重复 / 迟到事件、性能预算）归 Desk-A11 #90。
+不冷却就是重连风暴）。闸门本身是纯状态机（`crates/nousdesk/src/resync.rs`）。
+完整的重同步语义（重复帧 / 迟到事件 / seq 语义 / 性能预算）见下面「Desk-A11」一节。
+
+### Desk-A11（#90）：重同步、重复帧与性能
+
+**补丁流只有在「知道有没有缺帧」时才可应用。** 客户端侧的全部规则：
+
+| 信号 | 处置 |
+|---|---|
+| 连接被关（含 `Lagged` 关流） | **唯一**的丢帧信号：不猜缺了哪帧，立即重连拿新 `snapshot` 整份替换 reducer 基线 |
+| `seq` 跳号 | **不是丢帧**（一条提交可以产 0 帧／多帧）：照常应用增量，不许按 `seq + 1` 校验 |
+| 同一份提交重放（逐字节相同的帧） | 按 durable id 锚去重（`sessionId` + `seq` + 事件类型 + 对象 id + 载荷指纹），一个字不再吃第二遍 |
+| JSON 解析错误 | 断流重连（可重同步），日志与传输层分开记 —— 不保留已知不完整的状态 |
+| 未知关键帧 | 权威重拉（上面那张表），触发的那次断流**立即**重连（不等退避） |
+
+**去重锚（durable id）**：`messageId` / `entryId` / `submissionId` / `taskId` / `callId`；
+流式中还没有 id 的消息靠 `seq` + 载荷指纹分帧。**快照不去重** —— 重连后一模一样的快照
+也可能是真的（替换基线 + `run_settled` 这类通知从它算出来，丢了 composer 会卡在「停止」）。
+去重窗口有界（2048 帧），内存封顶。
+
+**迟到事件四隔离**：旧连接（信封 `sessionId` 对不上 → 整条丢）、旧会话（同上）、
+旧 run（round 号，`Live::reset_round` +1）、旧 task（`task_failed` 的 taskId 既不是
+run 的任务也不在活任务表里 → 整条丢，不许多一条后台失败账）。
+
+**snapshot 与本地乐观气泡对账**：历史整份替换时，正在跑的轮子里未 durable 的乐观气泡
+（`id=null`）不吞（`app.rs` 历史加载完成分支重插）；已 durable 的话引擎回包带真 id，
+重插的永远是 null，不存在重复插入。
+
+**16ms 合帧**：只合允许合的文本/输出增量；状态转换（`tool_execution_start` 等）在
+ingest 时就归账，不等文本窗口。一个 token 一次 `cx.notify()` 仍是这一层最容易犯的错。
+
+**性能账**（判据：60 秒工具持续输出下记录帧数/内存，没有每次全量重建）：
+`Live::stats()` 记帧数 / 去重命中 / 工具卡内存，`app.rs` 每 60 秒打一行 `PERF` 日志；
+工具卡正文超 256KB 封顶（截断可见，真相在 entry 里）；一轮工具卡超 128 张不再开新卡。
+
+**只为选中会话开 SSE**（判据 10）：`stream_for == selected` 一条流；其余会话靠
+`GET /v1/sessions` 低频轮询，不为 N 个会话开 N 条流。
+
+**group commit（D6 #155）**：不改变逐提交 `seq` 与发布线序 —— 客户端只验发布顺序、
+重连与无重复，`snapshotAsOf` / fork 的历史由引擎负责。
 
 `message_update.changes[]` 里认不出来的 change 也是 `Change::Other { type_name, payload }`，
 但它**不触发重拉**：正文/思考块的增量重拉也补不出来（真相在 entry 里，收尾的 `message_end` 会到）。
@@ -337,6 +446,49 @@ state；schema 不匹配走 `task_too_old` 同构拒绝，不静默降级。
 ### POST /v1/sessions/:id/abort
 
 返回 `{ status: "aborted" }`。当前这轮生成停下。
+
+**Desk-A5（#84）摸清的 durable 语义**（Nous main 源码 + 真产物探针，2026-12-04）：
+
+- **回执不是终态证据**。`abort` 只在 durable 侧提交 `abortRequested` 标记 +
+  终态 entry（`pi.assistant`，`reason: "user_cancel"`，`stopReason: "aborted"`，
+  正文 = 已落库的半截回答并清掉 `pi.live.generation`）+ 把未收敛 submission 结算成
+  `unanswered` / `user_cancel`。慢 afterTool / afterRun 会延长真实停止时间 ——
+  **只有 run / task 的 durable 终态（快照 `live.run` 缺席、任务离场）才写「已停止」**。
+- **409 = 那一刻没有活任务**（引擎直读任务表：`tasks` 空且无 queued/placed 的
+  input submission）。它是 durable 证据（没有活工作可停），不是失败；重发拿同一个
+  答案。注意竞态：`session.cancellation.cancel()` 先于检查落锤 —— 409 回来时
+  在飞的那一轮可能**已经被取消**（实测：task_failed「Request was aborted」随后到）。
+  所以 409 与 200 都只推进到「等证据」，不宣称成功。
+- **幂等**：已有终态 entry 时重放回第一次的回执（逐字节相等），不报错。
+- **撤回排队输入**：会话级 abort 撤回 `onAbort != keep` 的排队项（inbox 数组
+  里消失），`keep` 的留着下一轮答 —— Desk 凭 submission 的 `unanswered` +
+  `user_cancel` 撤乐观气泡，不凭正文匹配。
+- **范围由引擎回答**：普通 abort 打会话里所有活任务（含 run.afterRun 列的）；
+  显式后台任务 abort 是另一个动作（`backgroundTasks.abort` 声明，Nous main
+  现为 `false`，端点还没有 —— Desk 侧查询已备，入口等引擎接线）。
+
+### POST /v1/sessions/:id/config
+
+逐键覆盖会话配置。**Desk-A7（#86）新增依赖：`compaction` 键**（会话自己的压缩
+设置，spec §8.7 / D2 #151；`capabilities.agent.features.compaction.configure == true`
+才写，真引擎已通）：
+
+```
+{ enabled?, reserveTokens?, keepRecentTokens?, backgroundTokens?,
+  modelOverrides?: { "provider/modelId": { enabled?, reserveTokens?, keepRecentTokens?, backgroundTokens? } } }
+```
+
+- **整值替换，不是逐键合并**（真引擎验过：第二次只发 `modelOverrides` 时，上一份的
+  `enabled` / `reserveTokens` 整块消失）。改一项就把上一次回包的生效值整个带上。
+- **回包是生效值**（`{ id, compaction: {…} }`）：四层取值（会话 modelOverrides →
+  全局 modelOverrides → 会话字段 → 全局设置；同层会话胜全局，例外是会话
+  `enabled:false` 胜过全局 override）全由引擎算，Desk 只展示生效值、不重写规则。
+- **校验全在引擎**：`reserveTokens` / `keepRecentTokens` / `backgroundTokens` 必须
+  非负整数，给小数 / 负数整份 patch 按 400 拒（Desk 不预校验、不猜）。
+- **没有全局设置端点**（真引擎 `/v1/_routes` 复核：只有 `:id/config` 一条）——
+  设置页全局区块按「无端点」灰掉，不假装已保存。
+- 换模型后阈值变化只从引擎读（modelOverrides 按 `"provider/modelId"` 精确匹配，
+  32k 与 1M 窗口不共用一套数）。
 
 ### GET /v1/device
 

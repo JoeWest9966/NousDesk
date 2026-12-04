@@ -1,0 +1,207 @@
+<!doctype html>
+<!-- Desk-A5（#84）：停止按钮状态 + 后台任务控制入口 —— 外观 demo。
+     微信骨架（输入卡在底部、按钮右下角）+ Tesla 设计语言（黑白灰、一个强调色、
+     大留白、短直动效）。真字号真栏宽：聊天区 640px、输入卡 12.5px 正文 /
+     11px 提示、停止键 12px。字体走系统几何无衬线（Inter 回退栈），不引外网。
+     方案 A：停止键原地换文案 + 细 spinner；方案 B：停止键不动、副行出状态。
+     两案并排，选一个（或混）。停止失败红条复用现有 turn_error 红条形态。 -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Desk-A5 停止状态 · preview</title>
+<style>
+  :root{
+    --bg:#f5f5f7; --chat:#ffffff; --card:#ffffff; --line:#e8e8eb;
+    --text:#1c1c1e; --muted:#8e8e93; --accent:#0a7cff; --accent-soft:#e8f1ff;
+    --warn:#b25000; --warn-soft:#fff4e5; --danger:#d70015; --danger-soft:#ffecec;
+    --ok:#0a7cff;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+       font-family:"Inter","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+       -webkit-font-smoothing:antialiased}
+  .wrap{max-width:980px;margin:0 auto;padding:28px 20px 60px}
+  h1{font-size:17px;font-weight:600;letter-spacing:.2px;margin:0 0 4px}
+  .sub{font-size:12px;color:var(--muted);margin:0 0 22px}
+  .sub b{color:var(--text);font-weight:600}
+  .cols{display:flex;gap:22px;align-items:flex-start;flex-wrap:wrap}
+  .col{flex:1 1 340px;min-width:320px}
+  .col > h2{font-size:13px;font-weight:600;margin:0 0 3px}
+  .col > .cap{font-size:11px;color:var(--muted);margin:0 0 12px;line-height:1.5}
+  /* 聊天区：微信骨架的右栏，640 真宽 */
+  .chat{width:640px;max-width:100%;background:var(--chat);border:1px solid var(--line);
+        border-radius:12px;overflow:hidden}
+  .bub{max-width:78%;padding:9px 12px;border-radius:12px;font-size:13px;
+       line-height:1.55;margin:10px 14px;white-space:pre-wrap}
+  .user{align-self:flex-end;background:#e9f0ff;color:#0b1f3a;border-bottom-right-radius:4px}
+  .asst{align-self:flex-start;background:#f2f2f4;color:var(--text);border-bottom-left-radius:4px}
+  .half{background:#fffbe8;border:1px dashed #e6d9a8}
+  .tool{font-size:11px;color:var(--muted);margin:8px 14px;padding:6px 10px;
+        background:#f7f7f9;border:1px solid var(--line);border-radius:8px}
+  .tool b{color:var(--text);font-weight:500}
+  .scroll{height:210px;overflow-y:auto;display:flex;flex-direction:column;
+          justify-content:flex-end;padding-bottom:0}
+  /* 输入卡：Tesla 一路 —— 一张卡、少分隔、按钮压右下 */
+  .composer{padding:8px 10px 10px;border-top:1px solid var(--line);background:var(--card)}
+  .viewport{min-height:44px;max-height:96px;overflow-y:auto;padding:10px 12px 4px;
+            font-size:12.5px;color:var(--text)}
+  .viewport .ph{color:#b7b7be}
+  .hint{font-size:11px;color:var(--accent);padding:2px 12px 6px;display:none}
+  .hint.on{display:block}
+  .row{display:flex;align-items:center;gap:8px;padding:6px 4px 0}
+  .tools{font-size:11px;color:var(--muted);display:flex;gap:10px}
+  .tools span{padding:4px 6px;border-radius:6px}
+  .tools span:hover{background:#f2f2f4}
+  .btn{font-size:12px;padding:6px 14px;border-radius:8px;cursor:pointer;
+       border:1px solid var(--line);background:#fff;color:var(--text);
+       font-family:inherit;line-height:1;white-space:nowrap}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  .btn.stop{background:#1c1c1e;border-color:#1c1c1e;color:#fff}
+  .btn[disabled]{opacity:.45;cursor:default}
+  .grow{flex:1}
+  /* 状态副行（方案 B） */
+  .state-line{font-size:11px;color:var(--muted);padding:0 12px 6px;display:none}
+  .state-line.on{display:block}
+  .state-line .dot{display:inline-block;width:6px;height:6px;border-radius:50%;
+        background:var(--accent);margin-right:5px;vertical-align:1px}
+  /* spinner：细环，12px，不脉动 */
+  .spin{width:11px;height:11px;border:1.5px solid rgba(255,255,255,.35);
+        border-top-color:#fff;border-radius:50%;display:inline-block;
+        animation:sp .8s linear infinite;vertical-align:-1px;margin-right:5px}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  /* 停止失败红条：现有 turn_error 形态（红底浅、按钮左锚） */
+  .bar{display:flex;align-items:center;gap:8px;background:var(--danger-soft);
+       border-top:1px solid #ffd9dc;padding:8px 12px;font-size:12px;color:#8f0010}
+  .bar button{flex-shrink:0}
+  .bar .x{color:#8f0010;cursor:pointer;flex-shrink:0}
+  .tag{font-size:10px;padding:2px 6px;border-radius:4px;background:#f2f2f4;
+       color:var(--muted);flex-shrink:0}
+  .tag.amber{background:var(--warn-soft);color:var(--warn)}
+  /* 后台任务面板行 */
+  .panel{width:640px;max-width:100%;background:var(--card);border:1px solid var(--line);
+         border-radius:12px;padding:12px 14px;margin-top:14px}
+  .panel h3{font-size:12.5px;font-weight:600;margin:0 0 2px}
+  .panel .p{font-size:11px;color:var(--muted);margin:0 0 10px;line-height:1.5}
+  .task{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--line);
+        border-radius:8px;margin-bottom:8px;font-size:12px}
+  .task .t{flex:1;min-width:0}
+  .task .t small{display:block;color:var(--muted);font-size:10.5px;margin-top:1px}
+  .pill{font-size:10.5px;padding:2px 7px;border-radius:99px;background:#f2f2f4;color:var(--muted)}
+  .pill.run{background:var(--accent-soft);color:var(--accent)}
+  .deadline{font-size:10.5px;color:var(--warn)}
+  .legend{margin-top:26px;font-size:11px;color:var(--muted);line-height:1.7}
+  .legend b{color:var(--text)}
+  .kbd{font-size:10.5px;border:1px solid var(--line);border-radius:4px;padding:0 4px;background:#fff}
+  footer{margin-top:34px;font-size:11px;color:var(--muted);line-height:1.7}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Desk-A5 · 停止按钮状态与后台任务控制</h1>
+  <p class="sub">停止是<b>请求</b>，终态以引擎 durable 记录为准（run 离场 / 终态 entry）—
+     回执 ≠ 已停止。半截正文与工具输出保留，停止不清聊天。两案并排：<b>A</b> 停止键原地换文案，
+     <b>B</b> 停止键不动、副行出状态。停止失败红条复用现有形态。</p>
+
+  <div class="cols">
+    <div class="col">
+      <h2>方案 A · 停止键原地换文案</h2>
+      <p class="cap">一颗键承担全部状态：跑着 →「停止」；请求中 → 细 spinner +「停止中」；
+         收尾 →「正在收尾…」；终态 → 交回「发送」。键位不动，肌肉记忆不丢。</p>
+
+      <div class="chat">
+        <div class="scroll">
+          <div class="bub user">把缓存清一下，然后看下日志</div>
+          <div class="tool"><b>bash</b> · 正在跑 · 写了一半的输出…</div>
+          <div class="bub asst half">已经删掉 12 个过期条目，还剩 3 个大目录…</div>
+        </div>
+        <div class="composer">
+          <div class="viewport"><span class="ph">发给 Nous 的下一句…</span></div>
+          <div class="hint on">正在生成，回车暂不发送（可以点「停止」，或者等它说完）</div>
+          <div class="row">
+            <div class="tools"><span>⚙ 设置</span><span>⌚ 草稿</span></div>
+            <div class="grow"></div>
+            <button class="btn stop"><span class="spin"></span>停止中</button>
+          </div>
+          <div class="state-line on"><span class="dot"></span>正在收尾：等引擎把这一轮写完整（回执已送达，终态以引擎记录为准）</div>
+        </div>
+        <div class="bar" style="display:none"></div>
+      </div>
+      <p class="cap" style="margin-top:8px">同一颗键的其它状态（静态摆法）：</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+        <button class="btn stop">停止</button>
+        <button class="btn stop"><span class="spin"></span>停止中</button>
+        <button class="btn stop">正在收尾…</button>
+        <button class="btn primary">发送</button>
+      </div>
+    </div>
+
+    <div class="col">
+      <h2>方案 B · 停止键不动，副行出状态</h2>
+      <p class="cap">键永远是「停止」，文案压力给副行：请求中 / 收尾 / 已停止 / 失败各一行小字。
+         键不变对「点了没反应」更友好，代价是状态多占一行。</p>
+
+      <div class="chat">
+        <div class="scroll">
+          <div class="bub user">把缓存清一下，然后看下日志</div>
+          <div class="tool"><b>bash</b> · 正在跑 · 写了一半的输出…</div>
+          <div class="bub asst half">已经删掉 12 个过期条目，还剩 3 个大目录…</div>
+        </div>
+        <div class="composer">
+          <div class="viewport"><span class="ph">发给 Nous 的下一句…</span></div>
+          <div class="hint on">正在生成，回车暂不发送（可以点「停止」，或者等它说完）</div>
+          <div class="row">
+            <div class="tools"><span>⚙ 设置</span><span>⌚ 草稿</span></div>
+            <div class="grow"></div>
+            <button class="btn stop">停止</button>
+          </div>
+          <div class="state-line on"><span class="dot"></span>正在收尾 · 回执已送达，等引擎写完整这一轮（终态以引擎记录为准）</div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h3>停止失败（红条 · 复用现有形态）</h3>
+        <p class="p">网络 / HTTP 失败：真实可见、可重试 —— 重试 = 原样再发一次 abort，
+           引擎幂等顶住重复。文案说引擎原话，不加前缀。</p>
+        <div class="bar" style="display:flex">
+          <button class="btn primary" style="background:#d70015;border-color:#d70015">重 试</button>
+          <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">引擎 502：network unreachable（重试 = 原样再发一次停止）</span>
+          <span class="x">收起</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel" style="margin-top:22px">
+    <h3>afterRun 已回答、会话仍忙 · 停止的对象与影响范围</h3>
+    <p class="p">判据 10：afterRun 期间 run 还在场（答已落、后台任务在跑），停止键的对象必须说清 ——
+       普通 Stop = 会话级 abort，范围由引擎回答（含 run.afterRun 列的任务）；显式停止后台任务
+       是另一个有明确对象的动作（下面那颗，等引擎 <span class="kbd">backgroundTasks.abort</span> 声明）。</p>
+    <div class="task">
+      <span class="t">afterRun · 跑完这一轮还要收尾<small>回答已落库 · 引擎在跑收尾任务 · Stop 停的是这一轮 + 引擎回答范围内的任务</small></span>
+      <span class="pill run">收尾中</span>
+      <button class="btn stop">停止</button>
+    </div>
+    <div class="task">
+      <span class="t">后台任务 · 巡检脚本（background）<small>与这一轮无 ownership 关系 —— 普通 Stop 停不到它，要停它得点这一颗</small></span>
+      <span class="pill">运行中</span>
+      <button class="btn" disabled title="服务端未声明这个功能">停止</button>
+    </div>
+    <p class="p" style="margin:2px 0 0">灰的那颗 = 引擎没声明 <span class="kbd">backgroundTasks.abort</span>（今天部署引擎就是 false）——
+       灰 = 不挂点击 + 键盘也拦，理由单独一处给；不许靠 disable 一颗按钮而不给原因。</p>
+  </div>
+
+  <div class="legend">
+    <b>状态机（逻辑层已落地，本 demo 只定长相）</b>：可停止 → 请求中（abort 在飞）→
+    收尾中（回执已到，等 durable 终态）→ 已停止（快照 run 离场）｜停止失败（红条 + 重试）。
+    重复点击 Stop 不重复发请求；断线 / Desk 重启 / 引擎重启后从快照恢复同一个停止过程
+    （任务带 <span class="kbd">abortRequested</span> = 收尾中）。SSE 断开不是停止成功。
+  </div>
+
+  <footer>
+    真字号真栏宽：聊天区 640 / 气泡 13px / 输入卡正文 12.5px / 提示与状态行 11px / 按钮 12px，
+    圆角 8–12，留白按 Tesla 一路。动效只有 spinner 一圈 0.8s（<span class="kbd">prefers-reduced-motion</span> 时停）。
+    半截气泡用虚线边区分「未收尾」，停止后不丢。
+  </footer>
+</div>
+</body>
+</html>

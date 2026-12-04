@@ -452,6 +452,74 @@ pub fn agent_gate(caps: &Capabilities, feature: Feature) -> Gate<'_> {
     }
 }
 
+/// Desk-A5（#84）：**显式停止后台任务**单独判 —— `backgroundTasks.abort` 这一件。
+///
+/// 普通 Stop 是会话级 abort（范围由引擎回答，Desk 不遍历父子任务自己算级联）；
+/// 显式后台停止是**另一个有明确对象的动作**，必须引擎单独声明才存在。
+/// 三件（observe / signal / abort）是分开的值：observe / signal 亮着**不代表**
+/// abort 亮着（`Feature::BackgroundTasks` 的整项门是「有一件能用」，拿它当
+/// truthy 会把「看得见但停不掉」说成能停）。
+///
+/// 今天部署引擎 `abort: false` —— 查询存在是为了引擎翻成 true 时 Desk 不需要
+/// 再动判定层；UI 入口（后台任务面板那颗「停止」）等 demo 定案 + 引擎接线后接。
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "后台任务面板入口（demo/desk-a5-stop 定案 + 引擎声明后消费）")
+)]
+pub fn background_tasks_abort_enabled(caps: &Capabilities) -> bool {
+    caps.agent()
+        .is_some_and(|agent| agent.background_tasks().abort)
+}
+
+/// Desk-A7（#86）：手动压缩入口单独判 `compaction.manual`。
+///
+/// 三件（configure / manual / auto）是分开的值：配置层可用**不代表**跑得动一次
+/// 手动压缩（今天部署引擎就是这个形状：`configure: true, manual: false` ——
+/// 端点归插件模块，Nous main 还没挂路由）。手动入口灰着等引擎声明，不靠
+/// 「配置能写」猜「压缩能发起」。
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "手动压缩入口（demo/desk-a7-compaction 定案 + 引擎声明后消费）")
+)]
+pub fn compaction_manual_enabled(caps: &Capabilities) -> bool {
+    // 模块门先过（AGENTS：Sessions 关着时 agent 面一件都不亮）。
+    if !matches!(gate(caps, Feature::Sessions), Gate::Enabled) {
+        return false;
+    }
+    caps.agent().is_some_and(|agent| agent.compaction().manual)
+}
+
+/// Desk-A7（#86）：压缩**设置页**单独判 `compaction.configure`。
+///
+/// 会话那一半（`POST /v1/sessions/:id/config` 的 `compaction` 键）今天已通；
+/// **全局那一半没有端点**（真引擎 `/v1/_routes` 复核过，只有 `:id/config` 一条），
+/// 全局区块按「无全局设置端点」灰掉，不假装已保存。
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "压缩设置页（demo/desk-a7-compaction 定案后消费）")
+)]
+pub fn compaction_configure_enabled(caps: &Capabilities) -> bool {
+    if !matches!(gate(caps, Feature::Sessions), Gate::Enabled) {
+        return false;
+    }
+    caps.agent().is_some_and(|agent| agent.compaction().configure)
+}
+
+/// Desk-A7（#86）：自动压缩（阈值 / 后台 / 溢出三触发器）单独判 `compaction.auto`。
+///
+/// Desk 只**观察**引擎触发的压缩（快照 `live.compactions`），从不自己算阈值、
+/// 也不替引擎发起；这一件决定「观察得到」这件事说不说得出口。
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "压缩观察（demo/desk-a7-compaction 定案后消费）")
+)]
+pub fn compaction_auto_enabled(caps: &Capabilities) -> bool {
+    if !matches!(gate(caps, Feature::Sessions), Gate::Enabled) {
+        return false;
+    }
+    caps.agent().is_some_and(|agent| agent.compaction().auto)
+}
+
 /// **判定分派的唯一一处**：agent 面走 [`agent_gate`]（读 `capabilities.agent`），
 /// 页面级走 [`gate`]（读模块 `enabled`）。
 ///
@@ -1987,6 +2055,17 @@ mod tests {
         .unwrap()
     }
 
+    /// 没有 `agent` 块的 capabilities（老引擎形状：一律不可用，不猜）。
+    fn caps_without_agent() -> Capabilities {
+        serde_json::from_value(serde_json::json!({
+            "contract": 2,
+            "server": { "name": "nous", "version": "0.1.50" },
+            "modules": [{ "name": "Sessions", "enabled": true, "endpoints": [] }],
+            "runtime": { "provider": { "configured": true, "kind": "real" } },
+        }))
+        .unwrap()
+    }
+
     /// 引擎报的那份 `agent` 块（`#156` 的 0.1.50 现抓值）。逐格判：声明 `true` 的亮，
     /// 声明 `false` 的灰 —— **一个都不许靠「模块开着」蒙过去**。
     #[test]
@@ -2023,6 +2102,31 @@ mod tests {
         }
     }
 
+    /// Desk-A5（#84）：显式后台停止单独判 `backgroundTasks.abort` —— observe /
+    /// signal 亮着**不代表**能停（三件是分开的值，整项门不许当 truthy）；
+    /// 没有 `agent` 块（老引擎）一律 false，不猜。
+    #[test]
+    fn background_tasks_abort_is_its_own_switch() {
+        let caps = caps_with_agent(serde_json::json!({
+            "backgroundTasks": { "observe": true, "signal": true, "abort": false }
+        }));
+        assert!(!background_tasks_abort_enabled(&caps), "看得见 / 投得进 ≠ 停得掉");
+        assert!(matches!(
+            agent_gate(&caps, Feature::BackgroundTasks),
+            Gate::Enabled
+        ), "整项门照旧（有一件能用）");
+
+        let caps = caps_with_agent(serde_json::json!({
+            "backgroundTasks": { "observe": true, "signal": true, "abort": true }
+        }));
+        assert!(background_tasks_abort_enabled(&caps), "abort 单独亮了");
+
+        let caps = caps_with_agent(serde_json::json!({}));
+        assert!(!background_tasks_abort_enabled(&caps), "没声明 = 不行，不猜");
+        // 老引擎（没有 agent 块）：`agent()` 是 None → 一律 false。
+        assert!(!background_tasks_abort_enabled(&caps_without_agent()));
+    }
+
     /// 压缩对象**不许当 truthy**：三件全 false 就是不可用。
     #[test]
     fn compaction_object_is_not_truthy() {
@@ -2035,6 +2139,59 @@ mod tests {
             "compaction": { "configure": false, "manual": true, "auto": false, "triggers": ["manual"] }
         }));
         assert_eq!(agent_gate(&caps, Feature::Compaction), Gate::Enabled);
+    }
+
+    /// Desk-A7（#86）：压缩三件**各读各的**（decisions 2026-12-03 预告的「每一件的
+    /// 细分值 UI 单独读」）。入口灰不灰按声明：
+    /// - 手动入口看 `manual`（今天部署引擎 false → 灰）；
+    /// - 设置页看 `configure`（true → 会话设置那一半能写）；
+    /// - 自动看 `auto`（阈值 / 后台 / 溢出由引擎触发，Desk 只观察）。
+    /// 整项门（任意一件）不变，分件门不许互相冒充。
+    #[test]
+    fn compaction_pieces_are_read_separately() {
+        // 今天部署的形状：configure=true，manual/auto=false。
+        let caps = caps_with_agent(serde_json::json!({
+            "compaction": { "configure": true, "manual": false, "auto": false, "triggers": [] }
+        }));
+        assert!(compaction_configure_enabled(&caps), "设置页那一半能写");
+        assert!(!compaction_manual_enabled(&caps), "手动入口灰（引擎没声明）");
+        assert!(!compaction_auto_enabled(&caps), "自动没声明");
+        assert!(matches!(agent_gate(&caps, Feature::Compaction), Gate::Enabled));
+
+        // manual 单独翻 true：入口亮，设置页照旧（configure 还是 false）。
+        let caps = caps_with_agent(serde_json::json!({
+            "compaction": { "configure": false, "manual": true, "auto": false, "triggers": ["manual"] }
+        }));
+        assert!(compaction_manual_enabled(&caps));
+        assert!(!compaction_configure_enabled(&caps), "manual 亮不代表设置页能写");
+
+        // 三件全亮。
+        let caps = caps_with_agent(serde_json::json!({
+            "compaction": { "configure": true, "manual": true, "auto": true, "triggers": ["threshold", "overflow", "manual"] }
+        }));
+        assert!(compaction_configure_enabled(&caps));
+        assert!(compaction_manual_enabled(&caps));
+        assert!(compaction_auto_enabled(&caps));
+
+        // 没声明 / 老引擎：一律 false，不猜。
+        assert!(!compaction_manual_enabled(&caps_with_agent(serde_json::json!({}))));
+        assert!(!compaction_configure_enabled(&caps_with_agent(serde_json::json!({}))));
+        assert!(!compaction_auto_enabled(&caps_with_agent(serde_json::json!({}))));
+        assert!(!compaction_manual_enabled(&caps_without_agent()));
+        assert!(!compaction_configure_enabled(&caps_without_agent()));
+        assert!(!compaction_auto_enabled(&caps_without_agent()));
+
+        // `Sessions` 模块关着：agent 块在也没用（端点全在 Sessions 行）。
+        let mut caps = caps_with_agent(serde_json::json!({
+            "compaction": { "configure": true, "manual": true, "auto": true, "triggers": [] }
+        }));
+        caps.modules = vec![serde_json::from_value(serde_json::json!({
+            "name": "Sessions", "enabled": false, "endpoints": [],
+            "reason": { "code": "off", "message": "模块关了" }
+        })).unwrap()];
+        assert!(!compaction_manual_enabled(&caps), "模块关着 = 一件都不亮");
+        assert!(!compaction_configure_enabled(&caps));
+        assert!(!compaction_auto_enabled(&caps));
     }
 
     /// 嵌套工具的 `events` 与 `snapshot` 是两件事：只有 snapshot 时「看得见」成立，

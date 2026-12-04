@@ -83,6 +83,10 @@ pub const DEAD_PATHS: &[DeadPath] = &[
     // sessions/{archive,purge} 2 —— 灰（等 Nous#64 / #67）
     DeadPath::gray("POST", "v1/sessions/{id}/archive"),
     DeadPath::gray("POST", "v1/sessions/{id}/purge"),
+    // reset（Desk-A6 / #85）：Desk 侧客户端已写好（`EngineClient::reset_session`），
+    // 引擎侧只有库面（`features.reset = false`，没有 /v1 入口）—— 等上游接线
+    // （#137 收口时未含 HTTP 面）。接线翻 true 后从等票台账移进 ENGINE_ROUTES。
+    DeadPath::wait("POST", "v1/sessions/{id}/reset", "Nous#137"),
     // 「转附件」Desk#73 已随 Nous#123 落活（三条移进 `ENGINE_ROUTES`，客户端这半也接上）；
     // `GET v1/fs/dirs` 也已在 #77 从灰账移进 `ENGINE_ROUTES`（Nous#68 时期的老账）。
     // 两条都不留。
@@ -646,16 +650,18 @@ mod tests {
     fn catalog_covers_every_dead_path_family() {
         assert_eq!(
             DEAD_PATHS.len(),
-            14,
+            15,
             "17 条减 Desk#73 落活的转附件 1 条、减 #77 抽走的 fs/dirs 与 sessions/config 两条\
-             （都早已落活）；更早还减过触发器工程面 11 条（Nous#95，移进 ENGINE_ROUTES）"
+             （都早已落活）；更早还减过触发器工程面 11 条（Nous#95，移进 ENGINE_ROUTES）；\
+             Desk-A6（#85）加回 reset 等票 1 条（引擎只有库面）"
         );
         // 转附件（Desk#73）已落活：`POST /v1/resources` 与 `GET /v1/resources/:id`
         // 在 `ENGINE_ROUTES` 与夹具里都不许再挂灰账。
         assert_eq!(
             DEAD_PATHS.iter().filter(|e| e.disposition == Disposition::WaitTicket).count(),
-            2,
-            "剩 presets 2 条等票；Desk#43 probe 是夹具手加的活路由，不进死路径台账"
+            3,
+            "剩 presets 2 条等票 + Desk-A6 的 reset 1 条（引擎只有库面，等 Nous#137 的 HTTP 接线）；\
+             Desk#43 probe 是夹具手加的活路由，不进死路径台账"
         );
         assert_eq!(
             DEAD_PATHS.iter().filter(|e| e.disposition == Disposition::Gray).count(),

@@ -95,6 +95,7 @@ pub use elements::{
     ElementResolved, Elements,
 };
 pub use types::{ProbeOut, ProbeStep, PROBE_STEPS};
+pub use types::{ResetOutcome, ResetRequest};
 pub use inbox::{InboxItem, InboxState, QueuedInput, QueuedSubmission, QueuedWrite, INBOX_KIND};
 pub use ext_doc::{ExtDoc, ExtState, EXT_KIND};
 pub use usage::{UsageDocument, USAGE_KIND, entry_usage, model_key};

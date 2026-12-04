@@ -742,8 +742,26 @@ pub struct Compaction {
     pub trigger: Option<String>,
     #[serde(default)]
     pub attempt: Option<i64>,
+    /// 有没有一次生成在等它（阻塞阈值压缩：生成等的压缩失败 = 生成失败）。
+    #[serde(default)]
+    pub blocking: Option<bool>,
+    /// 下一次摘要尝试前的退避 `{ at, error }`。
+    #[serde(default)]
+    pub retry: Option<CompactionRetry>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `live.compactions[].retry`：下一次摘要尝试前的退避。
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactionRetry {
+    /// 下次尝试时刻（epoch ms）。
+    #[serde(default)]
+    pub at: Option<i64>,
+    /// 这次为什么退避（溢出等）。
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 /// 上一次压缩失败。
@@ -1679,6 +1697,53 @@ mod tests {
         let failure = live.compaction_failure.as_ref().expect("失败记录");
         assert_eq!(failure.task_id, Some(81));
         assert_eq!(failure.trigger.as_deref(), Some("overflow"));
+    }
+
+    /// Desk-A7（#86）：`live.compactions[]` 的完整形状 —— `blocking`（这次压缩
+    /// 归哪次生成所有）与 `retry`（下一次摘要尝试前的退避 `{at, error}`）。
+    /// 缺的键是 `None`，不许编默认值；未知键原样收着。
+    #[test]
+    fn compaction_带阻塞归属与退避() {
+        let snapshot = scenario("compaction");
+        let live = snapshot.live.expect("live");
+        let run = live.compactions.first().expect("压缩在跑");
+        // 夹具（0.1.50 现抓）只有 taskId / trigger / attempt：缺的就是缺。
+        assert_eq!(run.task_id, Some(80));
+        assert_eq!(run.trigger.as_deref(), Some("threshold"));
+        assert_eq!(run.attempt, Some(1));
+        assert_eq!(run.blocking, None, "老夹具没给：不编");
+        assert_eq!(run.retry, None, "没有退避就不编");
+
+        // 完整形状：新引擎三触发器 + 阻塞 + 退避一起给。
+        let full: Live = serde_json::from_value(serde_json::json!({
+            "run": null,
+            "compactions": [{
+                "taskId": 90,
+                "trigger": "overflow",
+                "blocking": true,
+                "attempt": 2,
+                "retry": { "at": 1700000010000i64, "error": "context too long" }
+            }],
+            "compactionFailure": { "taskId": 91, "trigger": "overflow", "error": "still too long" }
+        }))
+        .expect("完整形状要能解");
+        let run = &full.compactions[0];
+        assert_eq!(run.trigger.as_deref(), Some("overflow"));
+        assert_eq!(run.blocking, Some(true), "阻塞阈值压缩：生成在等它");
+        assert_eq!(run.attempt, Some(2));
+        let retry = run.retry.as_ref().expect("退避");
+        assert_eq!(retry.at, Some(1700000010000));
+        assert_eq!(retry.error.as_deref(), Some("context too long"));
+        let failure = full.compaction_failure.as_ref().expect("失败");
+        assert_eq!(failure.task_id, Some(91));
+        assert_eq!(failure.error.as_deref(), Some("still too long"));
+
+        // 未知键原样收（`extra`），不因多一个键就丢整条。
+        let odd: Live = serde_json::from_value(serde_json::json!({
+            "compactions": [{ "taskId": 92, "trigger": "manual", "future": 1 }]
+        }))
+        .expect("未知键不炸");
+        assert_eq!(odd.compactions[0].extra["future"], serde_json::json!(1));
     }
 
     /// context 边界：`pi.compaction` 的 `head` 是第一条保留的 entry（不是摘要自己），
