@@ -518,7 +518,8 @@ mod tests {
         assert_eq!(query("/compact status"), Some("compact status"));
         // 打完一条命令再挂别的话：不是命令前缀了，当普通消息。
         assert_eq!(query("/compact status 然后呢"), None);
-        assert_eq!(query("/你好"), None);
+        // 纯 token（中文技能名也有可能）永远算命令态：面板会显示「没有匹配的命令」。
+        assert_eq!(query("/你好"), Some("你好"));
         assert_eq!(query("你好 /compact"), None);
         assert_eq!(query(""), None);
     }
@@ -576,7 +577,8 @@ mod tests {
 
     #[test]
     fn 回车_灰的给理由_亮的给动作_技能给挂载() {
-        let r = rows("/compact status", vec![]);
+        // 注意：`query` 的返回值**不带前导 `/`**（`matches` 自己补），这里照那条口径。
+        let r = rows("compact status", vec![]);
         // 只剩 `/compact status` 一条。
         assert!(matches!(
             enter(&r.rows, 0, &open),
@@ -585,7 +587,7 @@ mod tests {
         assert!(matches!(enter(&r.rows, 0, &manual_off), Enter::Run(Action::Status)));
         assert!(matches!(enter(&r.rows, 9, &open), Enter::Nothing));
 
-        let r = rows("/compact", vec![]);
+        let r = rows("compact", vec![]);
         assert!(matches!(
             enter(&r.rows, 0, &manual_off),
             Enter::Blocked(_)
