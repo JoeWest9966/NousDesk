@@ -107,11 +107,11 @@ mod tests {
             load: Default::default(),
             repo: None, nameplates: None, local: None, live: None, extra: Default::default(),
         };
-        let all = ext_rows(exts_only(&exts), None, "");
+        let all = ext_rows(exts_only(&exts), None, None, "");
         assert_eq!(all.len(), 2, "一条 catalog + 一条 builtin");
         assert_eq!(all[0].kind, ExtKind::On);
         assert_eq!(all[1].kind, ExtKind::Builtin);
-        let builtin = ext_rows(exts_only(&exts), Some("@builtin"), "");
+        let builtin = ext_rows(exts_only(&exts), None, Some("@builtin"), "");
         assert_eq!(builtin.len(), 1);
         assert_eq!(builtin[0].name, "coding-tools");
     }
@@ -136,7 +136,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let all = ext_rows(exts_only(&exts), None, "");
+        let all = ext_rows(exts_only(&exts), None, None, "");
         assert_eq!(all.len(), 4, "有 items 就只画 items");
         assert_eq!(all[0].name, "native-one");
         assert_eq!(all[0].kind, ExtKind::On);
@@ -144,9 +144,9 @@ mod tests {
         assert_eq!(all[2].kind, ExtKind::Failed);
         assert_eq!(all[3].kind, ExtKind::Failed, "没跑起来的不冒充「启用中」");
 
-        assert_eq!(ext_rows(exts_only(&exts), Some("@legacy"), "").len(), 1);
-        assert_eq!(ext_rows(exts_only(&exts), Some("@on"), "").len(), 1);
-        assert_eq!(ext_rows(exts_only(&exts), None, "跑着").len(), 1, "搜索看 summary");
+        assert_eq!(ext_rows(exts_only(&exts), None, Some("@legacy"), "").len(), 1);
+        assert_eq!(ext_rows(exts_only(&exts), None, Some("@on"), "").len(), 1);
+        assert_eq!(ext_rows(exts_only(&exts), None, None, "跑着").len(), 1, "搜索看 summary");
         assert_eq!(counts(None, None, Some(exts_only(&exts))).2, 4);
     }
 
@@ -162,15 +162,15 @@ mod tests {
             ],
             ..Default::default()
         };
-        let all = ext_rows(exts_only(&exts), None, "");
+        let all = ext_rows(exts_only(&exts), None, None, "");
         assert_eq!(all[0].kind, ExtKind::Builtin, "核心先判：引擎自带的就在「内置」里");
         assert!(all[0].legacy, "但它是老 JS，chip 要写「待重写」");
         assert_eq!(all[0].chip().0, "待重写（旧 JS）");
         assert_eq!(all[2].kind, ExtKind::Legacy, "不是核心的老 JS 才单独成档");
 
         // 桶里的数要能加得起来：内置 2 + 待重写 1 = 全部 3。
-        assert_eq!(ext_rows(exts_only(&exts), Some("@builtin"), "").len(), 2);
-        assert_eq!(ext_rows(exts_only(&exts), Some("@legacy"), "").len(), 1);
+        assert_eq!(ext_rows(exts_only(&exts), None, Some("@builtin"), "").len(), 2);
+        assert_eq!(ext_rows(exts_only(&exts), None, Some("@legacy"), "").len(), 1);
         assert_eq!(counts(None, None, Some(exts_only(&exts))).2, 3);
         assert_eq!(all[0].chip().2, true, "危险色：这一档确实要人动手");
     }
@@ -210,7 +210,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let rows = ext_rows(exts_only(&exts), None, "");
+        let rows = ext_rows(exts_only(&exts), None, None, "");
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].draft, Some(2));
         assert_eq!(rows[1].draft, Some(0));
@@ -231,7 +231,7 @@ mod tests {
             items: vec![ExtItem { draft: Some(0), ..item("dirty", "native", "running", None, None) }],
             ..Default::default()
         };
-        let row = &ext_rows(exts_only(&published), None, "")[0];
+        let row = &ext_rows(exts_only(&published), None, None, "")[0];
         assert_eq!(pending_link_label(row.draft), None, "发布后行尾不画");
     }
 
@@ -270,7 +270,7 @@ mod tests {
         };
         let view = ExtView { exts: &exts, variants: Some(&variants), archive: Some(&archive) };
 
-        let all = ext_rows(view, None, "");
+        let all = ext_rows(view, None, None, "");
         assert_eq!(all.len(), 5, "3 条清单 + 1 个变体 + 1 条归档");
         let kind_of = |name: &str| all.iter().find(|r| r.name == name).map(|r| r.kind);
         assert_eq!(kind_of("skills"), Some(ExtKind::Builtin), "core=true 就是内置档");
@@ -278,14 +278,14 @@ mod tests {
         assert_eq!(kind_of("mine@abc"), Some(ExtKind::Variant));
         assert_eq!(kind_of("old-card"), Some(ExtKind::Archived));
 
-        assert_eq!(ext_rows(view, Some("@variant"), "").len(), 1);
-        assert_eq!(ext_rows(view, Some("@archived"), "").len(), 1);
-        assert_eq!(ext_rows(view, Some("@builtin"), "").len(), 1);
+        assert_eq!(ext_rows(view, None, Some("@variant"), "").len(), 1);
+        assert_eq!(ext_rows(view, None, Some("@archived"), "").len(), 1);
+        assert_eq!(ext_rows(view, None, Some("@builtin"), "").len(), 1);
         // 段按钮上的数字 = 列表能看到的行数，两边不许打架。
         assert_eq!(counts(None, None, Some(view)).2, 5);
 
         // 三份数据缺两份时只少那两档，已有档位不许跟着变空。
-        let only_items = ext_rows(exts_only(&exts), None, "");
+        let only_items = ext_rows(exts_only(&exts), None, None, "");
         assert_eq!(only_items.len(), 3);
     }
 
@@ -297,7 +297,7 @@ mod tests {
             items: vec![ExtItem { kind: "absent".into(), state: Some("absent".into()), ..item("gone-one", "absent", "absent", None, None) }],
             ..Default::default()
         };
-        let all = ext_rows(exts_only(&exts), None, "");
+        let all = ext_rows(exts_only(&exts), None, None, "");
         assert_eq!(all.len(), 1, "卸载过的不许从列表里蒸发");
         assert_eq!(all[0].kind, ExtKind::Off);
         assert!(!file_backed(Some(all[0].kind)), "文件面按名字找只会 404");
@@ -332,6 +332,59 @@ mod tests {
         let (n, _, _) = counts(Some(&skills), None, None);
         assert_eq!(n, 1, "隐藏的不算进段按钮");
     }
+
+    #[test]
+    fn 协议三扩展在协议四内核上判需重编_进程状态照留() {
+        use nous_engine::types::{ExtItem, Extensions};
+        use crate::resources::{ext_rows, ExtKind};
+        let caps: nous_engine::Capabilities = serde_json::from_value(serde_json::json!({
+            "contract": 2,
+            "server": {"name": "nous", "version": "0.1.50"},
+            "modules": [],
+            "runtime": {"provider": {"configured": true}},
+            "agent": {"extensions": {"protocol": 4, "stateDocument": "pi.ext"}}
+        }))
+        .unwrap();
+        let mut extra3 = std::collections::HashMap::new();
+        extra3.insert("protocol".to_string(), serde_json::json!(3));
+        let mut extra4 = std::collections::HashMap::new();
+        extra4.insert("protocol".to_string(), serde_json::json!(4));
+        let item = |name: &str, extra: std::collections::HashMap<String, serde_json::Value>| ExtItem {
+            name: name.into(),
+            version: "1".into(),
+            kind: "native".into(),
+            category: None,
+            summary: None,
+            loaded: true,
+            core: false,
+            pid: None,
+            state: Some("running".into()),
+            error: None,
+            draft: None,
+            extra,
+        };
+        let exts = Extensions {
+            items: vec![item("old-ext", extra3), item("new-ext", extra4)],
+            installed: vec![], loadable: vec![], builtin: vec![], defaults: vec![],
+            categories: vec![], protected: vec![], catalog: vec![], archived: vec![],
+            variants: Default::default(), load: Default::default(),
+            repo: None, nameplates: None, local: None, live: None, extra: Default::default(),
+        };
+        let rows = ext_rows(exts_only(&exts), Some(&caps), None, "");
+        assert_eq!(rows[0].kind, ExtKind::Rebuild, "内核 4、扩展 3 → 需重编");
+        assert_eq!(rows[0].protocol, Some(3), "清单声明的协议版本留在行上");
+        assert_eq!(rows[0].state.as_deref(), Some("running"), "进程层状态照留，不与协议混");
+        assert!(
+            rows[0].summary.as_deref().is_some_and(|s| s.contains("需重编")),
+            "理由从 capability.rs 那句人话出：{:?}",
+            rows[0].summary
+        );
+        assert_eq!(rows[1].kind, ExtKind::On, "同代不用重编");
+        // caps 缺席（没连上引擎）：不猜 —— 既不当兼容也不当需重编。
+        let rows = ext_rows(exts_only(&exts), None, None, "");
+        assert_eq!(rows[0].kind, ExtKind::On, "没 caps 不猜协议");
+    }
+
 }
 
 // ── 写操作那一刀的纯函数 ────────────────────────────────────────────────

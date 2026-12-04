@@ -1588,6 +1588,9 @@ impl Desktop {
                             cx,
                         );
                         this.load_resources(true, cx);
+                        // Desk-A9 判据 4：注册表发布后重探 capabilities ——
+                        // agent.extensions 随注册表变化，入口开关下一帧自动对齐。
+                        this.refresh_capabilities(cx);
                     }
                     // 核心三条卸载会被引擎 403 挡回来：把原话显示出来，不自己编一句。
                     Ok(Err(e)) => this.notify(format!("{e}"), NoticeKind::Error, cx),
@@ -1626,6 +1629,9 @@ impl Desktop {
                             .unwrap_or(0);
                         this.notify(format!("重载完成：{n} 条"), NoticeKind::Info, cx);
                         this.load_resources(true, cx);
+                        // Desk-A9 判据 4：reload 是注册表发布的引擎动作 ——
+                        // capabilities 可能跟着变，重探一次让入口开关同步。
+                        this.refresh_capabilities(cx);
                     }
                     // 失败的扩展会保留旧进程与旧状态（引擎语义）—— 原话照登，不自己编。
                     Ok(Err(e)) => this.notify(format!("{e}"), NoticeKind::Error, cx),

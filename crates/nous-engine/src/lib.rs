@@ -23,6 +23,7 @@ pub mod conflict;
 pub mod console;
 pub mod diff;
 pub mod elements;
+pub mod ext_doc;
 pub mod inbox;
 pub mod link;
 pub mod pins;
@@ -96,6 +97,7 @@ pub use elements::{
 pub use types::{ProbeOut, ProbeStep, PROBE_STEPS};
 pub use types::{ResetOutcome, ResetRequest};
 pub use inbox::{InboxItem, InboxState, QueuedInput, QueuedSubmission, QueuedWrite, INBOX_KIND};
+pub use ext_doc::{ExtDoc, ExtState, EXT_KIND};
 pub use usage::{UsageDocument, USAGE_KIND, entry_usage, model_key};
 pub use pins::{PinClient, PinError, pin_paths};
 pub use resource::{

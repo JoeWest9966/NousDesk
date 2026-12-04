@@ -3333,6 +3333,39 @@ connection 归 `nous_engine::link`（不存第二份）；run 身份 = `live.run
 
 **stats usage 夹具**：`kernel_stats/stats_usage.json` 新增，`kernel_stats_shapes.rs` 加解析断言（rows 的和回到 totals）。
 
+## Desk-A9（#88）：扩展 PROTOCOL 4、Registry 状态与能力刷新
+
+**PROTOCOL 3 → 4 的升级路径**（#145 要求写清）：扩展按 `nous-ext-sdk` 重编到 PROTOCOL 4
+（帧里加 state / snapshot / memo 通道），重编后**重载注册表**即生效 —— Desk 侧不重启、
+不重装 Desk：`POST /v1/extensions/reload` → 注册表发布 → Desk 重探 capabilities 一次
+（`Desktop::refresh_capabilities`）→ 入口开关下一帧自动对齐。升级前的旧扩展在内核只支持
+4 时显示「需重编」（amber，不是 danger —— 有路可走），不假装 hooks 可用。
+
+**demo（`demo/ext-registry/preview.html`，2026-12-04）**：扩展详情「能力 / 协议」块定稿
+**方案 A**（进程层 state/pid 与定义层 protocol/兼容并排 kv + 结论横幅）；方案 B（行 chip
+收进列表行尾）备选未选 —— 理由：判据 2/3 的核心动作是「查这条扩展到底算不算数」发生在
+详情，行尾 chip 密度高且「为什么不兼容」要点进去才看得见。demo 里七种状态全画了
+（运行 / 崩溃 / 禁用 / 熔断 / 需重编 / 待重写 / 没装），文案全部区分「进程活着」与
+「定义已发布且兼容」。
+
+**判定单点**（判据 4 要求）：协议兼容判定只在 `capability.rs`
+（`extension_protocol` / `extension_protocol_compatible` / `extension_rebuild_reason`）；
+`agent.extensions.registryRefresh` **不当刷新时机用** —— 装 / 卸 / reload 之后照常重探
+caps（一次 GET），声明只是引擎语义说明。`ext_rows` 消费判定结论加 `Rebuild` 档，
+`state` / `pid` / `loaded` 单独留在行上（进程层与定义层不互相冒充）。
+
+**能力刷新不重启 Desk**：`refresh_capabilities` 只把新 caps 换进 `Desktop.caps`，
+按钮 / 键盘 Action 走既有 `feature_gate`（单点）自动同步 —— 与 `toggle_module` 写穿后
+重拉 caps 同一套已验证路径。
+
+**反悔点**：
+1. 方案 B 若用户偏好行尾 chip：改 `ext_capability_block` 为空 + 行尾多挂状态 chip，
+   `ExtRow.state` / `protocol` 字段已就位，迁移只动渲染。
+2. `extension_protocol_compatible` 判**相等**（PROTOCOL 4 是不兼容升级，不向下兼容）：引擎哪天声明多代兼容
+   （「4 支持 3」），改成按引擎声明的兼容清单判，不按相等。
+3. `pi.ext` 强类型按票体契约建（真夹具未拿到，同 pi.inbox「被上游阻塞」）：等真产物出现
+   后按产物回填，`ExtState.state` 保持 `Value` 不定长。
+
 ## 2026-12-09 · Desk-A4（#83）Inbox / Composer / 本地发件箱 v2 —— 已完成层 + 待 demo 定案层
 
 **已落（协议 / 状态 / 发件箱逻辑层，不涉外观）**：

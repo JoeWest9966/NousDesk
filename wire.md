@@ -294,6 +294,30 @@ body `{ content, requestId?, waitMs?, whenBusy?, onAbort? }`。
 同时 `Live::ingest_into` 置 `usage_dirty` 软失效 —— UI 下次打开账单屏时重拉，
 不随 token 每个 delta 拉全量或重建六屏（Desk-A8 判据 5）。
 
+#### `pi.ext`：扩展的会话级状态文档（Desk-A9 / #88，Nous#145 / C2 已落）
+
+`snapshot.documents[]` 里 `kind == "pi.ext"` 的那份文档：**每会话每扩展一份，key =
+扩展名，value = `{ version, state }` 全量值**（不是 delta —— delta 需要宿主可执行的
+apply 函数，那是第二层解释器）。`history: "rewindable"`、`fork: "asOf"`。握手帧携带**已提交**
+state；schema 不匹配走 `task_too_old` 同构拒绝，不静默降级。
+
+强类型在 `crates/nous-engine/src/ext_doc.rs`（`ExtDoc` / `ExtState`）。三条硬规矩：
+
+1. **全量值**：`state` 是引擎原文（`Value`），客户端**不解释业务含义** —— Desk 不把
+   扩展 state / memo / checkpoint 的编辑面搬进来（Desk-A9 边界）。
+2. **未知字段原样留着**（`extra`）；值不是对象时整份当未知保留，**不崩**。
+3. **按名字取**：key 是扩展名（与 `pi.agent` 的按名选择同一套语义 —— #143 规则 6：
+   存的名字比代码长寿，扩展卸载后只是「不再得到」，装回即恢复）。
+
+**Desk 侧消费口**（判据 1/2/3）：协议版本判定**只在 `nousdesk/src/capability.rs`**
+（`extension_protocol` / `extension_protocol_compatible` / `extension_rebuild_reason`），
+清单字段从 `ExtItem.extra["protocol"]` 取（未知字段本来就在 `extra` 里，不为此改引擎类型）。
+内核没声明 `agent.extensions.protocol` 时一律不判 —— 不猜兼容也不猜需重编。
+
+> ⚠ **被上游阻塞**：`pi.ext` 的真实夹具还没拿到（空会话上 `GET /v1/documents/pi.ext`
+> 为空；`51fa761b` 那份产物连 `agent` 块都没有）。强类型按 Nous#145 票体契约建，
+> 等会跑扩展的引擎产物出现后补真夹具（同 `pi.inbox` 的做法）。
+
 #### `pi.compaction`：压缩的观察面（Desk-A7 / #86，spec §8.7 / D2 #151 已落）
 
 Desk 对压缩**只观察、不发起、不结算**。三样事实全在快照里（加法键）：
@@ -980,6 +1004,19 @@ GET  …/upstream/diff?name=&from=&to=  两个版本之间的文件级增删改�
 }
 ```
 <!-- agent-capabilities:end -->
+
+**Desk-A9（#88）对 `agent.extensions` 的消费**（判据 1/2/3/4）：
+
+- `protocol`：内核支持的扩展协议版本。清单条目自己的协议从 `GET /v1/extensions` 的
+  `items[].protocol`（未知字段，在 `extra` 里）取。**两边都声明了才判兼容**：内核 4 +
+  条目 3 → 「需重编」（不能假装 hooks 可用）；一边没声明 → 不猜。判定只在
+  `nousdesk/src/capability.rs` 一处。
+- `stateDocument` / `reload` / `probe` / `registryRefresh`：声明面照收
+  （`extension_registry_refresh` / `extensions_reload_declared` /
+  `extensions_probe_declared`）。**`registryRefresh` 不当刷新时机用**：装 / 卸 /
+  reload 之后 Desk 照常重探一次 caps（一次 GET），声明只是引擎的语义说明。
+- reload 后**重探 capabilities** 使按钮 / 键盘 Action 同步（`Desktop::refresh_capabilities`，
+  不重启 Desk、不另存一份 caps）—— 判定仍单点。
 
 **上面这段 JSON 是 `nous-app 0.1.50` 现抓的原文**（`/v1/capabilities` 的 `agent` 键，
 逐字节）。判据 `crates/nous-engine/tests/fixtures/agent/*.json` 与 `sse.rs` 的单测

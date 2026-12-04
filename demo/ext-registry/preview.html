@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>demo · Desk-A9 扩展能力 / 协议区块与新状态</title>
+<style>
+:root {
+  --panel:#fff; --line:#e6e6e6; --line-soft:#eee;
+  --text:#1a1a1a; --text2:#333; --muted:#999; --faint:#aaa;
+  --accent:#07c160; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
+  --amber:#d97a00; --amber-soft:#fdf3e3; --amber-fg:#a35d00;
+  --danger:#e64340; --danger-soft:#fdecec; --danger-fg:#b02a28;
+  --hover:#f2f2f2;
+}
+* { box-sizing:border-box; }
+html, body { margin:0; padding:0; }
+body {
+  background:#fbfbfa; color:var(--text);
+  font-family: "Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC", system-ui, sans-serif;
+  font-size:14px; line-height:1.55; padding:36px 44px 90px;
+}
+header.page { max-width:1480px; margin:0 auto 30px; }
+header.page h1 { font-size:22px; font-weight:600; letter-spacing:-.02em; margin:0 0 8px; }
+header.page .lede { font-size:13px; color:#555; max-width:96ch; margin:0; }
+
+/* ── 方案切换条 ── */
+.ctrls { max-width:1480px; margin:0 auto 18px; display:flex; gap:26px; flex-wrap:wrap;
+  background:#fff; border:1px solid #e8e8e6; border-radius:12px; padding:12px 16px; }
+.ctrl h3 { margin:0 0 6px; font-size:11.5px; font-weight:600; color:#888; letter-spacing:.03em; }
+.ctrl .goal { font-size:12px; color:var(--muted); margin:4px 0 8px; max-width:52ch; }
+.ctrl .opts { display:flex; gap:5px; }
+.opt { height:26px; padding:0 10px; border:1px solid var(--line); border-radius:7px;
+  font-size:12px; color:var(--text2); background:#fff; cursor:pointer; white-space:nowrap; }
+.opt.on { background:#1a1a1a; color:#fff; border-color:#1a1a1a; }
+
+/* ── 窗口骨架（照资源页 03：树 248 / 列表 300 / 详情） ── */
+.win { max-width:1480px; margin:0 auto; display:flex; border:1px solid #dcdcda;
+  border-radius:10px; overflow:hidden; background:var(--panel); height:640px; position:relative; }
+.rail { width:60px; flex:none; background:#2e2e2e; display:flex; flex-direction:column;
+  align-items:center; padding:12px 0 10px; gap:19px; }
+.ri { width:18px; height:18px; border-radius:5px; background:#3f3f3f; }
+.ri.on { background:var(--accent); }
+.grow { flex:1; }
+
+.tree { width:248px; flex:none; border-right:1px solid var(--line); }
+.tree-hd { padding:12px 12px 8px; font-size:13px; color:var(--text); }
+.segs { margin:0 10px 6px; display:flex; gap:3px; background:var(--hover); border-radius:7px; }
+.seg { flex:1; text-align:center; padding:7px 0; font-size:12px; color:var(--muted); background:var(--panel); }
+.seg.on { background:var(--accent-soft); color:var(--accent-fg); }
+.tree-body { padding:6px 8px; display:flex; flex-direction:column; gap:1px; }
+.staterow { display:flex; align-items:center; gap:6px; padding:4px 8px; font-size:12px;
+  color:var(--text2); border-radius:5px; cursor:pointer; }
+.staterow:hover { background:var(--hover); }
+.staterow.on { background:var(--accent-soft); color:var(--accent-fg); }
+.staterow .n { color:var(--muted); font-size:12px; }
+
+.list { width:300px; flex:none; border-right:1px solid var(--line); display:flex; flex-direction:column; }
+.list-hd { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:10px 12px 0; }
+.sect { font-size:12px; color:var(--text); }
+.new { height:22px; padding:0 8px; border-radius:6px; background:var(--accent); color:#fff;
+  font-size:11px; display:flex; align-items:center; white-space:nowrap; }
+.rows { padding:6px 8px; display:flex; flex-direction:column; gap:1px; overflow:auto; }
+.xrow { display:flex; align-items:center; gap:8px; padding:7px 8px; border-radius:6px;
+  cursor:pointer; font-size:12.5px; }
+.xrow:hover { background:var(--hover); }
+.xrow.on { background:var(--accent-soft); }
+.xrow .dot { width:7px; height:7px; border-radius:50%; flex:none; }
+.xrow .nm { font-weight:500; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.xrow .sm { font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:1; }
+.xrow .chip { flex:none; font-size:10.5px; padding:2px 7px; border-radius:999px; white-space:nowrap; }
+
+.detail { flex:1; min-width:0; display:flex; flex-direction:column; }
+.d-hd { padding:16px 20px 0; display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }
+.d-hd h2 { margin:0; font-size:16px; font-weight:600; letter-spacing:-.01em; }
+.d-hd .acts { display:flex; gap:6px; }
+.btn { height:26px; padding:0 11px; border-radius:6px; border:1px solid var(--line);
+  background:#fff; font-size:12px; color:var(--text2); cursor:pointer; white-space:nowrap; }
+.btn.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+.d-body { padding:12px 20px 20px; display:flex; flex-direction:column; gap:12px; overflow:auto; }
+
+.kv { display:grid; grid-template-columns:88px 1fr; gap:6px 12px; font-size:12.5px; }
+.kv dt { color:var(--muted); }
+.kv dd { margin:0; color:var(--text2); }
+.kv dd.mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11.5px; }
+
+.caption { font-size:11.5px; font-weight:600; color:#888; letter-spacing:.03em; margin:4px 0 -4px; }
+
+/* 需重编横幅（两案共用；方案 A 里它是「能力」块里的一行，方案 B 里它顶在详情头） */
+.rebuild { display:flex; gap:9px; align-items:flex-start; background:var(--amber-soft);
+  border:1px solid #f0dcb4; border-radius:8px; padding:10px 12px; font-size:12.5px; color:var(--amber-fg); }
+.rebuild b { font-weight:600; }
+.rebuild .guide { display:block; font-size:11.5px; color:#8a6a35; margin-top:3px; }
+
+.st-live { color:var(--accent-fg); }
+.st-dead { color:var(--danger-fg); }
+.st-off { color:var(--muted); }
+.st-tripped { color:var(--amber-fg); }
+
+/* 方案 A：详情里单独一块「能力 / 协议」 */
+.blockA { border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+/* 方案 B：状态直接进行 chip，详情头一行说明 */
+.chipA { background:var(--amber-soft); color:var(--amber-fg); }
+.chipB { background:#f0f0ee; color:var(--muted); }
+.chipOn { background:var(--accent-soft); color:var(--accent-fg); }
+.chipFail { background:var(--danger-soft); color:var(--danger-fg); }
+</style>
+</head>
+<body>
+<header class="page">
+  <h1>Desk-A9 · 扩展能力 / 协议区块与新状态</h1>
+  <p class="lede">扩展详情要回答两个不同的问题：<b>进程活着吗</b>（state / pid）与
+  <b>定义已发布且和内核兼容吗</b>（protocol / loaded）。判据 2 明令禁止拿前者冒充后者。
+  下面两案都画了七种真实状态：运行、崩溃、禁用、熔断、协议不兼容（内核 4 / 扩展 3，
+  需重编）、待重写（旧 JS）、没装。选中扩展 <code>weather</code> 演示「进程活着但协议不兼容」
+  —— 它 running，却必须显示需重编，不能假装 hooks 可用。</p>
+</header>
+
+<div class="ctrls">
+  <div class="ctrl">
+    <h3>方案 A · 能力块</h3>
+    <p class="goal">详情正文里单独一块「能力 / 协议」，把协议版本、状态、进程、兼容结论
+    并排放 —— 查「这条扩展现在到底算不算数」只看一块。代价：详情多一块常驻面。</p>
+    <div class="opts">
+      <button class="opt on" onclick="pick('A')">A · 能力块</button>
+    </div>
+  </div>
+  <div class="ctrl">
+    <h3>方案 B · 行 chip</h3>
+    <p class="goal">不新开区块：状态与协议结论全部收进列表行尾 chip，详情头只留一句
+    结论横幅。代价：行尾信息密度高，「为什么不兼容」要点进详情才看得见。</p>
+    <div class="opts">
+      <button class="opt" onclick="pick('B')">B · 行 chip</button>
+    </div>
+  </div>
+</div>
+
+<div class="win">
+  <div class="rail"><div class="ri"></div><div class="ri on"></div><div class="ri"></div><div class="grow"></div></div>
+  <div class="tree">
+    <div class="tree-hd">资源</div>
+    <div class="segs"><div class="seg">技能</div><div class="seg on">扩展</div><div class="seg">提示词</div></div>
+    <div class="tree-body">
+      <div class="staterow on">全部 <span class="n">7</span></div>
+      <div class="staterow">启用中 <span class="n">2</span></div>
+      <div class="staterow">崩溃 <span class="n">1</span></div>
+      <div class="staterow">禁用 <span class="n">1</span></div>
+      <div class="staterow">熔断 <span class="n">1</span></div>
+      <div class="staterow">需重编 <span class="n">1</span></div>
+      <div class="staterow">待重写 <span class="n">1</span></div>
+    </div>
+  </div>
+  <div class="list">
+    <div class="list-hd"><span class="sect">扩展</span><span class="new">＋ 安装</span></div>
+    <div class="rows">
+      <div class="xrow on" data-name="weather">
+        <span class="dot" style="background:var(--accent)"></span>
+        <span class="nm">weather</span><span class="sm">天气段 + 温度 hook</span>
+        <span class="chip chipA">需重编（协议不兼容）</span>
+      </div>
+      <div class="xrow" data-name="weather-2">
+        <span class="dot" style="background:var(--accent)"></span>
+        <span class="nm">calendar</span><span class="sm">日程段</span>
+        <span class="chip chipOn">启用中</span>
+      </div>
+      <div class="xrow" data-name="weather-3">
+        <span class="dot" style="background:var(--danger)"></span>
+        <span class="nm">shell-tools</span><span class="sm">bash 工具集</span>
+        <span class="chip chipFail">已崩溃</span>
+      </div>
+      <div class="xrow" data-name="weather-4">
+        <span class="dot" style="background:var(--muted)"></span>
+        <span class="nm">translator</span><span class="sm">翻译段</span>
+        <span class="chip chipB">已禁用</span>
+      </div>
+      <div class="xrow" data-name="weather-5">
+        <span class="dot" style="background:var(--amber)"></span>
+        <span class="nm">web-fetch</span><span class="sm">抓取工具</span>
+        <span class="chip chipA">熔断（连续失败）</span>
+      </div>
+      <div class="xrow" data-name="weather-6">
+        <span class="dot" style="background:var(--muted)"></span>
+        <span class="nm">nous</span><span class="sm">核心三条 · 自带</span>
+        <span class="chip chipB">内置</span>
+      </div>
+      <div class="xrow" data-name="weather-7">
+        <span class="dot" style="background:var(--amber)"></span>
+        <span class="nm">old-js</span><span class="sm">TS 时代的 JS 插件</span>
+        <span class="chip chipA">待重写（旧 JS）</span>
+      </div>
+    </div>
+  </div>
+  <div class="detail">
+    <div class="d-hd">
+      <h2 id="d-title">weather</h2>
+      <div class="acts">
+        <button class="btn">探针</button>
+        <button class="btn primary">重载注册表</button>
+      </div>
+    </div>
+    <div class="d-body" id="d-body">
+      <dl class="kv">
+        <dt>版本</dt><dd>0.4.2</dd>
+        <dt>类别</dt><dd>工具</dd>
+        <dt>摘要</dt><dd>天气段 + 温度 hook（演示用数据）</dd>
+        <dt>草稿</dt><dd>0 处待发布</dd>
+      </dl>
+      <div id="cap-block"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+// 七种状态的事实（引擎 items[] 的字段；protocol/state 分开，不互相冒充）
+const EXT = {
+  weather:  { state:"running",  pid:4821, loaded:true,  protocol:3, compat:"no" },
+  "weather-2": { state:"running",  pid:4822, loaded:true,  protocol:4, compat:"yes" },
+  "weather-3": { state:"crashed", pid:null, loaded:true,  protocol:4, compat:"no-state" },
+  "weather-4": { state:"disabled", pid:null, loaded:false, protocol:4, compat:"no-state" },
+  "weather-5": { state:"open",     pid:4823, loaded:true,  protocol:4, compat:"no-state" },
+  "weather-6": { state:"running",  pid:4824, loaded:true,  protocol:4, compat:"yes", core:true },
+  "weather-7": { state:"crashed",  pid:null, loaded:false, protocol:1, compat:"legacy" },
+};
+const KERNEL_PROTOCOL = 4;
+
+function stateText(s) {
+  return ({running:"运行中", crashed:"已崩溃", disabled:"已禁用", open:"熔断"})[s] || s;
+}
+function compatBlock(e) {
+  if (e.compat === "legacy") return null;
+  if (e.compat === "no") return `
+    <div class="rebuild">
+      <span><b>协议不兼容：需重编。</b>这条扩展声明 PROTOCOL ${e.protocol}，内核只支持
+      PROTOCOL ${KERNEL_PROTOCOL} —— hooks / tasks / sections 都不会生效，装得再好也跑不了。
+      <span class="guide">升级路径：按 nous-ext-sdk 重编到 PROTOCOL ${KERNEL_PROTOCOL}，
+      重载注册表后本页自动复核（capabilities 重探，不重启 Desk）。</span></span>
+    </div>`;
+  if (e.compat === "no-state") return `
+    <div class="rebuild" style="background:var(--danger-soft);border-color:#f2c7c5;color:var(--danger-fg)">
+      <span><b>进程层故障：</b>state = ${stateText(e.state)}（pid ${e.pid ?? "—"}）。
+      定义已发布且协议兼容，但这一轮它没跑起来 —— gate 类能力 fail-closed，
+      section 类只影响段，不拖死整轮。
+      <span class="guide" style="color:#8a4a48">错误原文见引擎 items[].error；探针五步看挂在哪。</span></span>
+    </div>`;
+  return null;
+}
+
+function render(e, plan) {
+  document.getElementById("d-title").textContent = e.name === undefined ? "weather" : e.name;
+  const block = document.getElementById("cap-block");
+  if (plan === "A") {
+    block.className = "";
+    block.innerHTML = `
+      <div class="caption">能力 / 协议</div>
+      <div class="blockA">
+        <dl class="kv">
+          <dt>协议</dt><dd class="mono">PROTOCOL ${e.protocol} <span style="color:var(--muted)">（内核 ${KERNEL_PROTOCOL}）</span></dd>
+          <dt>兼容</dt><dd>${e.compat === "no"
+            ? '<span style="color:var(--amber-fg)">不兼容 —— 需重编</span>'
+            : '<span style="color:var(--accent-fg)">同代</span>'}</dd>
+          <dt>状态</dt><dd class="${e.state === "running" ? "st-live" : e.state === "crashed" ? "st-dead" : e.state === "disabled" ? "st-off" : "st-tripped"}">${stateText(e.state)}</dd>
+          <dt>进程</dt><dd>${e.pid ? "pid " + e.pid + "（活着）" : "无 pid（没跑起来）"}</dd>
+          <dt>装载</dt><dd>${e.loaded ? "清单已装载" : "没装载"}</dd>
+        </dl>
+        ${compatBlock(e)}
+      </div>`;
+  } else {
+    block.className = "";
+    block.innerHTML = compatBlock(e) ||
+      `<div class="rebuild" style="background:var(--accent-soft);border-color:#bfe8cf;color:var(--accent-fg)">
+        <span><b>定义已发布且兼容。</b>PROTOCOL ${e.protocol} = 内核 ${KERNEL_PROTOCOL}，
+        进程 ${e.pid ? "pid " + e.pid + " 运行中" : "未运行"} —— hooks / sections 按声明生效。</span></span>
+      </div>`;
+  }
+}
+
+function pick(plan) {
+  document.querySelectorAll(".opt").forEach(b => b.classList.remove("on"));
+  event.target.classList.add("on");
+  const sel = document.querySelector(".xrow.on");
+  const name = sel ? sel.dataset.name : "weather";
+  const e = Object.assign({ name }, EXT[name] || EXT.weather);
+  render(e, plan);
+}
+
+document.querySelectorAll(".xrow").forEach(r => r.addEventListener("click", () => {
+  document.querySelectorAll(".xrow").forEach(x => x.classList.remove("on"));
+  r.classList.add("on");
+  const e = Object.assign({ name: r.dataset.name }, EXT[r.dataset.name] || EXT.weather);
+  const plan = document.querySelector(".opt.on").textContent.startsWith("A") ? "A" : "B";
+  render(e, plan);
+}));
+
+pick("A");
+</script>
+</body>
+</html>

@@ -158,6 +158,8 @@ done
 # 少一条就是「页面照常打开、那一行永远没有」——这种静默最费劲，所以钉死。
 for assert_name in ext.items.kind.native ext.items.kind.legacy_js \
                   ext.categories.200 ext.archive.200 ext.variants.200 \
+                  ext.probe.reachable ext.probe.failure_stops_early \
+                  ext.probe.failure_detail_verbatim \
                   repo.status.branch.non_main repo.status.no_remote repo.pending.extend_count; do
   grep -q "^ASSERT OK $assert_name" "$WORK/positive.log" \
     || { echo "FAIL: 扩展段少了一条断言：$assert_name"; exit 1; }

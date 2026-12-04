@@ -160,6 +160,33 @@ impl AgentCapabilities {
         self.features.background_tasks.clone().unwrap_or_default()
     }
 
+    /// Desk-A9：`agent.extensions` 的声明面（协议版本 / 状态文档 / reload / probe /
+    /// registryRefresh）。`extensions` 本身是 `Option`：老引擎没有这一块 → 全部按「没有」
+    /// 处理（缺省即否），调用方不许把 `None` 猜成「大概能用」。
+    pub fn extensions_protocol(&self) -> Option<u32> {
+        self.extensions.as_ref().and_then(|e| e.protocol)
+    }
+
+    pub fn extensions_state_document(&self) -> Option<String> {
+        self.extensions
+            .as_ref()
+            .and_then(|e| e.state_document.clone())
+    }
+
+    pub fn extensions_reload(&self) -> bool {
+        self.extensions.as_ref().is_some_and(|e| e.reload)
+    }
+
+    pub fn extensions_probe(&self) -> bool {
+        self.extensions.as_ref().is_some_and(|e| e.probe)
+    }
+
+    pub fn registry_refresh(&self) -> Option<String> {
+        self.extensions
+            .as_ref()
+            .and_then(|e| e.registry_refresh.clone())
+    }
+
     /// 引擎收哪个 `whenBusy` 值（`accepted` 是封闭清单）。
     pub fn accepts_when_busy(&self, value: &str) -> bool {
         self.when_busy
