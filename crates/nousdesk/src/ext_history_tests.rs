@@ -415,4 +415,25 @@ mod 发布历史与回滚 {
         st2.finish("busy", DETAIL_LIMIT, Err("正在发布：busy".to_string()));
         assert_eq!(st2.error.as_deref(), Some("正在发布：busy"));
     }
+
+    /// Desk-A9：历史段看的是「在不在私库、有没有发布过」，不是「进程现在活着没」。
+    /// 已停止 / 需重编 都还在源码根里、发布过 —— 段里要画版本行，不能写
+    /// 「这条不在私库里（…加载失败）」；内置 / 没装 / 旧 JS / 变体 / 已归档 不画。
+    #[test]
+    fn 已停止与需重编照样有发布历史() {
+        use crate::resources::ExtKind;
+        for kind in [ExtKind::On, ExtKind::Stopped, ExtKind::Rebuild] {
+            assert!(kind_has_history(kind), "{kind:?} 在私库里、发布过 → 有历史");
+        }
+        for kind in [
+            ExtKind::Builtin,
+            ExtKind::Off,
+            ExtKind::Failed,
+            ExtKind::Legacy,
+            ExtKind::Variant,
+            ExtKind::Archived,
+        ] {
+            assert!(!kind_has_history(kind), "{kind:?} 不该画历史行");
+        }
+    }
 }

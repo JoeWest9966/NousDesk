@@ -4040,15 +4040,80 @@ pub(crate) fn ext_error_line(row: &ExtRow) -> Option<String> {
     Some(format!("引擎原话：{err}"))
 }
 
+/// 详情里那句结论横幅（demo/ext-registry 参考版四种）。纯函数：
+/// [`ext_capability_block`] 只负责把它画成 `note_line`。
+///
+/// 四种结论，各说各的（不混成一句「所有功能不可用」—— gate 扩展 fail-closed
+/// 只影响工具、section 扩展只影响段，判据 6）：
+///
+/// - **需重编**：协议差在哪要**用行上与内核声明的真版本**说出来（不写死 3 / 4）；
+/// - **进程故障**：`state == "crashed"` 就说「进程已崩溃」，引擎给了别的状态
+///   （`disabled` 带 error 这种）就说「进程层故障」，不替引擎编词；错误原文若已经
+///   单独画了一行，这里指向那行，而不是让人去清单里找 `error` 字段；
+/// - **已停止**：手动停止不是故障；
+/// - **启用中**：定义已发布且兼容 + 进程在跑。
+///
+/// 其余档位（内置 / 本机没装 / 变体 / 已归档 / 旧 JS）不出结论 —— 它们各有一句
+/// 档位说明（`render_detail` 里那几条 `note_line`），再叠一句结论只是同一件事说两遍。
+pub(crate) fn ext_verdict(
+    e: &ExtRow,
+    caps: Option<&nous_engine::Capabilities>,
+) -> Option<String> {
+    match e.kind {
+        ExtKind::Rebuild => {
+            // 判成需重编的前提就是两边都声明了版本（`extension_protocol_compatible`
+            // 只在两边都有值时才判）—— 仍然不把数字写死：内核声明换代后这句话自己跟上。
+            let diff = match (
+                e.protocol,
+                caps.and_then(crate::capability::extension_protocol),
+            ) {
+                (Some(declared), Some(kernel)) => {
+                    format!("这条扩展声明 PROTOCOL {declared}、内核只支持 {kernel}")
+                }
+                // 走不到；真走到了也不编数字。
+                _ => "这条扩展声明的协议版本与内核不同代".to_string(),
+            };
+            Some(format!(
+                "协议不兼容：{diff} —— hooks / tasks / sections 不会生效，装得再好也跑不了。\
+                 按 nous-ext-sdk 重编后重载注册表（capabilities 重探，不重启 Desk）。"
+            ))
+        }
+        ExtKind::Failed if e.state.is_some() && e.loaded && !e.legacy => {
+            let head = if e.state.as_deref() == Some("crashed") {
+                "进程已崩溃"
+            } else {
+                "进程层故障"
+            };
+            // 错误原文照登在块里（`ext_error_line`）时别再让人去翻清单字段。
+            let tail = if ext_error_line(e).is_some() {
+                "错误原文照登在上面。"
+            } else {
+                "错误原文见清单 error。"
+            };
+            Some(format!(
+                "{head}：定义已发布且协议兼容，但这一轮没跑起来 —— gate 类扩展 \
+                 fail-closed 拦工具，section 类只影响段，不拖死整轮。{tail}"
+            ))
+        }
+        ExtKind::Stopped => Some(
+            "手动停止：定义已发布、协议兼容，进程没跑 —— 不是故障。\
+             改完清单 / 配置后重载注册表会按盘上现状重新装载。"
+                .to_string(),
+        ),
+        ExtKind::On => {
+            Some("定义已发布且兼容：进程运行中 —— hooks / sections 按声明生效。".to_string())
+        }
+        _ => None,
+    }
+}
+
 /// Desk-A9 判据 2/3：详情里的「能力 / 协议」块（demo/ext-registry 方案 A 定稿）。
 ///
 /// 两块事实并排，谁也不冒充谁：
 /// - **进程层**：`state` / pid（引擎 `items[]` 的运行时观测）；
 /// - **定义层**：协议版本 + 兼容结论（判定只在 capability.rs 单点，这里只渲染）。
 ///
-/// 三种结论横幅：需重编（amber）、进程故障（danger）、已发布且兼容（accent）。
-/// 文案不混「所有功能不可用」—— gate 扩展 fail-closed 只影响工具、section 扩展
-/// 只影响段（判据 6），所以进程故障时也不说「全完了」。
+/// 结论横幅的文案在 [`ext_verdict`]（纯函数，单测直接钉文案）。
 fn ext_capability_block(
     e: &ExtRow,
     item: &ExtItem,
@@ -4104,42 +4169,11 @@ fn ext_capability_block(
     if let Some(err) = ext_error_line(e) {
         element = element.child(note_line(&err));
     }
-    // 结论横幅：三种，各说各的（不混成一句「不可用」）。
-    if e.kind == ExtKind::Rebuild {
-        return element.child(note_line(
-            "协议不兼容：这条扩展声明 PROTOCOL 3、内核只支持 4 —— hooks / tasks / sections \
-             不会生效，装得再好也跑不了。按 nous-ext-sdk 重编后重载注册表（capabilities \
-             重探，不重启 Desk）。",
-        )).into_any_element();
+    // 结论横幅：各档说各的（文案的单一出口是 `ext_verdict`）。
+    match ext_verdict(e, caps) {
+        Some(line) => element.child(note_line(&line)).into_any_element(),
+        None => element.into_any_element(),
     }
-    if e.kind == ExtKind::Failed
-        && e.state.as_deref().is_some()
-        && e.loaded
-        && !e.legacy
-    {
-        return element
-            .child(note_line(
-                "进程层故障：定义已发布且协议兼容，但这一轮没跑起来 —— gate 类扩展 \
-                 fail-closed 拦工具，section 类只影响段，不拖死整轮。错误原文见清单 error。",
-            ))
-            .into_any_element();
-    }
-    if e.kind == ExtKind::Stopped {
-        return element
-            .child(note_line(
-                "手动停止：定义已发布、协议兼容，进程没跑 —— 不是故障。\
-                 改完清单 / 配置后重载注册表会按盘上现状重新装载。",
-            ))
-            .into_any_element();
-    }
-    if e.kind == ExtKind::On {
-        return element
-            .child(note_line(
-                "定义已发布且兼容：进程运行中 —— hooks / sections 按声明生效。",
-            ))
-            .into_any_element();
-    }
-    element.into_any_element()
 }
 
 fn render_ext_probe_card(

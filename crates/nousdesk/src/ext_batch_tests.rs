@@ -72,6 +72,23 @@ mod tests {
         assert!(st.sel.is_empty());
     }
 
+    /// Desk-A9：新分出来的两档要能进批量 —— 已停止与需重编都是**源码根里的目录**
+    /// （`file_backed`），归档 / 换类别 / 卸载对它们照旧成立。别再因新档位把可勾行
+    /// 静默去掉（以前「已停止」还挤在 `Failed` 里，所以一直可勾）。
+    #[test]
+    fn 已停止与需重编进批量_内置旧_js变体不进() {
+        for kind in [ExtKind::Stopped, ExtKind::Rebuild] {
+            assert!(row_selectable("tool-journal", kind), "{kind:?} 可勾");
+            let mut st = BatchState::default();
+            st.enter();
+            assert!(shows_checkbox(&st, "tool-journal", kind), "{kind:?} 选择模式要画框");
+            assert_eq!(st.toggle("tool-journal", true), Toggle::Added);
+        }
+        for kind in [ExtKind::Builtin, ExtKind::Legacy, ExtKind::Variant] {
+            assert!(!row_selectable("tool-journal", kind), "{kind:?} 不给批量");
+        }
+    }
+
     /// 镜头 4：换类别时「已是目标类别的跳过」要数得出来，且顺序跟选择一致。
     #[test]
     fn 换类别跳过计数() {

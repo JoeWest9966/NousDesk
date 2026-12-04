@@ -232,6 +232,50 @@ mod tests {
         assert_eq!(ext_error_line(&dup_rows[0]), None);
     }
 
+    /// 需重编那句结论要用**行上与内核的真版本号**，不写死「3 / 4」——
+    /// 内核哪天声明 5，这句话自己跟上（#145 的升级路径会变，文案不能卡死）。
+    #[test]
+    fn 需重编结论用真版本号() {
+        fn caps_with(protocol: u32) -> nous_engine::Capabilities {
+            serde_json::from_value(serde_json::json!({
+                "contract": 2,
+                "server": {"name": "nous", "version": "0.1.50"},
+                "modules": [],
+                "runtime": {"provider": {"configured": true}},
+                "agent": {"extensions": {"protocol": protocol}}
+            }))
+            .unwrap()
+        }
+        fn item_with(protocol: u32) -> ExtItem {
+            let mut extra = std::collections::HashMap::new();
+            extra.insert("protocol".to_string(), serde_json::json!(protocol));
+            ExtItem {
+                name: "nameplate".into(),
+                version: "1".into(),
+                kind: "native".into(),
+                category: None,
+                summary: Some("按会话标题自动起名牌".into()),
+                loaded: true,
+                core: false,
+                pid: Some(4843),
+                state: Some("running".into()),
+                error: Some("handshake rejected: PROTOCOL 3 vs 4".into()),
+                draft: None,
+                extra,
+            }
+        }
+        for (declared, kernel) in [(3u32, 4u32), (4, 5)] {
+            let caps = caps_with(kernel);
+            let exts = Extensions { items: vec![item_with(declared)], ..Default::default() };
+            let rows = ext_rows(exts_only(&exts), Some(&caps), None, "");
+            assert_eq!(rows[0].kind, ExtKind::Rebuild);
+            let line = ext_verdict(&rows[0], Some(&caps)).unwrap();
+            assert!(line.contains(&format!("PROTOCOL {declared}")), "{line}");
+            assert!(line.contains(&format!("内核只支持 {kernel}")), "{line}");
+            assert!(line.contains("重载注册表"), "升级路径指向重载注册表：{line}");
+        }
+    }
+
     fn item(
         name: &str,
         kind: &str,
