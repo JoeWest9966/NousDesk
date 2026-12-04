@@ -188,7 +188,8 @@ impl Feature {
             // 这里写宿主模块名，只为注释/诊断对齐清单；`module_feature()` 只扫
             // `Feature::ALL`（附件不在里面），所以不会把 `Sessions` 抢掉。
             Self::Attachments => "Sessions",
-            // `#79`：这九项的声明住在 `capabilities.agent` 里，宿主模块都是 `Sessions`。
+            // `#79`：这些项的声明住在 `capabilities.agent` 里，宿主模块都是 `Sessions`。
+            // 现在共十项（#79 的九项 + Desk-A6R1 #93 的上下文排除）。
             // 写它只为注释/诊断对齐清单（`module_feature()` 只扫 `Feature::ALL`，
             // 它们不在里面，所以不会把 `Sessions` 抢掉）。
             Self::Signals
@@ -961,7 +962,7 @@ fn same_route(declared: &str, wanted: &str) -> bool {
 
 /// `#145`（Desk-A9）：内核**声明**的扩展协议版本（`agent.extensions.protocol`）。
 ///
-/// `None` = 引擎没声明 —— **不许猜**（和九项能力同一规矩：没声明 ≠ 大概能用）。
+/// `None` = 引擎没声明 —— **不许猜**（和 `agent` 那批能力同一规矩：没声明 ≠ 大概能用）。
 /// `Some(3)` = 内核还在 PROTOCOL 3；`Some(4)` = 已升到 4。
 pub fn extension_protocol(caps: &Capabilities) -> Option<u32> {
     caps.agent()?.extensions_protocol()
@@ -2503,7 +2504,7 @@ mod tests {
     }
 
     /// `Feature::AGENT` 与 `Feature::ALL` 互不重叠：页面级与能力级是两层，混在一起
-    /// 插件页会凭空多九行、`module_feature` 也会开始抢 `Sessions`。
+    /// 插件页会凭空多十行、`module_feature` 也会开始抢 `Sessions`。
     #[test]
     fn agent_features_are_not_page_features() {
         assert_eq!(Feature::AGENT.len(), 10, "九项（#79）+ 上下文排除（Desk-A6R1 #93）");
