@@ -743,7 +743,7 @@ impl Live {
         } else {
             None
         };
-        // Desk-A10（#89）判据 1：增量 / 快照历史也是「变了才给」，取走即清。
+        // Desk-A10（#89）判据 1：`entry_appended` 增量 / 快照全量历史——「变了才给」，取走即清。
         let history = if state.history_dirty {
             state.history_dirty = false;
             Some(std::mem::take(&mut state.pending_history))
@@ -825,7 +825,7 @@ pub struct Drained {
     pub approvals: Option<ApprovalView>,
     /// Desk-A10（#89）：这次 drain 要并进历史的条目（`entry_appended` 增量 +
     /// 重连快照的全量，旧的在前）。UI 按 durable id 幂等合并，**不整份替换**
-    /// （替换会吞掉本地乐观气泡 / 正在显示的历史）。
+    /// （整份替换会吞掉本地乐观气泡 / 正在显示的历史）。
     pub history: Option<Vec<Entry>>,
 }
 

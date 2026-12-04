@@ -253,6 +253,10 @@ pub(crate) struct ExtRow {
     pub(crate) loaded: bool,
     /// `items[].pid`：进程层观测。`None` = 没跑起来。
     pub(crate) pid: Option<i64>,
+    /// 引擎给的错误原话（`items[].error`）：crashed / 清单不合法时**照登**，
+    /// 不翻译、不摘要（Desk-A9 判据 3）。与 `summary` 分开留着 —— 摘要可能是
+    /// 人话描述，错误原文是另一件事，不能互相冒充。
+    pub(crate) error: Option<String>,
 }
 
 impl ExtRow {
@@ -291,6 +295,11 @@ fn pending_banner(draft: Option<u32>) -> Option<String> {
 pub(crate) enum ExtKind {
     /// 仓库里、本机装了、加载正常。
     On,
+    /// 装是本机装的，但进程被**手动停止**（`state == "disabled"` 且没有 error）。
+    ///
+    /// 这不是故障：以前和「加载失败」挤在一档，于是「我按了停止」在界面上写成「加载失败」
+    /// + 进程层故障，看着像坏了。灰色，不是 danger（Desk-A9）。
+    Stopped,
     /// 仓库里但本机没装。
     Off,
     /// 加载失败（引擎给了 `load.state == "failed"`，或 `items[].kind == "invalid"`）。
@@ -316,6 +325,7 @@ impl ExtKind {
     fn label(self) -> &'static str {
         match self {
             Self::On => "启用中",
+            Self::Stopped => "已停止",
             Self::Off => "本机没装",
             Self::Failed => "加载失败",
             Self::Builtin => "内置",
@@ -332,6 +342,8 @@ impl ExtKind {
             Self::Failed | Self::Legacy => t().p.danger,
             // 需重编不是「坏了」：amber（有路可走），不拿 danger 吓人。
             Self::Rebuild => t().p.warn,
+            // 已停止是「我按的」：灰，不是 danger。
+            Self::Stopped => t().p.muted,
             _ => t().p.muted,
         }
     }
@@ -804,6 +816,7 @@ impl<'a> ExtView<'a> {
                 protocol: None,
                 loaded: false,
                 pid: None,
+                error: None,
             })
             .collect()
     }
@@ -825,6 +838,7 @@ impl<'a> ExtView<'a> {
                 protocol: None,
                 loaded: false,
                 pid: None,
+                error: None,
             })
             .collect()
     }
@@ -863,6 +877,9 @@ pub(crate) fn ext_rows(
                 ExtKind::Rebuild
             } else if item.state.as_deref() == Some("running") {
                 ExtKind::On
+            } else if item.state.as_deref() == Some("disabled") && item.error.is_none() {
+                // 手动停止（没有错误原文）：不是故障，单成一档。
+                ExtKind::Stopped
             } else {
                 ExtKind::Failed
             };
@@ -886,6 +903,7 @@ pub(crate) fn ext_rows(
                 protocol: crate::capability::extension_protocol_of_item(item),
                 loaded: item.loaded,
                 pid: item.pid,
+                error: item.error.clone(),
             });
         }
         out.extend(src.variant_rows());
@@ -916,6 +934,7 @@ pub(crate) fn ext_rows(
             protocol: None,
             loaded: false,
             pid: None,
+            error: None,
         });
     }
     for name in &exts.builtin {
@@ -930,6 +949,7 @@ pub(crate) fn ext_rows(
             protocol: None,
             loaded: false,
             pid: None,
+            error: None,
         });
     }
     for (family, variants) in &exts.variants {
@@ -965,6 +985,7 @@ pub(crate) fn ext_rows(
                 protocol: None,
                 loaded: false,
                 pid: None,
+                error: None,
             });
         }
     }
@@ -980,6 +1001,7 @@ pub(crate) fn ext_rows(
             protocol: None,
             loaded: false,
             pid: None,
+            error: None,
         });
     }
     filter_ext_row(out, cat, q)
@@ -1013,6 +1035,8 @@ fn filter_ext_row(out: Vec<ExtRow>, cat: Option<&str>, q: &str) -> Vec<ExtRow> {
         .filter(|r| match cat {
             None => true,
             Some("@on") => r.kind == ExtKind::On,
+            Some("@stopped") => r.kind == ExtKind::Stopped,
+            Some("@rebuild") => r.kind == ExtKind::Rebuild,
             Some("@bad") => r.kind == ExtKind::Failed,
             Some("@builtin") => r.kind == ExtKind::Builtin,
             Some("@variant") => r.kind == ExtKind::Variant || r.kind == ExtKind::Failed,
@@ -1705,6 +1729,8 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                 build_tree(&cats, items.iter().map(|v| v.as_slice())),
                 vec![
                     ("@on", "启用中".into()),
+                    ("@rebuild", "需重编".into()),
+                    ("@stopped", "已停止".into()),
                     ("@bad", "加载失败".into()),
                     ("@legacy", "待重写".into()),
                     ("@builtin", "内置".into()),
@@ -1997,7 +2023,7 @@ fn more_btn(r: &ResourceState, cx: &mut Context<Desktop>) -> AnyElement {
                 menu = match item {
                     ExtMenu::Reload => {
                         let this = this.clone();
-                        menu.item(PopupMenuItem::new("重载").on_click(
+                        menu.item(PopupMenuItem::new("重载注册表").on_click(
                             move |_: &ClickEvent, window, cx: &mut App| {
                                 let _ = this
                                     .update(cx, |this, cx| this.resource_ext_reload(window, cx));
@@ -3995,10 +4021,95 @@ fn ext_state_label(state: Option<&str>) -> String {
     match state {
         Some("running") => "运行中".to_string(),
         Some("crashed") => "已崩溃".to_string(),
-        Some("disabled") => "已禁用".to_string(),
+        Some("disabled") => "已停止".to_string(),
         // 认不出的原样：客户端不编词，引擎说什么显示什么。
         Some(other) => other.to_string(),
         None => "—".to_string(),
+    }
+}
+
+/// 引擎出错原话的那一行（Desk-A9 判据 3：crashed 错误原文照登）。
+///
+/// 摘要已经就是这句错误（清单不合法时 `summary` 拿 error 垫底）就不重复画；
+/// 旧 JS 有自己那句「需重写」，也不掺进来看上去像另一条故障。
+pub(crate) fn ext_error_line(row: &ExtRow) -> Option<String> {
+    // 只在**真故障 / 需重编**两档画：启用中的扩展就算清单里还挂着上次的错误
+    // （引擎没清 `error`），也不能把它当「现状」摆出来 —— 那是在替引擎说它坏了。
+    if !matches!(row.kind, ExtKind::Failed | ExtKind::Rebuild) {
+        return None;
+    }
+    let err = row.error.as_deref()?;
+    if row.legacy || row.summary.as_deref() == Some(err) {
+        return None;
+    }
+    Some(format!("引擎原话：{err}"))
+}
+
+/// 详情里那句结论横幅（demo/ext-registry 参考版四种）。纯函数：
+/// [`ext_capability_block`] 只负责把它画成 `note_line`。
+///
+/// 四种结论，各说各的（不混成一句「所有功能不可用」—— gate 扩展 fail-closed
+/// 只影响工具、section 扩展只影响段，判据 6）：
+///
+/// - **需重编**：协议差在哪要**用行上与内核声明的真版本**说出来（不写死 3 / 4）；
+/// - **进程故障**：`state == "crashed"` 就说「进程已崩溃」，引擎给了别的状态
+///   （`disabled` 带 error 这种）就说「进程层故障」，不替引擎编词；错误原文若已经
+///   单独画了一行，这里指向那行，而不是让人去清单里找 `error` 字段；
+/// - **已停止**：手动停止不是故障；
+/// - **启用中**：定义已发布且兼容 + 进程在跑。
+///
+/// 其余档位（内置 / 本机没装 / 变体 / 已归档 / 旧 JS）不出结论 —— 它们各有一句
+/// 档位说明（`render_detail` 里那几条 `note_line`），再叠一句结论只是同一件事说两遍。
+pub(crate) fn ext_verdict(
+    e: &ExtRow,
+    caps: Option<&nous_engine::Capabilities>,
+) -> Option<String> {
+    match e.kind {
+        ExtKind::Rebuild => {
+            // 判成需重编的前提就是两边都声明了版本（`extension_protocol_compatible`
+            // 只在两边都有值时才判）—— 仍然不把数字写死：内核声明换代后这句话自己跟上。
+            let diff = match (
+                e.protocol,
+                caps.and_then(crate::capability::extension_protocol),
+            ) {
+                (Some(declared), Some(kernel)) => {
+                    format!("这条扩展声明 PROTOCOL {declared}、内核只支持 {kernel}")
+                }
+                // 走不到；真走到了也不编数字。
+                _ => "这条扩展声明的协议版本与内核不同代".to_string(),
+            };
+            Some(format!(
+                "协议不兼容：{diff} —— hooks / tasks / sections 不会生效，装得再好也跑不了。\
+                 按 nous-ext-sdk 重编后重载注册表（capabilities 重探，不重启 Desk）。"
+            ))
+        }
+        ExtKind::Failed if e.state.is_some() && e.loaded && !e.legacy => {
+            let head = if e.state.as_deref() == Some("crashed") {
+                "进程已崩溃"
+            } else {
+                "进程层故障"
+            };
+            // 错误原文照登在块里（`ext_error_line`）时别再让人去翻清单字段。
+            let tail = if ext_error_line(e).is_some() {
+                "错误原文照登在上面。"
+            } else {
+                "错误原文见清单 error。"
+            };
+            Some(format!(
+                "{head}：定义已发布且协议兼容，但这一轮没跑起来 —— gate 类扩展 \
+                 fail-closed 拦工具，section 类只影响段，不拖死整轮。{tail}"
+            ))
+        }
+        ExtKind::Stopped => Some(
+            "手动停止：定义已发布、协议兼容，进程没跑 —— 不是故障（不是你误以为的「加载失败」）。\
+             Desk 这边只观测进程（state / pid），不自己起停；要它重新跑走引擎的装载路径\
+             （⋯ → 重载注册表）。"
+                .to_string(),
+        ),
+        ExtKind::On => {
+            Some("定义已发布且兼容：进程运行中 —— hooks / sections 按声明生效。".to_string())
+        }
+        _ => None,
     }
 }
 
@@ -4008,9 +4119,7 @@ fn ext_state_label(state: Option<&str>) -> String {
 /// - **进程层**：`state` / pid（引擎 `items[]` 的运行时观测）；
 /// - **定义层**：协议版本 + 兼容结论（判定只在 capability.rs 单点，这里只渲染）。
 ///
-/// 三种结论横幅：需重编（amber）、进程故障（danger）、已发布且兼容（accent）。
-/// 文案不混「所有功能不可用」—— gate 扩展 fail-closed 只影响工具、section 扩展
-/// 只影响段（判据 6），所以进程故障时也不说「全完了」。
+/// 结论横幅的文案在 [`ext_verdict`]（纯函数，单测直接钉文案）。
 fn ext_capability_block(
     e: &ExtRow,
     item: &ExtItem,
@@ -4062,34 +4171,15 @@ fn ext_capability_block(
     for (k, v) in &rows {
         element = element.child(detail_kv(k, v));
     }
-    // 结论横幅：三种，各说各的（不混成一句「不可用」）。
-    if e.kind == ExtKind::Rebuild {
-        return element.child(note_line(
-            "协议不兼容：这条扩展声明 PROTOCOL 3、内核只支持 4 —— hooks / tasks / sections \
-             不会生效，装得再好也跑不了。按 nous-ext-sdk 重编后重载注册表（capabilities \
-             重探，不重启 Desk）。",
-        )).into_any_element();
+    // 错误原文先画：它是事实，不藏在结论里（crashed 的引擎原话照登）。
+    if let Some(err) = ext_error_line(e) {
+        element = element.child(note_line(&err));
     }
-    if e.kind == ExtKind::Failed
-        && e.state.as_deref().is_some()
-        && e.loaded
-        && !e.legacy
-    {
-        return element
-            .child(note_line(
-                "进程层故障：定义已发布且协议兼容，但这一轮没跑起来 —— gate 类扩展 \
-                 fail-closed 拦工具，section 类只影响段，不拖死整轮。错误原文见清单 error。",
-            ))
-            .into_any_element();
+    // 结论横幅：各档说各的（文案的单一出口是 `ext_verdict`）。
+    match ext_verdict(e, caps) {
+        Some(line) => element.child(note_line(&line)).into_any_element(),
+        None => element.into_any_element(),
     }
-    if e.kind == ExtKind::On {
-        return element
-            .child(note_line(
-                "定义已发布且兼容：进程运行中 —— hooks / sections 按声明生效。",
-            ))
-            .into_any_element();
-    }
-    element.into_any_element()
 }
 
 fn render_ext_probe_card(
