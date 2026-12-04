@@ -26,6 +26,7 @@ mod config;
 mod config_panel;
 mod data_console;
 mod dead_paths;
+mod delivery;
 #[cfg(test)]
 mod data_console_tests;
 mod draft_store;

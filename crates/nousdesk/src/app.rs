@@ -697,6 +697,12 @@ pub struct Desktop {
     outbox_input: Entity<TextareaState>,
     /// 抽屉里那列条目的滚动位置 / 滚动条两位。
     outbox_scroll: ScrollHandle,
+    /// Desk-A4（#83）：忙时投递面板（demo 2.0 方案 07「Ctrl K 投递面板」）。
+    /// 纯界面状态（开着没有 / 哪个 tab / 光标行）；事实仍归 `outbox` / `session_state`。
+    delivery: crate::delivery::Delivery,
+    /// 上一次发送被引擎**拒收**（4xx）的证据：面板里那行「同锚重试」。
+    /// 正文与锚的真相仍在 `pending`，这里只记状态码 + 引擎原话（不存第二份正文）。
+    reject: Option<crate::delivery::Reject>,
     /// 展开了的工具卡片，按 key 记（历史卡 = entry id；本轮时间线 = callId）。
     /// **纯内存**：它不是事实，是「我眼下想看哪块」。
     pub(crate) open_tools: std::collections::HashSet<String>,
@@ -906,9 +912,15 @@ impl Desktop {
                             this.note_pasted_growth(cx);
                             cx.notify();
                         }
-                        InputEvent::PressEnter { shift, .. } => {
+                        InputEvent::PressEnter { secondary, shift } => {
                             if !*shift {
-                                this.send(window, cx);
+                                // Desk-A4（demo 07）：`Ctrl ⏎` = 追问一条就发（不弹面板，
+                                // 等价于面板第一项）；裸 `⏎` 忙时弹面板、闲时直发。
+                                if *secondary {
+                                    this.send_follow_up(window, cx);
+                                } else {
+                                    this.send(window, cx);
+                                }
                             }
                         }
                         _ => {}
@@ -1095,6 +1107,13 @@ impl Desktop {
                             {
                                 return true;
                             }
+                            // Desk-A4（demo 07）：Ctrl K 开/收投递面板、Ctrl 2 切到发件箱 tab。
+                            // 放在编辑器之后 —— 编辑器开着时 Ctrl K 仍是它的命令面板。
+                            if !this.editor.open
+                                && this.delivery_key(&ev.keystroke, window, cx)
+                            {
+                                return true;
+                            }
                             if !this.editor.open {
                                 return false;
                             }
@@ -1129,6 +1148,16 @@ impl Desktop {
                         app.stop_propagation();
                     }
                     // 别的 Ctrl 组合照旧不归这里管。
+                    return;
+                }
+                // Desk-A4（demo 07）：投递面板开着时 ↑↓ / ⏎ / Alt ⏎ / Tab / Del / esc
+                // 全归它 —— 必须排在下面那俩互斥的停靠点（盘面 / 会话行）之前：
+                // 面板盖在聊天区上，esc 应该先收它，不该去关别的。
+                if weak
+                    .update(app, |this, cx| this.delivery_key(&ev.keystroke, window, cx))
+                    .unwrap_or(false)
+                {
+                    app.stop_propagation();
                     return;
                 }
                 // New Manual 盘面：Tab 走站、⏎ 按下去、`← →` 在 Context 里分两半。
@@ -1711,6 +1740,8 @@ impl Desktop {
             outbox_busy: false,
             outbox_input,
             outbox_scroll: ScrollHandle::new(),
+            delivery: crate::delivery::Delivery::new(),
+            reject: None,
             open_tools: std::collections::HashSet::new(),
             closed_tools: std::collections::HashSet::new(),
             tools_tree_open: false,
@@ -2445,6 +2476,10 @@ impl Desktop {
                 &mut self.paste_upload,
                 &mut self.paste_upload_gen,
             );
+            // Desk-A4：面板 / 被拒那行讲的是**上一条会话**的事，切走就收 ——
+            // 否则新会话里会挂着一行不相干的 409（正文与锚仍在 `pending`，切回来还在）。
+            self.delivery.close();
+            self.reject = None;
         }
         // 02-C：先把旧会话的文本存回**旧会话**，再把新会话的草稿排到下一帧填进输入框。
         // 必须放在 `self.selected = Some(id)` 之前 —— `draft_for` 跟的是「这段字属于谁」。
@@ -3435,8 +3470,15 @@ impl Desktop {
     /// 发一条（按钮 / 回车）。SSE 走的是 `requestId` 幂等锚：重发不会答两遍。
     ///
     /// 返回「这一句到底有没有发出去」：`retry_last` 靠它决定红条留不留。
+    ///
+    /// **忙时回车不直发**（Desk-A4 / demo 2.0 方案 07）：这句话该去引擎的
+    /// followUp、steer、还是本机发件箱有歧义 —— 先开「这条话去哪儿」面板让人挑。
+    /// 想少按一下的走 `Ctrl ⏎`（追问一条就发，等价于面板第一项）。
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.send_with(None, window, cx)
+        if self.streaming && self.delivery_open(window, cx) {
+            return false;
+        }
+        self.send_with(None, None, window, cx)
     }
 
     /// 发一条待发的消息。**锚由调用方给**（Desk#61）：
@@ -3447,9 +3489,13 @@ impl Desktop {
     ///
     /// 发出去之后的重试（0.5s→1s→2s，最多 3 次）在 `spawn_send` 里，
     /// 同一个锚原样复用。协议层保持哑：一次 `send_message` = 一次 HTTP。
+    /// `choice` 是**用户显式选的去向**（Desk-A4）：`None` = 按能力门的默认项
+    /// （忙时 followUp）；`Some(FollowUp/Steer)` = 面板 / `Ctrl ⏎` 指定的那一项。
+    /// 显式选择也要过能力门 —— 灰掉的行不可能从 UI 走到这里，但判定只有一处。
     fn send_with(
         &mut self,
         anchor: Option<String>,
+        choice: Option<crate::outbox::BusyPolicy>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -3462,11 +3508,11 @@ impl Desktop {
         // 生成中**可以**发，但语义必须明确：能力门（capability.rs）说了算，
         // 这里只消费判定，不悄悄换行为：
         // - followUp 可用 → 按「随后追问」发（引擎 queue 别名，忙时排队）；
-        // - steer 可用 → 需要 UI 选择（选择控件 demo 定案后接；没接前明确拦下）；
-        // - 都不支持 → 退回明确拦下（Composer 那行「正在生成」提示照旧）。
+        // - steer 可用 → 只有面板里那一行能选（`Alt ⏎`）；不默认插话；
+        // - 都不支持 → 退回明确拦下（面板那两行灰着，理由照能力门写）。
         let was_busy = self.streaming;
         let (busy, abort) = if was_busy {
-            self.busy_send_policy()
+            self.busy_send_policy(choice)
         } else {
             (None, crate::outbox::AbortPolicy::Withdraw)
         };
@@ -3551,6 +3597,12 @@ impl Desktop {
         self.streaming = true;
         self.turn_error = None;
         self.user_stopped = false;
+        // Desk-A4：这一条已经走出了拒收 / 没跑起来的那一轮，面板里那行「同锚重试」
+        // 不该再挂在旧账上（真正失败时 `restore_failed_text` 会重新记一条）。
+        self.reject = None;
+        // 面板问的是「这句去哪儿」—— 发出去了就有答案了。这里只收状态，
+        // 焦点归调用方那一侧（`delivery_close` 负责把光标还回输入框）。
+        self.delivery.close();
         // 新的一轮：上一轮的停止过程结束（新 send 只在没在生成时能点出来）。
         self.stop = crate::stop_state::StopState::default();
         self.run_live = true;
@@ -3574,21 +3626,42 @@ impl Desktop {
     ///
     /// 返回 `(busy, abort)`：`busy = None` = 此刻不该发（能力不支持忙时语义）。
     /// 部署引擎：`followUp` 已收（`queue` 别名）；`steer` 还没接线
-    /// （`agent.features.steer = false`）—— steer 亮了也要等选择控件落地，
+    /// （`agent.features.steer = false`）—— 面板里那一行灰着并写明理由；
     /// 不许「支持就默认插话」这种悄悄换行为。
-    fn busy_send_policy(&self) -> (Option<crate::outbox::BusyPolicy>, crate::outbox::AbortPolicy) {
-        if self.feature_enabled(crate::capability::Feature::FollowUp) {
-            log::info!("忙时发送：按「随后追问」排队（followUp）");
-            return (
-                Some(crate::outbox::BusyPolicy::FollowUp),
+    fn busy_send_policy(
+        &self,
+        choice: Option<crate::outbox::BusyPolicy>,
+    ) -> (Option<crate::outbox::BusyPolicy>, crate::outbox::AbortPolicy) {
+        use crate::outbox::BusyPolicy;
+        let follow_up = self.feature_enabled(crate::capability::Feature::FollowUp);
+        let steer = self.feature_enabled(crate::capability::Feature::Steer);
+        match choice {
+            // 面板 / `Ctrl ⏎` 明说要什么：只放行能力门亮着的那一项。
+            Some(BusyPolicy::FollowUp) if follow_up => (
+                Some(BusyPolicy::FollowUp),
                 crate::outbox::AbortPolicy::Withdraw,
-            );
+            ),
+            Some(BusyPolicy::Steer) if steer => (
+                Some(BusyPolicy::Steer),
+                crate::outbox::AbortPolicy::Withdraw,
+            ),
+            // 「等这一轮结束」在面板里就走了本机发件箱，不该走到这里；真走到了
+            // 也只按引擎自己的默认排队语义发（不编第三种行为）。
+            Some(BusyPolicy::Queue) => (
+                Some(BusyPolicy::Queue),
+                crate::outbox::AbortPolicy::Withdraw,
+            ),
+            // 默认项 = followUp（demo 07 的第一行）。能力没声明就不发 ——
+            // 不许悄悄换成 steer / 普通排队。
+            None if follow_up => (
+                Some(BusyPolicy::FollowUp),
+                crate::outbox::AbortPolicy::Withdraw,
+            ),
+            _ => {
+                log::info!("忙时发送：这一项能力没声明，这一句不发（{choice:?}）");
+                (None, crate::outbox::AbortPolicy::Withdraw)
+            }
         }
-        if self.feature_enabled(crate::capability::Feature::Steer) {
-            // steer 能力在、选择控件还没落地（demo 定案后接）：明确拦下，不默认插话。
-            log::info!("忙时发送：steer 能力在但选择控件未落地，这一句不发");
-        }
-        (None, crate::outbox::AbortPolicy::Withdraw)
     }
 
     /// 发消息 + **静默幂等重试**（Desk#61，demo 04-B）+ **离线进发件箱**（Desk#60，03-B）。
@@ -3749,6 +3822,9 @@ impl Desktop {
     ) {
         self.drop_optimistic(text);
         log::warn!("发消息被拒（{err}）：正文回到输入框，不自动重试");
+        // Desk-A4：拒收证据进投递面板（状态码 + 引擎原话）。正文与锚仍只在
+        // `pending` 里那一份 —— 面板不存第二份正文。
+        self.reject = Some(crate::delivery::Reject::from_error(err));
         if self.selected == Some(session) {
             self.draft_fill = Some(text.to_string());
             self.draft_fill_is_new = false;
@@ -4122,6 +4198,437 @@ impl Desktop {
             bar: self.bar(Bar::Outbox),
         };
         Some(crate::outbox::drawer(self.outbox_open, &view, cx))
+    }
+
+    // ── Desk-A4（#83）：忙时投递面板（demo 2.0 方案 07）──────────────────
+    //
+    // 一层**纯界面**的模态：面板本身（`delivery.rs`）只看这一帧的事实快照，
+    // 状态机 / 排队 / 发件箱 / 能力门全在它们自己的地方。这里只干三件事：
+    // 1. 把事实拼成 `View`（本机条目、引擎队列、被拒那行、四个去向的灰态）；
+    // 2. 把面板上的动作接回已有的出口（`send_with` / `outbox.enqueue` / `retry_last`）；
+    // 3. 键盘（`Ctrl K` / ↑↓ / ⏎ / Alt ⏎ / Tab / Del / `Ctrl 2` / `esc`）。
+    //
+    // **边界**：忙时 reset 排队提示不在面板里（归 Desk-A6 / #85 的输入区 pill），
+    // 停止时的 keep / withdraw 也不在这儿选（demo 07 的叠条写明「停止策略在停止时另选」）。
+
+    /// 开「这条话去哪儿」。返回 `true` = 面板现在开着。
+    ///
+    /// 两种时候开：**忙时 + 手上有字**（demo 07 的落地口径），或者**上一句被引擎拒收**
+    /// （409 / 4xx —— 那时可能已经不在生成，但「同锚重试」得有个去处）。
+    /// 其余时候回车照旧直发：闲时没有「去哪儿」的歧义，空面板只是白占一屏。
+    fn delivery_open(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.selected.is_none() || self.newchat.open {
+            return false;
+        }
+        // 已经开着就不动光标（点发送键再点一次不该把选中的行顶回第一项）。
+        if self.delivery.is_open() {
+            return true;
+        }
+        // 没在生成也值得开的一种情况：**上一句被引擎拒收**（409 / 4xx）。那时
+        // 这一轮根本没跑起来（`streaming=false`），但发件箱 tab 里那行「同锚重试」
+        // 得有个入口 —— 不能只挂在忙时面板上（demo 07 的 ⑦）。
+        let rejected = self.reject.is_some()
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|pending| Some(pending.session) == self.selected);
+        if !self.streaming && !rejected {
+            // 闲时不需要「去哪儿」：直接发 / 直接不发都是回车一颗键的事。
+            log::info!("投递面板：没有在生成、也没有被拒的那句，不弹面板（闲时回车直发）");
+            return false;
+        }
+        let body = self.input.read(cx).value().trim().to_string();
+        // 被拒那句得能开（正文已经在 `pending` 里，重试不靠输入框）。
+        if body.is_empty() && !rejected {
+            log::info!("投递面板：输入框是空的，没什么可投递");
+            return false;
+        }
+        let options = self.delivery_options();
+        self.delivery.open_at(&options);
+        // 不在生成 = 四个去向里的两个忙时项没意义：直接停发件箱 tab，
+        // 让人看见被拒那行（而不是先展示四个点不动的去向）。
+        if !self.streaming {
+            self.delivery.set_tab(crate::delivery::Tab::Outbox);
+        }
+        // 面板拿走键盘：输入框 blur 掉，否则敲的字会悄悄落进正文（面板里没有编辑框）。
+        window.blur(cx);
+        log::info!(
+            "投递面板：打开（tab={:?}，光标落在第 {} 项）",
+            self.delivery.tab(),
+            self.delivery.cursor()
+        );
+        cx.notify();
+        true
+    }
+
+    /// 收起面板，**正文不动**（判据 8：不丢话），焦点回输入框。
+    ///
+    /// 幂等：面板已经被 `send_with` 收掉时照样要把光标还回输入框
+    /// （不然「点追问发出去之后键盘落在空气里」）。
+    fn delivery_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.delivery.is_open() {
+            self.delivery.close();
+            log::info!("投递面板：收起（正文不动）");
+        }
+        let handle = self.input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    /// 面板里的「同锚重试」（点那行 / 发件箱 tab 上按 `⏎`）。
+    ///
+    /// 复用红条那颗同一个出口（`retry_last`：同一个锚，重放不落第二条）。
+    /// 发出去了就收面板；没发出去（能力拦下 / 还在生成）就留着这行与红条。
+    fn delivery_retry_reject(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.retry_last(window, cx);
+        if self.reject.is_none() {
+            self.delivery_close(window, cx);
+        }
+    }
+
+    /// 面板的键盘。返回 `true` = 这个组合归面板（外层 `interceptor` 会
+    /// `stop_propagation`，输入框的 Enter / 上 / 下 一个都不会跑）。
+    ///
+    /// 两个调用点：Ctrl 分支（`Ctrl K` / `Ctrl 2`）和裸键分支（↑↓ / ⏎ / …）。
+    /// 面板关着时除了 `Ctrl K` 什么都不接 —— 不给别的页面凭空添键位。
+    fn delivery_key(
+        &mut self,
+        ks: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // `Tab` 在本文件另有所指（页面 tab），这里显式换个名字，别遮蔽。
+        use crate::delivery::{Dest, Tab as DeliveryTab};
+        let key = ks.key.as_str();
+        if ks.modifiers.control {
+            if ks.modifiers.alt || ks.modifiers.platform {
+                return false;
+            }
+            return match key {
+                // demo 07 的名字就是它：`Ctrl K` 开 / 收。编辑器开着时这条走不到
+                // （interceptor 的 Ctrl 分支先问编辑器，见那里的注释）。
+                "k" => {
+                    if self.delivery.is_open() {
+                        self.delivery_close(window, cx);
+                    } else {
+                        self.delivery_open(window, cx);
+                    }
+                    true
+                }
+                // 发件箱 tab（demo 的 `Ctrl 2`）。面板关着就不抢这个键；
+                // 开着就两边切（再按一次回「投递去向」，不至于按进去出不来）。
+                "2" => {
+                    if !self.delivery.is_open() {
+                        return false;
+                    }
+                    let next = match self.delivery.tab() {
+                        DeliveryTab::Outbox => DeliveryTab::Dest,
+                        DeliveryTab::Dest => DeliveryTab::Outbox,
+                    };
+                    self.delivery.set_tab(next);
+                    cx.notify();
+                    true
+                }
+                _ => false,
+            };
+        }
+        if !self.delivery.is_open() {
+            return false;
+        }
+        // 发件箱 tab 上没有「去向」可选：`⏎` = 被拒那行的「同锚重试」，
+        // 其余归面板的键吃掉（面板开着时输入框是 blur 的，漏下去只会误触发别处）。
+        if self.delivery.tab() == DeliveryTab::Outbox {
+            return match key {
+                "escape" => {
+                    self.delivery_close(window, cx);
+                    true
+                }
+                "enter" => {
+                    if self.reject.is_some()
+                        && self
+                            .pending
+                            .as_ref()
+                            .is_some_and(|pending| Some(pending.session) == self.selected)
+                    {
+                        log::info!("投递面板：发件箱 tab 上按下 ⏎ —— 同锚重试");
+                        self.delivery_retry_reject(window, cx);
+                    }
+                    true
+                }
+                "up" | "down" | "tab" | "delete" => true,
+                _ => false,
+            };
+        }
+        match key {
+            "escape" => {
+                self.delivery_close(window, cx);
+                true
+            }
+            "up" | "down" => {
+                let options = self.delivery_options();
+                self.delivery
+                    .move_by(&options, if key == "up" { -1 } else { 1 });
+                cx.notify();
+                true
+            }
+            // `Alt ⏎` = 插话（demo 的第二项）；裸 `⏎` = 当前选中的那一行。
+            // 灰着的行不会被选中（`Delivery::selected` 过滤），Alt ⏎ 也要过能力门
+            // （`send_with` → `busy_send_policy` 一处判，发不出去面板就留着）。
+            "enter" => {
+                let dest = if ks.modifiers.alt {
+                    Some(Dest::Steer)
+                } else {
+                    let options = self.delivery_options();
+                    self.delivery.selected(&options).map(|option| option.dest)
+                };
+                if let Some(dest) = dest {
+                    self.delivery_pick(&dest, window, cx);
+                }
+                true
+            }
+            // `Tab` / `Del` 两颗本机去向（demo 07 的键帽就这么写的）。
+            "tab" => {
+                self.delivery_pick(&Dest::Local, window, cx);
+                true
+            }
+            "delete" => {
+                self.delivery_pick(&Dest::Keep, window, cx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 四个去向这一帧的灰态与右侧那列账。
+    ///
+    /// 灰态**只来自** `capability.rs::disabled_reason()`（判定只有一处）；
+    /// `queue_len = None` = 这一帧没有 `pi.inbox` 文档（部署引擎的 faux 不写它）——
+    /// 那时不谎称 `queue #1`，写「排到下一轮」。
+    fn delivery_options(&self) -> Vec<crate::delivery::Option_> {
+        use crate::capability::Feature;
+        let gates = crate::delivery::Gates {
+            follow_up: self.disabled_reason(Feature::FollowUp),
+            steer: self.disabled_reason(Feature::Steer),
+        };
+        let queue_len = self
+            .live_state
+            .inbox_queue()
+            .map(|queue| queue.len());
+        crate::delivery::options(&gates, queue_len, self.outbox.len())
+    }
+
+    /// 本机待发（只画前 [`crate::delivery::View`] 允许的几条；徽章说清「还没被引擎受理」）。
+    fn delivery_local_rows(&self) -> Vec<crate::delivery::LocalRow> {
+        let online = self.link.is_online();
+        self.outbox
+            .items()
+            .iter()
+            .map(|item| {
+                let bad = self.outbox.is_bad(&item.id);
+                crate::delivery::LocalRow {
+                    id: item.id.clone(),
+                    chip: crate::delivery::local_chip(bad, online),
+                    text: item.text.clone(),
+                    meta: format!(
+                        "{} · {}",
+                        crate::delivery::short_anchor(&item.anchor),
+                        crate::delivery::clock(item.created_at)
+                    ),
+                    bad,
+                }
+            })
+            .collect()
+    }
+
+    /// 引擎队列（`pi.inbox` 数组序，只读）。`None` = 没有这份文档，不是「空队列」。
+    fn delivery_queue_rows(&self) -> Option<Vec<crate::delivery::QueueRow>> {
+        let queue = self.live_state.inbox_queue()?;
+        Some(
+            queue
+                .iter()
+                .map(|(item, _)| crate::delivery::QueueRow {
+                    mode: item.mode().to_string(),
+                    text: crate::delivery::item_text(item),
+                    meta: match item.on_abort() {
+                        Some("keep") => "keep · 等这一轮结束".to_string(),
+                        _ => "下一轮起跑".to_string(),
+                    },
+                })
+                .collect(),
+        )
+    }
+
+    /// 画面板（只盖聊天区：四栏还在，随时能确认自己在哪个会话 — demo 07 / D4）。
+    fn delivery_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.delivery.is_open() {
+            return None;
+        }
+        let options = self.delivery_options();
+        let local = self.delivery_local_rows();
+        let queue = self.delivery_queue_rows();
+        let body = self.input.read(cx).value().trim().to_string();
+        // 锚与被拒那行只在「还选着那条会话」时算数：切走了就不拿旧账吓人。
+        let pending = self
+            .pending
+            .as_ref()
+            .filter(|pending| Some(pending.session) == self.selected);
+        let anchor = pending.map(|pending| pending.anchor.clone());
+        let reject = self.reject.as_ref().filter(|_| pending.is_some());
+
+        let hooks = crate::delivery::Hooks {
+            close: Rc::new(
+                cx.listener(|this, _: &ClickEvent, window, cx| this.delivery_close(window, cx)),
+            ),
+            pick: Rc::new(cx.listener(
+                |this, dest: &crate::delivery::Dest, window, cx| {
+                    this.delivery_pick(dest, window, cx)
+                },
+            )),
+            tab: Rc::new(cx.listener(|this, tab: &crate::delivery::Tab, _, cx| {
+                this.delivery.set_tab(*tab);
+                cx.notify();
+            })),
+            retry_reject: Rc::new(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.delivery_retry_reject(window, cx)
+            })),
+            edit_local: Rc::new(cx.listener(|this, id: &String, _, cx| {
+                // 编辑 / 撤回的**实施**在发件箱抽屉里（那儿能看全文、能改长段文字），
+                // 面板只把人送过去 —— 不在这里长第二个编辑器。
+                this.outbox_begin_edit(id, cx);
+                this.outbox_open = true;
+                this.delivery.close();
+                cx.notify();
+            })),
+            retract_local: Rc::new(
+                cx.listener(|this, id: &String, _, cx| this.outbox_retract(id, cx)),
+            ),
+        };
+        let max_h = (window.viewport_size().height.as_f32() - 140.).max(220.);
+        let view = crate::delivery::View {
+            body: &body,
+            anchor: anchor.as_deref(),
+            reject,
+            max_h,
+            options: &options,
+            local: &local,
+            queue: queue.as_deref(),
+            outbox_len: self.outbox.len(),
+            cursor: self.delivery.cursor(),
+            tab: self.delivery.tab(),
+        };
+        Some(crate::delivery::render(view, &hooks))
+    }
+
+    /// 选中一个去向（面板里点一行 / `⏎` / `Alt ⏎` / `Tab` / `Del` 都走这里）。
+    fn delivery_pick(
+        &mut self,
+        dest: &crate::delivery::Dest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::delivery::Dest;
+        let Some(session) = self.selected else {
+            return;
+        };
+        match dest {
+            // 两条引擎去向都走 `send_with`：能力门、策略、锚、乐观气泡、发件箱退路
+            // 全在那一处，这里**不另开一条发送路径**。
+            Dest::FollowUp | Dest::Steer => {
+                let policy = if *dest == Dest::FollowUp {
+                    crate::outbox::BusyPolicy::FollowUp
+                } else {
+                    crate::outbox::BusyPolicy::Steer
+                };
+                let sent = self.send_with(None, Some(policy), window, cx);
+                log::info!("投递面板：{dest:?} → 发出={sent}");
+                // 没发出去（能力没声明 / 正文空）：面板**留着**，让人看见理由再挑。
+                if sent {
+                    self.delivery_close(window, cx);
+                }
+            }
+            Dest::Local => self.delivery_to_outbox(session, window, cx),
+            Dest::Keep => {
+                log::info!("投递面板：不发，正文留在输入框");
+                self.delivery_close(window, cx);
+            }
+        }
+    }
+
+    /// 「等这一轮结束」= **落本机发件箱**（不是引擎 queue）。
+    ///
+    /// 条目的忙时策略存 `queue`：补发时若引擎又忙，就按普通排队走（不冒充 followUp）。
+    /// 补发时机是 `run_settled`（这一轮真的收场了）—— 不靠「发出去的那一下」猜。
+    fn delivery_to_outbox(&mut self, session: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let anchor = crate::retry::anchor();
+        let n = self.outbox.enqueue(crate::outbox::Item::with_policy(
+            session,
+            &text,
+            anchor.clone(),
+            crate::local_store::now_secs(),
+            crate::outbox::BusyPolicy::Queue,
+            crate::outbox::AbortPolicy::Withdraw,
+        ));
+        log::info!("投递面板：落本机发件箱（会话 {session}，第 {n} 条，锚 {anchor}）");
+        self.outbox_persist("入队");
+        self.input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.sync_paste_baseline(cx);
+        self.draft_note_cleared(cx);
+        self.notify(
+            format!("已存进发件箱 · 第 {n} 条（这一轮结束后补发）"),
+            NoticeKind::Info,
+            cx,
+        );
+        self.delivery_close(window, cx);
+    }
+
+    /// `Ctrl ⏎` / 停止旁边那颗「追问」：一句直发 followUp，不弹面板。
+    ///
+    /// 返回「这一句到底有没有发出去」。能力没声明 → 不发空头支票，把面板打开
+    /// （那两行灰着写理由，本机两条照旧能走）。
+    fn send_follow_up(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.streaming {
+            // 没在生成时按它 = 普通发送（`Ctrl ⏎` 不该比回车更差）。
+            return self.send_with(None, None, window, cx);
+        }
+        if self
+            .disabled_reason(crate::capability::Feature::FollowUp)
+            .is_some()
+        {
+            log::info!("追问：followUp 没声明，改开投递面板（给理由，不悄悄换行为）");
+            return self.delivery_open(window, cx);
+        }
+        self.send_with(None, Some(crate::outbox::BusyPolicy::FollowUp), window, cx)
+    }
+
+    /// 同锚重试成功之后把输入框里那段**收回**（只在它还是同一段字时）。
+    ///
+    /// 409 时正文回到输入框（判据 8）；同锚重试发的是 `pending` 里那份，成功了
+    /// 输入框里那份就只是副本 —— 留着会让人以为还要再发一次。用户已经改过就一个字都不动。
+    fn clear_input_if_matches(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = text.trim();
+        if text.is_empty() || self.input.read(cx).value().trim() != text {
+            return;
+        }
+        // 排队等下一帧填回的那份也是这段字就一并撤掉（别让它在下一帧又填回来）。
+        if self
+            .draft_fill
+            .as_deref()
+            .is_some_and(|queued| queued.trim() == text)
+        {
+            self.draft_fill = None;
+        }
+        self.input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.sync_paste_baseline(cx);
+        self.draft_note_cleared(cx);
     }
 
     /// 连 SSE。**选中就一直连着**，断了按退避重连（0.8s→1.6s→3.2s→… 封顶 10s）；
@@ -4555,6 +5062,10 @@ impl Desktop {
                             this.live_messages.clear();
                             this.live_tools.clear();
                             this.sync_nav_floor();
+                            // Desk-A4（demo 07「等这一轮结束 · 本机待发」）：这一轮真的收场了，
+                            // 才轮到发件箱里那几条 —— 它们本来就是「排在本轮之后」而落的本机。
+                            // 在线才发（`outbox::next_step` 判），离线就在队列里等连接跃迁。
+                            this.flush_outbox(cx);
                             if drained.notices.answered && !this.user_stopped {
                                 // **只在窗口不在前台时响**：正看着它跑完，视觉反馈已经够了；
                                 // 而"发出去、切去干活、回来看见跑完了"正是这一声的全部意义。
@@ -4688,8 +5199,16 @@ impl Desktop {
         let anchor = self.pending.as_ref().map(|p| p.anchor.clone());
         // **发出去了才收红条**：`send_with` 可能被「正在生成」拦下，先清掉会让用户
         // 以为重试成功了（真踩过）。
-        if self.send_with(anchor, window, cx) {
+        let text = self.pending.as_ref().map(|p| p.text.clone());
+        if self.send_with(anchor, None, window, cx) {
             self.turn_error = None;
+            self.reject = None;
+            // Desk-A4（判据 8）：409 之后正文曾回到输入框；用同一锚重试成功要把
+            // 那段**收掉** —— 否则输入框里留着一份「看起来还要再发一次」的正文，
+            // 下次回车就落第二条（同锚重放不会多一条，但会白跑一次 HTTP）。
+            if let Some(text) = text {
+                self.clear_input_if_matches(&text, window, cx);
+            }
         } else {
             log::warn!("重试没发出去（可能还在生成中）");
         }
@@ -6559,7 +7078,10 @@ impl Desktop {
                         cx,
                     ))
                     // 发件箱抽屉：只盖聊天区（输入区还能用），版式全在 `outbox.rs`。
-                    .children(self.outbox_overlay(window, cx)),
+                    .children(self.outbox_overlay(window, cx))
+                    // Desk-A4（demo 07）：忙时投递面板盖在抽屉之上 —— 它是「这一句去哪儿」
+                    // 的最后一步，不能被底下的东西抢焦点。遮罩只盖聊天区，四栏仍在（D4）。
+                    .children(self.delivery_overlay(window, cx)),
             )
             // 这一轮的失败就地显示：红条 + 重试 + 收起。不占左栏那条「连不上引擎」的通道。
             // 按钮左锚、文字放最后（GPUI 里长文字会把它右边的东西顶出屏幕）。
@@ -6634,6 +7156,16 @@ impl Desktop {
                     // 面板在场时发送键是灰的：这时回车归面板，点它也不该发出 `/deep`。
                     can_send: !self.slash_visible(cx)
                         && !self.input.read(cx).value().trim().is_empty(),
+                    // 忙时「追问」那颗（demo 07）：能力门亮着且有字才画。
+                    can_follow_up: self.streaming
+                        && !self.slash_visible(cx)
+                        && !self.input.read(cx).value().trim().is_empty()
+                        && self
+                            .disabled_reason(crate::capability::Feature::FollowUp)
+                            .is_none(),
+                    // 门没开就把引擎那句原话摆在键位旁，不给一个按不动的假键。
+                    follow_up_reason: self
+                        .disabled_reason(crate::capability::Feature::FollowUp),
                     // 静默重试期间每重试一次闪一下（demo 04-B）：0 = 不闪。
                     pulse: self.retry.attempt(),
                 },
@@ -6649,6 +7181,10 @@ impl Desktop {
                     this.send(window, cx);
                 }),
                 cx.listener(|this, _: &ClickEvent, _window, cx| this.stop_generation(cx)),
+                // 忙时那颗「追问」：和 `Ctrl ⏎` 同一条路（一句直发 followUp）。
+                cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.send_follow_up(window, cx);
+                }),
                 self.slash_panel(cx),
                 // 工具行的三样注入件（设置 / 草稿历史 / 长粘贴钩子）打成一包，
                 // `render` 不再收 14 个散参数。

@@ -782,7 +782,6 @@ impl SessionState {
 
     /// 按 durable id 查一条 submission（Desk-A4：不再用单一 `pending` 代表全部）。
     /// 找不到 = 还没见过这条（快照没带、事件没到）—— 返回 `None`，不猜。
-    #[cfg_attr(not(test), expect(dead_code, reason = "Desk-A4 UI 消费（Composer 队列指示 / 失败对账）"))]
     pub fn submission(&self, id: i64) -> Option<&SubmissionState> {
         self.submissions
             .iter()
@@ -792,9 +791,8 @@ impl SessionState {
     /// 引擎队列序（Desk-A4）：`pi.inbox` 数组顺序解析好、靠 id 关联到 submission。
     ///
     /// 硬规矩 1（`inbox.rs`）：**数组顺序就是队列顺序**，客户端不按 id 重排；
-    /// 硬规矩 2：靠 id 关联，不用下标。UI（Composer 的排队指示 / 发件箱对照）
+    /// 硬规矩 2：靠 id 关联，不用下标。UI（投递面板的引擎队列页 / 发件箱对照）
     /// 只消费这一份，不拿 `submissions` 自己排。
-    #[cfg_attr(not(test), expect(dead_code, reason = "Desk-A4 UI 消费（Composer 队列指示 / 发件箱对照）"))]
     pub fn inbox_queue(&self) -> Vec<(nous_engine::InboxItem, Option<SubmissionState>)> {
         let Some(inbox) = &self.inbox else {
             return Vec::new();
