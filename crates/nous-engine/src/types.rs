@@ -155,6 +155,30 @@ pub struct Entry {
     pub extra: HashMap<String, serde_json::Value>,
 }
 
+impl Entry {
+    /// Desk-A6R1（#93）：这条 entry 当前是不是被排除在模型上下文之外。
+    ///
+    /// 读的是**引擎算完的投影字段**（`/v1/entries` 与首帧快照的 `entries[]` 上都有），
+    /// 不是客户端自己从审计 entry 推的：真相是一串 `pi.context-edit`（latest-wins 的
+    /// `omit` / `replace`），推导是引擎的事。
+    ///
+    /// 缺省 `false`：老引擎没有这个字段 = 没排除。
+    pub fn context_excluded(&self) -> bool {
+        self.extra
+            .get("contextExcluded")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    /// 让这条排除**生效**的那个 `pi.context-edit` entry 的 id（`contextExcludedBy`）。
+    /// `null` / 字段缺席 = 当前没被排除（restore 之后回到这个状态）。
+    pub fn context_excluded_by(&self) -> Option<i64> {
+        self.extra
+            .get("contextExcludedBy")
+            .and_then(serde_json::Value::as_i64)
+    }
+}
+
 /// `POST /v1/sessions/:id/messages` 的响应（不传 `waitMs` 时）。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]

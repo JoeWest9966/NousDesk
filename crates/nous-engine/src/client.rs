@@ -958,6 +958,40 @@ impl EngineClient {
         self.json(resp).await
     }
 
+    /// 上下文条目级排除 / 恢复（Desk-A6R1 / #93，内核 Nous#167）：
+    /// `POST /v1/sessions/:id/context/exclusions`，body `{action, entryIds, requestId}`，
+    /// 回 `{requestId, status, entryId, entryIds}`（[`crate::ContextExclusionsReceipt`]）。
+    ///
+    /// 一次调用 = 一次提交：引擎要么把整批写进一条 `pi.context-edit` entry，要么一条都不落。
+    /// `entry_ids` **原样发**（不排序、不去重 —— 规范顺序是引擎答的），`request_id` 是
+    /// 会话级幂等锚：同锚重放回第一次的回执，重试必须带同一个锚。
+    ///
+    /// 失败**不让这一层翻译**：400 / 404 / 409 的拆包走 [`crate::refusal_of`]（`gaps` 是
+    /// 机器可读的缺口表），其余状态原样是 `EngineError::Engine`。首版**忙时 409、不排队**
+    /// —— `EngineError::retryable()` 对 409 是 false，别在调用方无条件退避重发。
+    ///
+    /// 入口灰不灰由 `caps.agent.features.contextExclusions` 决定（Desk 侧那张门在
+    /// `capability.rs` 的 `Feature::ContextExclusions`）；今天部署引擎还没有这条端点
+    /// （`dead_paths.rs` 记着等票 Nous#167），所以调用点等引擎接线后再接。
+    pub async fn set_context_exclusions(
+        &self,
+        id: i64,
+        action: crate::ContextAction,
+        entry_ids: &[i64],
+        request_id: &str,
+    ) -> Result<crate::ContextExclusionsReceipt, EngineError> {
+        // 请求体只有一份形状（`ContextExclusionsRequest`）：现场另拼一个 `Body` 会
+        // 让「测试断言的那个键名」和「真发出去的键名」变成两份，迟早漂。
+        let body = crate::ContextExclusionsRequest::new(action, entry_ids.to_vec(), request_id);
+        let resp = self
+            .http
+            .post(self.url(&format!("v1/sessions/{id}/context/exclusions"))?)
+            .json(&body)
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
     pub async fn abort(&self, id: i64) -> Result<serde_json::Value, EngineError> {
         let resp = self
             .http
