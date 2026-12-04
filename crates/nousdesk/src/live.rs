@@ -2940,6 +2940,112 @@ mod tests {
         );
     }
 
+    /// 判据 2（#94 评审 SP-4 的哨兵）：重连快照覆盖**同一个 durable id** 的目标时，
+    /// 本地从 `edits` 推的灰态必须让位给引擎投影。
+    ///
+    /// 这条走的是 `app.rs:5498` 的真实路径 —— SSE 快照 → `live` → `history::merge`
+    /// （不是首帧/切会话的 `replace`）。同 id 的内容一旦被换掉，`contextExcluded`
+    /// 回 `false`、本机水位（`history::AUDITED_BY`）一起消失：快照是权威面。
+    #[test]
+    fn 重连快照按_durable_id_覆盖同一目标的灰态() {
+        let live = Live::new();
+        live.bind_session(1);
+        let mut entries: Vec<nous_engine::types::Entry> = Vec::new();
+
+        // 1) 目标是本机先收到的（`entry_appended` 的原始 record：正文在 model 里）。
+        feed(
+            &live,
+            SseEvent::EntryAppended {
+                entry: Some(nous_engine::sse::KindEntry {
+                    kind: "pi.assistant".into(),
+                    extra: std::collections::HashMap::from([
+                        ("id".into(), serde_json::json!(11)),
+                        (
+                            "model".into(),
+                            serde_json::json!([{
+                                "role": "assistant",
+                                "content": [{ "type": "text", "text": "two" }]
+                            }]),
+                        ),
+                    ]),
+                }),
+            },
+            5,
+        );
+        crate::history::merge(&mut entries, &live.drain().expect("目标进历史").history.unwrap());
+        assert!(entries.iter().all(|e| !e.context_excluded()));
+
+        // 2) omit 帧：目标当场灰（本地按 `edits` 推，因为原始 record 没有投影键）。
+        feed(
+            &live,
+            SseEvent::EntryAppended {
+                entry: Some(nous_engine::sse::KindEntry {
+                    kind: "pi.context-edit".into(),
+                    extra: std::collections::HashMap::from([
+                        ("id".into(), serde_json::json!(12)),
+                        (
+                            "edits".into(),
+                            serde_json::json!([{ "action": "omit", "target": 11 }]),
+                        ),
+                    ]),
+                }),
+            },
+            7,
+        );
+        crate::history::merge(&mut entries, &live.drain().expect("审计帧进历史").history.unwrap());
+        let target = entries.iter().find(|e| e.id == serde_json::json!(11)).unwrap();
+        assert!(target.context_excluded(), "omit 之后目标灰");
+        assert_eq!(target.context_excluded_by(), Some(12));
+        assert_eq!(
+            target.extra.get(crate::history::AUDITED_BY).and_then(|v| v.as_i64()),
+            Some(12),
+            "本机水位记着这条审计"
+        );
+
+        // 3) 重连：同一 id 的目标在快照里带着引擎投影 `false/null`（别人 restore 过）。
+        feed(
+            &live,
+            SseEvent::Snapshot(Box::new(nous_engine::Snapshot {
+                entries: vec![
+                    nous_engine::sse::SnapshotEntry {
+                        id: serde_json::json!(12),
+                        kind: "pi.context-edit".into(),
+                        model: Vec::new(),
+                        extra: std::collections::HashMap::from([
+                            ("text".into(), serde_json::json!("")),
+                            ("contextExcluded".into(), serde_json::json!(false)),
+                            ("contextExcludedBy".into(), serde_json::Value::Null),
+                        ]),
+                    },
+                    nous_engine::sse::SnapshotEntry {
+                        id: serde_json::json!(11),
+                        kind: "pi.assistant".into(),
+                        model: Vec::new(),
+                        extra: std::collections::HashMap::from([
+                            ("text".into(), serde_json::json!("two")),
+                            ("contextExcluded".into(), serde_json::json!(false)),
+                            ("contextExcludedBy".into(), serde_json::Value::Null),
+                        ]),
+                    },
+                ],
+                ..Default::default()
+            })),
+            40,
+        );
+        let snapshot = live.drain().expect("快照带历史").history.expect("快照历史");
+        crate::history::merge(&mut entries, &snapshot);
+        let target = entries.iter().find(|e| e.id == serde_json::json!(11)).unwrap();
+        assert!(
+            !target.context_excluded(),
+            "快照投影说没排除 → 合并后目标不许还灰着（SP-4）"
+        );
+        assert_eq!(target.context_excluded_by(), None);
+        assert!(
+            !target.extra.contains_key(crate::history::AUDITED_BY),
+            "快照盖掉本机水位，不留第二份记忆"
+        );
+    }
+
     /// 判据「fork 后不跨会话泄漏」：子会话的快照**整份替换**上一轮的增量 ——
     /// 父会话那些审计 / 灰态不会跟着流进来，只认子会话引擎给的投影。
     #[test]

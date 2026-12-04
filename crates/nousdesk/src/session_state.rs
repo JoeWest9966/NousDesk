@@ -662,7 +662,7 @@ impl SessionState {
             // Desk-A6R2（#94）：`pi.context-edit` 的 `edits` 也走这一帧，落点在
             // `history::merge` → `history::project_context_edit`（写条目上的引擎投影
             // 字段）。这里**不**记一份排除集合：灰态的真相是每条 entry 的
-            // `contextExcluded` / `contextExcludedBy`，重连快照整份盖掉。
+            // `contextExcluded` / `contextExcludedBy`，重连快照按 id 覆盖掉（`merge`）。
             SseEvent::EntryAppended { .. } => false,
             SseEvent::Snapshot(_) => {
                 log::warn!("snapshot 走了 apply_event（应该走 apply_snapshot）");

@@ -1,8 +1,9 @@
 //! Desk-A10（#89）：历史 / 目录 / 导出 / 搜索 / 列表摘要对**新增 entry 类型**的一致口径。
 //!
-//! 上游 `pi-durable` 的公开 entry 只有六种（`crates/Pi/Durable/src/session/entries.rs`
+//! 上游 `pi-durable` 的公开 entry 有七种（`crates/Pi/Durable/src/session/entries.rs`
 //! 的 `ALL`）：`pi.user` / `pi.assistant` / `pi.system` / `pi.tool-result` /
-//! `pi.reset` / `pi.compaction`。其余东西（`pi.live` 的 checkpoint、`pi.memo`、
+//! `pi.reset` / `pi.compaction` / `pi.context-edit`（#93 的审计记录，不是边界）。
+//! 其余东西（`pi.live` 的 checkpoint、`pi.memo`、
 //! `pi.signal`、`pi.usage`、`pi.ext`、`pi.inbox`、`pi.agent`）是**文档 / 任务 record**，
 //! 不是 entry —— 它们不该被当成聊天正文，也不该在导出里冒充一条消息。
 //!
@@ -84,7 +85,8 @@ impl BoundaryKind {
     }
 }
 
-/// 这些 kind 是**文档 / 任务 record**，不是 entry（上游 `entries.rs` 的 `ALL` 只有六种）。
+/// 这些 kind 是**文档 / 任务 record**，不是 entry（上游 `entries.rs` 的 `ALL` 有七种，
+/// 第七种 `pi.context-edit` 不在这里）。
 ///
 /// 名字放在这里而不是散在 UI 里：目录、导出、渲染、搜索要一起认同一张单子。
 /// 将来上游真出了一条新公开 entry，它不会命中这张单子，自然落 [`Kind::Unknown`]。
@@ -123,6 +125,30 @@ pub fn classify(kind: &str) -> Kind {
 /// 那条 record）。**它自己不是灰态**：灰态只看目标条目的投影字段。
 pub const CONTEXT_EDIT_KIND: &str = "pi.context-edit";
 
+/// 本机记的「这条目标最后被哪条审计（`pi.context-edit`）决定过」—— **水位，不是灰态**。
+///
+/// 引擎投影只在**被排除**时给 `contextExcludedBy`；restore 之后它变回 `null`，
+/// 于是「14 号 restore 已经是最后一次」这件事在引擎投影里没有痕迹。这个键就是补这
+/// 一格：迟到的旧 `omit` 帧（`live.rs` 去重窗口 2048 帧以外）拿 `12 < 14` 判不过，
+/// 不会把刚恢复的条目重新灰化（评审 SP-5）。
+///
+/// 它**不参与渲染**（灰态只看 `contextExcluded`），也会被下一份快照 / 分页 GET
+/// 整条覆盖 —— 引擎永远是权威面。
+pub const AUDITED_BY: &str = "contextAuditedBy";
+
+/// 「这条目标最后被哪条审计决定过」：引擎投影（`contextExcludedBy`）与本机水位取大。
+fn audited_by(entry: &Entry) -> Option<i64> {
+    let projected = entry.context_excluded_by();
+    let local = entry
+        .extra
+        .get(AUDITED_BY)
+        .and_then(serde_json::Value::as_i64);
+    match (projected, local) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 /// 把一条 `pi.context-edit` 的 `edits` 落到本机历史里的目标条目上（Desk-A6R2 / #94）。
 ///
 /// 这是判据 1 的落点：`entry_appended` 发的是**库里的原始 record**，带完整
@@ -133,14 +159,19 @@ pub const CONTEXT_EDIT_KIND: &str = "pi.context-edit";
 /// 四条不变量（改这里之前先读）：
 ///
 /// 1. **不存第二份排除表**：写的就是引擎那对投影键（`contextExcluded` /
-///    `contextExcludedBy`），不是另一张 `excluded_ids`。重连快照会把它们整份盖掉。
+///    `contextExcludedBy`），不是另一张 `excluded_ids`。重连快照按 durable id
+///    覆盖（`merge`，不是整份替换）时，投影键与本地水位一起被换掉。
 /// 2. **快照（投影面）优先**：带 `contextExcluded` 键的审计条目 = 引擎已经算过投影
 ///    （`/v1/entries` 与首帧 `snapshot.entries` 同一份），这里**不**再拿 `edits` 推一遍。
 ///    只有 `entry_appended` 的原始 record 没有投影键，才需要本地这一层。
-/// 3. **latest-wins 按审计 entry id**：目标已经被一条更新的审计决定
-///    （`contextExcludedBy` 更大）就不回头；同一条审计重放不改任何字节。
-///    restore 之后投影回到 `false/null`，本地不留第二份记忆 —— 顺序靠 SSE 的发布序
-///    + `live.rs` 的重复帧去重窗口（旧 `omit` 帧迟到重放不在这里的假设内）。
+/// 3. **latest-wins 按审计 entry id**：目标已经被一条更新的审计决定就不回头；
+///    同一条审计重放不改任何字节。比的是「最后一条落到这条目标上的审计 id」
+///    （`audited_by`）：被排除时它就是 `contextExcludedBy`，restore 之后
+///    `contextExcludedBy` 回 `null`，那个水位**留在**本机的 [`AUDITED_BY`] 键上 ——
+///    否则一条迟到的旧 `omit` 帧（`live.rs` 的去重窗口只有 2048 帧）会把刚
+///    restore 的条目重新灰化（评审 SP-5）。
+///    本机这一格不是第二份排除状态：`contextExcluded` 仍然是唯一灰态，快照 /
+///    `GET …/entries` 一到就把它连同水位一起盖掉（引擎说了算）。
 /// 4. 目标不在本机已加载的历史里 → 只留审计 entry，不猜、不造条目。下一份快照 /
 ///    分页 GET 会带引擎算好的投影（重连 / fork 后自动恢复）。
 ///
@@ -183,14 +214,19 @@ pub fn project_context_edit(entries: &mut [Entry], edit: &Entry) -> usize {
             continue;
         };
         // 不变量 3：更新的审计已经决定了这一条 / 这条审计已经落过 —— 不动。
-        if entry
-            .context_excluded_by()
-            .is_some_and(|prev| prev >= edit_id)
-        {
+        // 水位也含 restore：`contextExcludedBy` 回 null 之后，本机的 `AUDITED_BY`
+        // 还在，迟到的旧 `omit` 帧进不来。
+        if audited_by(entry).is_some_and(|prev| prev >= edit_id) {
             continue;
         }
         let wanted = (excluded, excluded.then_some(edit_id));
-        if (entry.context_excluded(), entry.context_excluded_by()) == wanted {
+        let same_projection = (entry.context_excluded(), entry.context_excluded_by()) == wanted;
+        let same_watermark = entry
+            .extra
+            .get(AUDITED_BY)
+            .and_then(serde_json::Value::as_i64)
+            == Some(edit_id);
+        if same_projection && same_watermark {
             continue;
         }
         entry
@@ -204,6 +240,10 @@ pub fn project_context_edit(entries: &mut [Entry], edit: &Entry) -> usize {
                 None => serde_json::Value::Null,
             },
         );
+        // 水位（不变量 3）：restore 之后也留着，挡住迟到的旧 omit 帧。
+        entry
+            .extra
+            .insert(AUDITED_BY.into(), serde_json::Value::from(edit_id));
         changed += 1;
     }
     changed
@@ -583,7 +623,6 @@ mod tests {
         }
     }
 
-
     /// 一条被排除的目标：`contextExcluded: true` + 决定它的审计 id（引擎投影形状）。
     fn gray(id: i64, by: i64) -> Entry {
         with_projection(e(json!(id), "pi.assistant", "two"), true, Some(json!(by)))
@@ -795,7 +834,6 @@ mod tests {
         assert_eq!(out[1].kind, "pi.assistant");
     }
 
-
     /// Desk-A6R2（#94）判据 1：上下文排除走**既有** `entry_appended` 帧 ——
     /// 一帧到位，目标当场变灰（`contextExcluded` + 决定它的审计 id），
     /// 不需要第二次 `GET /v1/entries`。审计 entry 自己也进历史（审计可见）。
@@ -833,6 +871,61 @@ mod tests {
         assert_eq!(target.context_excluded_by(), None, "审计指针回到 null");
     }
 
+    /// 判据 2 / 评审 SP-5：restore 会把 `contextExcludedBy` 清回 `null`（引擎投影形状），
+    /// 但「最后一次审计是 13 号 restore」这件事留在本机水位 [`AUDITED_BY`] 上 ——
+    /// 一条**迟到**的旧 `omit` 帧（`live.rs` 去重窗口 2048 帧以外重放）不许把刚恢复的
+    /// 条目重新灰化；水位只挡旧的，**新的** `omit` 照常生效。
+    #[test]
+    fn restore_之后迟到的旧_omit_帧不再灰化() {
+        let mut entries = vec![
+            e(json!(10), "pi.user", "one"),
+            e(json!(11), "pi.assistant", "two"),
+        ];
+        merge(
+            &mut entries,
+            &[audit(12, json!([{ "action": "omit", "target": 11 }]))],
+        );
+        merge(
+            &mut entries,
+            &[audit(
+                13,
+                json!([{ "action": "replace", "target": 11, "messages": [] }]),
+            )],
+        );
+        let target = entries.iter().find(|x| x.id == json!(11)).unwrap();
+        assert!(!target.context_excluded(), "restore 之后不再是灰的");
+        assert_eq!(
+            target.context_excluded_by(),
+            None,
+            "投影形状照引擎：没被排除时 contextExcludedBy 是 null"
+        );
+        assert_eq!(
+            target.extra.get(AUDITED_BY).and_then(|v| v.as_i64()),
+            Some(13),
+            "水位留着：最后一次落到这条目标的是 13 号 restore"
+        );
+
+        // 12 号那条旧 omit 帧迟到重放（去重窗口外的重复帧拦不住，见 `live.rs`）。
+        merge(
+            &mut entries,
+            &[audit(12, json!([{ "action": "omit", "target": 11 }]))],
+        );
+        let target = entries.iter().find(|x| x.id == json!(11)).unwrap();
+        assert!(
+            !target.context_excluded(),
+            "restore 之后迟到的旧 omit 不许重新灰化（评审 SP-5）"
+        );
+
+        // 水位只挡旧的：14 号新 omit 照常生效。
+        merge(
+            &mut entries,
+            &[audit(14, json!([{ "action": "omit", "target": 11 }]))],
+        );
+        let target = entries.iter().find(|x| x.id == json!(11)).unwrap();
+        assert!(target.context_excluded(), "新的 omit 比水位新，必须生效");
+        assert_eq!(target.context_excluded_by(), Some(14));
+    }
+
     /// latest-wins：已经由**更新**的审计决定的灰态，不被迟到的旧审计改回来。
     #[test]
     fn 迟到的旧审计不能盖掉已生效的新编辑() {
@@ -864,7 +957,7 @@ mod tests {
         assert_eq!(&before, after, "重放不动目标一个字节");
     }
 
-    /// 判据 2：重连 / resync 的快照**整份替换**时以引擎投影为准 ——
+    /// 判据 2：重连 / resync 的快照**按 durable id 覆盖**（`merge`）时以引擎投影为准 ——
     /// 即使同一批里带着审计记录的 `edits`，目标的 `contextExcluded: false` 说了算。
     #[test]
     fn 快照的投影优先于本地推的灰态() {
@@ -883,6 +976,10 @@ mod tests {
             "快照是权威面：本地从 edits 推的灰态不许盖过引擎投影"
         );
         assert_eq!(target.context_excluded_by(), None);
+        assert!(
+            !target.extra.contains_key(AUDITED_BY),
+            "本机水位也只是缓存：快照一到就被整条盖掉（它不是第二份真相）"
+        );
     }
 
     /// 审计帧点名一条**不在本机历史里**的目标：不动别的条目、不凭空造目标。
