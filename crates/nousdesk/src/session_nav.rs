@@ -671,7 +671,6 @@ mod tests {
         assert_eq!(all[0].text, "问");
     }
 
-
     /// 一条不在当前上下文里的目标（引擎投影形状：`contextExcluded` + 谁排除的）。
     fn gray(mut entry: Entry, by: i64) -> Entry {
         entry

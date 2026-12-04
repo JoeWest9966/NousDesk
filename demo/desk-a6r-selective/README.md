@@ -33,9 +33,13 @@ demo/desk-a6r-selective/preview.html          ← 双击这个
   - `Reset`：在 `context.startEntryId` 之前，只能 fork / 往回翻，**不是 restore**。
 - **连续、同成因**的灰轮合并成一条带；中间夹非灰轮或换成因就断段。
 - **部分排除**不算整轮灰，只标「N 条已排除」。
-- 写路径照已落地的 `POST /v1/sessions/:id/context/exclusions`：一次请求一条审计 entry、
-  批量全成或全不成、工具调用组半选 → 400 + `gaps`、忙时 **409 不排队**、同 `requestId`
-  重放原样返回第一次回执（`entryId: 0` = 没变化）。
+- 写路径照 `Nous#167` 的契约画（**未上线** —— 今天的部署引擎（0.1.50）没有
+  `POST /v1/sessions/:id/context/exclusions`，`wire.md` 与 `dead_paths.rs` 都记着这条等票）：
+  一次请求一条审计 entry、批量全成或全不成、工具调用组半选 → 400 + `gaps`、忙时
+  **409 不排队**、同 `requestId` 重放原样返回第一次回执（`entryId: 0` = 没变化）。
+- 因此入口灰态不是装饰：`capabilities.agent.features.contextExclusions` 声明 `false`
+  或没声明时入口一律灰（理由「服务端未声明这个功能」）；**真引擎上今天一律灰**，
+  demo 里的 `true` 档是引擎接线后的样子。
 - reset 照 Desk wire：忙时 `status: "queued"`，工具轮边界落地（不是 409）。
 - demo 不存第二份排除表：灰态全部由内存里的假投影（`contextExcluded` /
   `contextExcludedBy` + `context.startEntryId`）派生。

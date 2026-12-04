@@ -280,11 +280,6 @@ async fn plugin_surface_checks(
     }
 }
 
-/// `GET /v1/modules/updates`（Nous#94 / Desk#22）：**要么 404，要么自洽**。
-///
-/// 这里**不判「谁新」**（那是 `nousdesk::version` 的纯函数，`version.rs` 里穷举过）；
-/// 只钉两件事：老引擎那条 404 真的长得像「没有这条端点」（客户端据此整块不出现），
-/// 新引擎的回包能被客户端的 `UpdateModule` 读懂、且三处口径没有自相矛盾。
 /// Desk-A6R1（#93）：上下文条目级排除的**对表**（协议层 + 等票台账）。
 ///
 /// 票面判据「真 `_routes` 与 capabilities 夹具对表，死路径不计通过」在这里落成两条：
@@ -323,6 +318,11 @@ async fn context_exclusions_checks(client: &EngineClient) {
     );
 }
 
+/// `GET /v1/modules/updates`（Nous#94 / Desk#22）：**要么 404，要么自洽**。
+///
+/// 这里**不判「谁新」**（那是 `nousdesk::version` 的纯函数，`version.rs` 里穷举过）；
+/// 只钉两件事：老引擎那条 404 真的长得像「没有这条端点」（客户端据此整块不出现），
+/// 新引擎的回包能被客户端的 `UpdateModule` 读懂、且三处口径没有自相矛盾。
 async fn updates_checks(client: &EngineClient) {
     match client.module_updates(false).await {
         // 老引擎（0.2.0 之前）：axum 的空 404。**这不是失败**，是「整块不出现」的前提。
@@ -651,7 +651,7 @@ async fn reset_scenario_checks(client: &EngineClient) {
 /// 场景引擎由 `check-desk.sh` 用 `NOUS_FAUX_SCENARIO=compaction` 起：上下文边界是
 /// `pi.compaction`（摘要 entry id=20，`parent`/`head` = 第一条保留的 entry 10），
 /// 压缩后还有一条 `pi.user`（21）。这里钉三件 Desk 侧一致性依赖的引擎事实：
-/// 1. `entries[]` 只有六种公开 entry kind（内部 record 不混进来）；
+/// 1. `entries[]` 只有七种公开 entry kind（含 `pi.context-edit`；内部 record 不混进来）；
 /// 2. compaction entry 带摘要正文 + `head` 边界（不是用户消息 / assistant 回答）；
 /// 3. 未读水位由引擎算：`POST /v1/read` 回 0，重复标记不倒退。
 async fn history_scenario_checks(client: &EngineClient) {

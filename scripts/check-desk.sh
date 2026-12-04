@@ -452,7 +452,7 @@ for assert_name in approval.pending.task approval.pending.checkpoint approval.pe
 done
 # Desk-A10（#89）：历史一致性场景 —— 独立引擎实例（NOUS_FAUX_SCENARIO=compaction），
 # 钉「context 边界是 pi.compaction（不是 reset）、摘要 entry 带 head、entries 只有
-# 六种公开 kind、未读水位由引擎算且重复标记不倒退」。
+# 七种公开 kind（含 pi.context-edit）、未读水位由引擎算且重复标记不倒退」。
 HISTORY_WORK="$(mktemp -d /tmp/desk-history.XXXXXX)"
 HISTORY_SERVER_PID=""
 cleanup_history() {

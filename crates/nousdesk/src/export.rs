@@ -9,9 +9,11 @@
 //!
 //! [`Opts::view`] 是显式选择，**不可混称**：`View::Full`（默认，审计面）一条不丢，
 //! 被 `contextExcluded` 的条目上标「已从模型上下文排除（审计 #N）」；`View::Active`
-//! （取材面）只导出当前分支模型看得见的条目，不写标注、不写审计行。文件头带视图名。
-//! `Active` 的口径只按条目级排除 —— reset / compaction 的上下文起点归目录灰段，
-//! 不把第二个边界概念塞进导出（#94「不新增第二边界概念」）。
+//! （未排除面）只导出没被条目级排除的条目，不写标注、不写审计行。文件头带视图名。
+//! `Active` 的口径**只按条目级排除** —— reset / compaction 的上下文起点归目录灰段，
+//! 不把第二个边界概念塞进导出（#94「不新增第二边界概念」）。所以它的名字是
+//! 「仅未排除条目」，不叫「仅有效上下文」：reset 之前的整段原文**仍会**出现在这份
+//! 导出里（评审 SP-2，`decisions.md` 记了为什么先这样）。
 //!
 //! ## 已知限制：思考块（先看这段再动这里）
 //!
@@ -40,17 +42,21 @@ use crate::templates::{export_dir, sanitize_file_name};
 /// 导出视图（Desk-A6R2 / #94 判据 4）。**两种不可混称**：
 ///
 /// 它们在文件头、内容、计数上都不同 —— 「完整历史」是审计面（一条不丢、
-/// 被排除的标出来），「仅有效上下文」是取材面（只留当前分支模型看得见的）。
+/// 被排除的标出来），「仅未排除条目」只留没被条目级排除的条目。
 /// 不许偷偷过滤，也不许把前者当后者卖。
+///
+/// 名字按**实际口径**取：`Active` 不裁 reset / compaction 起点（那是目录灰段的事），
+/// 所以它不能叫「仅有效上下文」（评审 SP-2）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
     /// 完整历史：所有公开 entry 都在，被排除的条目上标注「已从模型上下文排除」。
     Full,
-    /// 仅有效上下文：`contextExcluded: true` 的条目不导出（它们还在库里，不是删了）。
+    /// 仅未排除条目：`contextExcluded: true` 的条目不导出（它们还在库里，不是删了）。
     ///
     /// 口径只按**条目级排除**（`contextExcluded`）；reset / compaction 的上下文
     /// 起点是另一个边界概念，由目录的灰段表达（`session_nav::GrayCause`），
-    /// 不在这里再编一套（#94 判据「不新增第二边界概念」）。
+    /// 不在这里再编一套（#94 判据「不新增第二边界概念」）。因此 reset 之前的原文
+    /// **仍会**导出 —— 名字说「未排除」，不说「模型真正看的全部」。
     Active,
 }
 
@@ -59,7 +65,7 @@ impl View {
     pub fn label(self) -> &'static str {
         match self {
             Self::Full => "完整历史（标注排除）",
-            Self::Active => "仅有效上下文",
+            Self::Active => "仅未排除条目",
         }
     }
 }
@@ -96,12 +102,12 @@ impl Opts {
         }
     }
 
-    /// 「仅有效上下文」视图（工具 / 系统提示开关照旧全开）。
+    /// 「仅未排除条目」视图（工具 / 系统提示开关照旧全开）。
     ///
     /// 右键菜单的「导出范围」由 #92 / #95 定案后接入；数据层先把它做对。
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "导出菜单的「仅有效上下文」入口由 #92/#95 接入")
+        expect(dead_code, reason = "导出菜单的「仅未排除条目」入口由 #92/#95 接入")
     )]
     pub fn active_only(stamp: impl Into<String>) -> Self {
         Self {
@@ -133,7 +139,7 @@ pub fn export_markdown(session: &Session, entries: &[Entry], opts: Opts) -> Stri
             // 文档 / 任务 record，不是 entry —— 不许因为「未知 kind 全导出」漏成正文。
             continue;
         }
-        // 判据 4：「仅有效上下文」只留当前分支模型看得见的条目。
+        // 判据 4：「仅未排除条目」只留没被条目级排除的条目。
         // 排除 = 不画，但**不是删除**（条目还在库里，restore 就回来）。
         if opts.view == View::Active && entry.context_excluded() {
             continue;
@@ -150,7 +156,7 @@ pub fn export_markdown(session: &Session, entries: &[Entry], opts: Opts) -> Stri
             blocks.push(compaction_boundary(&text));
             continue;
         }
-        // 审计记录：完整历史里留一行（它是条目为什么灰的出处）；仅有效上下文里
+        // 审计记录：完整历史里留一行（它是条目为什么灰的出处）；仅未排除条目里
         // 它不是模型取材的一部分，不写。
         if kind == Kind::ContextEdit {
             if opts.view == View::Full {
@@ -737,7 +743,6 @@ mod tests {
         assert!(doc.contains("· 1 条消息"), "{doc}");
     }
 
-
     /// 一条被排除的目标（引擎投影形状：`contextExcluded` + 谁排除的）。
     fn excluded(id: i64, kind: &str, text: &str, by: i64) -> Entry {
         let mut entry = entry_with_id(id, kind, text);
@@ -779,9 +784,9 @@ mod tests {
         assert!(doc.contains("· 2 条消息"), "审计记录不算消息：{doc}");
     }
 
-    /// 判据 4：「仅有效上下文」只留模型真正看得见的条目；排除的正文与审计记录都不写。
+    /// 判据 4：「仅未排除条目」只留没被条目级排除的条目；排除的正文与审计记录都不写。
     #[test]
-    fn 仅有效上下文剔除排除条目() {
+    fn 仅未排除条目剔除排除条目() {
         let s = sess("有效", None);
         let entries = vec![
             entry_with_id(10, "pi.user", "问"),
@@ -789,10 +794,10 @@ mod tests {
             audit(12),
         ];
         let doc = export_markdown(&s, &entries, Opts::active_only("2026-11-30 14:02"));
-        assert!(doc.contains("仅有效上下文"), "{doc}");
+        assert!(doc.contains("仅未排除条目"), "{doc}");
         assert!(doc.contains("**我：** 问"), "上下文里的照常导出：{doc}");
         assert!(!doc.contains("这条被排除了"), "排除的条目不许混进来：{doc}");
-        assert!(!doc.contains("⚠"), "仅有效上下文里没有「标注排除」这回事：{doc}");
+        assert!(!doc.contains("⚠"), "仅未排除条目里没有「标注排除」这回事：{doc}");
         assert!(!doc.contains("上下文编辑"), "审计记录不是取材：{doc}");
         assert!(doc.contains("· 1 条消息"), "{doc}");
     }
@@ -810,9 +815,9 @@ mod tests {
         let full = export_markdown(&s, &entries, opts());
         let active = export_markdown(&s, &entries, Opts::active_only("2026-11-30 14:02"));
         assert!(full.contains("完整历史（标注排除）"));
-        assert!(!full.contains("仅有效上下文"), "完整历史不许自称仅有效上下文");
-        assert!(active.contains("仅有效上下文"));
-        assert!(!active.contains("完整历史"), "仅有效上下文不许自称完整历史");
+        assert!(!full.contains("仅未排除条目"), "完整历史不许自称仅未排除条目");
+        assert!(active.contains("仅未排除条目"));
+        assert!(!active.contains("完整历史"), "仅未排除条目不许自称完整历史");
         assert_ne!(full, active);
     }
 
@@ -836,7 +841,7 @@ mod tests {
         assert!(active.contains("**assistant：** 答"));
         // 两份只差文件头那一行视图名（其余逐字相同）。
         assert_eq!(
-            full.replace("完整历史（标注排除）", "仅有效上下文"),
+            full.replace("完整历史（标注排除）", "仅未排除条目"),
             active
         );
     }

@@ -80,10 +80,10 @@ const DATA = {
       ]
     },
     {
-      no: 7, day: '今天', time: '11:20', title: '导出「仅有效上下文」会把 reset 之前的也滤掉吗',
+      no: 7, day: '今天', time: '11:20', title: '导出「仅未排除条目」会把 reset 之前的也滤掉吗',
       entries: [
-        { id: 40, kind: 'user', tok: 148, text: '导出「仅有效上下文」会把 reset 之前的也滤掉吗？' },
-        { id: 41, kind: 'assistant', tok: 588, text: '不会：Active 只按条目级排除；reset 归目录灰段，两件事不混称。完整历史仍然一条不丢，只加「已排除」标注。' }
+        { id: 40, kind: 'user', tok: 148, text: '导出「仅未排除条目」会把 reset 之前的也滤掉吗？' },
+        { id: 41, kind: 'assistant', tok: 588, text: '不会：Active 只按条目级排除，所以视图叫「仅未排除条目」而不是「仅有效上下文」；reset 归目录灰段，两件事不混称。完整历史仍然一条不丢，只加「已排除」标注。' }
       ]
     },
     {
@@ -1545,7 +1545,7 @@ function pageHeader() {
     '<p class="lede">骨架是 Desk 的<b>真实四栏</b>：图标条 <code>56</code> →「会话列表 <code>253</code>」→「你问过的 <code>240</code>」→ 聊天区（1280×800 默认窗口）。聊天区只画最近 4 轮的短主视图，更早的在「展开」里；工具卡用已定案的 <b>#81 方案 12</b>（聚合卡 ⇄ 左侧刻度时间轴）。<br>' +
     '本票只改<b>上下文挑选这一层</b>：单条 ⊘、勾选批量、灰化与合并、reset 全量、handoff 自动边界、忙时排队 / 409、入口灰态。十套方案共用同一份引擎状态机：' +
     '<b>灰 = 模型已经不看这条</b>；<b>连续、同成因</b>的灰轮合并成一条带；<b>Excluded</b>（条目级排除，可 restore）与 <b>Reset</b>（在 <code>context.startEntryId</code> 之前，只能 fork / 往回翻）两种成因分开，中间夹非灰轮就断段。' +
-    '数据形状照 #94 的投影派生（<code>gray</code> / <code>gray_segment</code> / <code>excluded</code>），写路径照已落地的 <code>POST /v1/sessions/:id/context/exclusions</code>（200 / 400+gaps / 409 / 幂等重放；忙时<b>不排队</b>），reset 仍走 <code>context.startEntryId</code>，不新增第二个边界概念。</p>';
+    '数据形状照 #94 的投影派生（<code>gray</code> / <code>gray_segment</code> / <code>excluded</code>），写路径照 <code>Nous#167</code> 的契约画（<b>未上线</b>：今天的部署引擎没有 <code>POST /v1/sessions/:id/context/exclusions</code>；能力声明 false 时入口一律灰，真引擎上今天就是灰的）；回执口径（200 / 400+gaps / 409 / 幂等重放；忙时<b>不排队</b>），reset 仍走 <code>context.startEntryId</code>，不新增第二个边界概念。</p>';
 }
 
 function legend() {

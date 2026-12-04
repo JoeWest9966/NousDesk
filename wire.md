@@ -93,8 +93,9 @@ Nous 已重写成 Rust（一个进程 `nous-app`，`board` / `block` / `resolve`
   这条 entry 现在是不是被排除在模型上下文之外，以及**让这次排除生效的**
   `pi.context-edit` entry id。`restore` 之后回到 `false` / `null`；老引擎两个键都缺席
   = 没排除（读法是**缺省即否**，`nous_engine::types::Entry::context_excluded`）。
-  这是引擎算完的投影**结论**。重连 / resync / fork 后**只信这里**（快照整份替换，
-  本地灰态跟着一起被盖掉）。唯一的本地写入是 `entry_appended` 的 `pi.context-edit`
+  这是引擎算完的投影**结论**。重连 / resync / fork 后**只信这里** —— 桌面端的落点是
+  `history::merge`：快照是**按 durable id 覆盖**（同一 id 的内容换掉），不是把本地历史
+  整份丢弃，所以投影键跟着同 id 的替换一起被盖掉。唯一的本地写入是 `entry_appended` 的 `pi.context-edit`
   帧（Desk-A6R2 / #94）：那帧没有投影键，Desk 把 `edits` 落到**目标条目自己的**
   这对字段上（latest-wins 按审计 entry id），**不另存一张排除表**。
   `items[]` **不带** `edits` —— 审计原文只能从 `entry_appended` 那帧或投影字段看。
@@ -314,7 +315,7 @@ body `{ content, requestId?, waitMs?, whenBusy?, onAbort? }`。
 |---|---|---|
 | `session` | `GET /v1/sessions` 里那一条 | 同前 |
 | `generation.message` | 正在生成的半截消息（= `live.generation.message`） | 同前 |
-| `entries` | entry 历史，**新的在前**；唯一的时间源。每条带 `contextExcluded` / `contextExcludedBy` 投影（#93，加法键；老引擎缺席 = 没排除）。**#94：这份投影是权威面** —— 重连 / resync / fork 后整份盖掉本地灰态 | 同前 |
+| `entries` | entry 历史，**新的在前**；唯一的时间源。每条带 `contextExcluded` / `contextExcludedBy` 投影（#93，加法键；老引擎缺席 = 没排除）。**#94：这份投影是权威面** —— 重连 / resync / fork 后按 durable id 覆盖本地灰态（`history::merge`，逐 id 替换而不是丢掉整份历史） | 同前 |
 | `live` | **完整 `pi.live`**：`run`（`taskId` / `inputs` / `turns` / `first` / `afterRun` / `yield`）、`generation`（`attempt` / `startedAt` / `message` / `retry` / `deferred`）、`tools`、`nestedTools`、`compactions`、`compactionFailure`、`runFailure`。**这一项缺席 = 这条会话没有 `pi.live` 文档**（空会话 / run 从没跑过），不是 `{}` —— 判据是「`pi.live` 文档在不在」，不是「声明了就必须有」（真机踩过，见 `坑.md`） | 加法键 |
 | `tasks` | 活的 `tasks` 记录（`status != "terminal"`），id 升序 | 加法键 |
 | `submissions` | 还没收场的提交（`queued` / `placed` / `unanswered`），**id 升序 = 队列顺序** | 加法键 |
