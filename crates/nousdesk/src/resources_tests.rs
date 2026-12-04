@@ -148,7 +148,8 @@ mod tests {
         assert_eq!(ext_rows(exts_only(&exts), None, Some("@legacy"), "").len(), 1);
         assert_eq!(ext_rows(exts_only(&exts), None, Some("@on"), "").len(), 1);
         assert_eq!(ext_rows(exts_only(&exts), None, Some("@stopped"), "").len(), 1);
-        assert_eq!(ext_rows(exts_only(&exts), None, Some("@bad"), "").len(), 2);
+        // `@bad` 只数**真坏了的**：`off-one` 是手动停止，已经单列到 `@stopped`。
+        assert_eq!(ext_rows(exts_only(&exts), None, Some("@bad"), "").len(), 1);
         assert_eq!(ext_rows(exts_only(&exts), None, None, "跑着").len(), 1, "搜索看 summary");
         assert_eq!(counts(None, None, Some(exts_only(&exts))).2, 4);
     }
