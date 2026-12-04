@@ -2174,13 +2174,24 @@ impl Desktop {
         let Some(prev) = prev else {
             return;
         };
-        // 正在流的那条会话不算：它的"完成"由 SSE 那条路（`drained.done`）响，
+        // 正在流的那条会话不算：它的"完成"由 SSE 那条路（`drained.run_settled`）响，
         // 这里再算一次就是两声。
-        let bumped = bumped_sessions(&prev, &next, self.stream_for);
-        if bumped == 0 {
+        let bumped = bumped_ids(&prev, &next, self.stream_for);
+        if bumped.is_empty() {
             return;
         }
-        crate::sound::chime_background(self.sound, bumped);
+        // Desk-A10（#89）判据 9：未读角标与桌面通知**同一个数**（都来自引擎
+        // `/v1/unread` 的水位）：一次水位上涨 = 一次提示，重复轮询不再响。
+        let mut names: Vec<String> = bumped
+            .iter()
+            .filter_map(|id| self.sessions.iter().find(|s| s.id == *id))
+            .map(|s| s.name.clone())
+            .collect();
+        if names.is_empty() {
+            names.push(format!("{} 条会话", bumped.len()));
+        }
+        crate::notifier::deliver(crate::notifier::unread_notice(&names, bumped.len() as u64));
+        crate::sound::chime_background(self.sound, bumped.len());
     }
 
     /// 定时重读 `/v1/sessions`。聚焦才拉、流式中不拉。
@@ -2484,23 +2495,24 @@ impl Desktop {
                 match result {
                     Some(Ok(entries)) => {
                         // 引擎给的新的在前，聊天区要旧的在上。
-                        this.entries = entries.items.into_iter().rev().collect();
-                        // Desk-A11（#90）判据 7：历史整份替换时，**未 durable 的乐观气泡
-                        // 不许被吞掉** —— 正在跑的轮子里本地插的那条（id=null）还没落
-                        // 引擎账，整份替换不能把它抹掉（重连 / 重拉历史中途它还在飞）；
-                        // 已 durable 的话引擎回包里带真 id，重插的永远是 null，不存在
-                        // 重复插入。轮子收场后的那次重拉不在这个分支里（乐观账已清）。
-                        if this.run_live || this.streaming {
-                            for text in this.optimistic.values() {
-                                this.entries.push(nous_engine::types::Entry {
-                                    id: serde_json::Value::Null,
-                                    kind: "pi.user".into(),
-                                    text: Some(text.clone()),
-                                    parent: None,
-                                    extra: Default::default(),
-                                });
-                            }
-                        }
+                        let incoming: Vec<Entry> = entries.items.into_iter().rev().collect();
+                        // Desk-A10（#89）判据 1：历史整份替换时按 durable id 去重、
+                        // 与乐观气泡对账 —— `run.inputs` 已收下的 submission 不再
+                        // 补本地气泡（它的真实 entry 已经在历史里），未接管的才补。
+                        // Desk-A11（#90）判据 7 的「未 durable 气泡不许被吞」仍成立：
+                        // 未 placed 的那条正是补进来的。轮子收场后的重拉乐观账已清。
+                        let optimistic: Vec<(i64, String)> = if this.run_live || this.streaming {
+                            this.optimistic
+                                .iter()
+                                .map(|(id, text)| (*id, text.clone()))
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        let placed: std::collections::HashSet<i64> =
+                            this.live_state.placed_inputs().into_iter().collect();
+                        this.entries = crate::history::replace(&incoming, &optimistic, &placed);
+                        this.sync_nav_floor();
                         // D4：气泡卡片的 bytes/mime 真相在 `GET /v1/resources/:id`。
                         // entries 到手后再按正文里的引用补元数据（缓存命中不重复拉）。
                         this.load_resource_refs(cx);
@@ -3497,6 +3509,8 @@ impl Desktop {
                     parent: None,
                     extra: Default::default(),
                 });
+                // Desk-A10（#89）判据 5：活跃轮次的起点立起来，KEEP=12 不裁它。
+                self.sync_nav_floor();
                 (text, crate::retry::anchor())
             }
             Some(anchor) => match self.pending.clone().filter(|p| p.session == id) {
@@ -4354,6 +4368,7 @@ impl Desktop {
                         };
                         last_change = std::time::Instant::now();
                         idle_snapshot = drained.state.idle_snapshot;
+<<<<<<< HEAD
                         // Desk-A3（#82）：审批中心能不能答跟着能力表走 —— 判定只在
                         // `capability.rs`（`SignalPolicy::from_caps` 调 `agent_gate`），
                         // 这里只把策略交给 `Live`，不另判一次。
@@ -4401,6 +4416,30 @@ impl Desktop {
                                     refusal.message
                                 );
                             }
+=======
+                        // Desk-A10（#89）判据 6：只有**本来就在底部**才跟随新内容。
+                        // 用户翻着旧账时，`entry_appended` / 重连快照 / 压缩边界
+                        // 都不许把他甩到底部（未读也不因此变化 —— 水位归引擎）。
+                        let follow = crate::history::follow_bottom(
+                            this.scroll.offset().y.as_f32(),
+                            this.scroll.max_offset().y.as_f32(),
+                            this.scroll.bounds().size.height.as_f32(),
+                        );
+                        // 判据 1：增量 / 重连快照带来的条目按 durable id 并进历史
+                        // （`entry_appended` 不再等下一次整份重拉）。
+                        if let Some(history) = &drained.history {
+                            // 快照 / entry_appended 的原始 record 带 `model[].timestamp`：
+                            // 目录的时间源就补在这里（缺的不编，归「更早」）。
+                            for entry in history {
+                                if let Some(at) = crate::history::entry_time(entry)
+                                    && let Some(id) = crate::history::key(entry)
+                                {
+                                    this.nav.times.entry(id).or_insert(at);
+                                }
+                            }
+                            crate::history::merge(&mut this.entries, history);
+                            this.sync_nav_floor();
+>>>>>>> feat/desk-a10-history
                         }
                         // Desk-A5（#84）：run 在场与否 + 任务带 `abortRequested` ——
                         // 停止状态机的 durable 证据（重连 / Desk 重启 / 引擎重启后
@@ -4432,6 +4471,38 @@ impl Desktop {
                         // submission retroactively 改成失败（#80 判据 5/6）。
                         for (task_id, why) in &drained.notices.background_failures {
                             log::warn!("后台任务失败（taskId={task_id}，不动前台）：{why}");
+                            // Desk-A10（#89）判据 9：后台任务（afterRun / compaction /
+                            // 后台工具）失败**另发桌面通知**，不冒充前台红条、不响
+                            // 完成音。同一条失败由状态机只记一次（重放不再响）。
+                            let name = this
+                                .sessions
+                                .iter()
+                                .find(|s| s.id == id)
+                                .map(|s| s.name.clone())
+                                .unwrap_or_else(|| format!("会话 {id}"));
+                            crate::notifier::deliver(Some(
+                                crate::notifier::background_failure_notice(
+                                    &name, *task_id, why,
+                                ),
+                            ));
+                        }
+                        // Desk-A10（#89）判据 9：审批 / 等待键**新到达**才通知一次
+                        // （状态机在快照对比里记；重复快照不再进这张单）。
+                        for approval in &drained.notices.approvals {
+                            if this.focused {
+                                continue;
+                            }
+                            let name = this
+                                .sessions
+                                .iter()
+                                .find(|s| s.id == id)
+                                .map(|s| s.name.clone())
+                                .unwrap_or_else(|| format!("会话 {id}"));
+                            crate::notifier::deliver(Some(crate::notifier::approval_notice(
+                                &name,
+                                &approval.signal,
+                                &approval.key,
+                            )));
                         }
                         // Desk-A5（#84）：被 abort 撤回的排队输入（`onAbort: withdraw`）
                         // —— 撤掉对应的乐观气泡；`keep` 的项不在这张单里，留在队列里
@@ -4452,7 +4523,9 @@ impl Desktop {
                         if let Some(times) = drained.times {
                             this.nav.times = times;
                         }
-                        this.scroll.scroll_to_bottom();
+                        if follow {
+                            this.scroll.scroll_to_bottom();
+                        }
                         // ── 本轮收场：交出去，历史以引擎为准重拉一遍 ──
                         // 完成音的判据是「答过了」+ run 收场，不是每条 message_end
                         // （#80 判据 10：一条 message_end ≠ 整轮完成）。
@@ -4465,6 +4538,7 @@ impl Desktop {
                             // 转成历史之前先收起来：历史版会按引擎的说法重画一遍。
                             this.live_messages.clear();
                             this.live_tools.clear();
+                            this.sync_nav_floor();
                             if drained.notices.answered && !this.user_stopped {
                                 // **只在窗口不在前台时响**：正看着它跑完，视觉反馈已经够了；
                                 // 而"发出去、切去干活、回来看见跑完了"正是这一声的全部意义。
@@ -6698,6 +6772,15 @@ impl Desktop {
             if t.is_nested() {
                 continue;
             }
+            // Desk-A10（#89）判据 4：工具结果 entry 已经进了历史（`entry_appended`）——
+            // 同一张卡不许再以 live 身份画第二遍（按 durable `entry` id 对账）。
+            if t.entry.is_some_and(|id| {
+                self.entries
+                    .iter()
+                    .any(|entry| entry.id.as_i64() == Some(id))
+            }) {
+                continue;
+            }
             out.push(self.tool_card(&format!("live-{}", t.id), Some(&t.name), &t.output, cx));
         }
         // 正在生成的消息：跟助手气泡同一个样子，只是文字还在长。
@@ -6706,6 +6789,15 @@ impl Desktop {
         for message in &self.live_messages {
             let text = message.text();
             if text.is_empty() {
+                continue;
+            }
+            // Desk-A10（#89）判据 1：重连快照可能把已定稿的 assistant entry 并进了
+            // 历史（onYield 的第一段），同一段不许再以 live 气泡画第二遍。
+            if message.entry_id.as_deref().is_some_and(|id| {
+                self.entries
+                    .iter()
+                    .any(|entry| crate::history::key(entry).as_deref() == Some(id))
+            }) {
                 continue;
             }
             out.push(self.live_bubble(&text));
@@ -6734,6 +6826,16 @@ impl Desktop {
     }
 
     // ── 会话内跳转：目录 + 历史抽屉（J + 9） ────────────────────────────
+
+    /// Desk-A10（#89）判据 5：活跃 run 期间把主视图下限往前推到这一轮起点。
+    /// 不在跑就清掉（KEEP=12 的默认裁剪照旧）。
+    fn sync_nav_floor(&mut self) {
+        self.nav.floor = if self.streaming || self.run_live {
+            crate::session_nav::active_floor(&self.entries)
+        } else {
+            None
+        };
+    }
 
     /// 目录按天分组。水位取引擎给的 `readAt`，没给就不标红点。
     fn nav_groups(&self) -> Vec<crate::session_nav::NavDay> {
@@ -7049,22 +7151,10 @@ impl Desktop {
     }
 
     fn session_row(&self, s: &Session, q: &str, cx: &mut Context<Self>) -> AnyElement {
-        // 预览是最后一条 entry 的原文，带换行/连续空白是常态（工具输出整段）。
+        // 预览是最后一条 entry 的摘要（`history::list_preview` 唯一口径）：
+        // 工具 / reset / compaction / system 各说各的话，内部 record 不冒充聊天。
         // 摊平成一行，配合 `.truncate()` 才是微信那种单行摘要。
-        // Desk-A6（#85）判据 9：列表摘要能表达边界 —— 最后一条是 `pi.reset` 时
-        // 画成「上下文已重置 · handoff 摘要」，不拿交接说明冒充一条用户消息。
-        let preview = s
-            .last
-            .as_ref()
-            .map(|l| {
-                let text = l.text.as_deref().map(crate::preview::plain).unwrap_or_default();
-                if l.kind == "pi.reset" {
-                    format!("上下文已重置 · {text}")
-                } else {
-                    text
-                }
-            })
-            .unwrap_or_default();
+        let preview = crate::history::list_preview(s.last.as_ref());
         let selected = self.selected == Some(s.id);
         // `busy` 是 `"queued" | "running" | <task kind> | null`，不是布尔（`wire.md`）。
         let busy = s.busy.is_some();
@@ -7710,6 +7800,20 @@ impl Desktop {
                 )
                 .into_any_element(),
             "pi.tool-result" => self.tool_card(&e.id.to_string(), None, &text, cx),
+            // Desk-A10（#89）判据 3 / 11：上下文边界与系统提示条**不是**聊天正文。
+            // 摘要 / 系统提示原文再长，也只画一行人话（原文留在导出 / 历史里）。
+            "pi.compaction" | "pi.system" => div()
+                .flex()
+                .justify_center()
+                .px(t().d(12.))
+                .py(t().d(4.))
+                .child(
+                    div()
+                        .text_size(t().fs(11.))
+                        .text_color(rgb(t().p.muted))
+                        .child(crate::history::entry_preview(&e.kind, &text)),
+                )
+                .into_any_element(),
             _ => div()
                 .flex()
                 .justify_center()
@@ -7796,9 +7900,17 @@ fn resource_card_element(
 ///
 /// 抽成纯函数是因为这是这一层唯一容易写错的地方：少算一个就不响了，
 /// 多算一个就响两声，两种都只有真机等一轮跑完才会发现。
+#[cfg(test)]
 fn bumped_sessions(prev: &Unread, next: &Unread, viewing: Option<i64>) -> usize {
+    bumped_ids(prev, next, viewing).len()
+}
+
+/// 哪几条会话的未读**新**涨了（durable id）。`bumped_sessions` 只回数量；
+/// 通知要名字，所以这里回 id 单。
+fn bumped_ids(prev: &Unread, next: &Unread, viewing: Option<i64>) -> Vec<i64> {
     let viewing = viewing.map(|id| id.to_string());
-    next.0
+    let mut ids: Vec<i64> = next
+        .0
         .iter()
         .filter(|(id, st)| {
             if viewing.as_deref() == Some(id.as_str()) {
@@ -7807,7 +7919,11 @@ fn bumped_sessions(prev: &Unread, next: &Unread, viewing: Option<i64>) -> usize 
             // 表里没有的会话按 0 算 —— 引擎说"覆盖所有会话"，但别在上面押命。
             st.unread > prev.0.get(*id).map(|s| s.unread).unwrap_or(0)
         })
-        .count()
+        .filter_map(|(id, _)| id.parse::<i64>().ok())
+        .collect();
+    // 引擎是 map（无序）；测试与通知文案要稳定顺序。
+    ids.sort_unstable();
+    ids
 }
 
 /// 顶栏那行「这个会话带什么」：`deepseek-v4-flash · smart-ass · 5 技能 · 只读`。
@@ -8532,10 +8648,8 @@ impl Render for Desktop {
 /// 画出来就是一个白方块（坑.md 第 7 条）。
 /// `nav_spy` 和 `render_chat` 共用这一条，保证「滚动容器里的第几个孩子」算得对。
 fn entry_visible(e: &Entry) -> bool {
-    e.text
-        .as_deref()
-        .map(|t| !t.trim().is_empty())
-        .unwrap_or(false)
+    // Desk-A10（#89）：空正文不画（坑.md 7），内部文档 / 任务 record 也不画。
+    crate::history::chat_visible(e)
 }
 
 /// 第 `entry_index` 条历史在滚动容器里是第几个孩子。

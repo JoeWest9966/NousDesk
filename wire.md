@@ -89,6 +89,36 @@ Nous 已重写成 Rust（一个进程 `nous-app`，`board` / `block` / `resolve`
 - `parent` 是 entry 的父指针，和会话树的 `parent` 不是一回事。
 - `next` 是分页游标，`?limit=` 上限 1000。
 
+#### entry 边界：六种公开 entry vs 文档 / 任务 record（Desk-A10 / #89）
+
+上游 `crates/Pi/Durable/src/session/entries.rs` 的 `ALL` 只有六种公开 entry：
+`pi.user` / `pi.assistant` / `pi.system` / `pi.tool-result` / `pi.reset` / `pi.compaction`。
+其余（`pi.live` 的 checkpoint、`pi.memo`、`pi.signal`、`pi.usage`、`pi.ext`、`pi.inbox`、
+`pi.agent`）是**文档 / 任务 record**，不是 entry —— 客户端在历史 / 目录 / 导出 / 搜索里
+一律不当聊天正文（`crates/nousdesk/src/history.rs` 的 `is_internal` 是唯一名单）。
+
+- `pi.compaction` entry：`{id, kind, text: 摘要正文（带 <summary> 壳）, parent: 第一条保留的
+  entry id}`；上下文边界 `context.boundary.kind = "pi.compaction"`、`head = 第一条保留的 entry`。
+  它不是用户气泡、也不是 assistant 回答 —— 导出画成压缩边界，目录只标边界不占一轮。
+- `pi.tool-result` entry：`model[0]` 里有 `toolCallId` / `toolName` / `isError` / `durationMs`；
+  嵌套调用的 callId 含 `/`（两级身份）。目录按 **callId** 数工具（同一条结果重放不涨），
+  导出按结果 entry 折叠；**不凭 `live.nestedTools` 伪造一条历史消息**。
+- `pi.system`：`write` 落地 / 系统提示变更，不是用户消息也不是回答；目录算「写入」，
+  列表摘要只说「系统提示已更新」，导出只留一行引用（不把整段系统提示倒进聊天）。
+- `pi.reset` / `pi.compaction` 都是边界：reset 开新上下文，compaction 只压缩旧上下文；
+  旧 entry 都仍在库里（可查看 / fork / 导出）。
+
+⚠ **`entry_appended.entry` 是库里的原始 record**（`Nous/Sessions/src/project.rs` 的
+`entry_events` 直接 `serde_json::to_value(entry)`）：正文在 `model[].content` 里、父指针叫
+`head`，**没有** `/v1/entries` 投影的 `text` / `parent`。客户端转换时按引擎
+`storage::entry_text` 的同一口径取最后一条 model 消息的正文，`head` 当 `parent`
+（`crates/nousdesk/src/live.rs` 的 `entry_of_kind`）。
+
+**客户端对账口径**（Desk-A10）：历史按 durable `entry.id` 去重；`entry_appended` 增量与
+重连快照里的全量历史都并进当前历史（不整份替换）；`GET /v1/entries` 整份替换时用
+`pi.live.run.inputs` 的 submission id 对账乐观气泡（已 placed 的不再补），未 durable 的才补。
+未读仍只认 `/v1/unread` 的引擎水位，客户端不按本地条数数。
+
 ### POST /v1/sessions/:id/messages
 
 body `{ content, requestId?, waitMs?, whenBusy?, onAbort? }`。

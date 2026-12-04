@@ -51,6 +51,17 @@ pub struct UiNotices {
     /// UI 凭 submissionId 撤掉对应的乐观气泡 —— `keep` 的项不在这张单里，
     /// 留在队列里下一轮被答（历史整份替换，不重复气泡）。
     pub submission_withdrawn: Vec<i64>,
+    /// Desk-A10（#89）：这一帧里**新到**的审批 / 等待键（`signals[].arrived` 从
+    /// false/不在变成 true）。UI 用它发一次桌面通知；重复快照不再进这张单。
+    pub approvals: Vec<ApprovalNotice>,
+}
+
+/// 一个新到达的等待键（审批门 / park 唤醒）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalNotice {
+    pub task_id: Option<i64>,
+    pub signal: String,
+    pub key: String,
 }
 
 /// 一条 assistant message 的现场。**一条 submission/run 可以有多条**（onYield
@@ -104,6 +115,10 @@ pub enum GenerationPhase {
 pub struct RunState {
     pub task_id: Option<i64>,
     pub phase: GenerationPhase,
+    /// `run.inputs`：已经放进这一轮 run 的 submission id（durable）。
+    /// Desk-A10（#89）拿它和乐观气泡对账：`placed` 的用户 entry 已在历史里，
+    /// 历史整份替换时不再补一条本地气泡。
+    pub inputs: Vec<i64>,
     /// `run.afterRun.tasks`：跑完之后还要跑哪些后台任务。
     pub after_run: Vec<i64>,
     /// `run.yield` 在场 = onYield 已答、run 还活着（续跑不得清掉上一段）。
@@ -339,6 +354,8 @@ impl SessionState {
 
     /// 权威快照整份替换（重连 / 权威重拉的落点）。**不做增量合并**。
     pub fn apply_snapshot(&mut self, snap: &SnapshotState) {
+        // 审批通知的基线：**这一帧之前**有没有见过快照（不是这一帧的 seq）。
+        let had_baseline = self.last_seq.is_some();
         self.last_seq = snap.envelope.seq;
 
         // ── 任务 / 等待键 / 上下文 / inbox：整份换掉（快照就是基线）──
@@ -354,6 +371,26 @@ impl SessionState {
                 failed: None,
             })
             .collect();
+        // Desk-A10（#89）：审批 / 等待键**新到达**才通知（重复快照不再响）。
+        // 第一次快照只建基线：切进来时本来就挂着的审批不该补响。
+        if had_baseline {
+            for signal in &snap.signals {
+                if !signal.arrived {
+                    continue;
+                }
+                let seen = self
+                    .signals
+                    .iter()
+                    .any(|seen| signal_same(seen, signal) && seen.arrived);
+                if !seen {
+                    self.notices.approvals.push(ApprovalNotice {
+                        task_id: signal.task_id,
+                        signal: signal.signal.clone(),
+                        key: signal.key.clone(),
+                    });
+                }
+            }
+        }
         self.signals = snap.signals.clone();
         self.context = snap.context.clone();
         // Desk-A7（#86）：压缩观察整份归账（快照替换基线；失败清掉只发生在
@@ -405,6 +442,7 @@ impl SessionState {
             .or_else(|| live_generation.and_then(|g| g.message.as_ref()));
         let new_run = live.run.as_ref().map(|run| RunState {
             task_id: run.task_id,
+            inputs: run.inputs.iter().filter_map(value_as_i64).collect(),
             after_run: run
                 .after_run
                 .as_ref()
@@ -572,19 +610,31 @@ impl SessionState {
                     // 收场（红条与否按 reason 分类）：run 的这一轮结算，
                     // composer 要回到能发的样子。
                     SubmissionStatus::Unanswered(reason) => {
-                        self.notices.run_settled = true;
-                        self.notices.answered = self
-                            .messages
-                            .iter()
-                            .any(|message| message.finalized);
-                        if reason.is_error() {
-                            self.notices.foreground_error = Some(reason.human_text().to_string());
-                        } else {
-                            // 判据 9：预期停止（abort / user_cancel）不出红条；
-                            // 但撤回的那条排队输入要记账 —— UI 撤乐观气泡。
-                            if matches!(reason, UnansweredReason::Abort)
+                        // Desk-A10（#89）：同一条 submission 的 unanswered 重放
+                        // （不同 seq 的重复语义）不再响第二声、不再弹第二次红条。
+                        let repeated = id.is_some_and(|id| {
+                            self.submissions.iter().any(|submission| {
+                                submission.id == Some(id)
+                                    && matches!(
+                                        submission.status,
+                                        SubmissionStatus::Unanswered(_)
+                                    )
+                            })
+                        });
+                        if !repeated {
+                            self.notices.run_settled = true;
+                            self.notices.answered = self
+                                .messages
+                                .iter()
+                                .any(|message| message.finalized);
+                            if reason.is_error() {
+                                self.notices.foreground_error =
+                                    Some(reason.human_text().to_string());
+                            } else if matches!(reason, UnansweredReason::Abort)
                                 && let Some(id) = id
                             {
+                                // 判据 9：预期停止（abort / user_cancel）不出红条；
+                                // 但撤回的那条排队输入要记账 —— UI 撤乐观气泡。
                                 self.notices.submission_withdrawn.push(id);
                             }
                         }
@@ -685,6 +735,11 @@ impl SessionState {
             return true;
         }
         if let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) {
+            // Desk-A10（#89）：同一条任务同一个失败重放：只记一次后台账
+            // （UI 的通知凭这张单发，多一条就是多响一声）。
+            if task.failed.as_deref() == Some(message) {
+                return false;
+            }
             task.failed = Some(message.to_string());
         } else {
             // Desk-A11（#90）判据 5：活任务表里没有、又不是 generation 任务 ——
@@ -713,6 +768,16 @@ impl SessionState {
             self.run.is_some(),
             self.tasks.iter().any(|task| task.abort_requested),
         )
+    }
+
+    /// 这一轮 run 已经收下的 submission id（`pi.live.run.inputs`）。
+    /// Desk-A10（#89）历史对账用：这些用户的真实 entry 已经在历史里，
+    /// 整份替换时**不许**再补一条本地乐观气泡。解析不出的 id 不猜。
+    pub fn placed_inputs(&self) -> Vec<i64> {
+        self.run
+            .as_ref()
+            .map(|run| run.inputs.clone())
+            .unwrap_or_default()
     }
 
     /// 按 durable id 查一条 submission（Desk-A4：不再用单一 `pending` 代表全部）。
@@ -818,6 +883,13 @@ fn message_text(message: &serde_json::Value) -> Option<String> {
         }
     }
     Some(out)
+}
+
+/// 两个等待键是不是同一个（任务 + signal 名 + key；身份不用数组下标）。
+fn signal_same(left: &Signal, right: &Signal) -> bool {
+    left.task_id == right.task_id
+        && left.signal == right.signal
+        && left.key == right.key
 }
 
 /// 事件的 `submissionId` / 快照的 `submissions[].id` 统一成 i64（durable 关联）。
@@ -1947,6 +2019,124 @@ mod tests {
         next.apply_event(&text_delta(0, "新上下文第一句"), 2);
         assert_eq!(next.messages.len(), 1);
         assert!(next.messages[0].text().contains("新上下文第一句"));
+    }
+
+    /// Desk-A10（#89）判据 1：`pi.live.run.inputs` 的 durable id 要能拿去做乐观气泡对账，
+    /// 解析不出的项不猜。
+    #[test]
+    fn run_inputs_给出已收下的_submission_id() {
+        let mut state = SessionState::new(1);
+        state.apply_snapshot(&parse(snapshot(
+            Some(nous_engine::Live {
+                run: Some(Run {
+                    task_id: Some(70),
+                    inputs: vec![
+                        serde_json::json!(51),
+                        serde_json::json!("52"),
+                        serde_json::json!("x"),
+                    ],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            vec![],
+            vec![],
+            None,
+        )));
+        assert_eq!(state.placed_inputs(), vec![51, 52]);
+    }
+
+    fn signal(task: i64, name: &str, key: &str, arrived: bool) -> Signal {
+        Signal {
+            task_id: Some(task),
+            signal: name.into(),
+            key: key.into(),
+            version: None,
+            deadline: None,
+            arrived,
+            extra: Default::default(),
+        }
+    }
+
+    /// Desk-A10（#89）判据 9：审批到达只在新到达时记一次；重复快照不重复响，
+    /// 第一次快照只建基线（切进来时挂着的旧审批不补响）。
+    #[test]
+    fn 审批只在状态变化时通知一次() {
+        let mut state = SessionState::new(1);
+        let mut first = snapshot_state_of(snapshot(run_of(70), vec![], vec![], None));
+        first.envelope.seq = Some(1);
+        first.signals = vec![signal(73, "app.approval", "approve", true)];
+        // 第一帧：还没有基线，不通知（切进来时挂着的旧审批不补响）。
+        state.apply_snapshot(&first);
+        assert!(
+            state.take_notices().approvals.is_empty(),
+            "第一次只建基线"
+        );
+
+        // 第二个快照：同一个等待键已经到过 → 不再通知。
+        let mut second = first.clone();
+        second.envelope.seq = Some(2);
+        state.apply_snapshot(&second);
+        assert!(state.take_notices().approvals.is_empty(), "重复快照不再响");
+
+        // 新的等待键到达 → 一条通知。
+        second.envelope.seq = Some(3);
+        second
+            .signals
+            .push(signal(73, "app.approval", "second", true));
+        state.apply_snapshot(&second);
+        let notices = state.take_notices();
+        assert_eq!(notices.approvals.len(), 1);
+        assert_eq!(notices.approvals[0].key, "second");
+        assert_eq!(notices.approvals[0].task_id, Some(73));
+    }
+
+    /// 判据 9：同一个 task 的失败重放只记一次后台账（通知凭这张单发，多一条多响一声）。
+    #[test]
+    fn 后台失败重放只记一次() {
+        let mut state = SessionState::new(1);
+        state.apply_snapshot(&parse(snapshot(
+            run_of(70),
+            vec![nous_engine::Task {
+                id: 701,
+                kind: Some("pi.afterRun".into()),
+                ..Default::default()
+            }],
+            vec![],
+            None,
+        )));
+        let event = SseEvent::TaskFailed {
+            message: Some("hook 炸了".into()),
+            task_id: Some(serde_json::json!(701)),
+        };
+        assert!(state.apply_event(&event, 1));
+        assert_eq!(state.take_notices().background_failures.len(), 1);
+        assert!(!state.apply_event(&event, 1), "同一个失败重放不改状态");
+        assert!(
+            state.take_notices().background_failures.is_empty(),
+            "不重复记账"
+        );
+    }
+
+    /// 判据 9：同一条 submission 的 unanswered 重放不再弹第二次红条 / 不再完成音。
+    #[test]
+    fn unanswered_重放不重复通知() {
+        let mut state = SessionState::new(1);
+        let event = SseEvent::Submission {
+            record: Some(nous_engine::sse::SubmissionRecord {
+                status: Some("unanswered".into()),
+                reason: Some("model_error".into()),
+                detail: None,
+            }),
+            submission_id: Some(serde_json::json!(52)),
+            request_id: Some("req-52".into()),
+        };
+        assert!(state.apply_event(&event, 1));
+        assert!(state.take_notices().foreground_error.is_some());
+        assert!(state.apply_event(&event, 1));
+        let again = state.take_notices();
+        assert!(again.foreground_error.is_none(), "重放不许再弹红条");
+        assert!(!again.run_settled, "重放不许再触发一次收场");
     }
 
     /// 吃一份真实夹具（`nous-app 0.1.50` 现抓的 snapshot 帧）。

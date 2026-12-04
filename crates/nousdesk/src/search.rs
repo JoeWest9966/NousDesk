@@ -9,6 +9,8 @@
 use chrono::{Local, NaiveDate, TimeZone as _};
 use nous_engine::types::Session;
 
+use crate::history;
+
 /// 命中的是哪一栏。行右侧那个小标签用（「名称」/「内容」/「名称+内容」）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Where {
@@ -59,11 +61,13 @@ pub fn hit(s: &Session, query: &str) -> Option<Where> {
     }
     let q = q.to_lowercase();
     let by_name = s.name.to_lowercase().contains(&q);
-    let by_preview = s
-        .last
-        .as_ref()
-        .and_then(|l| l.text.as_deref())
-        .is_some_and(|t| t.to_lowercase().contains(&q));
+    // Desk-A10（#89）：预览栏与左栏第二行**同一个来源**（`history::list_preview`）。
+    // 内部 record（`pi.live` / `pi.memo` / `pi.ext` …）不参与搜索 —— 否则搜得到
+    // 一段用户永远看不见的 checkpoint 载荷；压缩摘要 / 工具输出按它们展示的
+    // 那句话搜，不按原始载荷搜。
+    let by_preview = history::list_preview(s.last.as_ref())
+        .to_lowercase()
+        .contains(&q);
     match (by_name, by_preview) {
         (true, true) => Some(Where::Both),
         (true, false) => Some(Where::Name),
@@ -211,6 +215,25 @@ mod tests {
     #[test]
     fn 不知道时间落在更早() {
         assert_eq!(group_of(None, false, today()), Group::Older);
+    }
+
+    /// Desk-A10（#89）：预览搜索认的是「展示出来的那句话」——压缩摘要剥了壳、
+    /// 内部 record 不参与、工具输出能按工具摘要搜到。
+    #[test]
+    fn 预览搜索按展示口径() {
+        let mut s = sess("压缩过的", None);
+        s.last = serde_json::from_value(json!({
+            "id": 9, "kind": "pi.compaction",
+            "text": "<summary>旧上下文摘要</summary>"
+        }))
+        .unwrap();
+        assert_eq!(hit(&s, "旧上下文摘要"), Some(Where::Preview));
+        assert_eq!(hit(&s, "summary"), None, "壳不参与搜索");
+        s.last = serde_json::from_value(json!({
+            "id": 9, "kind": "pi.live", "text": "{\"checkpoint\":\"tools\"}"
+        }))
+        .unwrap();
+        assert_eq!(hit(&s, "checkpoint"), None, "内部 record 不参与搜索");
     }
 
     #[test]

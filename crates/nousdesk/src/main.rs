@@ -46,6 +46,8 @@ mod ext_batch;
 mod ext_batch_tests;
 mod export;
 mod fonts;
+// Desk-A10（#89）：历史 / 目录 / 导出 / 搜索对新增 entry 类型的一致口径。
+mod history;
 mod link_bar;
 mod live;
 mod list_action_icons;

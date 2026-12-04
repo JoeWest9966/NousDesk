@@ -15,9 +15,13 @@ fn day(label: &str) -> NavDay {
             text: "x".into(),
             at: None,
             tools: 0,
+            assistants: 0,
+            writes: 0,
             codes: 0,
             after_read: false,
             reset: false,
+            boundary: None,
+            synthetic: false,
         }],
     }
 }

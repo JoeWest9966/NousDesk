@@ -388,6 +388,7 @@ for assert_name in tools.parent.slot tools.nested.count tools.nested.parent \
     || { echo "FAIL: 工具时间线场景少了一条断言：$assert_name"; exit 1; }
 done
 
+<<<<<<< HEAD
 # Desk-A3（#82）：审批 / signal 场景 —— 独立的引擎实例（NOUS_FAUX_SCENARIO=approval），
 # 钉两件事：① 待办的发现形状（`tasks[].state.signals` + `signals[]` 的 arrived 标志 +
 # `live.tools` + `checkpoint {phase:"call"}` + `state.until` 的 deadline）；
@@ -434,6 +435,50 @@ for assert_name in approval.pending.task approval.pending.checkpoint approval.pe
                   approval.signal.replay.duplicate approval.signal.wrong-token-401; do
   grep -q "^ASSERT OK $assert_name" "$WORK/approval.log" \
     || { echo "FAIL: 审批 / signal 场景少了一条断言：$assert_name"; exit 1; }
+=======
+# Desk-A10（#89）：历史一致性场景 —— 独立引擎实例（NOUS_FAUX_SCENARIO=compaction），
+# 钉「context 边界是 pi.compaction（不是 reset）、摘要 entry 带 head、entries 只有
+# 六种公开 kind、未读水位由引擎算且重复标记不倒退」。
+HISTORY_WORK="$(mktemp -d /tmp/desk-history.XXXXXX)"
+HISTORY_SERVER_PID=""
+cleanup_history() {
+  if [[ -n "$HISTORY_SERVER_PID" ]]; then kill "$HISTORY_SERVER_PID" 2>/dev/null || true; wait "$HISTORY_SERVER_PID" 2>/dev/null || true; fi
+  rm -rf "$HISTORY_WORK"
+}
+trap 'cleanup; cleanup_reset; cleanup_resync; cleanup_tools; cleanup_history' EXIT
+mkdir -p "$HISTORY_WORK/home/.config/nous"
+printf '%s\n' "$TOKEN" > "$HISTORY_WORK/home/.config/nous/token"
+chmod 600 "$HISTORY_WORK/home/.config/nous/token"
+HOME="$HISTORY_WORK/home" NOUS_PROVIDER=faux NOUS_FAUX_SCENARIO=compaction NOUS_LISTEN=127.0.0.1:0 \
+  NOUS_PRESETS="$WORK/presets" NOUS_DB="$HISTORY_WORK/nous.db" NOUS_PLUGINS_DB="$HISTORY_WORK/nous-plugins.db" \
+  NOUS_EXTEND="$WORK/extend" NOUS_ELEMENTS="$WORK/elements" \
+  "$NOUS_BIN" > "$HISTORY_WORK/server.out" 2> "$HISTORY_WORK/server.err" &
+HISTORY_SERVER_PID=$!
+HISTORY_ADDR=""
+for _ in $(seq 1 200); do
+  HISTORY_ADDR="$(sed -n 's/^listening on //p' "$HISTORY_WORK/server.out" | head -1)"
+  [[ -n "$HISTORY_ADDR" ]] && break
+  if ! kill -0 "$HISTORY_SERVER_PID" 2>/dev/null; then
+    echo "FAIL: compaction 场景的 nous-app 没起来"; cat "$HISTORY_WORK/server.err"; exit 1
+  fi
+  sleep 0.05
+done
+if [[ -z "$HISTORY_ADDR" ]]; then echo "FAIL: 没等到 compaction 场景的 listening on"; cat "$HISTORY_WORK/server.err"; exit 1; fi
+cat > "$HISTORY_WORK/desktop.toml" <<EOF
+host = "http://$HISTORY_ADDR"
+token = "$TOKEN"
+EOF
+NOUS_DESKTOP_CONFIG="$HISTORY_WORK/desktop.toml" HOME="$HISTORY_WORK/home" \
+  RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+  cargo run --quiet --manifest-path "$ROOT/Cargo.toml" -p nous-engine --example desk_probe -- \
+  "http://$HISTORY_ADDR" "$TOKEN" --history 2>&1 | tee "$WORK/history.log"
+for assert_name in history.context.start history.context.boundary-entry history.context.kind history.context.head.first-kept \
+                  history.entry.kinds.public history.compaction.entry history.compaction.summary \
+                  history.compaction.head history.entries.desc history.last.public-kind \
+                  history.unread.read-zero history.unread.monotonic history.unread.waterline; do
+  grep -q "^ASSERT OK $assert_name" "$WORK/history.log" \
+    || { echo "FAIL: 历史一致性场景少了一条断言：$assert_name"; exit 1; }
+>>>>>>> feat/desk-a10-history
 done
 
 echo "DONE"

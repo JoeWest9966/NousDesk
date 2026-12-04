@@ -19,7 +19,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use nous_engine::types::Entry;
 
-use crate::session_nav::{NavDay, NavRound, answer_preview, build_nav, main_from, one_line};
+use crate::session_nav::{
+    NavDay, NavRound, answer_preview, build_nav, main_from, main_from_floor, one_line,
+};
 
 pub(crate) const NAV_W: f32 = 240.;
 const DRAWER_W: f32 = 0.86;
@@ -42,6 +44,9 @@ pub struct SessionNav {
     /// 主视图从哪个 entry 开始。默认 `main_from(entries.len())`。
     /// 点抽屉里的「把这一轮加载进主视图」会往前提，顶栏给「收起」。
     pub main_from: Option<usize>,
+    /// Desk-A10（#89）判据 5：活跃 run 的起点。KEEP=12 只裁旧轮，
+    /// **不许把正在跑的那一轮截掉**（滚动 / 目录跳转仍按真实下标算）。
+    pub floor: Option<usize>,
     /// 抽屉开着吗。
     pub drawer_open: bool,
     /// 折叠着的日期组（key 是 `NavDay.label`）。
@@ -87,6 +92,7 @@ impl SessionNav {
     /// 换会话：抽屉收起、折叠清空、时间清掉（等新会话的快照）。
     pub fn reset(&mut self) {
         self.main_from = None;
+        self.floor = None;
         self.drawer_open = false;
         self.closed.clear();
         self.current = 0;
@@ -96,11 +102,12 @@ impl SessionNav {
     }
 
     pub fn from_of(&self, len: usize) -> usize {
-        self.main_from.unwrap_or_else(|| main_from(len))
+        let base = self.main_from.unwrap_or_else(|| main_from(len));
+        main_from_floor(len, self.floor).min(base)
     }
 
     pub fn is_short(&self, len: usize) -> bool {
-        self.main_from.is_none() || self.from_of(len) == main_from(len)
+        self.from_of(len) == main_from(len)
     }
 
     pub fn groups(&self, entries: &[Entry], read_at: Option<i64>, has_unread: bool) -> Vec<NavDay> {
