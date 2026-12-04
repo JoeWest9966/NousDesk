@@ -2831,17 +2831,20 @@ impl Desktop {
         if !self.slash_visible(cx) {
             return None;
         }
-        // 一条技能都没有时的提示：跟「命令」那一半无关，所以只影响技能段。
-        let empty_note = if let Some(e) = &self.skills_error {
+        let q = crate::commands::query(&self.input.read(cx).value())
+            .unwrap_or("")
+            .to_string();
+        // 「清单还没回来」只在**空查询**时才值得说：打了过滤词还一条都没有，
+        // 那就是「没匹配」，不该拿「正在等引擎」糊过去。
+        let empty_note = if !q.is_empty() {
+            None
+        } else if let Some(e) = &self.skills_error {
             Some(e.clone())
         } else if self.skills.is_none() {
             Some("正在等引擎回技能清单".to_string())
         } else {
             None
         };
-        let q = crate::commands::query(&self.input.read(cx).value())
-            .unwrap_or("")
-            .to_string();
         let skills = self.slash_skills;
         let on_pick: crate::commands::OnPick = std::rc::Rc::new(cx.listener(
             |this, ix: &usize, window, cx| match this
@@ -3167,10 +3170,10 @@ impl Desktop {
                 self.notify(line, NoticeKind::Info, cx);
             }
             Action::Config => {
+                // 打开浮层本身就是反馈：不再叠一条轻提示（免得跟浮层抢注意力）。
                 self.compaction_open = true;
                 self.compaction_error = None;
                 self.cfg.open = false;
-                self.notify("自动压缩设置：只改这条会话", NoticeKind::Info, cx);
             }
             Action::Help => self.notify(
                 "命令：/compact · /compact status · /compact config · /compact retry · /compact help",
