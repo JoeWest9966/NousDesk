@@ -25,8 +25,29 @@ use crate::approval::{
 };
 use crate::session_state::{SessionState, UiNotices};
 
-/// park 事实：`(sleeping 的 deadline, 等着的 (signal, key) 表)`，按任务 id 索引。
-type ParkFacts = (Option<i64>, Vec<(String, String)>);
+/// park 事实：一条 `pi.tool` 任务上能看见的「在等什么」。按任务 id 索引。
+///
+/// Desk-A2 UI 只用这几件：sleeping 的 deadline、等着的 `(signal, key)` 表、
+/// waiting 的依赖任务与 policy、checkpoint 的相位（`approval` / `call`）。
+/// **全部从任务 record 读**，不扫工具槽正文猜（`decisions.md` Desk-A2 判据 7）。
+#[derive(Debug, Clone, Default, PartialEq)]
+struct ParkFacts {
+    deadline: Option<i64>,
+    signals: Vec<(String, String)>,
+    on: Vec<i64>,
+    policy: Option<String>,
+    phase: Option<String>,
+}
+
+impl ParkFacts {
+    /// 取这个槽所属任务的 park 事实（缺席 = 空：不编 deadline / 不编依赖）。
+    fn of(parks: &HashMap<i64, ParkFacts>, task_id: Option<i64>) -> Self {
+        task_id
+            .and_then(|id| parks.get(&id))
+            .cloned()
+            .unwrap_or_default()
+    }
+}
 
 /// 单张工具卡正文的上限（Desk-A11 / #90 判据 9：长输出不许把内存吃穿）。
 /// 超了之后不再累加、只记一次日志 —— 卡片显示「已截断」，真相在 entry 里。
@@ -137,6 +158,12 @@ pub struct ToolRun {
     pub park_deadline: Option<i64>,
     /// park 等的是哪些 `(signal, key)`（任务 `state.signals` 补的）。
     pub park_signals: Vec<(String, String)>,
+    /// `waiting` 的依赖任务 id（任务 `state.on`）。
+    pub park_on: Vec<i64>,
+    /// `waiting` 的汇合策略（`any` / `all`，任务 `state.policy`）。
+    pub park_policy: Option<String>,
+    /// park 停在哪一相位（任务 `state.checkpoint.phase`，`approval` / `call`）。
+    pub park_phase: Option<String>,
     /// 被节流配速丢掉多少字节 / 行（超配速的真话）。
     pub dropped_bytes: Option<u64>,
     pub dropped_lines: Option<u64>,
@@ -149,7 +176,6 @@ impl ToolRun {
     pub fn is_nested(&self) -> bool {
         self.parent_call_id.is_some()
     }
-
     /// 这次调用是不是失败结束。
     ///
     /// 三条证据任一成立即失败（**不统一写「工具挂了」**，每种有自己的原因）：
@@ -165,7 +191,8 @@ impl ToolRun {
     }
 
     /// 给用户看的一句失败原因（诊断码优先，没有就退摘要 / 前缀文本）。
-    #[cfg_attr(not(test), expect(dead_code, reason = "Desk-A2 UI 消费（demo 选定后接渲染）"))]
+    ///
+    /// UI 口径在 `tool_ui::error_text`（压成一行）；这条是唯一的判定来源。
     pub fn error_text(&self) -> Option<String> {
         let diagnostic = self.diagnostics.iter().find(|d| d.is_error());
         if let Some(diagnostic) = diagnostic {
@@ -185,8 +212,8 @@ impl ToolRun {
         None
     }
 
-    /// 耗时（毫秒，含 park 整段）。顶层槽终态后从结果 entry 补，实时阶段先缺。
-    #[cfg_attr(not(test), expect(dead_code, reason = "Desk-A2 UI 消费（demo 选定后接渲染）"))]
+    /// 耗时（毫秒，含 park 整段）。顶层槽终态后从结果 entry 补（`tool_ui::duration_ms`
+    /// 做那层 join），实时阶段先缺。
     pub fn duration_ms(&self) -> Option<u64> {
         self.summary.as_ref().and_then(|s| s.duration_ms)
     }
@@ -1022,6 +1049,9 @@ fn apply_tool_start(
         unoffered: false,
         park_deadline: None,
         park_signals: Vec::new(),
+        park_on: Vec::new(),
+        park_policy: None,
+        park_phase: None,
         dropped_bytes: None,
         dropped_lines: None,
         truncated: false,
@@ -1116,20 +1146,29 @@ fn apply_tool_output(run: &mut ToolRun, kind: ToolUpdateKind, text: &str) {
 /// 最后一次正文，不许凭空消失）。在场卡按 callId upsert：状态、entry、诊断、
 /// 参数、park 事实整份换；`done` 槽没有 output，**不许清掉已累积的正文**。
 fn restore_tools(state: &mut LiveState, snap: &SnapshotState) {
-    // park 事实：任务 id → (deadline, signal keys)（sleeping 的 `until` /
-    // waiting 的依赖都在任务 state 里）。
+    // park 事实：任务 id → 在等什么（sleeping 的 `until` / waiting 的依赖 /
+    // checkpoint 的相位都在任务 state 里）。
     let mut parks: HashMap<i64, ParkFacts> = HashMap::new();
     for task in &snap.tasks {
         if task.kind.as_deref() == Some("pi.tool") {
+            let state = task.state.as_ref();
             parks.insert(
                 task.id,
-                (
-                    task.state.as_ref().and_then(|s| s.until),
-                    task.waiting()
+                ParkFacts {
+                    deadline: state.and_then(|s| s.until),
+                    signals: task
+                        .waiting()
                         .iter()
                         .map(|signal| (signal.signal.clone(), signal.key.clone()))
                         .collect(),
-                ),
+                    on: state.map(|s| s.on.clone()).unwrap_or_default(),
+                    policy: state.and_then(|s| s.policy.clone()),
+                    phase: state
+                        .and_then(|s| s.checkpoint.as_ref())
+                        .and_then(|checkpoint| checkpoint.get("phase"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                },
             );
         }
     }
@@ -1172,6 +1211,7 @@ fn slot_to_run(
     parks: &HashMap<i64, ParkFacts>,
     snap: &SnapshotState,
 ) -> ToolRun {
+    let park = ParkFacts::of(parks, slot.task_id);
     ToolRun {
         id: slot.call_id.clone(),
         name: slot.name.clone().unwrap_or_else(|| "工具".into()),
@@ -1199,12 +1239,11 @@ fn slot_to_run(
         diagnostics: slot.diagnostics.clone().unwrap_or_default(),
         entry: slot.entry,
         unoffered: slot.unoffered,
-        park_deadline: slot.task_id.and_then(|id| parks.get(&id)).and_then(|(deadline, _)| *deadline),
-        park_signals: slot
-            .task_id
-            .and_then(|id| parks.get(&id))
-            .map(|(_, signals)| signals.clone())
-            .unwrap_or_default(),
+        park_deadline: park.deadline,
+        park_signals: park.signals,
+        park_on: park.on,
+        park_policy: park.policy,
+        park_phase: park.phase,
         dropped_bytes: slot.dropped_bytes,
         dropped_lines: slot.dropped_lines,
         truncated: false,
@@ -1216,6 +1255,7 @@ fn nested_to_run(
     slot: &nous_engine::sse::NestedTool,
     parks: &HashMap<i64, ParkFacts>,
 ) -> ToolRun {
+    let park = ParkFacts::of(parks, slot.task_id);
     ToolRun {
         id: slot.call_id.clone(),
         name: slot.name.clone().unwrap_or_else(|| "工具".into()),
@@ -1236,12 +1276,11 @@ fn nested_to_run(
         diagnostics: slot.diagnostics.clone().unwrap_or_default(),
         entry: None,
         unoffered: false,
-        park_deadline: slot.task_id.and_then(|id| parks.get(&id)).and_then(|(deadline, _)| *deadline),
-        park_signals: slot
-            .task_id
-            .and_then(|id| parks.get(&id))
-            .map(|(_, signals)| signals.clone())
-            .unwrap_or_default(),
+        park_deadline: park.deadline,
+        park_signals: park.signals,
+        park_on: park.on,
+        park_policy: park.policy,
+        park_phase: park.phase,
         dropped_bytes: slot.dropped_bytes,
         dropped_lines: slot.dropped_lines,
         truncated: false,
@@ -2188,6 +2227,14 @@ mod tests {
                             task_id: Some(72),
                             ..Default::default()
                         },
+                        // waiting 的依赖 / policy / checkpoint 相位都从任务 record 补。
+                        nous_engine::sse::ToolSlot {
+                            call_id: "call-join".into(),
+                            name: Some("join".into()),
+                            status: Some("waiting".into()),
+                            task_id: Some(74),
+                            ..Default::default()
+                        },
                     ],
                     nested_tools: vec![nous_engine::sse::NestedTool {
                         call_id: "call-run/a".into(),
@@ -2219,6 +2266,18 @@ mod tests {
                         ..Default::default()
                     },
                     nous_engine::Task {
+                        id: 74,
+                        kind: Some("pi.tool".into()),
+                        state: Some(nous_engine::sse::TaskState {
+                            status: Some("waiting".into()),
+                            on: vec![72, 73],
+                            policy: Some("any".into()),
+                            checkpoint: Some(serde_json::json!({ "phase": "call" })),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                    nous_engine::Task {
                         id: 71,
                         kind: Some("pi.tool".into()),
                         input: Some(serde_json::json!({
@@ -2235,7 +2294,7 @@ mod tests {
         );
         let d = live.drain().expect("快照恢复工具");
         let tools = d.tools.expect("工具时间线要递给 UI");
-        assert_eq!(tools.len(), 3, "顶层两张 + 嵌套一张");
+        assert_eq!(tools.len(), 4, "顶层三张 + 嵌套一张");
         // 顶层 running：正文以快照为准。
         let run = &tools[0];
         assert_eq!(run.id, "call-run");
@@ -2252,8 +2311,14 @@ mod tests {
             sleep.park_signals,
             vec![("ci.done".to_string(), "ci-1".to_string())]
         );
+        // waiting：依赖 / policy / checkpoint 相位也补上了（UI 得说得出在等什么）。
+        let join = &tools[2];
+        assert_eq!(join.status, "waiting");
+        assert_eq!(join.park_on, vec![72, 73]);
+        assert_eq!(join.park_policy.as_deref(), Some("any"));
+        assert_eq!(join.park_phase.as_deref(), Some("call"));
         // 嵌套：两级身份 + 实参。
-        let nested = &tools[2];
+        let nested = &tools[3];
         assert!(nested.is_nested());
         assert_eq!(nested.parent_call_id.as_deref(), Some("call-run"));
         assert_eq!(nested.parent_task_id, Some(71));
