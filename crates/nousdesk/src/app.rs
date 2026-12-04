@@ -909,6 +909,9 @@ impl Desktop {
                         // `/` 面板的高亮/收起也跟着重置（只认输入框当前内容这一份真相）。
                         InputEvent::Change => {
                             this.slash.reset();
+                            // `/` 面板跟着内容重新在场：Esc 收起只对**那一次**输入有效，
+                            // 不然敲完 `/` 再敲一个字面板就再也不出来了。
+                            this.cmdpal.reset();
                             // 02-C：每敲一个字采样一次（快照判定当场做，写盘 400ms 节流）。
                             this.draft_on_change(cx);
                             // Desk#63：长粘贴的兜底。正常走 `on_paste` 拦下来；这里只盯
