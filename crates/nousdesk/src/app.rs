@@ -1543,12 +1543,17 @@ impl Desktop {
                                 }
                             }
                             "enter" => {
-                                let gate = this.command_gate();
-                                match crate::commands::enter(
-                                    &this.slash_rows,
-                                    this.cmdpal.cursor,
-                                    &gate,
-                                ) {
+                                // `enter()` 只读行与能力表：先把结论算成自有值，
+                                // 借用到此为止，下面才能 &mut self 去执行。
+                                let chosen = {
+                                    let gate = this.command_gate();
+                                    crate::commands::enter(
+                                        &this.slash_rows,
+                                        this.cmdpal.cursor,
+                                        &gate,
+                                    )
+                                };
+                                match chosen {
                                     crate::commands::Enter::Run(action) => {
                                         this.run_command(action, window, cx)
                                     }
@@ -2839,12 +2844,13 @@ impl Desktop {
             {
                 Some(true) => this.apply_skill(*ix, window, cx),
                 _ => {
-                    let gate = this.command_gate();
-                    if let crate::commands::Enter::Run(action) = crate::commands::enter(
-                        &this.slash_rows,
-                        *ix,
-                        &gate,
-                    ) {
+                    // 先算结论、再执行：`command_gate()` 借的是 `&self`，
+                    // 直接嵌在 `if let` 里会把 `&mut self` 的借用卡住。
+                    let chosen = {
+                        let gate = this.command_gate();
+                        crate::commands::enter(&this.slash_rows, *ix, &gate)
+                    };
+                    if let crate::commands::Enter::Run(action) = chosen {
                         this.run_command(action, window, cx)
                     }
                 }
@@ -2956,11 +2962,11 @@ impl Desktop {
                 this.compaction_busy = false;
                 match got {
                     Ok(Ok(back)) => {
+                        log::info!("压缩设置已生效：会话 {id} → {:?}", back.compaction);
                         // 回包是生效值：只覆盖**同一条会话**的缓存（切走了就不写别人头上）。
                         if this.selected == Some(id) {
                             this.compaction_cfg = back.compaction;
                         }
-                        log::info!("压缩设置已生效：会话 {id} → {:?}", back.compaction);
                     }
                     Ok(Err(e)) => this.compaction_error = Some(format!("没写进去：{e}")),
                     Err(e) => this.compaction_error = Some(format!("没写进去：{e}")),
