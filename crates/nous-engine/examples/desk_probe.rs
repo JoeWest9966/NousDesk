@@ -420,13 +420,9 @@ async fn fs_dirs_checks(client: &EngineClient) {
 }
 
 fn usage() -> ! {
-<<<<<<< HEAD
     eprintln!(
-        "用法: desk_probe <host> <token> [--negative] [--reset] [--resync] [--tools] [--approval] [--elements <私库根>] [--docs]"
+        "用法: desk_probe <host> <token> [--negative] [--reset] [--resync] [--tools] [--approval] [--history] [--elements <私库根>] [--docs]"
     );
-=======
-    eprintln!("用法: desk_probe <host> <token> [--negative] [--reset] [--resync] [--tools] [--history] [--elements <私库根>] [--docs]");
->>>>>>> feat/desk-a10-history
     std::process::exit(2);
 }
 
@@ -1159,26 +1155,20 @@ async fn main() {
     // Desk-A2（#81）：`--tools` 打的是另一个引擎实例（check-desk.sh 用
     // NOUS_FAUX_SCENARIO=nested 起的），验工具时间线的引擎侧形状。
     let mut tools_mode = false;
-<<<<<<< HEAD
     // Desk-A3（#82）：`--approval` 打的是另一个引擎实例（check-desk.sh 用
     // NOUS_FAUX_SCENARIO=approval 起的），验待办形状与 signal 的五个结果。
     let mut approval_mode = false;
-=======
     // Desk-A10（#89）：`--history` 打的是另一个引擎实例（check-desk.sh 用
     // NOUS_FAUX_SCENARIO=compaction 起的），验历史 / 边界 / 摘要 / 未读水位。
     let mut history_mode = false;
->>>>>>> feat/desk-a10-history
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--negative" => negative = true,
             "--reset" => reset_mode = true,
             "--resync" => resync_mode = true,
             "--tools" => tools_mode = true,
-<<<<<<< HEAD
             "--approval" => approval_mode = true,
-=======
             "--history" => history_mode = true,
->>>>>>> feat/desk-a10-history
             "--elements" => elements_repo = args.next(),
             "--docs" => docs_ready = true,
             _ => usage(),
@@ -1267,15 +1257,16 @@ async fn main() {
         return;
     }
 
-<<<<<<< HEAD
     // ── Desk-A3（#82）：审批 / signal 场景（独立的引擎实例，`--approval`） ──
     if approval_mode {
         approval_scenario_checks(&good, &host, &token).await;
-=======
+        println!("DONE");
+        return;
+    }
+
     // ── Desk-A10（#89）：历史 / 边界 / 摘要 / 未读水位（`--history`） ──
     if history_mode {
         history_scenario_checks(&good).await;
->>>>>>> feat/desk-a10-history
         println!("DONE");
         return;
     }
