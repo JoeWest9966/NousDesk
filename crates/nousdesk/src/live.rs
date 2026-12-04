@@ -14,9 +14,14 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use nous_engine::{Envelope, ResyncPolicy, SseEvent};
+use serde_json::Value;
+
+use nous_engine::{Change, Envelope, ResyncPolicy, SseEvent};
 
 use crate::session_state::{SessionState, UiNotices};
+
+/// park 事实：`(sleeping 的 deadline, 等着的 (signal, key) 表)`，按任务 id 索引。
+type ParkFacts = (Option<i64>, Vec<(String, String)>);
 
 /// 单张工具卡正文的上限（Desk-A11 / #90 判据 9：长输出不许把内存吃穿）。
 /// 超了之后不再累加、只记一次日志 —— 卡片显示「已截断」，真相在 entry 里。
@@ -38,11 +43,15 @@ struct LiveState {
     /// 这份 `Live` 属于哪条会话（`bind_session` 之后非空）。
     /// 信封 `sessionId` 对不上的帧整条丢弃 —— 重连竞态 / 重放帧可能带着旧会话的身份。
     session: Option<i64>,
-    /// 工具卡片：名字和输出**分开存**。
-    /// 以前是一个 `(id, "名字+输出")` 的二元组，名字会被拼到输出前面（「read第一段…」）——
-    /// 以前没人渲染工具卡片所以看不出来，但谁先画谁踩。时间线归 Desk-A2（#81），
-    /// 这里只把正文累加着。
+    /// 工具卡片的完整现场（Desk-A2 #81：时间线按 durable callId 归账）。
+    ///
+    /// 扁平表 + `parent_call_id` 建父子（引擎保证父先于子、任务 id 递增）；
+    /// 嵌套调用不开顶层卡片，但同表存 —— UI 按 parent 分组缩进画树，
+    /// 嵌套结果**不伪造成普通顶层 entry**（它们根本不是 entry）。
     tools: Vec<ToolRun>,
+    /// 工具卡这一帧有没有变（`drain` 只在变了时克隆整表 —— 判据 10：
+    /// 不得每 16ms 全量复制所有输出）。
+    tools_dirty: bool,
     /// SSE 首帧 `snapshot.entries[]` 带的时间戳：entry id（字符串）→ epoch ms。
     /// 按天分组目录读它。UI 每 16ms 来 drain 一次，只在「快照来了」时更新。
     times: HashMap<String, i64>,
@@ -63,9 +72,6 @@ struct LiveState {
     frames: u64,
     /// 去重窗口里命中了几帧（同一份提交重放 = 逐字节相同的帧，#156）。
     dupes: u64,
-    /// 嵌套工具的输出（`parentCallId` 有值的调用不开顶层卡片，但正文也不许静默丢 ——
-    /// 增量累加着，Desk-A2 时间线落地时直接读）。同样封顶。
-    nested: HashMap<String, NestedRun>,
     /// 有界去重窗口（Desk-A11：重复帧按 durable id 锚去重）。
     dedup: Dedup,
     /// 有没有新变化，UI 取走之后清掉。
@@ -76,21 +82,101 @@ struct LiveState {
     usage_dirty: bool,
 }
 
-/// 一次工具调用。`output` 是引擎 `append`/`set` 累起来的。
-#[derive(Debug, Clone)]
+/// 一次工具调用的完整现场（Desk-A2 #81 时间线：按 durable callId 幂等归账）。
+///
+/// 身份是 `callId`（嵌套 = `<父 callId>/<key>`）—— 同 id 的重复事件不新增卡片；
+/// 重连 / Desk 重启后从快照整份恢复（含还在 sleeping / waiting 的调用）。
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ToolRun {
+    /// durable 身份（嵌套调用的 callId 以父 callId 开头）。
     pub id: String,
     pub name: String,
+    /// `pending` / `running` / `sleeping` / `waiting` / `done` / 诊断态 ——
+    /// 引擎给的字面量，**未知新状态降级显示但不判成功**（不枚举死）。
+    pub status: String,
+    /// 嵌套调用才有：指回父调用的 callId（顶层为 None）。
+    pub parent_call_id: Option<String>,
+    /// 嵌套调用才有：发起它的那个调用的任务。
+    pub parent_task_id: Option<i64>,
+    /// 这个槽跑在哪个任务上。
+    pub task_id: Option<i64>,
+    /// 模型原参数（assistant entry 的 toolcall 块；只有模型发起的调用有）。
+    /// `beforeTool` 改写参数时，展示层拿它跟 [`ToolRun::arguments`] 对照 ——
+    /// **不让审批核对错对象**（票点 9）。
+    pub model_arguments: Option<serde_json::Value>,
+    /// 实际执行的参数（嵌套槽的 `arguments` = 修复 / beforeTool / 强转之后的实参；
+    /// 顶层从任务 `input.arguments` 补）。
+    pub arguments: Option<serde_json::Value>,
+    /// 累积输出（`append` 追加、`set` 覆盖）。`done` 之后冻结 —— 终态槽在快照里
+    /// 没有 output（结果 entry 接管），不许把已有的正文清掉。
     pub output: String,
-    /// 正文超上限后置位：不再累加，只记一次日志（截断可见，不静默丢）。
+    /// 嵌套调用收尾时的状态行（`isError` / `durationMs` / `usage` / `error`）。
+    pub summary: Option<nous_engine::sse::NestedToolSummary>,
+    /// 上一次 `details()` 的值（park 的 checkpoint 缓冲）。
+    pub details: Option<serde_json::Value>,
+    /// 诊断（fail-closed gate 决策、`invalid_park`、`tool_error` 的码在这）。
+    pub diagnostics: Vec<nous_engine::sse::ToolDiagnostic>,
+    /// 结果 entry id（顶层槽的 `entry`；结果正文在 entry 里）。
+    pub entry: Option<i64>,
+    /// 请求里没提供这个工具（`tool_unavailable`）。
+    pub unoffered: bool,
+    /// park 的截止时刻（epoch ms；任务 `state.until` 补的）—— sleeping 卡可见。
+    pub park_deadline: Option<i64>,
+    /// park 等的是哪些 `(signal, key)`（任务 `state.signals` 补的）。
+    pub park_signals: Vec<(String, String)>,
+    /// 被节流配速丢掉多少字节 / 行（超配速的真话）。
+    pub dropped_bytes: Option<u64>,
+    pub dropped_lines: Option<u64>,
+    /// 正文超上限后置位：不再累加，只记一次日志（截断可见，真相在 entry 里）。
     pub truncated: bool,
 }
 
-/// 嵌套工具的现场（不开顶层卡片，正文增量累加）。身份 = map 的键（callId）。
-#[derive(Debug, Clone, Default)]
-pub struct NestedRun {
-    pub output: String,
-    pub truncated: bool,
+impl ToolRun {
+    /// 嵌套调用（`parentCallId` 有值）—— 不开顶层卡片，缩进画在父卡下面。
+    pub fn is_nested(&self) -> bool {
+        self.parent_call_id.is_some()
+    }
+
+    /// 这次调用是不是失败结束。
+    ///
+    /// 三条证据任一成立即失败（**不统一写「工具挂了」**，每种有自己的原因）：
+    /// 嵌套 summary 的 `isError`、错误级诊断（`invalid_park` / `tool_error` …）、
+    /// 引擎错误结果的前缀 `[error]`（顶层终态槽在历史 entry 里才带它，
+    /// 实时阶段用前缀兜住半程可见的错误输出）。
+    pub fn is_error(&self) -> bool {
+        self.summary
+            .as_ref()
+            .is_some_and(|summary| summary.is_error)
+            || self.diagnostics.iter().any(|d| d.is_error())
+            || self.output.trim_start().starts_with("[error]")
+    }
+
+    /// 给用户看的一句失败原因（诊断码优先，没有就退摘要 / 前缀文本）。
+    #[cfg_attr(not(test), expect(dead_code, reason = "Desk-A2 UI 消费（demo 选定后接渲染）"))]
+    pub fn error_text(&self) -> Option<String> {
+        let diagnostic = self.diagnostics.iter().find(|d| d.is_error());
+        if let Some(diagnostic) = diagnostic {
+            let mut text = diagnostic.message.clone();
+            if let Some(code) = &diagnostic.code {
+                text = format!("[{code}] {text}");
+            }
+            return Some(text);
+        }
+        if let Some(error) = self.summary.as_ref().and_then(|s| s.error.as_ref()) {
+            return Some(error.clone());
+        }
+        let trimmed = self.output.trim_start();
+        if trimmed.starts_with("[error]") {
+            return Some(trimmed.trim_start_matches("[error]").trim().to_string());
+        }
+        None
+    }
+
+    /// 耗时（毫秒，含 park 整段）。顶层槽终态后从结果 entry 补，实时阶段先缺。
+    #[cfg_attr(not(test), expect(dead_code, reason = "Desk-A2 UI 消费（demo 选定后接渲染）"))]
+    pub fn duration_ms(&self) -> Option<u64> {
+        self.summary.as_ref().and_then(|s| s.duration_ms)
+    }
 }
 
 /// 一次权威快照。**整份替换**，不做增量合并（快照就是基线）。
@@ -390,7 +476,7 @@ impl Live {
         state.round += 1;
         state.state = SessionState::new(state.round);
         state.tools.clear();
-        state.nested.clear();
+        state.tools_dirty = false;
         // `#79`：**重拉请求必须清**。它是「上一条流」里某帧的身份（`sessionId` + `seq`），
         // 留着的话下一轮第一帧就会拿一条陈旧的请求去断流重连 —— 白断一次。
         state.resync = None;
@@ -493,11 +579,21 @@ impl Live {
         LiveStats {
             frames: state.frames,
             dupes_dropped: state.dupes,
-            tool_runs: state.tools.len(),
-            tool_bytes: state.tools.iter().map(|run| run.output.len()).sum(),
+            tool_runs: state.tools.iter().filter(|run| !run.is_nested()).count(),
+            tool_bytes: state
+                .tools
+                .iter()
+                .filter(|run| !run.is_nested())
+                .map(|run| run.output.len())
+                .sum(),
             truncated: state.tools.iter().filter(|run| run.truncated).count(),
-            nested_runs: state.nested.len(),
-            nested_bytes: state.nested.values().map(|run| run.output.len()).sum(),
+            nested_runs: state.tools.iter().filter(|run| run.is_nested()).count(),
+            nested_bytes: state
+                .tools
+                .iter()
+                .filter(|run| run.is_nested())
+                .map(|run| run.output.len())
+                .sum(),
         }
     }
 
@@ -544,10 +640,18 @@ impl Live {
         } else {
             None
         };
+        // Desk-A2 判据 10：工具表只在**变了**时克隆 —— 60 秒工具输出期间正文流
+        // 每 16ms 一次 drain，不克隆的话每帧都在复制全部输出（内存带宽白烧）。
+        let tools = if state.tools_dirty {
+            state.tools_dirty = false;
+            Some(state.tools.clone())
+        } else {
+            None
+        };
         Some(Drained {
             state: state.state.clone(),
             notices: state.state.take_notices(),
-            tools: state.tools.clone(),
+            tools,
             times,
             usage_dirty: state.usage_dirty,
         })
@@ -575,7 +679,7 @@ pub struct Drained {
     /// 这一帧新归账的变化（run 收场 / 前台失败 / 后台任务失败）。
     pub notices: UiNotices,
     /// 这一轮调过的工具卡（Desk-A2 画时间线）。
-    pub tools: Vec<ToolRun>,
+    pub tools: Option<Vec<ToolRun>>,
     /// 首帧时间戳有没有变（变了就把整张表递给 UI，目录重算一次）。
     pub times: Option<HashMap<String, i64>>,
     /// `usage_changed` 事件到过（Desk-A8 / #87 判据 5）。UI 据此软失效用量缓存，
@@ -608,79 +712,16 @@ pub struct LiveStats {
 /// 拆成自由函数是为了让 `ingest`（没有信封的老形状）与 `ingest_frame`（信封）
 /// 共用同一份语义 —— 两份实现迟早漂成「带信封的那条不更新状态机」。
 fn ingest_into(state: &mut LiveState, event: &SseEvent, envelope: Envelope) {
-    // 工具卡正文：Desk-A2（#81）画时间线，这里只把名字 / 输出累加着。
+    // 工具时间线（Desk-A2 #81）：按 durable callId 幂等归账。
     // （状态机不重复存一份 —— `apply_event` 对工具事件回 false。）
     match event {
         SseEvent::ToolExecutionStart {
             tool_call_id,
             tool_name,
             parent_call_id,
-        } => {
-            // 嵌套工具（`parentCallId` 有值）不开卡片：记一行日志，不静默丢。
-            if let Some(parent) = parent_call_id {
-                log::debug!("嵌套工具开始：{tool_call_id}（父 {parent}）");
-                return;
-            }
-            let name = tool_name.clone().unwrap_or_else(|| "工具".into());
-            if state.tools.len() >= MAX_TOOL_RUNS {
-                log::warn!(
-                    "工具卡超过 {MAX_TOOL_RUNS} 张（callId={tool_call_id}）：不再开新卡，\
-                     正文归历史（Desk-A11 判据 9：内存封顶）"
-                );
-                return;
-            }
-            state.tools.push(ToolRun {
-                id: tool_call_id.clone(),
-                name,
-                output: String::new(),
-                truncated: false,
-            });
-            state.dirty = true;
-        }
+        } => apply_tool_start(state, tool_call_id, tool_name.as_deref(), parent_call_id.as_deref()),
         SseEvent::ToolExecutionUpdate { tool_call_id, output } => {
-            let Some(output) = output else { return };
-            let chunk = output
-                .get("append")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
-                .or_else(|| {
-                    output
-                        .get("set")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.to_string())
-                })
-                .unwrap_or_default();
-            if let Some(run) = state.tools.iter_mut().find(|run| &run.id == tool_call_id) {
-                // Desk-A11（#90）判据 9：长输出封顶。超了不再累加、只记一次日志 ——
-                // 卡片显示「已截断」，真相在 entry 里；不封顶的话一张失控的工具卡
-                // 就能把内存吃穿（慢 UI 反压到引擎那侧已经由 SSE_UNSENT_LIMIT 管，
-                // 本地这份也得有顶）。
-                if run.truncated {
-                    return;
-                }
-                if run.output.len() + chunk.len() > MAX_TOOL_OUTPUT {
-                    run.truncated = true;
-                    log::warn!(
-                        "工具卡正文超过 {MAX_TOOL_OUTPUT} 字节（callId={tool_call_id}）：截断，\
-                         后续增量不再累加"
-                    );
-                    return;
-                }
-                run.output.push_str(&chunk);
-                state.dirty = true;
-            } else if state.nested.len() < MAX_TOOL_RUNS {
-                // 嵌套工具（`parentCallId` 有值）：不开顶层卡片，但正文增量累加 ——
-                // 静默丢的话三层 nested 的输出就再也对不上了（Desk-A2 落地时直接读）。
-                let run = state.nested.entry(tool_call_id.clone()).or_default();
-                if run.truncated {
-                    // 已经截过：不再累加。
-                } else if run.output.len() + chunk.len() > MAX_TOOL_OUTPUT {
-                    run.truncated = true;
-                    log::warn!("嵌套工具正文超过 {MAX_TOOL_OUTPUT} 字节（callId={tool_call_id}）：截断");
-                } else {
-                    run.output.push_str(&chunk);
-                }
-            }
+            apply_tool_update(state, tool_call_id, output.as_ref())
         }
         _ => {}
     }
@@ -719,6 +760,9 @@ fn ingest_into(state: &mut LiveState, event: &SseEvent, envelope: Envelope) {
             state.snapshot = Some(baseline.clone());
             // 状态机整份替换（run / submission / task / inbox / 等待键 / 边界）。
             state.state.apply_snapshot(&baseline);
+            // Desk-A2（#81）：工具时间线从快照整份恢复 —— 重连 / Desk 重启后
+            // 顶层与嵌套调用都在（含还在 sleeping / waiting 的），同 callId 幂等。
+            restore_tools(state, &baseline);
             state.dirty = true;
         }
         _ => {
@@ -731,11 +775,353 @@ fn ingest_into(state: &mut LiveState, event: &SseEvent, envelope: Envelope) {
                     return;
                 }
             }
+            // Desk-A2（#81）票点 9：模型原参数从 assistant 的 toolcall 块进卡 ——
+            // beforeTool 改写参数时，展示层拿它跟实参对照，不让审批核对错对象。
+            if let SseEvent::MessageUpdate { changes, .. } = event {
+                capture_model_arguments(state, changes);
+            }
             if state.state.apply_event(event, state.round) {
                 state.dirty = true;
             }
         }
     }
+}
+
+// ── Desk-A2（#81）：工具时间线 reducer ──────────────────────────────
+//
+// 三条入口（`tool_execution_start` / `tool_execution_update` / 快照）全按 durable
+// callId 幂等归账：同 id 重复事件不新增卡片、不重复累加正文。
+// 终态不从 `tool_execution_end` 帧读 —— 上游 Nous main（#156 之后）**不发**那个帧
+// （`nous-wire` 明确不抄它），终态事实在快照 `live.tools[].status` / `entry` /
+// 诊断里；万一将来引擎发了，它落「未知关键帧」→ 权威重拉 → 快照恢复照样对。
+
+/// `tool_execution_start`：幂等开卡（同 callId 重复 start 不新增卡片）。
+fn apply_tool_start(
+    state: &mut LiveState,
+    tool_call_id: &str,
+    tool_name: Option<&str>,
+    parent_call_id: Option<&str>,
+) {
+    let nested = parent_call_id.is_some();
+    if let Some(run) = state.tools.iter_mut().find(|run| run.id == tool_call_id) {
+        // 同 id 重复 start：只补名字（start 可能先于任何带名字的帧）——
+        // 状态不动：状态归快照，不按到达顺序猜。
+        if tool_name.is_some_and(|_| run.name == "工具") {
+            run.name = tool_name.unwrap().to_string();
+        }
+        if nested != run.is_nested() {
+            log::warn!("callId={tool_call_id} 的嵌套标记前后不一致（重放与首帧不同）：按已有卡不动");
+        }
+        return;
+    }
+    if state.tools.len() >= MAX_TOOL_RUNS {
+        log::warn!(
+            "工具卡超过 {MAX_TOOL_RUNS} 张（callId={tool_call_id}，嵌套={nested}）：不再开新卡，\
+             正文归历史（Desk-A11 判据 9：内存封顶）"
+        );
+        return;
+    }
+    state.tools.push(ToolRun {
+        id: tool_call_id.to_string(),
+        name: tool_name.unwrap_or("工具").to_string(),
+        status: "running".to_string(),
+        parent_call_id: parent_call_id.map(str::to_string),
+        parent_task_id: None,
+        task_id: None,
+        model_arguments: None,
+        arguments: None,
+        output: String::new(),
+        summary: None,
+        details: None,
+        diagnostics: Vec::new(),
+        entry: None,
+        unoffered: false,
+        park_deadline: None,
+        park_signals: Vec::new(),
+        dropped_bytes: None,
+        dropped_lines: None,
+        truncated: false,
+    });
+    state.dirty = true;
+    state.tools_dirty = true;
+}
+
+/// `tool_execution_update`：`set` 覆盖、`append` 追加 —— **严格分家**（票面硬伤：
+/// `set` 曾被一律 `push_str` 成 append）。覆盖、清空（`set: ""`）、乱序迟到帧
+/// 都按到达序应用；真相以快照为准（同提交重放逐字节相同帧，去重窗口已挡）。
+fn apply_tool_update(
+    state: &mut LiveState,
+    tool_call_id: &str,
+    output: Option<&serde_json::Value>,
+) {
+    let Some(output) = output else { return };
+    // 外壳未钉死（上游两种都发过）：`set` 键优先（覆盖语义），其次 `append`；
+    // 裸字符串按追加收（最保守的解读）。认不出来的形状记一行日志，不猜。
+    let action = output
+        .get("set")
+        .and_then(Value::as_str)
+        .map(|set| (ToolUpdateKind::Set, set.to_string()))
+        .or_else(|| {
+            output
+                .get("append")
+                .and_then(Value::as_str)
+                .map(|append| (ToolUpdateKind::Append, append.to_string()))
+        })
+        .or_else(|| output.as_str().map(|text| (ToolUpdateKind::Append, text.to_string())));
+    let Some((kind, text)) = action else {
+        log::debug!("认不出来的工具输出外壳（callId={tool_call_id}）：{output}");
+        return;
+    };
+    state.dirty = true;
+    state.tools_dirty = true;
+
+    let run = match state.tools.iter_mut().find(|run| run.id == tool_call_id) {
+        Some(run) => run,
+        // start 没见过的调用（漏帧 / 快照之后迟到）：懒开卡 —— 静默丢会让
+        // 「输出有、正文无」的时间线对不上账。
+        None => {
+            apply_tool_start(state, tool_call_id, None, None);
+            state.tools.iter_mut().find(|run| run.id == tool_call_id).unwrap()
+        }
+    };
+    apply_tool_output(run, kind, &text);
+}
+
+/// 一次输出应用到一张卡（封顶逻辑只有这一处，顶层 / 嵌套共用）。
+fn apply_tool_output(run: &mut ToolRun, kind: ToolUpdateKind, text: &str) {
+    if run.truncated {
+        return;
+    }
+    match kind {
+        ToolUpdateKind::Set => {
+            // 覆盖：`set: ""` 是清空，不是「追加一个空串」。
+            if text.len() > MAX_TOOL_OUTPUT {
+                run.output = text[..MAX_TOOL_OUTPUT].to_string();
+                run.truncated = true;
+                log::warn!(
+                    "工具卡正文 set 后超过 {MAX_TOOL_OUTPUT} 字节（callId={}）：截断",
+                    run.id
+                );
+            } else {
+                run.output = text.to_string();
+            }
+        }
+        ToolUpdateKind::Append => {
+            if run.output.len() + text.len() > MAX_TOOL_OUTPUT {
+                run.truncated = true;
+                log::warn!(
+                    "工具卡正文超过 {MAX_TOOL_OUTPUT} 字节（callId={}）：截断，后续增量不再累加",
+                    run.id
+                );
+                return;
+            }
+            run.output.push_str(text);
+        }
+    }
+    // 已 done 的卡收到迟到增量：正文照样收（乱序帧按到达序应用），
+    // **状态不许降级回 running** —— 终态事实归快照。
+    if run.status != "done" {
+        run.status = if run.is_error() { "error".to_string() } else { "running".to_string() };
+    }
+}
+
+/// 快照整份恢复工具时间线（Desk-A2 判据 8：重连 / Desk 重启后顶层与嵌套都在）。
+///
+/// **只动快照里在场的卡**：缺席的卡留着 —— 它们属于已收场的轮次（`live.tools`
+/// 跟着结束的轮一起清），或者父工具已收场的嵌套卡（结果不在 entry 里，冻结
+/// 最后一次正文，不许凭空消失）。在场卡按 callId upsert：状态、entry、诊断、
+/// 参数、park 事实整份换；`done` 槽没有 output，**不许清掉已累积的正文**。
+fn restore_tools(state: &mut LiveState, snap: &SnapshotState) {
+    // park 事实：任务 id → (deadline, signal keys)（sleeping 的 `until` /
+    // waiting 的依赖都在任务 state 里）。
+    let mut parks: HashMap<i64, ParkFacts> = HashMap::new();
+    for task in &snap.tasks {
+        if task.kind.as_deref() == Some("pi.tool") {
+            parks.insert(
+                task.id,
+                (
+                    task.state.as_ref().and_then(|s| s.until),
+                    task.waiting()
+                        .iter()
+                        .map(|signal| (signal.signal.clone(), signal.key.clone()))
+                        .collect(),
+                ),
+            );
+        }
+    }
+
+    let mut changed = false;
+    for slot in &snap.live.tools {
+        changed |= upsert_top_tool(state, slot, &parks, snap);
+    }
+    for slot in &snap.live.nested_tools {
+        changed |= upsert_nested_tool(state, slot, &parks);
+    }
+    if changed {
+        state.tools_dirty = true;
+    }
+}
+
+/// 顶层槽 → 条目 → upsert。
+fn upsert_top_tool(
+    state: &mut LiveState,
+    slot: &nous_engine::sse::ToolSlot,
+    parks: &HashMap<i64, ParkFacts>,
+    snap: &SnapshotState,
+) -> bool {
+    upsert_card(state, slot_to_run(slot, parks, snap))
+}
+
+/// 嵌套槽走同一条 upsert（类型不同、归账同路）。
+fn upsert_nested_tool(
+    state: &mut LiveState,
+    slot: &nous_engine::sse::NestedTool,
+    parks: &HashMap<i64, ParkFacts>,
+) -> bool {
+    upsert_card(state, nested_to_run(slot, parks))
+}
+
+/// 顶层槽 → 条目。模型发起的调用没有 `arguments`（在 assistant entry 里）——
+/// 实际执行参数从任务 `input.arguments` 补（beforeTool 改写后的那份）。
+fn slot_to_run(
+    slot: &nous_engine::sse::ToolSlot,
+    parks: &HashMap<i64, ParkFacts>,
+    snap: &SnapshotState,
+) -> ToolRun {
+    ToolRun {
+        id: slot.call_id.clone(),
+        name: slot.name.clone().unwrap_or_else(|| "工具".into()),
+        status: slot.status.clone().unwrap_or_else(|| "running".into()),
+        parent_call_id: None,
+        parent_task_id: None,
+        task_id: slot.task_id,
+        model_arguments: None,
+        arguments: slot.arguments.clone().or_else(|| {
+            slot.task_id.and_then(|id| {
+                snap.tasks
+                    .iter()
+                    .find(|t| t.id == id)
+                    .and_then(|task| task.input.as_ref().and_then(|input| input.get("arguments").cloned()))
+            })
+        }),
+        output: slot
+            .output
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_default(),
+        summary: slot.summary.clone(),
+        details: slot.details.clone(),
+        diagnostics: slot.diagnostics.clone().unwrap_or_default(),
+        entry: slot.entry,
+        unoffered: slot.unoffered,
+        park_deadline: slot.task_id.and_then(|id| parks.get(&id)).and_then(|(deadline, _)| *deadline),
+        park_signals: slot
+            .task_id
+            .and_then(|id| parks.get(&id))
+            .map(|(_, signals)| signals.clone())
+            .unwrap_or_default(),
+        dropped_bytes: slot.dropped_bytes,
+        dropped_lines: slot.dropped_lines,
+        truncated: false,
+    }
+}
+
+/// 嵌套槽 → 条目（自带 `arguments` = 实际执行的实参；父关系两级身份）。
+fn nested_to_run(
+    slot: &nous_engine::sse::NestedTool,
+    parks: &HashMap<i64, ParkFacts>,
+) -> ToolRun {
+    ToolRun {
+        id: slot.call_id.clone(),
+        name: slot.name.clone().unwrap_or_else(|| "工具".into()),
+        status: slot.status.clone().unwrap_or_else(|| "running".into()),
+        parent_call_id: slot.parent_call_id.clone(),
+        parent_task_id: slot.parent_task_id,
+        task_id: slot.task_id,
+        model_arguments: None,
+        arguments: slot.arguments.clone(),
+        output: slot
+            .output
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_default(),
+        summary: slot.summary.clone(),
+        details: slot.details.clone(),
+        diagnostics: slot.diagnostics.clone().unwrap_or_default(),
+        entry: None,
+        unoffered: false,
+        park_deadline: slot.task_id.and_then(|id| parks.get(&id)).and_then(|(deadline, _)| *deadline),
+        park_signals: slot
+            .task_id
+            .and_then(|id| parks.get(&id))
+            .map(|(_, signals)| signals.clone())
+            .unwrap_or_default(),
+        dropped_bytes: slot.dropped_bytes,
+        dropped_lines: slot.dropped_lines,
+        truncated: false,
+    }
+}
+
+/// 按 callId upsert：同 id 整份换事实（状态 / entry / 诊断 / 参数 / summary），
+/// **正文只在快照带的时候换** —— 终态槽没有 output，冻结已累积的值。
+/// 缺席的卡不动（已收场轮次 / 父已收场的嵌套）。
+fn upsert_card(state: &mut LiveState, card: ToolRun) -> bool {
+    match state.tools.iter_mut().find(|run| run.id == card.id) {
+        Some(existing) => {
+            let frozen = existing.output.clone();
+            let was_truncated = existing.truncated;
+            let snapshot_output = card.output.clone();
+            *existing = card;
+            // 快照没带 output（终态槽）→ 冻结累积值；带了 → 以快照为准（权威）。
+            existing.output = if snapshot_output.is_empty() && !frozen.is_empty() {
+                frozen
+            } else {
+                snapshot_output
+            };
+            // 截断位只涨不降：快照槽不带这个键，旧卡的截断位不许被抹掉。
+            existing.truncated = was_truncated || existing.truncated;
+            true
+        }
+        None => {
+            if state.tools.len() >= MAX_TOOL_RUNS {
+                log::warn!(
+                    "快照恢复的工具卡超过 {MAX_TOOL_RUNS} 张（callId={}）：不再开新卡",
+                    card.id
+                );
+                return false;
+            }
+            state.tools.push(card);
+            true
+        }
+    }
+}
+
+/// 模型原参数（assistant 的 toolcall 块 → 卡）：`beforeTool` 改写参数时，
+/// 展示层拿它跟 [`ToolRun::arguments`]（实参）对照 —— **不让审批核对错对象**
+/// （Desk-A2 票点 9）。只在第一次见到时填（模型原参数不中途变）。
+fn capture_model_arguments(state: &mut LiveState, changes: &[Change]) {
+    for change in changes {
+        let Change::ToolcallStart { block, .. } = change else { continue };
+        let Some(block) = block else { continue };
+        let Some(call_id) = block.get("toolCallId").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(run) = state.tools.iter_mut().find(|run| run.id == call_id) {
+            // 只在第一次见到时填（模型原参数不中途变）；clone 是为了不从借用里 move。
+            run.model_arguments = run.model_arguments.clone().or_else(|| block.get("arguments").cloned());
+        }
+    }
+}
+
+/// `set` / `append` 的严格分家（票面硬伤修复的那一刀）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolUpdateKind {
+    /// `output.set`：整段覆盖（`""` = 清空）。
+    Set,
+    /// `output.append`：追加。
+    Append,
 }
 
 // 测试名用中文写：读起来就是那句断言。非 snake_case 的告警在这里关掉。
@@ -1091,9 +1477,10 @@ mod tests {
             });
         }
         let d = live.drain().expect("drain");
-        assert_eq!(d.tools.len(), 1);
-        assert_eq!(d.tools[0].name, "read", "名字不能被拼进输出里");
-        assert_eq!(d.tools[0].output, "第一段第二段");
+        let tools = d.tools.expect("工具变了要递给 UI");
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name, "read", "名字不能被拼进输出里");
+        assert_eq!(tools[0].output, "第一段第二段");
     }
 
     // ── #79：快照基线 / 信封 / 未知关键帧 ────────────────────────────
@@ -1275,16 +1662,21 @@ mod tests {
         assert!(live.drain().is_none(), "旧 task 的迟到事件连 dirty 都不该置");
     }
 
-    /// 嵌套工具（`parentCallId`）不开顶层卡片，但也不静默丢。
+    /// 嵌套工具（`parentCallId`）不开**顶层**卡片，但同表存 —— UI 按 parent
+    /// 缩进画树（Desk-A2 判据 7：父先于子，创建序即数组序）。
     #[test]
-    fn 嵌套工具不开顶层卡片() {
+    fn 嵌套工具不开顶层卡片但同表存() {
         let live = Live::new();
         live.ingest(&SseEvent::ToolExecutionStart {
             tool_call_id: "call-1/a".into(),
             tool_name: Some("search".into()),
             parent_call_id: Some("call-1".into()),
         });
-        assert!(live.drain().is_none(), "嵌套工具不该在顶层开卡片");
+        let d = live.drain().expect("嵌套工具也算一次变化");
+        let tools = d.tools.expect("嵌套工具的现场要递给 UI");
+        assert_eq!(tools.len(), 1);
+        assert!(tools[0].is_nested(), "parentCallId 有值 = 嵌套调用");
+        assert_eq!(tools[0].parent_call_id.as_deref(), Some("call-1"));
         // 顶层工具照旧开。
         live.ingest(&SseEvent::ToolExecutionStart {
             tool_call_id: "call-1".into(),
@@ -1292,8 +1684,10 @@ mod tests {
             parent_call_id: None,
         });
         let d = live.drain().expect("drain");
-        assert_eq!(d.tools.len(), 1);
-        assert_eq!(d.tools[0].id, "call-1");
+        let tools = d.tools.expect("顶层工具开卡");
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0].id, "call-1/a");
+        assert_eq!(tools[1].id, "call-1");
     }
 
     /// Desk-A8（#87）判据 5：`usage_changed` 只驱动软失效（`usage_dirty`），
@@ -1505,9 +1899,387 @@ mod tests {
         live.ingest(&update);
         live.ingest(&update);
         let d = live.drain().expect("drain");
-        assert_eq!(d.tools.len(), 1, "重放不多卡");
-        assert_eq!(d.tools[0].output, "第一段", "重放不多字");
+        assert_eq!(d.tools.as_ref().expect("重放后工具表要给出").len(), 1, "重放不多卡");
+        assert_eq!(
+            d.tools.as_ref().expect("...")[0].output,
+            "第一段",
+            "重放不多字"
+        );
         assert_eq!(live.stats().dupes_dropped, 1);
+    }
+
+    /// 判据（票面硬伤）：`set` 是覆盖不是追加 —— `set: "b"` 在已有 `"a"` 之后
+    /// 得到 `"b"`，不是 `"ab"`；`set: ""` 是清空。
+    #[test]
+    fn set_覆盖不是追加() {
+        let live = Live::new();
+        live.ingest(&SseEvent::ToolExecutionStart {
+            tool_call_id: "t1".into(),
+            tool_name: Some("bash".into()),
+            parent_call_id: None,
+        });
+        live.ingest(&SseEvent::ToolExecutionUpdate {
+            tool_call_id: "t1".into(),
+            output: Some(serde_json::json!({ "append": "a" })),
+        });
+        live.ingest(&SseEvent::ToolExecutionUpdate {
+            tool_call_id: "t1".into(),
+            output: Some(serde_json::json!({ "set": "b" })),
+        });
+        let d = live.drain().expect("drain");
+        let tools = d.tools.expect("set 是一次变化");
+        assert_eq!(tools[0].output, "b", "set 覆盖，不是拼成 ab");
+
+        // 清空：set 空串。
+        live.ingest(&SseEvent::ToolExecutionUpdate {
+            tool_call_id: "t1".into(),
+            output: Some(serde_json::json!({ "set": "" })),
+        });
+        let d = live.drain().expect("drain");
+        assert_eq!(
+            d.tools.as_ref().expect("清空是一次变化")[0].output,
+            "",
+            "set: \"\" 是清空"
+        );
+    }
+
+    /// 同一 call 收到两次 start：只有一张卡（durable callId 幂等归账）。
+    #[test]
+    fn 重复_start_只有一张卡() {
+        let live = Live::new();
+        for _ in 0..3 {
+            live.ingest(&SseEvent::ToolExecutionStart {
+                tool_call_id: "t1".into(),
+                tool_name: Some("read".into()),
+                parent_call_id: None,
+            });
+        }
+        let d = live.drain().expect("drain");
+        assert_eq!(
+            d.tools.as_ref().expect("...").len(),
+            1,
+            "重复 start 不多卡"
+        );
+        // 重放的 update（同正文）也不多字 —— 去重窗口挡逐字节相同的帧。
+        let update = SseEvent::ToolExecutionUpdate {
+            tool_call_id: "t1".into(),
+            output: Some(serde_json::json!({ "append": "第一段" })),
+        };
+        live.ingest(&update);
+        live.ingest(&update);
+        let d = live.drain().expect("drain");
+        assert_eq!(
+            d.tools.as_ref().expect("...")[0].output,
+            "第一段",
+            "重放不多字"
+        );
+    }
+
+    /// 判据 8：重连 / Desk 重启后从快照恢复工具时间线 —— 顶层与嵌套都在，
+    /// 含还在 sleeping / waiting 的调用（park 无输出是合法态）。
+    #[test]
+    fn 快照恢复工具时间线含_park() {
+        let live = Live::new();
+        feed(
+            &live,
+            snapshot(
+                Some(nous_engine::Live {
+                    run: Some(nous_engine::sse::Run {
+                        task_id: Some(70),
+                        ..Default::default()
+                    }),
+                    tools: vec![
+                        nous_engine::sse::ToolSlot {
+                            call_id: "call-run".into(),
+                            name: Some("bash".into()),
+                            status: Some("running".into()),
+                            task_id: Some(71),
+                            output: Some(serde_json::json!("跑了一半")),
+                            ..Default::default()
+                        },
+                        nous_engine::sse::ToolSlot {
+                            call_id: "call-sleep".into(),
+                            name: Some("wait".into()),
+                            status: Some("sleeping".into()),
+                            task_id: Some(72),
+                            ..Default::default()
+                        },
+                    ],
+                    nested_tools: vec![nous_engine::sse::NestedTool {
+                        call_id: "call-run/a".into(),
+                        parent_call_id: Some("call-run".into()),
+                        parent_task_id: Some(71),
+                        task_id: Some(73),
+                        name: Some("search".into()),
+                        status: Some("running".into()),
+                        arguments: Some(serde_json::json!({ "q": "x" })),
+                        output: Some(serde_json::json!("partial")),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                vec![
+                    nous_engine::Task {
+                        id: 72,
+                        kind: Some("pi.tool".into()),
+                        state: Some(nous_engine::sse::TaskState {
+                            status: Some("sleeping".into()),
+                            until: Some(1700000060000),
+                            signals: vec![nous_engine::sse::WaitingSignal {
+                                signal: "ci.done".into(),
+                                key: "ci-1".into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                    nous_engine::Task {
+                        id: 71,
+                        kind: Some("pi.tool".into()),
+                        input: Some(serde_json::json!({
+                            "callId": "call-run",
+                            "name": "bash",
+                            "arguments": { "command": "ls" }
+                        })),
+                        ..Default::default()
+                    },
+                ],
+                vec![],
+            ),
+            1,
+        );
+        let d = live.drain().expect("快照恢复工具");
+        let tools = d.tools.expect("工具时间线要递给 UI");
+        assert_eq!(tools.len(), 3, "顶层两张 + 嵌套一张");
+        // 顶层 running：正文以快照为准。
+        let run = &tools[0];
+        assert_eq!(run.id, "call-run");
+        assert_eq!(run.status, "running");
+        assert_eq!(run.output, "跑了一半");
+        // 顶层实际执行参数从任务 input 补（beforeTool 改写后跑的那份）。
+        assert_eq!(run.arguments.as_ref().unwrap()["command"], "ls");
+        // sleeping：park 无输出是合法态；deadline 与等的 key 可见。
+        let sleep = &tools[1];
+        assert_eq!(sleep.status, "sleeping");
+        assert!(sleep.output.is_empty(), "park 的调用没有输出是合法态");
+        assert_eq!(sleep.park_deadline, Some(1700000060000));
+        assert_eq!(
+            sleep.park_signals,
+            vec![("ci.done".to_string(), "ci-1".to_string())]
+        );
+        // 嵌套：两级身份 + 实参。
+        let nested = &tools[2];
+        assert!(nested.is_nested());
+        assert_eq!(nested.parent_call_id.as_deref(), Some("call-run"));
+        assert_eq!(nested.parent_task_id, Some(71));
+        assert_eq!(nested.arguments.as_ref().unwrap()["q"], "x");
+    }
+
+    /// 快照恢复**不**清掉已累积的正文：终态槽（`done`）在快照里没有 `output`
+    /// —— 结果 entry 接管它，时间线上的正文冻结，不许凭空消失。
+    #[test]
+    fn 快照恢复不清掉已累积的正文() {
+        let live = Live::new();
+        live.ingest(&SseEvent::ToolExecutionStart {
+            tool_call_id: "t1".into(),
+            tool_name: Some("read".into()),
+            parent_call_id: None,
+        });
+        live.ingest(&SseEvent::ToolExecutionUpdate {
+            tool_call_id: "t1".into(),
+            output: Some(serde_json::json!({ "append": "第一段第二段" })),
+        });
+        let _ = live.drain();
+        // 终态快照：done 槽没有 output（引擎终态提交会把它清掉）。
+        feed(
+            &live,
+            snapshot(
+                Some(nous_engine::Live {
+                    tools: vec![nous_engine::sse::ToolSlot {
+                        call_id: "t1".into(),
+                        name: Some("read".into()),
+                        status: Some("done".into()),
+                        task_id: Some(71),
+                        entry: Some(900),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                vec![nous_engine::Task {
+                    id: 71,
+                    kind: Some("pi.tool".into()),
+                    ..Default::default()
+                }],
+                vec![],
+            ),
+            2,
+        );
+        let d = live.drain().expect("快照算变化");
+        let tools = d.tools.expect("工具表要给出");
+        assert_eq!(tools[0].status, "done");
+        assert_eq!(tools[0].entry, Some(900), "结果 entry 挂上");
+        assert_eq!(
+            tools[0].output, "第一段第二段",
+            "终态槽没 output，正文冻结"
+        );
+    }
+
+    /// 缺席的卡留着：已收场轮次的工具（快照 `live.tools` 跟着轮次清）不许被
+    /// 一次无关快照抹掉 —— 嵌套结果不在 entry 里，抹掉就是丢时间线。
+    #[test]
+    fn 快照缺席的卡留着() {
+        let live = Live::new();
+        live.ingest(&SseEvent::ToolExecutionStart {
+            tool_call_id: "t1".into(),
+            tool_name: Some("read".into()),
+            parent_call_id: None,
+        });
+        live.ingest(&SseEvent::ToolExecutionStart {
+            tool_call_id: "call-1/a".into(),
+            tool_name: Some("search".into()),
+            parent_call_id: Some("call-1".into()),
+        });
+        let _ = live.drain();
+        // 新一轮快照：live.tools 空（上一轮收场）—— 两张卡都留着。
+        feed(
+            &live,
+            snapshot(
+                Some(nous_engine::Live {
+                    run: Some(nous_engine::sse::Run {
+                        task_id: Some(70),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                vec![],
+                vec![],
+            ),
+            1,
+        );
+        let d = live.drain().expect("快照算变化");
+        assert!(d.tools.is_none(), "工具没变不重表（判据 10）");
+        // 存活证明：再喂一条 t1 的增量，两张卡都还在（缺席的没被抹掉）。
+        live.ingest(&SseEvent::ToolExecutionUpdate {
+            tool_call_id: "t1".into(),
+            output: Some(serde_json::json!({ "append": "x" })),
+        });
+        let d = live.drain().expect("drain");
+        let tools = d.tools.expect("增量之后工具表给出");
+        assert_eq!(tools.len(), 2, "已收场轮次的卡不许被快照抹掉");
+        assert_eq!(tools[0].id, "t1");
+        assert_eq!(tools[0].output, "x");
+        assert_eq!(tools[1].id, "call-1/a");
+    }
+
+    /// 诊断与错误结果：fail-closed gate 决策 / `invalid_park` 落成**这张卡**的
+    /// 错误（ExecutionEnv 错误走同一条），不是全局模型失败。
+    #[test]
+    fn 诊断落成卡片自己的错误() {
+        let live = Live::new();
+        live.ingest(&SseEvent::ToolExecutionStart {
+            tool_call_id: "t1".into(),
+            tool_name: Some("bash".into()),
+            parent_call_id: None,
+        });
+        feed(
+            &live,
+            snapshot(
+                Some(nous_engine::Live {
+                    tools: vec![nous_engine::sse::ToolSlot {
+                        call_id: "t1".into(),
+                        name: Some("bash".into()),
+                        status: Some("done".into()),
+                        task_id: Some(71),
+                        diagnostics: Some(vec![nous_engine::sse::ToolDiagnostic {
+                            severity: "error".into(),
+                            message: "审批扩展不可用（fail-closed）".into(),
+                            code: Some("gate_unavailable".into()),
+                            ..Default::default()
+                        }]),
+                        summary: Some(nous_engine::sse::NestedToolSummary {
+                            is_error: true,
+                            duration_ms: Some(4200),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                vec![nous_engine::Task {
+                    id: 71,
+                    kind: Some("pi.tool".into()),
+                    ..Default::default()
+                }],
+                vec![],
+            ),
+            1,
+        );
+        let d = live.drain().expect("快照算变化");
+        let tools = d.tools.expect("诊断要递给 UI");
+        assert!(tools[0].is_error(), "错误级诊断 = 这张卡失败");
+        assert_eq!(
+            tools[0].error_text().as_deref(),
+            Some("[gate_unavailable] 审批扩展不可用（fail-closed）"),
+            "给用户看的原因带码"
+        );
+        assert_eq!(tools[0].duration_ms(), Some(4200), "durationMs 含整段 park");
+    }
+
+    /// 判据 10：工具表只在**变了**时克隆 —— 正文流每 16ms 一次 drain，不克隆
+    /// 的话 60 秒工具输出期间每帧都在复制全部输出。
+    #[test]
+    fn 工具表只在变化时克隆() {
+        let live = Live::new();
+        live.ingest(&SseEvent::ToolExecutionStart {
+            tool_call_id: "t1".into(),
+            tool_name: Some("read".into()),
+            parent_call_id: None,
+        });
+        live.ingest(&SseEvent::ToolExecutionUpdate {
+            tool_call_id: "t1".into(),
+            output: Some(serde_json::json!({ "append": "第一段" })),
+        });
+        let d = live.drain().expect("工具变了");
+        assert!(d.tools.is_some(), "工具变了要克隆");
+
+        // 纯正文增量：工具没变 —— tools 是 None（不复制 256KB 输出）。
+        live.ingest(&assistant_start());
+        feed(&live, text_delta(0, "答"), 1);
+        let d = live.drain().expect("正文变了");
+        assert!(d.tools.is_none(), "工具没变不许克隆工具表");
+        assert_eq!(d.state.open_message().unwrap().text(), "答");
+    }
+
+    /// 票点 9：模型原参数从 assistant 的 toolcall 块进卡 —— beforeTool 改写参数时，
+    /// 展示层拿它跟实参对照，不让审批核对错对象。
+    #[test]
+    fn 模型原参数从_toolcall_块进卡() {
+        let live = Live::new();
+        live.ingest(&SseEvent::ToolExecutionStart {
+            tool_call_id: "t1".into(),
+            tool_name: Some("bash".into()),
+            parent_call_id: None,
+        });
+        live.ingest(&SseEvent::MessageUpdate {
+            message_id: None,
+            changes: vec![nous_engine::Change::ToolcallStart {
+                content_index: 0,
+                block: Some(serde_json::json!({
+                    "type": "toolCall",
+                    "toolCallId": "t1",
+                    "name": "bash",
+                    "arguments": { "command": "ls -la" }
+                })),
+            }],
+        });
+        let d = live.drain().expect("drain");
+        let tools = d.tools.expect("工具表给出");
+        assert_eq!(
+            tools[0].model_arguments.as_ref().unwrap()["command"],
+            "ls -la",
+            "模型原参数进卡（跟实参对照用）"
+        );
     }
 
     /// 快照**不去重**：重连后引擎没变时一模一样的快照也可能是真的（替换基线 +
@@ -1663,16 +2435,17 @@ mod tests {
             });
         }
         let d = live.drain().expect("drain");
-        assert!(d.tools[0].truncated, "超限要置截断位");
+        let tools = d.tools.as_ref().expect("超限要置截断位");
+        assert!(tools[0].truncated, "超限要置截断位");
         assert!(
-            d.tools[0].output.len() > super::MAX_TOOL_OUTPUT - 4096,
+            tools[0].output.len() > super::MAX_TOOL_OUTPUT - 4096,
             "攒到上限附近（实测 {}）",
-            d.tools[0].output.len()
+            tools[0].output.len()
         );
         assert!(
-            d.tools[0].output.len() <= super::MAX_TOOL_OUTPUT,
+            tools[0].output.len() <= super::MAX_TOOL_OUTPUT,
             "封顶后不再累加（实测 {}）",
-            d.tools[0].output.len()
+            tools[0].output.len()
         );
     }
 

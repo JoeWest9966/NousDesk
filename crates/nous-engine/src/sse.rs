@@ -683,30 +683,102 @@ pub struct Deferred {
     pub extra: HashMap<String, serde_json::Value>,
 }
 
+/// 一条工具诊断（上游 `ToolDiagnostic`：`api.diagnostic()` 记下的）。
+///
+/// `code` 是机器可读码（`invalid_park` / `tool_error` …），`severity` 是字面量
+/// （`info` / `warn` / `error`）——**未知值原样留着，不猜**（未知字段 Value 规矩的
+/// 同一条纪律：一个不认识的新严重度不该让整帧解析失败）。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolDiagnostic {
+    /// `info` / `warn` / `error`。
+    pub severity: String,
+    pub message: String,
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+impl ToolDiagnostic {
+    /// 这条诊断是不是错误级（fail-closed gate 决策、`invalid_park` 都落这里）。
+    pub fn is_error(&self) -> bool {
+        self.severity == "error"
+    }
+}
+
+/// 嵌套调用收尾时的状态行（结果本身在调用方的嵌套调用文档里）。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NestedToolSummary {
+    /// 是不是失败结束（`ExecutionEnv` 错误、`invalid_park` 也走它 ——
+    /// **是对应工具的错误结果，不是全局模型失败**）。
+    pub is_error: bool,
+    /// 跑了多久（毫秒，**含 park 的整段**）。
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+    /// 这次调用自己的花费（`pi.usage` 的原料）。
+    #[serde(default)]
+    pub usage: Option<serde_json::Value>,
+    /// 错误文本（最多 500 字）。
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
 /// 顶层工具槽。身份是 `callId`。
+///
+/// 字段对齐上游 durable 的 `SlotProgress` + `ToolSlot`（`live.tools` 全量可观察）。
+/// `output` 只有跑着的时候才写 —— **终态提交会把它连同 `details` / `diagnostics`
+/// 一起清掉**（结果 entry 接管），所以 `done` 槽没有输出是**正常**，不是丢帧。
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolSlot {
     pub call_id: String,
     #[serde(default)]
     pub name: Option<String>,
-    /// `running` / `sleeping` / `waiting` / `done` …（引擎给的字面量，别在客户端枚举死）。
+    /// `pending` / `running` / `sleeping` / `waiting` / `done` …（引擎给的字面量，别在客户端枚举死）。
     #[serde(default)]
     pub status: Option<String>,
     /// 这个槽跑在哪个任务上。
     #[serde(default)]
     pub task_id: Option<i64>,
+    /// **模型发起的调用没有它**（参数在 assistant entry 里，工具槽不编一份）。
+    /// 嵌套调用才有：开始执行时换成**实际跑的**实参（修复 / `beforeTool` / 强转之后）。
     #[serde(default)]
     pub arguments: Option<serde_json::Value>,
     #[serde(default)]
     pub output: Option<serde_json::Value>,
     #[serde(default)]
-    pub summary: Option<serde_json::Value>,
+    pub summary: Option<NestedToolSummary>,
+    /// 上一次 `details()` 的值（park 前随 checkpoint 一起落库的缓冲）。
+    #[serde(default)]
+    pub details: Option<serde_json::Value>,
+    /// 通过 `api.diagnostic()` 记下的诊断（`invalid_park` / `tool_error` 的码在这）。
+    #[serde(default)]
+    pub diagnostics: Option<Vec<ToolDiagnostic>>,
+    /// 被节流配速丢掉多少字节。
+    #[serde(default)]
+    pub dropped_bytes: Option<u64>,
+    /// 被节流配速丢掉多少行。
+    #[serde(default)]
+    pub dropped_lines: Option<u64>,
+    /// 请求里没提供这个工具：任务直接以 `tool_unavailable` 结束，什么都不跑。
+    /// `false` 时引擎整个键不出现（缺席 = 没标注，不是「提供了」）。
+    #[serde(default)]
+    pub unoffered: bool,
+    /// 做完之后的结果 entry；工具任务 faulted / 孤儿时没有。
+    #[serde(default)]
+    pub entry: Option<i64>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
 
 /// 嵌套工具槽：`callId` + `parentCallId` 两级身份。
+///
+/// 槽按**创建序**摆：父先于子、任务 id 递增（客户端建树按这个序，不许按数组下标猜父子）。
+/// `summary` 只在结束的那个上有（`isError` / `durationMs` / `usage` / `error`）。
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct NestedTool {
@@ -721,12 +793,21 @@ pub struct NestedTool {
     pub name: Option<String>,
     #[serde(default)]
     pub status: Option<String>,
+    /// 这次调用拿到的参数；开始执行之后换成修复 / `beforeTool` / 强转之后的实参。
     #[serde(default)]
     pub arguments: Option<serde_json::Value>,
     #[serde(default)]
     pub output: Option<serde_json::Value>,
     #[serde(default)]
-    pub summary: Option<serde_json::Value>,
+    pub summary: Option<NestedToolSummary>,
+    #[serde(default)]
+    pub details: Option<serde_json::Value>,
+    #[serde(default)]
+    pub diagnostics: Option<Vec<ToolDiagnostic>>,
+    #[serde(default)]
+    pub dropped_bytes: Option<u64>,
+    #[serde(default)]
+    pub dropped_lines: Option<u64>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
@@ -1598,6 +1679,49 @@ mod tests {
         }
         // `summary` 只在结束的那个上有（`isError` / `durationMs`）。
         assert!(live.nested_of("call-1").any(|c| c.summary.is_some()));
+    }
+
+    /// Desk-A2（#81）：工具槽的新字段全量可观察 —— 诊断（fail-closed gate 决策 /
+    /// `invalid_park` 的码）、details、节流丢掉的字节 / 行、`unoffered`、结果 entry、
+    /// 嵌套 summary 的 typed 形状（`isError` / `durationMs` / `usage` / `error`）。
+    /// 未知字段照旧进 `extra`（不 `deny_unknown_fields`）。
+    #[test]
+    fn 工具槽的新字段全量解析() {
+        let raw = concat!("data: ", r#"{"type":"snapshot","session":{"id":1},"live":{"tools":[{"callId":"c1","name":"bash","status":"done","taskId":71,"entry":900,"unoffered":false,"droppedBytes":4096,"droppedLines":12,"details":{"why":"x"},"diagnostics":[{"severity":"error","message":"审批扩展不可用","code":"gate_unavailable","future":1}],"engineFuture":"kept"}],"nestedTools":[{"callId":"c1/a","parentCallId":"c1","parentTaskId":71,"taskId":72,"name":"search","status":"done","arguments":{"q":"x"},"summary":{"isError":true,"durationMs":3000,"usage":{"cost":1},"error":"boom","future":2}}]}}"#, "\n\n");
+        let snapshot = match frame(raw).event {
+            SseEvent::Snapshot(snapshot) => *snapshot,
+            other => panic!("首帧不是 snapshot：{other:?}"),
+        };
+        let live = snapshot.live.expect("有 live");
+        assert_eq!(live.tools.len(), 1);
+        let slot = &live.tools[0];
+        assert_eq!(slot.call_id, "c1");
+        assert_eq!(slot.status.as_deref(), Some("done"));
+        assert_eq!(slot.entry, Some(900), "结果 entry");
+        assert!(!slot.unoffered, "缺席的 false 不是「提供了」");
+        assert_eq!(slot.dropped_bytes, Some(4096));
+        assert_eq!(slot.dropped_lines, Some(12));
+        assert_eq!(slot.details.as_ref().unwrap()["why"], "x");
+        let diagnostics = slot.diagnostics.as_ref().expect("诊断");
+        assert_eq!(diagnostics.len(), 1);
+        assert!(diagnostics[0].is_error(), "error 级 = 卡片自己的失败");
+        assert_eq!(diagnostics[0].code.as_deref(), Some("gate_unavailable"));
+        assert_eq!(diagnostics[0].extra["future"], 1, "未知字段进 extra");
+        assert_eq!(slot.extra["engineFuture"], "kept", "槽级未知字段照旧透传");
+
+        assert_eq!(live.nested_tools.len(), 1);
+        let nested = &live.nested_tools[0];
+        let summary = nested.summary.as_ref().expect("嵌套 summary");
+        assert!(summary.is_error, "isError");
+        assert_eq!(summary.duration_ms, Some(3000), "durationMs 含 park 整段");
+        assert_eq!(summary.usage.as_ref().unwrap()["cost"], 1);
+        assert_eq!(summary.error.as_deref(), Some("boom"));
+        assert_eq!(summary.extra["future"], 2, "summary 未知字段进 extra");
+        assert_eq!(
+            nested.arguments.as_ref().unwrap()["q"],
+            "x",
+            "实参（beforeTool 之后）"
+        );
     }
 
     /// 多 submission：`id` 升序 = 队列顺序，`requestId` 各不相同（幂等锚不串）。

@@ -3458,3 +3458,40 @@ terminate 轮 run.last）未由产物覆盖，如实记。
 **反悔点**：如果引擎以后提供显式的 `resync_required` 事件（票面「以 Nous #156 为准」
 留的口子），`ResyncPolicy` 那边加一个变体即可，去重与替换语义不变；如果去重窗口在
 超长会话（>2048 帧不重连）里出现「旧帧重放拼上去」，先看是不是快照没换，再考虑扩窗口。
+
+## Desk-A2（#81）：完整工具时间线与嵌套工具树（2026-12-10）
+
+**选了什么**：
+1. **终态从快照读，不等 `tool_execution_end` 帧**。上游 Nous main（#156 之后）明确
+   不发那个帧（`nous-wire` 模块注释：wire.md 只点名 start / update）—— 发一个永不
+   来的帧等于把时间线永远停在 running。终态事实 = 快照 `live.tools[].status: "done"`
+   + `entry` + 诊断；若将来引擎真发了 end 帧，它落「未知关键帧」（`tool_execution`
+   已在 `CRITICAL_FAMILIES`）→ 权威重拉 → 快照恢复照样对。**协议层为此不加新变体**。
+2. **工具时间线住在 `live.rs`（传输层 reducer），不进 `session_state.rs`**。A1 的
+   五维度（run / message / submission / task / inbox）不含工具；工具是「这一轮的
+   呈现层」，与 16ms drain 合帧的耦合比状态机紧（判据 10 的克隆优化就在这一层）。
+   状态机的 `derive_phase` 只读 `live.tools[].status` 判 Tools 相位，不重复存一份。
+3. **扁平表 + `parent_call_id` 建父子**（不是树结构）。引擎保证槽按创建序摆（父先于
+   子、任务 id 递增），UI 按 parent 分组缩进即可；嵌套结果**不伪造成普通顶层 entry**
+   （它们根本不是 entry，`NestedCallDoc` 只在调用方进程里）。
+4. **`set` / `append` 严格分家**：`set` 覆盖（`""` = 清空）、`append` 追加；外壳未
+   钉死（上游两种都发过），认不出的形状记日志不猜；坏帧一律按到达序应用，真相以快照为准。
+5. **快照恢复只动在场的卡**：缺席的卡留着（已收场轮次 / 父已收场的嵌套 —— 后者结果
+   不在 entry 里，冻结最后一次正文）；在场卡按 callId upsert，`done` 槽没有 output
+   **不许清掉已累积的正文**（结果 entry 接管展示，时间线正文冻结）。
+6. **诊断落成卡片自己的失败**：`severity: "error"` 的诊断 / 嵌套 summary 的
+   `isError` / `[error]` 前缀 = 这张卡失败（fail-closed gate、`invalid_park`、
+   `ExecutionEnv` 错误都走它），**不出全局模型失败红条**；错误原因带诊断码展示。
+7. **park 事实从任务 record 补**（`state.until` deadline、`state.signals` 等着的
+   key）：恢复时间线时按 `taskId` 关联进卡片 —— sleeping / waiting 无输出是合法态，
+   `durationMs` 含整段 park（嵌套 summary 带；顶层从结果 entry 补）。
+
+**为什么**：上游契约（#156 的 live 全量可观察 + C1 的 durable callId + B3 的 park
+语义）是这套归账的依据；每一处「猜」都换成「快照或诊断说了什么」。「模型原参数 vs
+实际执行参数」分两条通道：模型参数来自 assistant entry 的 toolcall 块（UI 从历史对照），
+实参来自嵌套槽 `arguments` / 顶层任务 `input.arguments` —— 不编一份「大概的」参数。
+
+**反悔点**：如果上游引擎开始发 `tool_execution_end`（显式终态帧），`sse.rs` 加回
+强类型变体 + `live.rs` 消费它（快照恢复仍是权威，重叠不冲突）；如果工具时间线将来
+需要跨轮持久化（比如「这一轮之前调过什么」），把它从 `live.rs` 挪进 `session_state.rs`
+的第六维度 —— 届时 drain 的克隆语义要重定。

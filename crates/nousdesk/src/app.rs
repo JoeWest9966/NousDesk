@@ -4395,8 +4395,11 @@ impl Desktop {
                         }
                         // ── 消息正文（onYield 的多段各一条气泡）──
                         this.live_messages = drained.state.messages.clone();
-                        // 工具卡片：这一轮调过哪些工具，SSE 里是带名字的（`ToolRun.name`）。
-                        this.live_tools = drained.tools;
+                        // 工具卡片：这一轮调过哪些工具（Desk-A2 时间线，按 callId 幂等归账）。
+                        // `None` = 工具没变：不重画卡片（判据 10：不每 16ms 全量复制）。
+                        if let Some(tools) = drained.tools {
+                            this.live_tools = tools;
+                        }
                         // SSE 首帧带来的时间戳：按天分组目录靠它，不自己编日期。
                         if let Some(times) = drained.times {
                             this.nav.times = times;
@@ -6641,7 +6644,12 @@ impl Desktop {
             .map(|e| self.bubble(e, cx).into_any_element())
             .collect();
         // 正在生成这一轮调的工具：SSE 里带名字，所以是「bash · hostname; pwd」。
+        // 嵌套调用（`parentCallId` 有值）不开顶层卡片 —— 缩进树归 Desk-A2 的
+        // 外观 demo 选定后再画；数据层已按 callId 归账（`live.rs`）。
         for t in &self.live_tools {
+            if t.is_nested() {
+                continue;
+            }
             out.push(self.tool_card(&format!("live-{}", t.id), Some(&t.name), &t.output, cx));
         }
         // 正在生成的消息：跟助手气泡同一个样子，只是文字还在长。

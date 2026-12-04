@@ -417,7 +417,7 @@ async fn fs_dirs_checks(client: &EngineClient) {
 }
 
 fn usage() -> ! {
-    eprintln!("用法: desk_probe <host> <token> [--negative] [--reset] [--resync] [--elements <私库根>] [--docs]");
+    eprintln!("用法: desk_probe <host> <token> [--negative] [--reset] [--resync] [--tools] [--elements <私库根>] [--docs]");
     std::process::exit(2);
 }
 
@@ -603,6 +603,78 @@ async fn reset_scenario_checks(client: &EngineClient) {
     );
 }
 
+/// Desk-A2（#81）：工具时间线场景的引擎侧断言（`--tools` 模式）。
+///
+/// 场景引擎由 `check-desk.sh` 用 `NOUS_FAUX_SCENARIO=nested` 起，钉「真引擎给的
+/// 快照就是 Desk 归账的那份形状」：顶层槽 + 嵌套槽（两级身份）+ 嵌套 summary 的
+/// typed 形状 + `pi.tool` 任务的 checkpoint。Desk 侧的归账（幂等 / append-set 分家 /
+/// 快照恢复）在 `live.rs` 单测里钉（同一份语义），这里钉「线上真是这个形状」。
+async fn tools_scenario_checks(client: &EngineClient) {
+    let mut stream = client.events(1).await.expect("SSE 200").boxed_local();
+    let first: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("SSE 首帧及时")
+        .expect("SSE 有首帧")
+        .expect("首帧可解析");
+    let SseEvent::Snapshot(snapshot) = &first.event else {
+        panic!("nested 场景的首帧不是 snapshot");
+    };
+    let live = snapshot.live.as_ref().expect("nested 场景有 live");
+    // 顶层槽：身份 callId、running、带输出（60 秒工具 1 秒内可见 running 的那条）。
+    let parent = live.tools.iter().find(|tool| tool.call_id == "call-1");
+    assert_line(
+        parent.is_some_and(|tool| {
+            tool.name.as_deref() == Some("script")
+                && tool.status.as_deref() == Some("running")
+                && tool.output.as_ref().and_then(|o| o.as_str()) == Some("step 1\n")
+        }),
+        "tools.parent.slot",
+        format!("{parent:?}"),
+    );
+    // 嵌套槽：两级身份（parentCallId 指回父 callId，callId 以父开头）+ summary
+    // 的 typed 形状（isError / durationMs）。
+    let children: Vec<&nous_engine::sse::NestedTool> = live.nested_of("call-1").collect();
+    assert_line(children.len() == 2, "tools.nested.count", format!("{children:?}"));
+    assert_line(
+        children.iter().all(|c| c.parent_call_id.as_deref() == Some("call-1")),
+        "tools.nested.parent",
+        "parentCallId 都指回父槽",
+    );
+    assert_line(
+        children.iter().any(|c| {
+            c.call_id == "call-1/b"
+                && c.summary.as_ref().is_some_and(|s| !s.is_error && s.duration_ms == Some(3))
+        }),
+        "tools.nested.summary",
+        "done 的嵌套槽带 typed summary（isError / durationMs）",
+    );
+    // `pi.tool` 任务带 intent checkpoint（phase = call）—— Desk 的 park 语义读它。
+    assert_line(
+        snapshot.tasks.iter().any(|task| {
+            task.id == 71
+                && task.kind.as_deref() == Some("pi.tool")
+                && task.state.as_ref().is_some_and(|state| {
+                    state.checkpoint.as_ref().and_then(|c| {
+                        c.get("phase").and_then(serde_json::Value::as_str)
+                    }) == Some("call")
+                })
+        }),
+        "tools.task.checkpoint",
+        "pi.tool 任务带 intent checkpoint",
+    );
+    // 能力门：嵌套工具的快照面声明为 true（事件面 false —— 嵌套调用不发帧，
+    // 时间线从快照归账；这条钉的是「声明与 Desk 归账路径一致」）。
+    let caps = client.capabilities().await.expect("capabilities 可读");
+    let nested = caps.agent().and_then(|agent| agent.features.nested_tools);
+    assert_line(
+        nested.as_ref().is_some_and(|n| n.snapshot),
+        "tools.capability.snapshot",
+        format!(
+            "{nested:?}（快照面亮；事件面 false = 嵌套不发帧，时间线从快照归账）"
+        ),
+    );
+}
+
 /// Desk-A11（#90）：重同步场景的引擎侧断言（`--resync` 模式）。
 ///
 /// 场景引擎由 `check-desk.sh` 用 `NOUS_FAUX_SCENARIO=slow-stream` 起（40 token/s 的
@@ -775,11 +847,15 @@ async fn main() {
     // NOUS_FAUX_SCENARIO=slow-stream 起的），验「人为漏帧 → 重连拿新 snapshot
     // → 字接得上、不拼接不重复」。
     let mut resync_mode = false;
+    // Desk-A2（#81）：`--tools` 打的是另一个引擎实例（check-desk.sh 用
+    // NOUS_FAUX_SCENARIO=nested 起的），验工具时间线的引擎侧形状。
+    let mut tools_mode = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--negative" => negative = true,
             "--reset" => reset_mode = true,
             "--resync" => resync_mode = true,
+            "--tools" => tools_mode = true,
             "--elements" => elements_repo = args.next(),
             "--docs" => docs_ready = true,
             _ => usage(),
@@ -857,6 +933,13 @@ async fn main() {
     // ── Desk-A11（#90）：重同步场景（独立的引擎实例，`--resync`） ──
     if resync_mode {
         resync_scenario_checks(&good).await;
+        println!("DONE");
+        return;
+    }
+
+    // ── Desk-A2（#81）：工具时间线场景（独立的引擎实例，`--tools`） ──
+    if tools_mode {
+        tools_scenario_checks(&good).await;
         println!("DONE");
         return;
     }

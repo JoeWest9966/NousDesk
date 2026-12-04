@@ -122,6 +122,37 @@ body `{ content, requestId?, waitMs?, whenBusy?, onAbort? }`。
 | `tool_execution_start` | `toolCallId` `toolName`（嵌套的另有 `parentCallId`） | 开一个工具卡片 |
 | `tool_execution_update` | `toolCallId` `output` | `output.append` / `output.set` 追加 / 覆盖 |
 
+#### 工具槽的完整形状（Desk-A2 / #81）
+
+`live.tools[]`（顶层）与 `live.nestedTools[]`（嵌套，两级身份）字段对齐上游 durable 的
+`SlotProgress` + 槽类型。Desk 全部具名收着，未知字段进 `extra` 透传：
+
+```jsonc
+// 顶层槽（模型发起的调用；参数在 assistant entry 里，槽上不编一份）
+{ "callId", "name", "status", "taskId",
+  "output": "只有跑着的时候才写；终态提交会把它清掉（结果 entry 接管）",
+  "details": {}, "diagnostics": [{ "severity", "message", "code" }],
+  "droppedBytes", "droppedLines", "unoffered", "entry" }
+// 嵌套槽（工具内部发起的调用；自带实参）
+{ "callId": "<父 callId>/<key>", "parentCallId", "parentTaskId", "taskId",
+  "name", "status", "arguments": "实际执行的实参（修复 / beforeTool / 强转之后）",
+  "output", "summary": { "isError", "durationMs", "usage", "error" },
+  "details", "diagnostics", "droppedBytes", "droppedLines" }
+```
+
+- `status` 五值：`pending` / `running` / `sleeping` / `waiting` / `done`（引擎字面量，
+  Desk **不枚举死**：未知新状态降级显示，不判成功）。
+- `diagnostics` 的 `code` 是机器可读码（`invalid_park` / `tool_error` / `gate_unavailable`…），
+  `severity: "error"` 的诊断 = **这张卡自己的失败**（fail-closed gate 决策、`ExecutionEnv`
+  错误都走它），不是全局模型失败。
+- park 事实（`sleeping` 的 deadline、`waiting` 等的 signal keys）在 `tasks[]` 的
+  `state.until` / `state.signals` 里 —— Desk 恢复时间线时按 `taskId` 关联补进卡片。
+- **没有 `tool_execution_end` 帧**：上游 Nous main（#156 之后）明确不发它
+  （`nous-wire` 的模块注释：wire.md 只点名 start / update）。终态事实全在快照里
+  （`status: "done"` + `entry` + 诊断）；万一将来引擎发了，它落「未知关键帧」→
+  权威重拉 → 快照恢复照样对。Desk **不靠一个永不来的帧等终态**。
+- 槽按**创建序**摆：父先于子、任务 id 递增 —— 客户端建树按这个序，不许按数组下标猜父子。
+
 #### 帧信封：`sessionId` + `seq`（#156，Desk#79 承接）
 
 每一帧都带两个**信封**字段（加法，事件体一个字段都不改）：
