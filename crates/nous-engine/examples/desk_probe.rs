@@ -285,6 +285,44 @@ async fn plugin_surface_checks(
 /// 这里**不判「谁新」**（那是 `nousdesk::version` 的纯函数，`version.rs` 里穷举过）；
 /// 只钉两件事：老引擎那条 404 真的长得像「没有这条端点」（客户端据此整块不出现），
 /// 新引擎的回包能被客户端的 `UpdateModule` 读懂、且三处口径没有自相矛盾。
+/// Desk-A6R1（#93）：上下文条目级排除的**对表**（协议层 + 等票台账）。
+///
+/// 票面判据「真 `_routes` 与 capabilities 夹具对表，死路径不计通过」在这里落成两条：
+///
+/// 1. 引擎的两个自报面必须一致 —— `capabilities.agent.features.contextExclusions`
+///    声明 `true` ⟺ `/v1/_routes` 里真的挂着 `POST /v1/sessions/:id/context/exclusions`
+///    （声明了却没挂 = 按钮亮着点下去 404；挂了却没声明 = 入口永远灰）；
+/// 2. 这条端点**当前产物上还不存在**时，Desk 的等票台账（`dead_paths.rs` 的
+///    `DeadPath::wait(…, "Nous#167")`）才算诚实。它一上线这条断言就红 —— 提醒把那条
+///    从 `DEAD_PATHS` 搬进 `ENGINE_ROUTES`、重抓 `routes.json` 与
+///    `fixtures/agent/capabilities-agent.json`（**不改成第四种状态**）。
+async fn context_exclusions_checks(client: &EngineClient) {
+    /// `_routes` 报的是路由模板（路径参数统一 `:id`），客户端常量也写成同形。
+    const WANTED: (&str, &str) = ("POST", "/v1/sessions/:id/context/exclusions");
+    let caps = client.capabilities().await.expect("capabilities 可读");
+    let declared = caps
+        .agent()
+        .and_then(|agent| agent.features.context_exclusions);
+    let routes = client.routes().await.expect("/v1/_routes 可读");
+    let live = routes.routes.iter().any(|route| {
+        route.method == WANTED.0
+            && route.path.trim_end_matches('/').replace("{id}", ":id") == WANTED.1
+    });
+    assert_line(
+        declared.unwrap_or(false) == live,
+        "context.capability.matches-routes",
+        format!(
+            "contextExclusions={declared:?} / 路由 {WANTED:?}={live}（引擎两个自报面必须一致）"
+        ),
+    );
+    assert_line(
+        !live,
+        "context.dead-path.not-live",
+        "当前产物没有这条端点 → 等票台账（Nous#167）保持；它上线后把 dead_paths.rs 那条\
+         搬进 ENGINE_ROUTES 并重抓夹具",
+    );
+}
+
 async fn updates_checks(client: &EngineClient) {
     match client.module_updates(false).await {
         // 老引擎（0.2.0 之前）：axum 的空 404。**这不是失败**，是「整块不出现」的前提。
@@ -617,13 +655,16 @@ async fn reset_scenario_checks(client: &EngineClient) {
 /// 2. compaction entry 带摘要正文 + `head` 边界（不是用户消息 / assistant 回答）；
 /// 3. 未读水位由引擎算：`POST /v1/read` 回 0，重复标记不倒退。
 async fn history_scenario_checks(client: &EngineClient) {
-    const PUBLIC: [&str; 6] = [
+    // Desk-A6R1（#93）：`pi.context-edit` 是第七种公开 entry（审计记录，不是边界）。
+    // 白名单跟着 `wire.md` 的「七种」走 —— 引擎哪天多一种，这里先红。
+    const PUBLIC: [&str; 7] = [
         "pi.user",
         "pi.assistant",
         "pi.system",
         "pi.tool-result",
         "pi.reset",
         "pi.compaction",
+        "pi.context-edit",
     ];
     let mut stream = client.events(1).await.expect("SSE 200").boxed_local();
     let first: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
@@ -1161,6 +1202,9 @@ async fn main() {
     // Desk-A10（#89）：`--history` 打的是另一个引擎实例（check-desk.sh 用
     // NOUS_FAUX_SCENARIO=compaction 起的），验历史 / 边界 / 摘要 / 未读水位。
     let mut history_mode = false;
+    // Desk-A6R1（#93）：`--context` 只跑上下文排除那两条对表（声明 / 路由 / 等票台账）。
+    // 单独成一个模式是为了能对着**任何版本**的引擎单跑：两条断言与版本无关。
+    let mut context_mode = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--negative" => negative = true,
@@ -1169,6 +1213,7 @@ async fn main() {
             "--tools" => tools_mode = true,
             "--approval" => approval_mode = true,
             "--history" => history_mode = true,
+            "--context" => context_mode = true,
             "--elements" => elements_repo = args.next(),
             "--docs" => docs_ready = true,
             _ => usage(),
@@ -1267,6 +1312,13 @@ async fn main() {
     // ── Desk-A10（#89）：历史 / 边界 / 摘要 / 未读水位（`--history`） ──
     if history_mode {
         history_scenario_checks(&good).await;
+        println!("DONE");
+        return;
+    }
+
+    // ── Desk-A6R1（#93）：上下文排除的声明 / 路由 / 等票台账对表（`--context`） ──
+    if context_mode {
+        context_exclusions_checks(&good).await;
         println!("DONE");
         return;
     }
