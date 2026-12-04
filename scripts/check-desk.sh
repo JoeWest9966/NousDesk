@@ -345,4 +345,47 @@ for assert_name in resync.first.snapshot resync.first.seq resync.prefix-nonempty
     || { echo "FAIL: 重同步场景少了一条断言：$assert_name"; exit 1; }
 done
 
+# Desk-A2（#81）：工具时间线场景 —— 独立的引擎实例（NOUS_FAUX_SCENARIO=nested），
+# 钉「真引擎给的快照就是 Desk 归账的那份形状」：顶层槽 running 带输出、嵌套槽
+# 两级身份（parentCallId）+ typed summary（isError / durationMs）、pi.tool 任务带
+# intent checkpoint、能力声明 nestedTools.snapshot == true / events == false。
+TOOLS_WORK="$(mktemp -d /tmp/desk-tools.XXXXXX)"
+TOOLS_SERVER_PID=""
+cleanup_tools() {
+  if [[ -n "$TOOLS_SERVER_PID" ]]; then kill "$TOOLS_SERVER_PID" 2>/dev/null || true; wait "$TOOLS_SERVER_PID" 2>/dev/null || true; fi
+  rm -rf "$TOOLS_WORK"
+}
+trap 'cleanup; cleanup_reset; cleanup_resync; cleanup_tools' EXIT
+mkdir -p "$TOOLS_WORK/home/.config/nous"
+printf '%s\n' "$TOKEN" > "$TOOLS_WORK/home/.config/nous/token"
+chmod 600 "$TOOLS_WORK/home/.config/nous/token"
+HOME="$TOOLS_WORK/home" NOUS_PROVIDER=faux NOUS_FAUX_SCENARIO=nested NOUS_LISTEN=127.0.0.1:0 \
+  NOUS_PRESETS="$WORK/presets" NOUS_DB="$TOOLS_WORK/nous.db" NOUS_PLUGINS_DB="$TOOLS_WORK/nous-plugins.db" \
+  NOUS_EXTEND="$WORK/extend" NOUS_ELEMENTS="$WORK/elements" \
+  "$NOUS_BIN" > "$TOOLS_WORK/server.out" 2> "$TOOLS_WORK/server.err" &
+TOOLS_SERVER_PID=$!
+TOOLS_ADDR=""
+for _ in $(seq 1 200); do
+  TOOLS_ADDR="$(sed -n 's/^listening on //p' "$TOOLS_WORK/server.out" | head -1)"
+  [[ -n "$TOOLS_ADDR" ]] && break
+  if ! kill -0 "$TOOLS_SERVER_PID" 2>/dev/null; then
+    echo "FAIL: nested 场景的 nous-app 没起来"; cat "$TOOLS_WORK/server.err"; exit 1
+  fi
+  sleep 0.05
+done
+if [[ -z "$TOOLS_ADDR" ]]; then echo "FAIL: 没等到 nested 场景的 listening on"; cat "$TOOLS_WORK/server.err"; exit 1; fi
+cat > "$TOOLS_WORK/desktop.toml" <<EOF
+host = "http://$TOOLS_ADDR"
+token = "$TOKEN"
+EOF
+NOUS_DESKTOP_CONFIG="$TOOLS_WORK/desktop.toml" HOME="$TOOLS_WORK/home" \
+  RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+  cargo run --quiet --manifest-path "$ROOT/Cargo.toml" -p nous-engine --example desk_probe -- \
+  "http://$TOOLS_ADDR" "$TOKEN" --tools 2>&1 | tee "$WORK/tools.log"
+for assert_name in tools.parent.slot tools.nested.count tools.nested.parent \
+                  tools.nested.summary tools.task.checkpoint tools.capability.snapshot; do
+  grep -q "^ASSERT OK $assert_name" "$WORK/tools.log" \
+    || { echo "FAIL: 工具时间线场景少了一条断言：$assert_name"; exit 1; }
+done
+
 echo "DONE"
