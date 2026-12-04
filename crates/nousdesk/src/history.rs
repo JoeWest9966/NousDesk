@@ -37,14 +37,20 @@ pub enum Kind {
     Compaction,
     /// 文档 / 任务 record 冒进 entries 的形状（见模块头）。不是聊天消息。
     Internal,
+    /// 上下文条目级排除的审计记录（`pi.context-edit`，Desk-A6R2 / #94）。
+    ///
+    /// 它是**公开 entry**（永远出现在 `items[]` 里、`?system=1` 也过不掉），但正文
+    /// 恒为空（没有 `model`）：聊天区不画它，目录不占轮，导出只留一行审计标记。
+    /// 真正的灰态是**目标条目上的投影字段**，不是这条记录本身。
+    ContextEdit,
     /// 公开但客户端还不认识的 entry kind。
     Unknown,
 }
 
 impl Kind {
-    /// 算不算一条「聊天里该出现的事实」。内部 record 不算。
+    /// 算不算一条「聊天里该出现的事实」。内部 record 与审计记录都不算。
     pub fn is_chat(self) -> bool {
-        !matches!(self, Self::Internal)
+        !matches!(self, Self::Internal | Self::ContextEdit)
     }
 
     /// 是不是上下文边界（reset / compaction）。两者语义不同，画法也不同。
@@ -107,9 +113,100 @@ pub fn classify(kind: &str) -> Kind {
         "pi.system" => Kind::System,
         "pi.reset" => Kind::Reset,
         "pi.compaction" => Kind::Compaction,
+        CONTEXT_EDIT_KIND => Kind::ContextEdit,
         other if is_internal(other) => Kind::Internal,
         _ => Kind::Unknown,
     }
+}
+
+/// 上下文条目级排除的审计 kind（`POST /v1/sessions/:id/context/exclusions` 写的
+/// 那条 record）。**它自己不是灰态**：灰态只看目标条目的投影字段。
+pub const CONTEXT_EDIT_KIND: &str = "pi.context-edit";
+
+/// 把一条 `pi.context-edit` 的 `edits` 落到本机历史里的目标条目上（Desk-A6R2 / #94）。
+///
+/// 这是判据 1 的落点：`entry_appended` 发的是**库里的原始 record**，带完整
+/// `edits`（`[{action:"omit"|"replace", target, messages?}]`）—— 一帧就能把灰态
+/// 画对，**不再为灰态发第二次 `GET /v1/entries`**。16ms 合帧纪律不受影响：
+/// 这帧走的是既有的 `entry_appended` 通道（不进 `message_update` 的合帧）。
+///
+/// 四条不变量（改这里之前先读）：
+///
+/// 1. **不存第二份排除表**：写的就是引擎那对投影键（`contextExcluded` /
+///    `contextExcludedBy`），不是另一张 `excluded_ids`。重连快照会把它们整份盖掉。
+/// 2. **快照（投影面）优先**：带 `contextExcluded` 键的审计条目 = 引擎已经算过投影
+///    （`/v1/entries` 与首帧 `snapshot.entries` 同一份），这里**不**再拿 `edits` 推一遍。
+///    只有 `entry_appended` 的原始 record 没有投影键，才需要本地这一层。
+/// 3. **latest-wins 按审计 entry id**：目标已经被一条更新的审计决定
+///    （`contextExcludedBy` 更大）就不回头；同一条审计重放不改任何字节。
+///    restore 之后投影回到 `false/null`，本地不留第二份记忆 —— 顺序靠 SSE 的发布序
+///    + `live.rs` 的重复帧去重窗口（旧 `omit` 帧迟到重放不在这里的假设内）。
+/// 4. 目标不在本机已加载的历史里 → 只留审计 entry，不猜、不造条目。下一份快照 /
+///    分页 GET 会带引擎算好的投影（重连 / fork 后自动恢复）。
+///
+/// 返回**真正改了几条**目标条目（单测 / 日志用；调用方不做业务判断）。
+pub fn project_context_edit(entries: &mut [Entry], edit: &Entry) -> usize {
+    if edit.kind != CONTEXT_EDIT_KIND {
+        return 0;
+    }
+    // 不变量 2：带投影键 = 权威面，别用本地推导盖它。
+    if edit.extra.contains_key("contextExcluded") {
+        return 0;
+    }
+    // 没有数字 id 就不可能有 latest-wins 的顺序 —— 不猜。
+    let Some(edit_id) = edit.id.as_i64() else {
+        return 0;
+    };
+    let Some(edits) = edit
+        .extra
+        .get("edits")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return 0;
+    };
+    let mut changed = 0;
+    for item in edits {
+        let Some(target) = item.get("target") else {
+            continue;
+        };
+        let excluded = match item
+            .get("action")
+            .and_then(serde_json::Value::as_str)
+        {
+            Some("omit") => true,
+            // restore：正文由引擎从库里读回来，客户端不回传、不重写目标正文。
+            Some("replace") => false,
+            // 协议是哑的：不认识的 action 不动灰态（将来加动作先改这里 + wire.md）。
+            _ => continue,
+        };
+        let Some(entry) = entries.iter_mut().find(|entry| &entry.id == target) else {
+            continue;
+        };
+        // 不变量 3：更新的审计已经决定了这一条 / 这条审计已经落过 —— 不动。
+        if entry
+            .context_excluded_by()
+            .is_some_and(|prev| prev >= edit_id)
+        {
+            continue;
+        }
+        let wanted = (excluded, excluded.then_some(edit_id));
+        if (entry.context_excluded(), entry.context_excluded_by()) == wanted {
+            continue;
+        }
+        entry
+            .extra
+            .insert("contextExcluded".into(), serde_json::Value::Bool(excluded));
+        entry.extra.insert(
+            "contextExcludedBy".into(),
+            match wanted.1 {
+                Some(id) => serde_json::Value::from(id),
+                // 与引擎投影同形状：没被排除时这个键是 `null`，不是缺席。
+                None => serde_json::Value::Null,
+            },
+        );
+        changed += 1;
+    }
+    changed
 }
 
 /// durable 身份：`entry.id` 非 null 才有。**乐观气泡（id=null）没有身份**，
@@ -202,6 +299,14 @@ pub fn merge(entries: &mut Vec<Entry>, incoming: &[Entry]) -> MergeReport {
                 }
             }
         }
+    }
+    // Desk-A6R2（#94）：审计记录的 `edits` 落到**同批 / 已在场**的目标条目上。
+    // 放在整批并完之后 —— 目标可能在这批里比审计记录先到 / 后到，顺序不该决定灰态。
+    for entry in incoming
+        .iter()
+        .filter(|entry| entry.kind == CONTEXT_EDIT_KIND)
+    {
+        project_context_edit(entries, entry);
     }
     report
 }
@@ -331,6 +436,9 @@ pub fn entry_preview(kind: &str, text: &str) -> String {
                 format!("上下文已压缩 · {flat}")
             }
         }
+        // 审计记录正文恒为空（没有 `model`）；左栏第二行给一句人话，
+        // 别让「上一次操作是排除」的会话在列表里显得什么都没发生。
+        Kind::ContextEdit => "上下文条目有调整".into(),
     }
 }
 
@@ -472,6 +580,37 @@ mod tests {
                     "durationMs": 12
                 }]),
             )]),
+        }
+    }
+
+
+    /// 一条被排除的目标：`contextExcluded: true` + 决定它的审计 id（引擎投影形状）。
+    fn gray(id: i64, by: i64) -> Entry {
+        with_projection(e(json!(id), "pi.assistant", "two"), true, Some(json!(by)))
+    }
+
+    /// 补上 `contextExcluded` / `contextExcludedBy` 两个投影键（引擎**总是**发这两个键）。
+    fn with_projection(
+        mut entry: Entry,
+        excluded: bool,
+        by: Option<serde_json::Value>,
+    ) -> Entry {
+        entry.extra.insert("contextExcluded".into(), json!(excluded));
+        entry
+            .extra
+            .insert("contextExcludedBy".into(), by.unwrap_or(serde_json::Value::Null));
+        entry
+    }
+
+    /// `entry_appended` 上的 `pi.context-edit` 原始 record：没有投影字段、
+    /// `text` 空、`edits` 是完整数组（内核 `#168` 的帧形状）。
+    fn audit(id: i64, edits: serde_json::Value) -> Entry {
+        Entry {
+            id: json!(id),
+            kind: "pi.context-edit".into(),
+            text: Some(String::new()),
+            parent: None,
+            extra: HashMap::from([("edits".into(), edits)]),
         }
     }
 
@@ -654,6 +793,119 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].text.as_deref(), Some("新"));
         assert_eq!(out[1].kind, "pi.assistant");
+    }
+
+
+    /// Desk-A6R2（#94）判据 1：上下文排除走**既有** `entry_appended` 帧 ——
+    /// 一帧到位，目标当场变灰（`contextExcluded` + 决定它的审计 id），
+    /// 不需要第二次 `GET /v1/entries`。审计 entry 自己也进历史（审计可见）。
+    #[test]
+    fn 上下文编辑帧当场把目标标成已排除() {
+        let mut entries = vec![
+            e(json!(10), "pi.user", "one"),
+            e(json!(11), "pi.assistant", "two"),
+        ];
+        let frame = audit(12, json!([{ "action": "omit", "target": 11 }]));
+        let report = merge(&mut entries, &[frame]);
+        let target = entries.iter().find(|x| x.id == json!(11)).unwrap();
+        assert!(target.context_excluded(), "omit 之后目标在灰态里");
+        assert_eq!(target.context_excluded_by(), Some(12), "谁排除的：审计 entry id");
+        assert_eq!(report.added, 1, "审计 entry 自己进历史");
+        assert!(
+            entries.iter().any(|x| x.kind == "pi.context-edit"),
+            "审计记录不许被当成噪音丢掉"
+        );
+        let audit = entries.iter().find(|x| x.kind == "pi.context-edit").unwrap();
+        assert!(!chat_visible(audit), "审计记录不是聊天正文（空正文）");
+    }
+
+    /// restore 的帧同样是一帧到位：目标回到「在上下文里」，审计指针清空。
+    #[test]
+    fn restore_帧把灰态恢复() {
+        let mut entries = vec![gray(11, 12)];
+        let frame = audit(
+            13,
+            json!([{ "action": "replace", "target": 11, "messages": [] }]),
+        );
+        merge(&mut entries, &[frame]);
+        let target = entries.iter().find(|x| x.id == json!(11)).unwrap();
+        assert!(!target.context_excluded(), "restore 之后不再是灰的");
+        assert_eq!(target.context_excluded_by(), None, "审计指针回到 null");
+    }
+
+    /// latest-wins：已经由**更新**的审计决定的灰态，不被迟到的旧审计改回来。
+    #[test]
+    fn 迟到的旧审计不能盖掉已生效的新编辑() {
+        let mut entries = vec![gray(11, 13)];
+        let stale = audit(12, json!([{ "action": "replace", "target": 11 }]));
+        merge(&mut entries, &[stale]);
+        let target = entries.iter().find(|x| x.id == json!(11)).unwrap();
+        assert!(target.context_excluded(), "13 号排除还在，12 号的 restore 迟到不生效");
+        assert_eq!(target.context_excluded_by(), Some(13));
+    }
+
+    /// 同一帧重放（同一个审计 entry）是幂等的：灰态与审计指针都不动。
+    #[test]
+    fn 同一条审计帧重放不改灰态() {
+        let mut entries = vec![
+            e(json!(10), "pi.user", "one"),
+            e(json!(11), "pi.assistant", "two"),
+        ];
+        let frame = audit(12, json!([{ "action": "omit", "target": 11 }]));
+        merge(&mut entries, std::slice::from_ref(&frame));
+        let before = entries
+            .iter()
+            .find(|x| x.id == json!(11))
+            .unwrap()
+            .extra
+            .clone();
+        merge(&mut entries, &[frame]);
+        let after = &entries.iter().find(|x| x.id == json!(11)).unwrap().extra;
+        assert_eq!(&before, after, "重放不动目标一个字节");
+    }
+
+    /// 判据 2：重连 / resync 的快照**整份替换**时以引擎投影为准 ——
+    /// 即使同一批里带着审计记录的 `edits`，目标的 `contextExcluded: false` 说了算。
+    #[test]
+    fn 快照的投影优先于本地推的灰态() {
+        let mut entries = vec![gray(11, 12)];
+        // 快照那一批：引擎投影说「回来了」，审计记录也在（带投影键 = 投影面）。
+        let restored = with_projection(e(json!(11), "pi.assistant", "two"), false, None);
+        let audit_frame = with_projection(
+            audit(12, json!([{ "action": "omit", "target": 11 }])),
+            false,
+            None,
+        );
+        merge(&mut entries, &[restored, audit_frame]);
+        let target = entries.iter().find(|x| x.id == json!(11)).unwrap();
+        assert!(
+            !target.context_excluded(),
+            "快照是权威面：本地从 edits 推的灰态不许盖过引擎投影"
+        );
+        assert_eq!(target.context_excluded_by(), None);
+    }
+
+    /// 审计帧点名一条**不在本机历史里**的目标：不动别的条目、不凭空造目标。
+    #[test]
+    fn 目标不在历史里就只记审计() {
+        let mut entries = vec![e(json!(10), "pi.user", "one")];
+        merge(
+            &mut entries,
+            &[audit(12, json!([{ "action": "omit", "target": 999 }]))],
+        );
+        assert_eq!(entries.len(), 2, "只有审计 entry 长出来");
+        assert!(entries.iter().all(|x| !x.context_excluded()));
+        assert_eq!(entries.iter().find(|x| x.id == json!(10)).unwrap().extra, HashMap::new(), "没目标的帧不误伤");
+    }
+
+    /// `pi.context-edit` 是审计记录，不是聊天正文（#94 的归类决定）：
+    /// 不进聊天区、不冒充聊天摘要，左栏列表退元信息行。
+    #[test]
+    fn 上下文编辑是审计记录不是聊天正文() {
+        assert_eq!(classify("pi.context-edit"), Kind::ContextEdit);
+        assert!(!chat_visible(&e(json!(1), "pi.context-edit", "")));
+        assert_eq!(entry_preview("pi.context-edit", ""), "上下文条目有调整");
+        assert_eq!(entry_preview("pi.context-edit", "不该露出来"), "上下文条目有调整");
     }
 
     /// 边界分类：reset 与 compaction 都是边界，但**不是**同一种。

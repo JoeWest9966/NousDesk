@@ -22,6 +22,9 @@ fn day(label: &str) -> NavDay {
             reset: false,
             boundary: None,
             synthetic: false,
+            gray: None,
+            gray_segment: None,
+            excluded: 0,
         }],
     }
 }

@@ -110,8 +110,17 @@ impl SessionNav {
         self.from_of(len) == main_from(len)
     }
 
-    pub fn groups(&self, entries: &[Entry], read_at: Option<i64>, has_unread: bool) -> Vec<NavDay> {
-        let all = build_nav(entries, &self.times, read_at, has_unread);
+    /// `context_start` = 引擎 `snapshot.context.startEntryId`（`None` = 没 reset /
+    /// compaction 过）。目录用它标「起点之前」的灰段；条目级排除从每条 entry 的
+    /// `contextExcluded` 读 —— 两件事分开（#94）。
+    pub fn groups(
+        &self,
+        entries: &[Entry],
+        read_at: Option<i64>,
+        has_unread: bool,
+        context_start: Option<i64>,
+    ) -> Vec<NavDay> {
+        let all = build_nav(entries, &self.times, read_at, has_unread, context_start);
         if self.scope_all {
             return all;
         }
