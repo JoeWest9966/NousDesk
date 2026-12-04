@@ -551,6 +551,12 @@ impl ContextEdit {
         Some(anchor)
     }
 
+    /// 任务本身挂了（不是引擎拒绝）：不再算「在飞」。锚**留着** —— 人再点一次
+    /// 就是同一个锚（一次决定只落一条审计）。
+    pub fn abandon(&mut self) {
+        self.inflight = false;
+    }
+
     /// 回执落地：变成一句话。
     ///
     /// - 成功（`entryId != 0`）与「没有任何变化」：清掉勾选（这一事办完了），
