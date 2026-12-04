@@ -848,6 +848,9 @@ pub struct Desktop {
     pub(crate) newchat: crate::board::NewChat,
     /// 会话内跳转：按天分组的目录 + 9 号方案的历史抽屉。纯内存的「我眼下看到哪」。
     pub(crate) nav: SessionNav,
+    /// Desk-A6R3（#95）：上下文条目级管理的本地态（勾选 / 幂等锚 / 上一次回执）。
+    /// **不存灰态** —— 那是 #94 的投影，这里只存「我眼下勾了谁」。
+    pub(crate) ctxedit: crate::context_edit::ContextEdit,
     /// 触发器工作台（清单 / 详情 / 代码 / 向导）。数据来自 n8qkkj，不是 qrd3wh。
     pub(crate) triggers: crate::triggers::State,
 }
@@ -1692,6 +1695,22 @@ impl Desktop {
                     app.stop_propagation();
                     return;
                 }
+                // Desk-A6R3（#95）：勾选模式开着时 Esc 先退它（清空选择，不发请求）。
+                // 排在发件箱之后、抽屉之前：勾选是目录列的事，比历史抽屉小一圈。
+                // `Act::Clear` 不走能力门 —— Esc 永远能退出。
+                let closed = weak
+                    .update(app, |this, cx| {
+                        if !this.ctxedit.picking.on {
+                            return false;
+                        }
+                        this.context_act(crate::context_edit::Act::Clear, cx);
+                        true
+                    })
+                    .unwrap_or(false);
+                if closed {
+                    app.stop_propagation();
+                    return;
+                }
                 // 全量历史抽屉：Esc 收起。它比 `/` 面板大一圈，但排在这条链的
                 // **最后面** —— 抽屉里也能打字（`/`），正在敲的命令该先被 Esc 撤掉。
                 // 抽屉本身没有焦点域（正文只是滚动容器），所以只能挂在窗口这一层。
@@ -1924,6 +1943,7 @@ impl Desktop {
             archive_view: false,
             newchat: crate::board::NewChat::new(window, cx),
             nav: SessionNav::new(),
+            ctxedit: crate::context_edit::ContextEdit::default(),
             _subs: subs,
         };
         // 02-C：重开之后把「最近编辑过的那条草稿」放回输入框。验收就是
@@ -2841,6 +2861,11 @@ impl Desktop {
                 return Some("还没连上引擎".to_string());
             };
             match action {
+                // Desk-A6R3（#95）：`/context` 的能力门。没声明就是整条灰（Enter
+                // 会被 Blocked 接住，不会发请求）；键盘与鼠标共用这条结论。
+                Action::Context => {
+                    self.disabled_reason(crate::capability::Feature::ContextExclusions)
+                }
                 // 手动压缩 / 重试都是「发起一次压缩」，同一件声明（`manual`）。
                 Action::Compact | Action::Retry => {
                     crate::capability::compaction_manual_reason(caps)
@@ -3282,10 +3307,22 @@ impl Desktop {
                 self.cfg.open = false;
             }
             Action::Help => self.notify(
-                "命令：/compact · /compact status · /compact config · /compact retry · /compact help",
+                "命令：/context · /compact · /compact status · /compact config · /compact retry · /compact help",
                 NoticeKind::Info,
                 cx,
             ),
+            // Desk-A6R3（#95）：`/context` = 进 / 出目录勾选模式。能力门在
+            // `command_gate`（Enter 之前就拦）；能走到这里说明门是开的。
+            Action::Context => {
+                self.context_act(crate::context_edit::Act::Picking, cx);
+                if self.ctxedit.picking.on {
+                    self.notify(
+                        "勾选模式：目录里点选轮次，底部批量条里排除 / 恢复；Esc 退出",
+                        NoticeKind::Info,
+                        cx,
+                    );
+                }
+            }
         }
         // 命令执行完：面板收掉、输入框清空（`/compact` 不是一条要发出去的消息）。
         self.cmdpal.dismissed = true;
@@ -9525,6 +9562,231 @@ impl Desktop {
         )
     }
 
+    // ── Desk-A6R3（#95）：上下文条目级管理（方案 01「目录勾选」） ────────────
+    //
+    // 灰态一律来自 #94 的投影（`contextExcluded` / `contextExcludedBy` +
+    // `context.startEntryId`）；这里只把「轮 → 正文条目 / 灰带 / 计数」现算一份给
+    // 目录与点击用，**不存第二份排除表**。写成功之后也不在本机改灰态 —— 引擎的
+    // `entry_appended` 一帧就到，`history::project_context_edit` 落账。
+
+    /// 目录的派生面：每轮的正文条目 + 灰带 + 可排除 / 可恢复集合。
+    pub(crate) fn context_map(&self) -> crate::context_edit::Map {
+        crate::context_edit::build(
+            &self.entries,
+            &self.nav_groups(),
+            self.live_state.context_start_entry_id(),
+        )
+    }
+
+    /// 目录底栏那行计数（只数正文）。
+    fn context_stats(&self) -> crate::context_edit::Stats {
+        crate::context_edit::stats(&self.entries, self.live_state.context_start_entry_id())
+    }
+
+    /// 一次上下文管理的动作（鼠标与键盘共用）。判定全在
+    /// [`crate::context_edit::ContextEdit::step`] —— 这里只负责把结论落地。
+    pub(crate) fn context_act(&mut self, act: crate::context_edit::Act, cx: &mut Context<Self>) {
+        use crate::context_edit::Step;
+        let gate = self.disabled_reason(crate::capability::Feature::ContextExclusions);
+        let map = self.context_map();
+        match self.ctxedit.step(act, &map, gate.as_deref()) {
+            Step::Local => cx.notify(),
+            Step::Stop(text) => {
+                // 能力灰的那一句是「这个入口现在不能用」（红）；其余是「这一步不该发」
+                // （说明性）。同一个出口，两种性质。
+                let kind = if gate.is_some() {
+                    log::info!("上下文管理被能力门拦下：{text}");
+                    NoticeKind::Error
+                } else {
+                    NoticeKind::Info
+                };
+                self.notify(text, kind, cx);
+            }
+            Step::Post(plan) => self.context_post(plan, cx),
+        }
+    }
+
+    /// 勾选一轮（目录行的勾选框）。**只是本地选择态**，不发请求。
+    pub(crate) fn context_pick(&mut self, ids: &[i64], cx: &mut Context<Self>) {
+        if !self.ctxedit.picking.on {
+            return;
+        }
+        self.ctxedit.picking.toggle_all(ids);
+        cx.notify();
+    }
+
+    /// 真发一次 `POST /v1/sessions/:id/context/exclusions`。
+    ///
+    /// 一次调用 = 一次提交（批量全成或全不成）；幂等锚复用规则在
+    /// [`crate::context_edit::ContextEdit::begin`] 里（同一批重试不落第二条审计）。
+    fn context_post(&mut self, plan: crate::context_edit::Plan, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else {
+            return;
+        };
+        let Some(engine) = self.engine.clone() else {
+            self.notify(
+                "还没连上引擎 —— 去「≡ 更多」里重新连接",
+                NoticeKind::Error,
+                cx,
+            );
+            return;
+        };
+        if crate::TOKIO.get().is_none() {
+            return;
+        }
+        let Some(anchor) = self.ctxedit.begin(plan, new_context_anchor()) else {
+            self.notify("上一个请求还在路上 —— 一次只发一个", NoticeKind::Info, cx);
+            return;
+        };
+        log::info!(
+            "上下文 {}：会话 {id} 目标 {:?} · requestId={}（幂等锚）",
+            match anchor.action {
+                nous_engine::ContextAction::Exclude => "排除",
+                nous_engine::ContextAction::Restore => "恢复",
+            },
+            anchor.entry_ids,
+            anchor.request_id
+        );
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else {
+                return;
+            };
+            let action = anchor.action;
+            let ids = anchor.entry_ids.clone();
+            let request_id = anchor.request_id.clone();
+            let got = handle
+                .spawn(async move {
+                    engine
+                        .set_context_exclusions(id, action, &ids, &request_id)
+                        .await
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let got = match got {
+                    Ok(got) => got,
+                    Err(e) => {
+                        // 任务自己挂了（不是引擎拒绝）：不发一句「已成功」，也不留
+                        // 「一直在飞」的残局；锚留着，人再点一次就是同一个锚。
+                        log::warn!("上下文排除任务挂了：{e}");
+                        this.ctxedit.abandon();
+                        this.notify(format!("任务挂了：{e}"), NoticeKind::Error, cx);
+                        cx.notify();
+                        return;
+                    }
+                };
+                let reply = this.ctxedit.settle(&anchor, got);
+                let kind = match reply.tone() {
+                    crate::context_edit::Tone::Ok | crate::context_edit::Tone::Warn => {
+                        NoticeKind::Info
+                    }
+                    crate::context_edit::Tone::Danger => NoticeKind::Error,
+                };
+                log::info!("上下文管理回执：{}", reply.text());
+                this.notify(reply.text(), kind, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 这一轮在跑吗（`pi.live.run` 非 null 或正在收流）。排除会 **409 不排队** ——
+    /// 先在这儿说一句，别让人点下去才知道。
+    fn context_busy(&self) -> bool {
+        self.streaming || self.run_live
+    }
+
+    /// 聊天区顶栏那颗「运行中 · 排除会 409」—— 忙时为什么点不动/会失败，先说。
+    fn context_busy_pill(&self) -> Option<AnyElement> {
+        self.context_busy().then(|| {
+            div()
+                .id("context-busy")
+                .flex_none()
+                .px(t().d(6.))
+                .py(t().d(2.))
+                .rounded(t().r(5.))
+                .bg(rgb(t().p.warn_soft))
+                .text_size(t().fs(11.))
+                .text_color(rgb(t().p.warn))
+                .child("● 运行中 · 排除会 409")
+                .into_any_element()
+        })
+    }
+
+    /// 气泡下面那行灰标：**为什么模型看不见这条**，以及能不能恢复。
+    /// 不是删除、不是归档 —— 文案不许让人读成「没了」。
+    fn gray_flag(
+        &self,
+        e: &Entry,
+        cause: crate::session_nav::GrayCause,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::session_nav::GrayCause;
+        let id = e.id.as_i64();
+        let (text, by, restore) = match cause {
+            GrayCause::Excluded => (
+                "⊘ 模型不可见",
+                e.context_excluded_by(),
+                true,
+            ),
+            GrayCause::Reset => ("◫ 在 reset 边界之前 · 模型不看 · 不可 restore", None, false),
+        };
+        let gate = self
+            .disabled_reason(crate::capability::Feature::ContextExclusions);
+        let label = match by {
+            Some(by) => format!("{text} · 审计 #{by}"),
+            None => text.to_string(),
+        };
+        let restore_button = restore.then(|| {
+            let on_click = (gate.is_none() && id.is_some()).then(|| {
+                let id = id.unwrap_or_default();
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.context_act(crate::context_edit::Act::Restore(vec![id]), cx);
+                })
+            });
+            let clickable = on_click.is_some();
+            div()
+                .id(ElementId::Name(format!("ctx-restore-bubble-{id:?}").into()))
+                .flex_none()
+                .px(t().d(5.))
+                .py(t().d(1.))
+                .rounded(t().r(3.))
+                .border_1()
+                .border_color(rgb(if clickable {
+                    t().p.accent_soft
+                } else {
+                    t().p.line_soft
+                }))
+                .bg(rgb(if clickable {
+                    t().p.accent_soft
+                } else {
+                    t().p.disabled
+                }))
+                .text_size(t().fs(10.5))
+                .text_color(rgb(if clickable {
+                    t().p.accent_fg
+                } else {
+                    t().p.faint
+                }))
+                .when(clickable, |el| el.cursor_pointer())
+                .when_some(on_click, |el, on_click| el.on_click(on_click))
+                .child("恢复")
+                .into_any_element()
+        });
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(t().d(6.))
+            .px(t().d(4.))
+            .pt(t().d(2.))
+            .text_size(t().fs(10.5))
+            .text_color(rgb(t().p.muted))
+            .child(label)
+            .children(restore_button)
+            .into_any_element()
+    }
+
     /// 滚动容器里，第 `entry_index` 条历史是第几个孩子。
     ///
     /// **不能拿 entry 下标直接当孩子下标**：空正文的气泡被跳过（坑.md 7），
@@ -11238,46 +11500,69 @@ impl Desktop {
 
     fn bubble(&self, e: &Entry, cx: &mut Context<Self>) -> AnyElement {
         let text = e.text.clone().unwrap_or_default();
+        // Desk-A6R3（#95）：正文气泡挂灰标（为什么模型看不见它 + 恢复入口）。
+        // 灰态来自 #94 的投影，不在这几算。
+        let gray_flag = {
+            let cause = crate::session_nav::gray_cause(
+                e,
+                self.live_state.context_start_entry_id(),
+            );
+            cause.map(|cause| self.gray_flag(e, cause, cx))
+        };
         match e.kind.as_str() {
             "pi.user" => {
                 // D3：引用仍是正文，卡片是渲染层认出来的（内核不认附件类型）。
                 let (body, refs) = crate::attachments::split_references(&text);
                 div()
                     .flex()
-                    .justify_end()
+                    .flex_col()
+                    .items_end()
                     .px(t().d(12.))
                     .py(t().d(4.))
                     .child(
                         div()
-                            .max_w(t().d(480.))
-                            .min_w(t().d(0.))
-                            .px(t().d(12.))
-                            .py(t().d(8.))
-                            .rounded(t().r(6.))
-                            .bg(rgb(t().p.bubble_me))
-                            .child(selectable(&format!("u-{}", e.id), &body, t().p.text))
-                            .children(refs.iter().map(|r| {
-                                let meta = self.resource_meta.get(&r.id);
-                                resource_card_element(&r.id, &r.name, meta)
-                            })),
+                            .flex()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .max_w(t().d(480.))
+                                    .min_w(t().d(0.))
+                                    .px(t().d(12.))
+                                    .py(t().d(8.))
+                                    .rounded(t().r(6.))
+                                    .bg(rgb(t().p.bubble_me))
+                                    .child(selectable(&format!("u-{}", e.id), &body, t().p.text))
+                                    .children(refs.iter().map(|r| {
+                                        let meta = self.resource_meta.get(&r.id);
+                                        resource_card_element(&r.id, &r.name, meta)
+                                    })),
+                            ),
                     )
+                    .children(gray_flag)
                     .into_any_element()
             }
             "pi.assistant" => div()
                 .flex()
-                .justify_start()
+                .flex_col()
+                .items_start()
                 .px(t().d(12.))
                 .py(t().d(4.))
                 .child(
                     div()
-                        .max_w(t().d(480.))
-                        .min_w(t().d(0.))
-                        .px(t().d(12.))
-                        .py(t().d(8.))
-                        .rounded(t().r(6.))
-                        .bg(rgb(t().p.bubble_other))
-                        .child(selectable(&format!("a-{}", e.id), &text, t().p.text)),
+                        .flex()
+                        .justify_start()
+                        .child(
+                            div()
+                                .max_w(t().d(480.))
+                                .min_w(t().d(0.))
+                                .px(t().d(12.))
+                                .py(t().d(8.))
+                                .rounded(t().r(6.))
+                                .bg(rgb(t().p.bubble_other))
+                                .child(selectable(&format!("a-{}", e.id), &text, t().p.text)),
+                        ),
                 )
+                .children(gray_flag)
                 .into_any_element(),
             "pi.tool-result" => self.tool_card(&e.id.to_string(), None, &text, cx),
             // Desk-A7（#86）判据 8：`pi.compaction` 持摘要 + firstKept，是**上下文事件**，
@@ -11656,6 +11941,20 @@ pub(crate) fn error_notice(err: &EngineError) -> String {
     }
 }
 
+/// Desk-A6R3（#95）：上下文排除写请求的幂等锚。
+///
+/// **不是**「每次点击一个新锚」：同一批目标的重试要靠同一个锚（忙时 409 之后重发
+/// 不落第二条审计）。这里只负责铸一个新锚，复用规则在
+/// [`crate::context_edit::ContextEdit::begin`]。
+fn new_context_anchor() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let n = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("desk-ctx-{n}-{}", std::process::id())
+}
+
 /// 会话排序。**聊过的一律在上面，只有壳子的在下面** —— 两堆分开排。
 ///
 /// 以前是一个比较器把两套刻度混着比：`last.id`（全局单调的 entry 序号，真聊过的会话是
@@ -12009,6 +12308,12 @@ impl Render for Desktop {
                             return div().into_any_element();
                         }
                         let from = self.nav.from_of(self.entries.len());
+                        // Desk-A6R3（#95）：目录列带上勾选模式 / 能力门 / 忙提示 / 灰带。
+                        // 全部现算现传 —— 目录不自己另算一份灰态。
+                        let ctx_map = self.context_map();
+                        let gate = self
+                            .disabled_reason(crate::capability::Feature::ContextExclusions);
+                        let busy_pill = self.context_busy_pill();
                         crate::nav_ui::nav_column(
                             &self.entries,
                             &groups,
@@ -12016,6 +12321,10 @@ impl Render for Desktop {
                             from,
                             self.nav.drawer_open,
                             self.bar(Bar::Nav),
+                            &self.ctxedit,
+                            &ctx_map,
+                            gate,
+                            busy_pill,
                             cx,
                         )
                     }),
