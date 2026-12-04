@@ -249,6 +249,21 @@ for assert_name in sse.snapshot sse.snapshot.envelope.session sse.snapshot.envel
          exit 1; }
 done
 
+# Desk-A6R1（#93）：上下文条目级排除的**对表**（同一个引擎实例，独立断言集）。
+# 两条一起钉，少一条就是「引擎声明了却没挂路由（按钮亮着点下去 404）」或
+# 「等票台账早该搬走却没人搬」这类静默回归又能滑过去。两条与引擎版本无关：
+# 老引擎两条都缺席 = 对得上（入口灰），新引擎两条都在 = 也对得上。
+# 端点上线后 `context.dead-path.not-live` 会红 —— 那不是回归，是提醒：
+# 把 dead_paths.rs 那条从 DEAD_PATHS 搬进 ENGINE_ROUTES，重抓 routes.json /
+# fixtures/agent/capabilities-agent.json，再把这条断言换成「真能写进去」。
+run_probe context --context
+grep -E '^ASSERT OK' "$WORK/context.log"
+grep -q '^DONE$' "$WORK/context.log" || { echo "FAIL: context 没有 DONE"; exit 1; }
+for assert_name in context.capability.matches-routes context.dead-path.not-live; do
+  grep -q "^ASSERT OK $assert_name" "$WORK/context.log" \
+    || { echo "FAIL: 上下文排除对表少了一条断言：$assert_name"; exit 1; }
+done
+
 # 负向哨兵：错 token 必须 401，且会话 / entries 条数不变。
 # 若这里居然全绿，说明 401 闸门失效 —— 把 sentinel 反过来验一次：
 # 探针自己会把「没被挡住」报 FAIL，脚本跟着红。
@@ -388,7 +403,6 @@ for assert_name in tools.parent.slot tools.nested.count tools.nested.parent \
     || { echo "FAIL: 工具时间线场景少了一条断言：$assert_name"; exit 1; }
 done
 
-<<<<<<< HEAD
 # Desk-A3（#82）：审批 / signal 场景 —— 独立的引擎实例（NOUS_FAUX_SCENARIO=approval），
 # 钉两件事：① 待办的发现形状（`tasks[].state.signals` + `signals[]` 的 arrived 标志 +
 # `live.tools` + `checkpoint {phase:"call"}` + `state.until` 的 deadline）；
@@ -400,7 +414,7 @@ cleanup_approval() {
   if [[ -n "$APPROVAL_SERVER_PID" ]]; then kill "$APPROVAL_SERVER_PID" 2>/dev/null || true; wait "$APPROVAL_SERVER_PID" 2>/dev/null || true; fi
   rm -rf "$APPROVAL_WORK"
 }
-trap 'cleanup; cleanup_reset; cleanup_resync; cleanup_tools; cleanup_approval' EXIT
+trap 'cleanup; cleanup_reset; cleanup_resync; cleanup_tools; cleanup_approval; cleanup_history' EXIT
 mkdir -p "$APPROVAL_WORK/home/.config/nous"
 printf '%s\n' "$TOKEN" > "$APPROVAL_WORK/home/.config/nous/token"
 chmod 600 "$APPROVAL_WORK/home/.config/nous/token"
@@ -435,7 +449,7 @@ for assert_name in approval.pending.task approval.pending.checkpoint approval.pe
                   approval.signal.replay.duplicate approval.signal.wrong-token-401; do
   grep -q "^ASSERT OK $assert_name" "$WORK/approval.log" \
     || { echo "FAIL: 审批 / signal 场景少了一条断言：$assert_name"; exit 1; }
-=======
+done
 # Desk-A10（#89）：历史一致性场景 —— 独立引擎实例（NOUS_FAUX_SCENARIO=compaction），
 # 钉「context 边界是 pi.compaction（不是 reset）、摘要 entry 带 head、entries 只有
 # 六种公开 kind、未读水位由引擎算且重复标记不倒退」。
@@ -445,7 +459,7 @@ cleanup_history() {
   if [[ -n "$HISTORY_SERVER_PID" ]]; then kill "$HISTORY_SERVER_PID" 2>/dev/null || true; wait "$HISTORY_SERVER_PID" 2>/dev/null || true; fi
   rm -rf "$HISTORY_WORK"
 }
-trap 'cleanup; cleanup_reset; cleanup_resync; cleanup_tools; cleanup_history' EXIT
+trap 'cleanup; cleanup_reset; cleanup_resync; cleanup_tools; cleanup_approval; cleanup_history' EXIT
 mkdir -p "$HISTORY_WORK/home/.config/nous"
 printf '%s\n' "$TOKEN" > "$HISTORY_WORK/home/.config/nous/token"
 chmod 600 "$HISTORY_WORK/home/.config/nous/token"
@@ -478,7 +492,6 @@ for assert_name in history.context.start history.context.boundary-entry history.
                   history.unread.read-zero history.unread.monotonic history.unread.waterline; do
   grep -q "^ASSERT OK $assert_name" "$WORK/history.log" \
     || { echo "FAIL: 历史一致性场景少了一条断言：$assert_name"; exit 1; }
->>>>>>> feat/desk-a10-history
 done
 
 echo "DONE"

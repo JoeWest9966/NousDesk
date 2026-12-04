@@ -44,11 +44,7 @@ impl Trigger {
         }
     }
 
-    /// 人话（状态条用）。
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "状态条渲染（demo/desk-a7-compaction 定案后消费）")
-    )]
+    /// 人话（卡 / 浮层 / 状态行共用）。
     pub fn label(&self) -> &'static str {
         match self {
             Self::Manual => "手动",
@@ -129,10 +125,7 @@ impl CompactionView {
 
     /// 这次压缩归哪次生成所有（阻塞阈值压缩：UI 对它失败的反应是**那条提交**
     /// 的 unanswered，而不是一条新的红条 —— 失败原文已在提交上）。
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "状态条渲染（demo/desk-a7-compaction 定案后消费）")
-    )]
+    /// 卡的 tone 也认它：阻塞比不阻塞更该被看见。
     pub fn blocking_run(&self) -> Option<&CompactionRun> {
         self.runs.iter().find(|run| run.blocking)
     }
@@ -234,10 +227,6 @@ impl CompactionState {
     }
 
     /// 当前视图（整份克隆）。
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "SessionState::compaction 查询（app 侧消费）")
-    )]
     pub fn view(&self) -> &CompactionView {
         &self.view
     }

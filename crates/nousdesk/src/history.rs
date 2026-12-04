@@ -334,6 +334,27 @@ pub fn entry_preview(kind: &str, text: &str) -> String {
     }
 }
 
+/// 压缩摘要正文：去掉 `<summary>` 壳、摘掉 markdown 记号，留多行（最多 600 字）。
+///
+/// 和 [`entry_preview`] 的差别：那边是**目录/列表**用的单行预览，这边是聊天区
+/// 摘要卡里给人读的正文 —— 该换行就换行，只是别把记号（`**` / `#` / 围栏）摊在
+/// 卡上。上限 600 字：摘要再长也不该把聊天区顶成一面墙（原文照旧留在导出里）。
+pub fn summary_plain(text: &str) -> String {
+    let body = text.replace("<summary>", " ").replace("</summary>", " ");
+    let plain = plain(&body);
+    plain.trim().chars().take(600).collect()
+}
+
+/// `epoch ms → HH:MM`（本地时区）。读不出来给 `--:--`，不编一个时刻。
+pub fn clock_hm(epoch_ms: i64) -> String {
+    use chrono::TimeZone as _;
+    chrono::Local
+        .timestamp_millis_opt(epoch_ms)
+        .single()
+        .map(|at| at.format("%H:%M").to_string())
+        .unwrap_or_else(|| "--:--".to_string())
+}
+
 /// 去掉摘要的 `<summary>…</summary>` 壳（压缩摘要正文长这样），再压成一行。
 fn flat_preview(text: &str) -> String {
     let text = text.replace("<summary>", " ").replace("</summary>", " ");

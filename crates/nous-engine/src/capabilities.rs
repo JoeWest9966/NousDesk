@@ -125,6 +125,16 @@ impl AgentCapabilities {
         self.features.signals.unwrap_or(false)
     }
 
+    /// Desk-A6R1（#93）：引擎声不声明**上下文条目级排除**
+    /// （`POST /v1/sessions/:id/context/exclusions`，`features.contextExclusions`）。
+    ///
+    /// 缺省即否：`None`（老引擎 / 加法键还没给）与 `false` 同效 —— 入口灰着，
+    /// 理由走 `capability.rs` 的统一那句。不许把「没声明」猜成「大概能用」：
+    /// 那正是「按钮亮着、点下去 404」的老毛病。
+    pub fn context_exclusions(&self) -> bool {
+        self.features.context_exclusions.unwrap_or(false)
+    }
+
     pub fn approvals(&self) -> bool {
         self.features.approvals.unwrap_or(false)
     }
@@ -290,6 +300,11 @@ pub struct AgentFeatures {
     pub nested_tools: Option<NestedToolsCapabilities>,
     #[serde(default)]
     pub background_tasks: Option<BackgroundTasksCapabilities>,
+    /// Desk-A6R1（#93）：上下文**条目级排除**（内核 Nous#167）。
+    /// 线上键是 `contextExclusions`（结构体上的 `rename_all = "camelCase"`）。
+    /// 缺省即否 —— 没声明就是不可用，不猜（老引擎形状）。
+    #[serde(default)]
+    pub context_exclusions: Option<bool>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }

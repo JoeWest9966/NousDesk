@@ -21,6 +21,7 @@ pub mod capabilities;
 pub mod client;
 pub mod conflict;
 pub mod console;
+pub mod context;
 pub mod diff;
 pub mod elements;
 pub mod ext_doc;
@@ -84,6 +85,10 @@ pub use link::Link;
 pub use client::{client_paths, CLIENT_PATHS};
 pub use console::{StatsClient, STATS_PATHS};
 pub use conflict::{Conflict, conflict_of};
+pub use context::{
+    refusal_of, ContextAction, ContextExclusionsReceipt, ContextExclusionsRequest, ContextRefusal,
+    ContextRefusalKind, ToolGroupGap,
+};
 
 /// 协议层实际发出、且引擎 recovery 分支确实有的 stats 路径（给白名单自检拼表）。
 pub fn stats_paths() -> &'static [(&'static str, &'static str)] {
