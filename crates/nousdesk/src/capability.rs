@@ -23,12 +23,13 @@ pub enum Feature {
     Ext,
     /// 元素库（组 / 包）：一份 JSON 一个元素（旧面板 `k3skws` 块）。
     Elements,
-    /// `#79`：agent 面的九项能力（声明在 `/v1/capabilities` 的 `agent.features`）。
+    /// `#79`：agent 面的能力（声明在 `/v1/capabilities` 的 `agent.features`；
+    /// 九项 + Desk-A6R1 #93 的 `ContextExclusions` = 十项）。
     ///
     /// 它们**不在** [`Feature::ALL`] 里，和 [`Feature::Attachments`] 同一个道理：
     /// `ALL` 是「引擎模块 → 桌面页」的对照表（插件页按它判「已登记 / 未登记」），
-    /// 而这九项没有自己的引擎模块 —— 声明在 `agent` 块里，宿主模块都是 `Sessions`。
-    /// 硬塞进 `ALL` 会让插件页凭空多九行、`module_feature("Sessions")` 也开始抢一个
+    /// 而这些能力没有自己的引擎模块 —— 声明在 `agent` 块里，宿主模块都是 `Sessions`。
+    /// 硬塞进 `ALL` 会让插件页凭空多十行、`module_feature("Sessions")` 也开始抢一个
     /// 不存在的模块名。
     ///
     /// 判定仍走 [`agent_gate`] 一处：**只读引擎声明，不靠 404 猜**。
@@ -41,6 +42,14 @@ pub enum Feature {
     Compaction,
     NestedTools,
     BackgroundTasks,
+    /// Desk-A6R1（#93）：上下文**条目级排除**（让模型看不见 / 重新看见若干 entry）。
+    ///
+    /// 声明在 `agent.features.contextExclusions`（内核 Nous#167），走的是**能力级**门：
+    /// 「Sessions 装着」不等于「引擎有这条端点」—— 部署引擎（0.1.50）两样都还没有，
+    /// 所以这条今天一律灰着（`dead_paths.rs` 记着等票 Nous#167）。
+    ///
+    /// **不在 [`Feature::ALL`] 里**（和另外九项同一个道理）：它没有自己的引擎模块。
+    ContextExclusions,
     /// 长粘贴的「转附件」（Desk#63）。
     ///
     /// **不在 [`Feature::ALL`] 里**：`ALL` 是「引擎模块 → 桌面页」的那张对照表
@@ -71,7 +80,7 @@ impl Feature {
             // Desk#73 已落活：这条探针进 `ENGINE_ROUTES`，真正的功能门仍是
             // `attachments_enabled()` 的两半（引擎声明 ∧ 客户端已接）。
             Self::Attachments => ("POST", "v1/resources"),
-            // `#79`：agent 面的九项。探针取**这条能力真正会打的端点**（不是模块名）：
+            // `#79`：agent 面的能力。探针取**这条能力真正会打的端点**（不是模块名）：
             // signal 投递 / 发消息 / 读流 / 写会话配置。它们同时在 `CLIENT_PATHS` 里，
             // 所以「客户端认得但引擎没有」这条漂移检查也覆盖得到。
             Self::Signals => ("POST", "v1/tasks/{id}/signal"),
@@ -92,6 +101,10 @@ impl Feature {
             // 嵌套工具与后台任务都是「读得到」的能力：快照 + 流都在 events 这条上。
             Self::NestedTools => ("GET", "v1/sessions/{id}/events"),
             Self::BackgroundTasks => ("GET", "v1/sessions/{id}/events"),
+            // Desk-A6R1（#93）：这条能力有自己的写端点（不是借 messages 的）。
+            // 引擎接线前它在 `dead_paths.rs` 的等票台账里，探针照旧指向它 ——
+            // 归属与可用性是两件事：`feature_for_path` 认得这条路径，门仍只看声明。
+            Self::ContextExclusions => ("POST", "v1/sessions/{id}/context/exclusions"),
         }
     }
 
@@ -121,6 +134,7 @@ impl Feature {
             Self::Compaction => "上下文压缩",
             Self::NestedTools => "嵌套工具",
             Self::BackgroundTasks => "后台任务",
+            Self::ContextExclusions => "上下文排除",
         }
     }
 
@@ -185,7 +199,8 @@ impl Feature {
             | Self::Handoff
             | Self::Compaction
             | Self::NestedTools
-            | Self::BackgroundTasks => "Sessions",
+            | Self::BackgroundTasks
+            | Self::ContextExclusions => "Sessions",
         }
     }
 
@@ -193,17 +208,17 @@ impl Feature {
     ///
     /// 例外只有一个：[`Feature::Attachments`] 不在表内 —— 它没有自己的引擎模块，
     /// 门也不是模块门（见那个变体的注释）。新增**页面**时必须同时进来。
-    /// `#79`：声明在 `capabilities.agent.features` 里的九项。
+    /// `#79` + `#93`：声明在 `capabilities.agent.features` 里的十项。
     ///
     /// **与 [`Feature::ALL`] 分开**：`ALL` 是页面级（模块门），这是能力级（`agent` 块）。
     /// 新增一项时必须同时进这里 —— 否则 `agent_gate` 的 match 会先红（穷尽性检查）。
     pub const AGENT: &'static [Feature] = &[
         Self::Signals, Self::Approvals, Self::Steer, Self::FollowUp,
         Self::Reset, Self::Handoff, Self::Compaction, Self::NestedTools,
-        Self::BackgroundTasks,
+        Self::BackgroundTasks, Self::ContextExclusions,
     ];
 
-    /// 这一项是不是 agent 面（`agent.features` 声明的那九项）。
+    /// 这一项是不是 agent 面（`agent.features` 声明的那十项）。
     pub fn is_agent(self) -> bool {
         Self::AGENT.contains(&self)
     }
@@ -398,7 +413,8 @@ pub fn gate<'a>(caps: &'a Capabilities, feature: Feature) -> Gate<'a> {
     }
 }
 
-/// `#79`：agent 面九项的判定。**只读 `capabilities.agent`，不靠 404 猜。**
+/// `#79`：agent 面十项（含 #93 的 `ContextExclusions`）的判定。
+/// **只读 `capabilities.agent`，不靠 404 猜。**
 ///
 /// 三条规矩（`#79` 判据 3 + AGENTS「能力判定只有一处」）：
 ///
@@ -440,6 +456,11 @@ pub fn agent_gate(caps: &Capabilities, feature: Feature) -> Gate<'_> {
             let tasks = agent.background_tasks();
             Some(tasks.observe || tasks.signal || tasks.abort)
         }
+        // Desk-A6R1（#93）：上下文条目级排除。**必须在这里出现** ——
+        // 下面的 `other =>` catch-all 让「漏了这一格」编译期看不出来，
+        // 只会在运行期静默判 `Unknown`（入口永远灰、查不出为什么）。
+        // 判据：`context_exclusions_gate_follows_the_declaration`。
+        Feature::ContextExclusions => agent.features.context_exclusions,
         other => {
             debug_assert!(false, "{other:?} 不是 agent 面");
             None
@@ -651,6 +672,13 @@ pub fn feature_for_path(method: &str, path: &str) -> Option<Feature> {
     if path == "v1/tasks" || path.starts_with("v1/tasks/") {
         return Some(Feature::Signals);
     }
+    // Desk-A6R1（#93）：上下文条目级排除同样归**能力级**门
+    // （`agent.features.contextExclusions`），不是 Sessions 模块门。这条必须放在下面
+    // 那句「其余归会话面」之前 —— 否则按路径判的入口会拿 Sessions 的 enabled 替它回答，
+    // 引擎声明翻 true 也点不亮。
+    if path.starts_with("v1/sessions/") && path.ends_with("/context/exclusions") {
+        return Some(Feature::ContextExclusions);
+    }
     if path == "v1/selection" {
         return Some(Feature::Selection);
     }
@@ -721,7 +749,7 @@ pub fn route_drift(
 impl crate::app::Desktop {
     /// UI 取判定的**唯一入口**。没有能力表时一律 `Unknown`（= 不可用）。
     ///
-    /// `#79`：agent 面九项走 [`agent_gate`]（读 `capabilities.agent`），页面级走
+    /// `#79`：agent 面十项走 [`agent_gate`]（读 `capabilities.agent`），页面级走
     /// [`gate`]（读模块 `enabled`）。两条分支都在这一处，UI 里不许再写第三处。
     pub(crate) fn feature_gate(&self, feature: Feature) -> Option<Gate<'_>> {
         self.caps.as_ref().map(|caps| gate_feature(caps, feature))
@@ -1158,6 +1186,7 @@ mod tests {
             (Feature::Compaction, "上下文压缩"),
             (Feature::NestedTools, "嵌套工具"),
             (Feature::BackgroundTasks, "后台任务"),
+            (Feature::ContextExclusions, "上下文排除"),
         ];
         assert_eq!(
             all.len(),
@@ -1166,8 +1195,8 @@ mod tests {
         );
         assert_eq!(
             all.len(),
-            22,
-            "12 个页面级 + 9 个 agent 能力级（#79）+ 附件（Desk#73）"
+            23,
+            "12 个页面级 + 10 个 agent 能力级（#79 九项 + #93 上下文排除）+ 附件（Desk#73）"
         );
         // engine 恢复分支多出的 `env` 没有 Desk 入口，不在 Feature 里；
         // 插件页照实列出所有模块，未登记的显式标注。
@@ -2247,7 +2276,7 @@ mod tests {
         assert!(!agent.nested_tools().events, "事件那一半还没接，不许说能用");
     }
 
-    /// 老引擎没有 `agent` 块：**九项全部不可用**（不许猜成「大概能用」）。
+    /// 老引擎没有 `agent` 块：**十项全部不可用**（不许猜成「大概能用」）。
     #[test]
     fn missing_agent_block_disables_everything() {
         let caps: Capabilities = serde_json::from_value(serde_json::json!({
@@ -2393,11 +2422,91 @@ mod tests {
         );
     }
 
+    /// Desk-A6R1（#93）：上下文**条目级排除**走能力级门 —— 读
+    /// `agent.features.contextExclusions`，不是 Sessions 模块门。
+    ///
+    /// 三条正交的判据：
+    /// 1. 声明 `true` 才亮、`false` / 没声明都灰（缺省即否）；
+    /// 2. **按路径**判的入口（`gate_for_path` / `dead_path_disabled_reason` /
+    ///    `endpoint_enabled`）必须走到这条门 —— `agent_gate` 的 `match` 有一个
+    ///    `other =>` catch-all，漏了它**编译不会红**，只会永远判 `Unknown`；
+    /// 3. `probe_path` 归回自己（探针路径就是这条端点，不是 messages / events）。
+    #[test]
+    fn context_exclusions_gate_follows_the_declaration() {
+        let path = "/v1/sessions/7/context/exclusions";
+        let template = "/v1/sessions/{id}/context/exclusions";
+
+        let on = caps_with_agent(serde_json::json!({ "contextExclusions": true }));
+        assert_eq!(
+            agent_gate(&on, Feature::ContextExclusions),
+            Gate::Enabled,
+            "引擎声明 true → 亮"
+        );
+        assert_eq!(
+            feature_for_path("POST", path),
+            Some(Feature::ContextExclusions),
+            "这条路径归能力级门，不归 Sessions 模块门"
+        );
+        assert_eq!(
+            feature_for_path("POST", template),
+            Some(Feature::ContextExclusions),
+            "模板与拼好的具体路径必须同一个答案"
+        );
+        assert_eq!(
+            gate_for_path(&on, "POST", path),
+            Gate::Enabled,
+            "按路径的入口也走 agent_gate（少了分派就永远 Unknown）"
+        );
+        assert_eq!(dead_path_disabled_reason(Some(&on), path.trim_start_matches('/')), None);
+
+        // 声明 false / 没声明：灰，理由是引擎那句统一文案（客户端不编）。
+        for features in [serde_json::json!({ "contextExclusions": false }), serde_json::json!({})] {
+            let off = caps_with_agent(features);
+            assert_eq!(
+                agent_gate(&off, Feature::ContextExclusions),
+                Gate::Unknown,
+                "没声明 / 声明 false 都是不可用"
+            );
+            assert_eq!(
+                agent_gate_reason(&off, Feature::ContextExclusions).as_deref(),
+                Some("服务端未声明这个功能（服务端未声明）"),
+                "理由只从一条通道出去"
+            );
+            assert_eq!(gate_for_path(&off, "POST", path), Gate::Unknown);
+        }
+
+        // 老引擎（没有 agent 块）：一律不可用。
+        assert_eq!(
+            agent_gate(&caps_without_agent(), Feature::ContextExclusions),
+            Gate::Unknown
+        );
+        // Sessions 模块关着：能力再声明也不亮（端点全在 Sessions 行）。
+        let mut closed = caps_with_agent(serde_json::json!({ "contextExclusions": true }));
+        closed.modules = vec![serde_json::from_value(serde_json::json!({
+            "name": "Sessions", "enabled": false, "endpoints": [],
+            "reason": { "code": "frozen", "message": "会话模块已冻结" }
+        }))
+        .unwrap()];
+        assert!(matches!(
+            agent_gate(&closed, Feature::ContextExclusions),
+            Gate::Disabled { .. }
+        ));
+
+        // 探针路径必须归回自己（否则「客户端认得但引擎没有」那条漂移检查会认错门）。
+        let (method, probe) = Feature::ContextExclusions.probe_path();
+        assert_eq!(method, "POST");
+        assert_eq!(
+            feature_for_path(method, probe),
+            Some(Feature::ContextExclusions),
+            "probe_path 与 feature_for_path 必须对得上：{method} {probe}"
+        );
+    }
+
     /// `Feature::AGENT` 与 `Feature::ALL` 互不重叠：页面级与能力级是两层，混在一起
     /// 插件页会凭空多九行、`module_feature` 也会开始抢 `Sessions`。
     #[test]
     fn agent_features_are_not_page_features() {
-        assert_eq!(Feature::AGENT.len(), 9);
+        assert_eq!(Feature::AGENT.len(), 10, "九项（#79）+ 上下文排除（Desk-A6R1 #93）");
         for feature in Feature::AGENT {
             assert!(feature.is_agent(), "{feature:?} 该算 agent 面");
             assert!(
