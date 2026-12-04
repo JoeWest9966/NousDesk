@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NousDesk · Desk-A7 压缩（#86）· 基于 01 的八种轻量变体</title>
+<title>NousDesk · Desk-A7 压缩（#86）· 基于 01 的十种变体</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 body{font-family:'Inter','Manrope','Noto Sans CJK SC','Source Han Sans SC','PingFang SC','Microsoft YaHei',sans-serif;
@@ -278,14 +278,14 @@ h1{font-size:19px;font-weight:600;letter-spacing:-.01em}
 </defs></svg>
 
 <div class="page">
-  <h1>Desk-A7 · 压缩（#86）· 基于 01 的八种变体</h1>
+  <h1>Desk-A7 · 压缩（#86）· 基于 01 的十种变体</h1>
   <p class="lede">
     骨架是现在这版 Desk 的<b>真实四栏</b>：图标条 <code>56</code> →「会话列表 <code>253</code>」→「你问过的 <code>240</code>」→ 聊天区 <code>余下 731</code>（1280×800 默认窗口）。
     聊天区是 <code>session_nav::KEEP = 12</code> 的短主视图：顶上一条「更早的 41 条 · 第 41 条起原样保留」，右缘一枚历史竖标签，旧的都在抽屉里。
     工具卡一律是已敲定的 <b>#81 方案 12</b>：折叠是聚合卡（内容摘要 / 状态 / 耗时），点「展开全部调用」变成左侧时间刻度的完整工具树。
   </p>
   <p class="lede">
-    这一页是<b>在 01 的骨架上重做形态</b>：01 留作对照（横幅太抢眼、信息挤一行），其余八种只改「状态摆在哪儿、长多重」——
+    这一页是<b>在 01 的骨架上重做形态</b>：01 留作对照（横幅太抢眼、信息挤一行），**19 / 20 是按最新意见做的：把 01 那条搬到输入框上方，且全界面只有这一条提到压缩**；其余八种是位置与重量的对照组——
     共同约束不变：不许新增面板、不许遮正文、成功/失败/离场必须一眼能区分、靠右要避开历史竖标签。
     本票六件事实在每个方案里都要能指认：<b>三触发器进行中</b>（手动 / 阈值 / 溢出，含 blocking 与 retry 退避）、<b>失败保留到摘要落地</b>、
     <b>成功摘要 entry</b>（<code>pi.compaction</code>，脚注 <code>firstKept</code>）、<b>取消 / stale 不分辨</b>、<b>手动入口灰态</b>（引擎今天 <code>manual=false</code>）、
@@ -811,6 +811,23 @@ h1{font-size:19px;font-weight:600;letter-spacing:-.01em}
 #s18 .f18-pct{font-family:ui-monospace,monospace;font-size:9px;color:var(--tone-fg)}
 #s18 .f18-grow{flex:1}
 #s18 .f18-hint{color:var(--faint);font-size:9px}
+
+/* 19 / 20 · 输入框上方那一条 */
+.b19{flex:none;display:flex;align-items:center;gap:8px;height:30px;font-size:11px;
+  white-space:nowrap;overflow:hidden;background:var(--tone-soft);color:var(--tone-fg)}
+.b19.v-flush{padding:0 14px;border-top:1px solid rgba(0,0,0,.05)}
+.b19.v-card{padding:0 10px;margin-bottom:7px;border-radius:8px;border:1px solid rgba(0,0,0,.05)}
+.b19-ic{font-size:12px;line-height:1;display:flex;align-items:center}
+.b19-ic svg{width:13px;height:13px;display:block}
+.b19 b{font-size:11.5px;font-weight:600}
+.b19-mono{font-family:ui-monospace,monospace;font-size:9.5px;opacity:.78}
+.b19-phase{font-size:10.5px}
+.b19-prog{width:86px;height:3px;border-radius:2px;background:rgba(0,0,0,.13);overflow:hidden;flex:none}
+.b19-prog i{display:block;height:100%;background:var(--tone)}
+.b19-tok{font-family:ui-monospace,monospace;font-size:9.5px;opacity:.8}
+.b19-grow{flex:1}
+.b19-note{font-size:10px;opacity:.8}
+.b19-err{font-family:ui-monospace,monospace;font-size:10px}
 </style>
 <script>
 /* ═══════════════════════ 数据：真实事件（票面 #86 / fixtures/agent/compaction.json） ═══════════════════════ */
@@ -1778,6 +1795,93 @@ function p18(s) {
   return win(rail() + listCol() + navCol() + chat);
 }
 
+
+/* ═══════════════════════ 19 · 底部通栏（01 的长条，搬到输入框上面 · 通栏） ═══════════════════════ */
+/*   这一段里聊天区 / 标题栏 / 输入卡 / 列表 一律不出现「压缩」两个字：           */
+/*   状态只在输入框上方那一条里说，其余地方连摘要、firstKept 都不提。            */
+function bar19(s, variant) {
+  const tone = stTone(s);
+  let ic, title, sub, mid = '', right = '';
+  if (isFail(s)) {
+    ic = '✕'; title = '压缩失败'; sub = '';
+    mid = `<span class="b19-err">${s.failure.err}</span>`;
+    right = `<span class="b19-note">保留到下一次成功摘要</span>`;
+  } else if (isOk(s)) {
+    ic = '✓'; title = '上下文已压缩'; sub = '';
+    mid = `<span class="b19-mono">摘要 entry #${s.summaryId} · head ${s.head}</span>`;
+    right = `<span class="b19-note">边界 #${SESS.prevSummary} → #${s.summaryId}</span>`;
+  } else if (gone(s)) {
+    ic = '—'; title = '压缩运行离场，没有摘要'; sub = '';
+    mid = `<span class="b19-mono">task ${s.task} · attempt ${s.attempt}</span>`;
+    right = `<span class="b19-note">取消还是 stale？Desk 不猜</span>`;
+  } else if (cfg(s)) {
+    ic = I('gear', 'i xs'); title = '生效值'; sub = '';
+    mid = `<span class="b19-mono">reserve 8192 · keepRecent 2000 · background 50000</span>`;
+    right = `<span class="b19-note">enabled=true · modelOverrides 2 档</span>`;
+  } else {
+    ic = s.blocking ? '‖' : '⟳'; title = s.trigCn + '压缩'; sub = '';
+    mid = `<span class="b19-mono">task ${s.task} · attempt ${s.attempt}${s.blocking ? ' · blocking' : ''}</span>
+      <span class="b19-phase">摘要中 ${s.pct}%</span>
+      <span class="b19-prog"><i style="width:${s.pct}%"></i></span>
+      <span class="b19-tok">${s.before}k → ?</span>`;
+    right = s.blocking
+      ? `<span class="b19-note">下一次 ${s.retry.at}（${s.retry.err}）</span>`
+      : `<span class="b19-note">只观察，不发起</span>`;
+  }
+  return `<div class="b19 v-${variant} t-${tone}">
+    <span class="b19-ic">${ic}</span><b>${title}</b>${sub}${mid}
+    <span class="b19-grow"></span>${right}
+  </div>`;
+}
+/* 干净的输入卡：下沿只留快捷键，不挂任何压缩文案 */
+function composerN(s, before) {
+  return `<div class="well">${before || ''}<div class="composer">
+    <div class="input">接着问 · Shift+Enter 换行<span class="cursor"></span></div>
+    <div class="bar"><div class="tools"><span class="ti">${I('plus','i sm')}</span><span class="ti">${I('scissors','i sm')}</span><span class="ti off">${I('folder','i sm')}</span></div>
+      <span class="grow"></span><span class="send">发送</span></div>
+    <div class="busyline"><span class="chip gray">上下文 191.8k / 200k</span><span class="kbd">Ctrl+↵</span></div>
+  </div></div>`;
+}
+/* 干净的聊天内容：对话本身不聊压缩，避免「反正你还是要写压缩两个字」的误读 */
+const CHAT_NEUTRAL = () => `${msgMe('先把这条流水线跑完，别急着回我','14:28')}
+  ${msgBot('好，先看仓库状态，再把构建串起来跑。','14:28')}
+  ${toolCard()}
+  ${msgMe('测试跑完把那 3 个失败的用例贴出来。','14:29')}
+  ${msgBot('收到，跑完一起给你。','14:29')}`;
+const MOREBAR_NEUTRAL = `<div class="morebar"><span>更早的 40 条 · 打开历史</span>
+  <span class="r">主视图只留最近几轮 ${I('arrow','i xs')}</span></div>`;
+
+/* 19/20 独有：连列表预览 / 目录行里的「压缩」也换成中性说法（渲染期间临时换，出完立刻还原） */
+function withNeutralChrome(fn) {
+  const prev = SESSIONS[0].prev, av = SESSIONS[0].av;
+  const rows = NAV[0].rounds.slice(0, 3).map(r => r.text);
+  SESSIONS[0].prev = '在跑，跑完叫你';
+  SESSIONS[0].av = '流';
+  ['这条流水线跑完再叫我', '失败的用例贴出来', '日志只留最后 40 行'].forEach((t, i) => { if (NAV[0].rounds[i]) NAV[0].rounds[i].text = t; });
+  try { return fn(); }
+  finally {
+    SESSIONS[0].prev = prev; SESSIONS[0].av = av;
+    rows.forEach((t, i) => { NAV[0].rounds[i].text = t; });
+  }
+}
+
+function p19(s) {
+  return withNeutralChrome(() => {
+    const chat = `<div class="chat">${chatHead({s, right: ''})}
+      <div class="msgs">${MOREBAR_NEUTRAL}${CHAT_NEUTRAL()}</div>
+      ${bar19(s, 'flush')}${composerN(s)}${HIST}</div>`;
+    return win(rail() + listCol() + navCol() + chat);
+  });
+}
+
+/* ═══════════════════════ 20 · 底部圆角卡（同一条，收进输入区，和输入卡同宽对齐） ═══════════════════════ */
+function p20(s) {
+  const chat = `<div class="chat">${chatHead({s, right: ''})}
+    <div class="msgs">${MOREBAR_NEUTRAL}${CHAT_NEUTRAL()}</div>
+    <div class="well"><div class="c20wrap">${bar19(s, 'card')}</div>${composerN(s).replace('<div class="well">','').replace(/<\/div>$/,'')}</div>${HIST}</div>`;
+  return win(rail() + listCol() + navCol() + chat);
+}
+
 function sumMini(s) {
   return `<div class="summini">${I('scissors','i xs')}<b>摘要 entry #${s.summaryId}</b>
     <span class="mono">head ${s.head} · firstKept ${s.head}</span><span class="sm-r">上下文事件 · 不可变</span></div>`;
@@ -1811,7 +1915,13 @@ const PLANS = [
    where:'chat 左缘（absolute）/ live.compactions[0]'},
   {id:'s18', no:'18', name:'输入脚注', intent:'退到输入卡下沿那行 chip 里，左状态右快捷键', render:p18,
    cap:'占用最省的位置：输入卡底部那行小字本来就写「上下文 191.8k / 200k」，现在左边换成压缩状态（图标 + 标题 + task + 进度条 + 百分比），右边保留 Ctrl+↵。聊天区、标题栏都不动。',
-   where:'composer 脚注行 / live.compactions[0] · compactionFailure'}
+   where:'composer 脚注行 / live.compactions[0] · compactionFailure'},
+  {id:'s19', no:'19', name:'底部通栏', intent:'01 那条搬到输入框上方，通栏贴边', render:p19,
+   cap:'就是 01 那条，位置从聊天头顶部换到输入框上方、通栏贴边（左右都到聊天区边缘，没有圆角）。除这一条之外，聊天区、标题栏、会话列表、输入卡里都没有「压缩」两个字——摘要、firstKept 也不提，成功/失败/离场全在这一条里说完。没有压缩时整条不渲染（高度 0），输入框回到原位，不占空间。',
+   where:'composer 上方（chat 直属）/ live.compactions[0] · compactionFailure'},
+  {id:'s20', no:'20', name:'底部圆角卡', intent:'同一条，收进输入区、和输入卡同宽对齐', render:p20,
+   cap:'19 的收进版：条不贴边，和输入卡同宽、同左沿，8px 圆角，和输入卡叠成一组「输入区」。视觉上比通栏安静，两侧不会顶到聊天区边线；同样只在输入框上方这一条里说话，其余地方一个字不提，没有压缩时整组消失。',
+   where:'composer 上方（well 内）/ live.compactions[0] · compactionFailure'}
 ];
 const STATE_META = {
   run:  {label:'进行中', sub:'阈值 · attempt 1'},
