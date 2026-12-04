@@ -122,11 +122,11 @@
   table.mx tbody tr:hover td { background: #fafbfc; }
 
   /* ══════════════════════════════════════════════════════════════════
-     里层：NousDesk 三栏骨架。所有尺寸/圆角按 Skin 的 type/radius/density。
+     里层：NousDesk 真实四栏骨架。所有尺寸/圆角按 Skin 的 type/radius/density。
      ══════════════════════════════════════════════════════════════════ */
   .shell {
     --r: 8px; --den: 1; --type: 1;
-    width: 1120px; height: 600px; display: flex; flex-direction: column;
+    width: 1280px; height: 800px; display: flex; flex-direction: column;
     background: var(--chat); color: var(--text);
     font-family: InterFallback, system-ui, "Noto Sans CJK SC", sans-serif;
     font-size: calc(13px * var(--type)); line-height: 1.5;
@@ -297,7 +297,7 @@
   .rail .rsplit { flex: 1; }
   .rail .rdot { width: 6px; height: 6px; border-radius: 50%; background: var(--badge); margin: 4px 0 6px; }
 
-  .rlist { width: 280px; flex: none; background: var(--list); border-right: 1px solid var(--line-soft);
+  .rlist { width: 253px; flex: none; background: var(--list); border-right: 1px solid var(--line-soft);
     display: flex; flex-direction: column; min-height: 0; }
   .rlist .ltop { padding: 9px 10px 7px; display: flex; gap: 6px; align-items: center; }
   .search { flex: 1; height: 26px; display: flex; align-items: center; gap: 5px;
@@ -850,7 +850,7 @@
   .p08-tab { font-size: .78em; padding: 0 10px 8px; color: var(--muted);
     border-bottom: 2px solid transparent; align-self: stretch; display: flex; align-items: flex-end; }
   .p08-tab.on { color: var(--text); border-bottom-color: var(--text); font-weight: 600; }
-  .p08-frozen { flex: none; height: 132px; overflow: hidden; padding: 8px 16px 6px;
+  .p08-frozen { flex: none; height: 300px; overflow: hidden; padding: 8px 16px 6px;
     background: var(--chat); border-bottom: 1px solid var(--line); position: relative; }
   .p08-frozen .fz { display: flex; flex-direction: column; gap: 5px; }
   .p08-frozen .m1 { display: flex; gap: 7px; font-size: .8em; color: var(--text2); }
@@ -1033,6 +1033,369 @@
   .p10-mini .g { color: #b8ae9f; }
 
 </style>
+<style>
+
+/* ══════════════════════════════════════════════════════════════════
+   2.0 · 真实四栏骨架（56 / 253 / 240 / 余下）
+   + #81-12 工具卡（折叠聚合卡 ↔ 展开左侧时间刻度工具树）
+   后面的规则覆盖前面 1.0 的 1120×600 三栏版式。
+   ══════════════════════════════════════════════════════════════════ */
+body { padding: 20px 0 90px; }
+.page { width: 1280px; max-width: 1280px; margin: 0 auto; padding: 0 0 90px; }
+.topin { max-width: 1280px; padding: 16px 0 12px; }
+.sw { grid-template-columns: repeat(5, 1fr); }
+.stage { padding: 0 0 10px; }
+
+/* 窗口：1280×800，四栏 */
+.shell { width: 1280px; height: 800px; }
+.shell .rlist { width: 253px; }
+.shell .cbody {
+  padding-right: 46px; overflow-y: auto; scrollbar-width: none;
+}
+.shell .cbody::-webkit-scrollbar { width: 0; height: 0; }
+.shell .p03-log {
+  padding-right: 46px; overflow-y: auto; scrollbar-width: none;
+}
+.shell .p03-log::-webkit-scrollbar { width: 0; height: 0; }
+
+/* ── 你问过的 240 ─────────────────────────────────────────────── */
+.navcol {
+  width: 240px; flex: none; background: var(--panel-alt);
+  border-right: 1px solid var(--line-soft);
+  display: flex; flex-direction: column; min-height: 0;
+  position: relative;
+}
+.nav-head {
+  display: flex; align-items: center; gap: 6px;
+  padding: 9px 12px; border-bottom: 1px solid var(--line-soft);
+}
+.nav-head .t { font-size: 11.5px; color: var(--text2); }
+.nav-head .c { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.nav-toggles {
+  display: flex; flex-wrap: wrap; gap: 4px; padding: 5px 8px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.nav-toggles span {
+  font-size: 10px; border: 1px solid var(--line-soft); border-radius: 10px;
+  padding: 1px 6px; color: var(--muted); background: var(--panel); white-space: nowrap;
+}
+.nav-toggles span.on {
+  background: var(--accent-soft); border-color: var(--accent-soft); color: var(--accent-fg);
+}
+.nav-body { flex: 1; min-height: 0; overflow: hidden; padding: 6px 6px 10px; }
+.nav-scroll { display: flex; flex-direction: column; }
+.nav-day { margin-bottom: 2px; }
+.nav-day-h {
+  display: flex; align-items: center; gap: 6px; padding: 5px 8px;
+  border-radius: 4px; font-size: 11.5px; color: var(--muted);
+}
+.nav-day-h .cv { font-size: 8px; color: var(--faint); }
+.nav-day-h .cnt { margin-left: auto; font-size: 10px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.nav-row {
+  display: flex; align-items: center; gap: 5px;
+  padding: 5px 8px; border-radius: 4px; min-height: 28px;
+}
+.nav-row:hover { background: var(--hover); }
+.nav-row.on { background: var(--accent-soft); }
+.nav-row .no {
+  width: 17px; flex: none; font-size: 10.5px; color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.nav-row.on .no { color: var(--accent); }
+.nav-row .tx {
+  flex: 1; min-width: 0; font-size: 12px; color: var(--text2);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.nav-row.old .tx { color: var(--faint); }
+.nav-row.on .tx { color: var(--text); }
+.nav-live {
+  flex: none; font-size: 9px; line-height: 1.3; border-radius: 3px;
+  padding: 0 3px; white-space: nowrap;
+}
+.nav-live.warn { background: var(--warn-soft); color: var(--warn); }
+.nav-live.ok { background: var(--accent-soft); color: var(--ok-fg); }
+.nav-live.bad { background: var(--danger-soft); color: var(--danger-fg); }
+.nav-live.gray { background: var(--hover); color: var(--muted); }
+.nav-mark {
+  flex: none; font-size: 9.5px; line-height: 1.3;
+  background: var(--code-bg); color: var(--muted); border-radius: 3px; padding: 1px 3px;
+}
+.nav-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--badge); flex: none; }
+
+/* ── 短主视图：「更早」条 + 历史竖签 ───────────────────────────── */
+.morebar {
+  flex: none; display: flex; align-items: center; gap: 7px;
+  padding: 6px 10px; border-radius: 5px;
+  border: 1px solid var(--accent-soft); background: var(--accent-soft);
+  font-size: 12px; color: var(--accent-fg);
+}
+.morebar .r { margin-left: auto; font-size: 11px; color: var(--ok-fg); white-space: nowrap; }
+.morebar .mi { font-size: 12px; }
+.hintline { flex: none; font-size: 11px; color: var(--faint); margin: -2px 0 2px; }
+.histab {
+  position: absolute; right: 0; top: 56px; width: 22px; height: 74px;
+  border: 1px solid var(--line); border-right: 0; border-radius: 7px 0 0 7px;
+  background: var(--panel); box-shadow: -2px 2px 10px var(--line-soft);
+  z-index: 3; display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: 3px; color: var(--muted);
+  font-size: 9.5px; writing-mode: vertical-rl; letter-spacing: .1em;
+}
+.histab .hi { writing-mode: horizontal-tb; font-size: 11px; }
+.p02-chat { position: relative; }
+
+/* 顶栏小按钮（目录 / 历史） */
+.hbtn {
+  height: 24px; flex: none; display: inline-flex; align-items: center; gap: 5px;
+  padding: 0 9px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel); color: var(--text2); font-size: 11.5px; white-space: nowrap;
+}
+.hbtn .n { color: var(--warn); }
+.navbtn { display: none; }
+
+/* ── #81-12 工具卡 ─────────────────────────────────────────────── */
+.shell .toolcard {
+  display: block; flex: none; align-self: auto;
+  margin: 0 0 0 36px; padding: 0; max-width: calc(100% - 48px); min-width: 0;
+  background: transparent; border: 0; border-radius: 0; gap: 0;
+  font-size: 1em; color: var(--text); box-shadow: none;
+}
+.toolcard .agg {
+  background: var(--panel); border: 1px solid var(--line-soft);
+  border-radius: calc(var(--r) * .8); padding: 8px 10px 7px;
+  box-shadow: 0 1px 3px var(--shadow);
+}
+.agg-h { display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap; }
+.agg-h b { font-size: 12.5px; color: var(--text); font-weight: 600; }
+.agg-h .sub {
+  font-family: MonoFallback, ui-monospace, monospace; font-size: 9.5px;
+  color: var(--faint); white-space: nowrap;
+}
+.agg-h .xbtn {
+  margin-left: auto; border: 0; background: none; color: var(--accent-fg);
+  font: inherit; font-size: 10.5px; padding: 2px 4px; border-radius: 4px;
+  cursor: pointer; white-space: nowrap;
+}
+.agg-h .xbtn:hover { background: var(--accent-soft); }
+.agg .bar {
+  height: 5px; border-radius: 3px; background: var(--surface);
+  display: flex; overflow: hidden; margin: 8px 0 4px;
+}
+.agg .bar i { display: block; height: 100%; }
+.agg .bar .d { background: var(--ok); }
+.agg .bar .r { background: var(--accent); }
+.agg .bar .p { background: #e0b062; }
+.agg .bar .b { background: var(--danger); }
+.agg .legend {
+  font-size: 9.5px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap;
+}
+.agg .legend span { display: inline-flex; align-items: center; gap: 4px; }
+.agg .legend i { width: 5px; height: 5px; border-radius: 50%; }
+.agg .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.tchip {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 10px; line-height: 1.3; border-radius: 99px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--text2);
+  padding: 1px 6px; white-space: nowrap;
+}
+.tchip em { font-style: normal; color: var(--faint); }
+.tchip .d { width: 5px; height: 5px; border-radius: 50%; background: var(--muted); flex: none; }
+.tchip.run { border-color: var(--accent-soft); background: var(--accent-soft); color: var(--accent-fg); }
+.tchip.run .d { background: var(--accent); }
+.tchip.done .d { background: var(--ok); }
+.tchip.park { border-color: var(--line); background: var(--warn-soft); color: var(--warn); }
+.tchip.park .d { background: var(--warn); }
+.tchip.bad { border-color: var(--line); background: var(--danger-soft); color: var(--danger-fg); }
+.tchip.bad .d { background: var(--danger); }
+.tchip.sub { margin-left: 6px; }
+.agg .park-line {
+  margin-top: 5px; font-size: 9.5px; color: var(--muted);
+  line-height: 1.45; display: flex; flex-wrap: wrap; gap: 4px 10px;
+}
+.toolcard .tlwrap { display: none; }
+.toolcard.open .agg { display: none; }
+.toolcard.open .tlwrap { display: block; }
+.v12bar {
+  display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+  border: 1px solid var(--line); background: var(--panel);
+  padding: 4px 8px; margin-bottom: 7px;
+  font-family: MonoFallback, ui-monospace, monospace;
+  font-size: 8.5px; color: var(--muted);
+}
+.v12bar .sq { width: 5px; height: 5px; background: var(--text); flex: none; }
+.v12bar b {
+  font-size: 9px; color: var(--text); font-weight: 600;
+  letter-spacing: .06em; text-transform: uppercase;
+}
+.v12bar .vbtn {
+  margin-left: auto; border: 1px solid var(--line); background: transparent;
+  color: var(--text); font: inherit; font-size: 8.5px; letter-spacing: .04em;
+  padding: 3px 6px; line-height: 1.2; white-space: nowrap; border-radius: 3px;
+}
+.v12bar .vbtn:hover { background: var(--surface); }
+.tl { position: relative; padding: 0; }
+.tl-line {
+  position: absolute; left: 64px; top: 3px; bottom: 5px; width: 1px;
+  background: var(--line);
+}
+.tl-item {
+  display: grid; grid-template-columns: 52px 16px minmax(0, 1fr);
+  gap: 0 7px; margin-bottom: 6px; align-items: start; position: relative;
+}
+.tl-time {
+  grid-column: 1; font-family: MonoFallback, ui-monospace, monospace;
+  font-size: 8.5px; line-height: 1.4; color: var(--muted);
+  text-align: right; padding-top: 9px; white-space: nowrap;
+}
+.tl-dot {
+  grid-column: 2; width: 7px; height: 7px; margin: 10px auto 0;
+  background: var(--accent); position: relative; z-index: 1;
+  box-shadow: 0 0 0 2px var(--chat); flex: none;
+}
+.tl-dot::after {
+  content: ""; position: absolute; left: 7px; top: 2.5px;
+  width: 13px; height: 1px; background: var(--line-strong);
+}
+.tl-dot.done { background: var(--ok); }
+.tl-dot.park { background: var(--panel); border: 1.5px solid var(--warn); width: 6px; height: 6px; margin-top: 10.5px; }
+.tl-dot.bad { background: var(--danger); }
+.plate {
+  display: grid; grid-template-columns: 26px minmax(0, 1fr) 112px;
+  grid-template-areas: "strip main read" "strip kids kids";
+  border: 1px solid var(--line); background: var(--panel);
+  margin-bottom: 0; min-width: 0; border-radius: calc(var(--r) * .28);
+}
+.plate .strip {
+  grid-area: strip; border-right: 1px solid var(--line);
+  background: var(--text); color: #fff;
+  writing-mode: vertical-rl; text-orientation: mixed;
+  display: flex; align-items: center; justify-content: center;
+  font-family: MonoFallback, ui-monospace, monospace;
+  font-size: 7.5px; font-weight: 600; letter-spacing: .17em;
+  text-transform: uppercase; padding: 4px 0;
+}
+.plate.done .strip { background: var(--ok); }
+.plate.park .strip { background: var(--warn); }
+.plate.bad .strip { background: var(--danger); }
+.p-main { grid-area: main; padding: 5px 8px 6px; min-width: 0; }
+.p-h { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.p-h b {
+  font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase;
+  white-space: nowrap; color: var(--text);
+}
+.p-h .tt {
+  font-family: MonoFallback, ui-monospace, monospace;
+  font-size: 7.5px; letter-spacing: .1em; border: 1px solid var(--line);
+  padding: 1px 4px; color: var(--muted); white-space: nowrap;
+}
+.p-h .ci {
+  margin-left: auto; font-family: MonoFallback, ui-monospace, monospace;
+  font-size: 8px; color: var(--faint); white-space: nowrap; flex: none;
+}
+.p-args {
+  font-family: MonoFallback, ui-monospace, monospace;
+  font-size: 9px; color: var(--text2); margin-top: 3px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.p-note { font-size: 9px; color: var(--muted); margin-top: 2px; line-height: 1.4; }
+.p-out {
+  font-family: MonoFallback, ui-monospace, monospace;
+  font-size: 9px; line-height: 1.55; background: var(--surface);
+  border: 1px solid var(--line-soft); padding: 4px 6px; margin-top: 4px;
+  white-space: pre-wrap; max-height: 60px; overflow: auto; word-break: break-word;
+}
+.p-read {
+  grid-area: read; border-left: 1px solid var(--line);
+  display: flex; flex-direction: column;
+  font-family: MonoFallback, ui-monospace, monospace;
+  font-size: 8px; line-height: 1.55; justify-content: center;
+}
+.p-read div {
+  display: flex; justify-content: space-between; gap: 5px;
+  padding: 1px 5px; border-bottom: 1px solid var(--line-soft);
+}
+.p-read div:last-child { border-bottom: 0; }
+.p-read span { color: var(--muted); letter-spacing: .07em; font-size: 7px; text-transform: uppercase; }
+.p-read em { font-style: normal; color: var(--text); white-space: nowrap; }
+.kids {
+  grid-area: kids; padding: 0 0 6px 16px; position: relative;
+  border-top: 1px solid var(--line-soft);
+}
+.kids::before {
+  content: ""; position: absolute; left: 7px; top: 0; bottom: 6px;
+  width: 1px; background: var(--line);
+}
+.skid {
+  display: grid; grid-template-columns: 42px 16px minmax(0, 1fr);
+  align-items: start; margin-top: 5px; position: relative;
+}
+.sk-time {
+  grid-column: 1; font-family: MonoFallback, ui-monospace, monospace;
+  font-size: 7.5px; color: var(--faint); text-align: right;
+  padding: 9px 4px 0 0; white-space: nowrap;
+}
+.sk-dot {
+  grid-column: 2; width: 5px; height: 5px; margin: 11px auto 0;
+  background: var(--text); position: relative; z-index: 1;
+  box-shadow: 0 0 0 2px var(--chat); flex: none;
+}
+.sk-dot::after {
+  content: ""; position: absolute; left: 5px; top: 2px;
+  width: 5px; height: 1px; background: var(--line-strong);
+}
+.sk-dot.done { background: var(--ok); }
+.sk-dot.park { background: var(--panel); border: 1px solid var(--warn); width: 4px; height: 4px; margin-top: 11.5px; }
+.kid {
+  display: grid; grid-template-columns: 22px minmax(0, 1fr) 100px;
+  grid-template-areas: "strip main read";
+  border: 1px solid var(--line-soft); background: var(--panel);
+  border-radius: calc(var(--r) * .22); min-width: 0;
+}
+.kid .strip { font-size: 7px; letter-spacing: .12em; }
+.kid .p-main { padding: 4px 7px 5px; }
+.kid .p-h b { font-size: 9.5px; }
+.kid .p-read { font-size: 7.5px; }
+.kid .p-args { font-size: 8.5px; }
+.kid .p-note { font-size: 8.5px; }
+
+/* 各案工具卡的特殊位置 */
+.p02-chat .toolcard { margin-left: 33px; max-width: calc(100% - 40px); }
+.p03-log .toolcard { margin: 4px 0 6px 36px; max-width: calc(100% - 52px); }
+.p08-frozen .toolcard { margin: 4px 0 2px; max-width: 100%; }
+.p08-frozen .toolcard .agg { padding: 6px 8px 5px; }
+.p09 .cbody .toolcard { margin-left: 33px; max-width: calc(100% - 40px); }
+.p10 .ed-col .toolcard { margin: 1px 0 0 12px; max-width: calc(100% - 12px); }
+
+/* ── 高窗下的固定高度重算 ─────────────────────────────────────── */
+.shell .p08-frozen { height: 300px; overflow-y: auto; scrollbar-width: none; padding-bottom: 16px; }
+.shell .p08-frozen::-webkit-scrollbar { width: 0; }
+.shell .p08-ledger { flex: 1; min-height: 0; }
+.shell .main.p09 .cbody {
+  flex: 1; height: auto; min-height: 0; overflow-y: auto;
+  padding-bottom: 4px; scrollbar-width: none;
+}
+.shell .main.p09 .cbody::-webkit-scrollbar { width: 0; }
+.shell .main.p09 .p09-groups { flex: none; }
+.shell .p06-sheet { top: 52px; bottom: 12px; }
+
+/* ── 窄窗 <960：目录列让位，顶栏长出「目录」 ─────────────────── */
+body.narrow .shell { width: 900px; }
+body.narrow .navcol { display: none; }
+body.narrow .navbtn { display: inline-flex; }
+body.narrow .chead .cs,
+body.narrow .chead .brief,
+body.narrow .chead .sub { display: none; }
+body.narrow .p02-dock { width: 240px; }
+body.narrow .p06-sheet { width: 360px; }
+body.narrow .p10 .ed-margin { width: 150px; }
+body.narrow .shell .toolcard { max-width: calc(100% - 42px); }
+body.narrow .p04-card { width: 480px; }
+body.narrow .p07-confirm { margin-left: 10px; margin-right: 10px; }
+.app { position: relative; }
+
+/* 页脚说明别被浮窗挡住 */
+.nomatrix { width: 100%; }
+
+</style>
 </head>
 <body>
 <!-- 图标条的六个真图标（抄 crates/nousdesk/src/rail_icons.rs，currentColor 交给 CSS） -->
@@ -1047,17 +1410,20 @@
 <header class="top">
   <div class="topin">
     <div class="kicker"><i></i>NousDesk · Desk-A5 / #84 · 外观 demo</div>
-    <h1>停止与后台任务控制<em>十种信息结构，不是十种配色</em></h1>
+    <h1>停止与后台任务控制<em>2.0 · 真实四栏 + #81-12 工具卡</em></h1>
     <p class="lede">
-      <b>停止是请求，回执不是终态</b>：只有 durable 记录说 <code class="mono">live.run</code> 离场，界面才写「已停止」。
-      这一版把这条硬语义做成十种完全不同的界面结构 —— 一颗键原地变形、常驻任务台、事件日志、失败冻结面、
-      边缘呼吸、驾驶舱弹层、逐轮脚注、按住护盖、运行台账、按归属折叠。每一套都长在真实三栏骨架里，
-      会话与任务取自 #84 的 faux 夹具：<code class="mono">run 70</code>、<code class="mono">task 701 pi.afterRun</code>、
+      <b>骨架就是现在这版 Desk 的真实四栏</b>：图标条 <code class="mono">56</code> → 会话列表 <code class="mono">253</code>
+      →「你问过的」<code class="mono">240</code>（11.5px 标头 + 按天分组 + 未读红点）→ 聊天区余下 <code class="mono">731</code>（1280×800）。
+      聊天区只留最近 <code class="mono">12</code> 条（<code class="mono">session_nav::KEEP</code>），顶上「更早的 37 条 · 打开历史」，右缘「历史」竖签。
+      工具卡按已敲定的 <b>#81 方案 12</b>：折叠是聚合卡（内容摘要 / 状态 / 耗时），展开是左侧时间刻度的完整工具树；03 默认展开，其余点卡即开。
+      <br>十套只改 <b>停止与后台任务这一层</b>（可停 / 请求 / 收尾 / 已停 / 失败重试、半截保留、afterRun、后台灰态 + 理由）住在哪儿、长什么样；
+      四栏、目录、工具卡、场景数据十套一致。任务取自 #84 的 faux 夹具：<code class="mono">run 70</code>、<code class="mono">task 701 pi.afterRun</code>、
       <code class="mono">wait</code> on <code class="mono">ci.done</code>、后台巡检（<code class="mono">backgroundTasks.abort=false</code>）。
     </p>
     <div class="swbar">
       <span class="t">方案切换</span><span class="grow"></span>
       <button class="allbtn" id="allbtn" aria-pressed="false">全部展开</button>
+      <button class="allbtn" id="narrowbtn" aria-pressed="false">窄窗 &lt;960</button>
       <span class="hint"><b>← →</b> 切换 · <b>1…0</b> 直选 · 这一页不联网</span>
     </div>
     <nav class="sw" id="sw" role="tablist" aria-label="十套方案"></nav>
@@ -1076,7 +1442,7 @@
     </div>
     <div class="cover"><span class="cov"><b>✓</b> 五态</span><span class="cov"><b>✓</b> 半截保留</span><span class="cov"><b>✓</b> afterRun</span><span class="cov"><b>✓</b> 后台灰态+理由</span></div>
   </div>
-  <p class="scalehint">窗口 1120 × 600 · 真骨架（图标条 56 / 会话列表 280 / 聊天底 #ededed）· 正文 13px · 停止态压在同一颗键上</p>
+  <p class="scalehint">窗口 1280 × 800 · 真实四栏（图标条 56 / 会话列表 253 / 你问过的 240 / 聊天余下）· 正文 13px · 工具卡折叠 · 停止态压在同一颗键上</p>
   <div class="stage">
     <div class="shell" data-skin="default">
       <div class="tbar">
@@ -1188,7 +1554,7 @@ RUN abort.settling · 等 task 701 hooks…</div></div></div>
     </div>
     <div class="cover"><span class="cov"><b>✓</b> 五态</span><span class="cov"><b>✓</b> 半截保留</span><span class="cov"><b>✓</b> afterRun</span><span class="cov"><b>✓</b> 灰态+理由</span><span class="cov"><b>✓</b> 范围</span></div>
   </div>
-  <p class="scalehint">ModelS 皮 · 石墨近黑底 + 冷银强调 · 任务台 296px（聊天 488）· 每个 taskId 都来自真实快照</p>
+  <p class="scalehint">ModelS 皮 · 石墨近黑底 + 冷银强调 · 任务台 296px（聊天 435）· 每个 taskId 都来自真实快照</p>
   <div class="stage">
     <div class="shell" data-skin="models">
       <div class="tbar">
@@ -1232,7 +1598,7 @@ RUN abort.settling · 等 task 701 hooks…</div></div></div>
               <span class="hicon">⋯</span>
             </div>
             <div class="cbody">
-              <div class="msg me"><div class="mav">我</div><div class="bub">跑 check-desk，abort 的收尾用例也要。</div></div>
+              <div class="msg me"><div class="mav">我</div><div class="bub">跑一遍 check-desk，把 abort 那几条也验了。</div></div>
               <div class="msg bot"><div class="mav">N</div><div class="bub">faux 起好了，负向哨兵先过：错 token 401，会话和 entries 都没动。正在跑 pin 12 条。</div></div>
               <div class="toolcard"><span class="ticon">▸</span><div class="tbody"><div><span class="tname">bash</span> <span class="tstat"><span class="tspin"></span>running</span> · scripts/check-desk.sh</div><div class="tout">OK pin.write
 OK pin.replay
@@ -1321,7 +1687,7 @@ RUN abort.settling…</div></div></div>
         <li>请求中禁用的是按钮，不是整页；输入区单独锁并说明原因。</li>
       </ul>
       <h3>代价</h3>
-      <p>常驻 296px 是永久成本；聊天只剩 488px。只显示当前会话，跨会话全局仍然没有。适合「一边跑一边盯」，不适合小窗口。</p>
+      <p>常驻 296px 是永久成本；聊天只剩 435px。只显示当前会话，跨会话全局仍然没有。适合「一边跑一边盯」，不适合小窗口。</p>
     </div>
     <div class="note">
       <h3>关键取舍</h3>
@@ -1351,7 +1717,7 @@ RUN abort.settling…</div></div></div>
     </div>
     <div class="cover"><span class="cov"><b>✓</b> 五态</span><span class="cov"><b>✓</b> 半截保留</span><span class="cov"><b>✓</b> 失败重试</span><span class="cov"><b>✓</b> 后台灰态+理由</span></div>
   </div>
-  <p class="scalehint">NightDrive 皮（黑 + 低饱和琥珀）· 48px 时间戳槽 · 等宽事件流 · 一段真实故障恢复：12:03:44 的 502 → 12:03:51 重试成功</p>
+  <p class="scalehint">NightDrive 皮（黑 + 低饱和琥珀）· 48px 时间戳槽 · 等宽事件流 · 工具卡默认展开（#81-12）· 一段真实故障恢复：12:03:44 的 502 → 12:03:51 重试成功</p>
   <div class="stage">
     <div class="shell" data-skin="nightdrive">
       <div class="tbar">
@@ -1417,7 +1783,7 @@ RUN abort.settling…</div></div></div>
               <span class="p03-meter"><i></i><i></i><i></i><i></i></span>
               <button class="btn primary p03-send">发送</button>
             </div>
-            <div class="hint">停止已完成 · 上一轮半截与工具输出都在时间线里，没被清掉</div>
+            <div class="hint">已停止 0:17 · 半截 184 字已留 · task 88 巡检仍 running（普通 Stop 不跨 ownership）</div>
           </div>
         </div>
       </div>
@@ -1445,7 +1811,7 @@ RUN abort.settling…</div></div></div>
   <div class="states p03-st">
     <h3>五态 · 这一套怎么长</h3>
     <div class="strip">
-      <div class="spec"><div class="sl">可停止</div><div class="sv"><div class="p03-mini"><div class="l"><b>■</b><span>stop · run 70</span></div><div class="l">从输入行发命令</div></div></div></div>
+      <div class="spec"><div class="sl">可停止</div><div class="sv"><div class="p03-mini"><div class="l"><b>■</b><span>stop · run 70</span></div><div class="l">写一条 stop 事件</div></div></div></div>
       <div class="spec"><div class="sl">请求中</div><div class="sv"><div class="p03-mini"><div class="l"><span class="w">■</span><span>POST /abort …</span></div><div class="l">等待回执</div></div></div></div>
       <div class="spec"><div class="sl">收尾中</div><div class="sv"><div class="p03-mini"><div class="l"><span class="w">■</span><span>701 abortRequested</span></div><div class="l">等 durable</div></div></div></div>
       <div class="spec"><div class="sl">已停止</div><div class="sv"><div class="p03-mini"><div class="l"><span class="o">✓</span><span>run 70 离场 0:17</span></div><div class="l">终态证据</div></div></div></div>
@@ -1507,7 +1873,7 @@ RUN abort.settling…</div></div></div>
             <span class="hicon">⋯</span>
           </div>
           <div class="cbody">
-            <div class="msg me"><div class="mav">我</div><div class="bub">跑 check-desk，abort 的收尾用例也要。</div></div>
+            <div class="msg me"><div class="mav">我</div><div class="bub">跑一遍 check-desk，把 abort 那几条也验了。</div></div>
             <div class="msg bot"><div class="mav">N</div><div class="bub partial">abort 回 200 了，但还不能算停 —— 引擎只是把 <code>abortRequested</code> 写进任务表，慢 afterRun 还在收尾。已经写下的这半截先留着。<span class="cut">半截 184 字 · 界面保留（尚未落终态）</span></div></div>
             <div class="toolcard"><span class="ticon">▸</span><div class="tbody"><div><span class="tname">bash</span> <span class="tstat"><span class="tspin"></span>running</span> · scripts/check-desk.sh</div><div class="tout">RUN abort.settling · 等 task 701 hooks…</div></div></div>
           </div>
@@ -1610,8 +1976,8 @@ RUN abort.settling…</div></div></div>
         <div class="rlist">
           <div class="ltop"><div class="search">⌕　搜索会话</div><div class="plus">＋</div></div>
           <div class="lscroll">
-            <div class="sess on"><div class="sav">RC</div><div class="si"><div class="sr"><span class="sn">run the checks</span><span class="st">12:04</span></div><div class="sp">回答已落库 · run 70 收尾中</div></div><span class="lstate"></span></div>
-            <div class="sess"><div class="sav">84</div><div class="si"><div class="sr"><span class="sn">#84 停止与后台任务</span><span class="st">12:04</span></div><div class="sp">收尾中 · 半截 184 字已留</div></div></div>
+            <div class="sess on"><div class="sav">84</div><div class="si"><div class="sr"><span class="sn">#84 停止与后台任务</span><span class="st">12:04</span></div><div class="sp">回答已落库 · run 70 收尾中</div></div><span class="lstate"></span></div>
+            <div class="sess"><div class="sav">RC</div><div class="si"><div class="sr"><span class="sn">run the checks</span><span class="st">11:42</span></div><div class="sp">done, hooks still running</div></div></div>
             <div class="sess"><div class="sav">CI</div><div class="si"><div class="sr"><span class="sn">wait for ci</span><span class="st">11:58</span></div><div class="sp">waiting · ci.done 26s</div></div><span class="unread">2</span></div>
             <div class="sess"><div class="sav">J1</div><div class="si"><div class="sr"><span class="sn">j1900 部署清单</span><span class="st">11:20</span></div><div class="sp">faux · 2 个后台任务</div></div></div>
             <div class="sess"><div class="sav">CC</div><div class="si"><div class="sr"><span class="sn">缓存清理</span><span class="st">10:51</span></div><div class="sp">已停止 · 12 条已删</div></div></div>
@@ -1620,14 +1986,14 @@ RUN abort.settling…</div></div></div>
         </div>
         <div class="main p05">
           <div class="chead">
-            <span class="ct">run the checks</span>
+            <span class="ct">#84 停止与后台任务</span>
             <span class="cs">run 70 · 答已落库</span>
             <span class="grow"></span>
             <span class="hchip"><span class="sdot warn"></span>会话仍忙 · 收尾 0:12</span>
             <span class="hicon">⋯</span>
           </div>
           <div class="cbody">
-            <div class="msg me"><div class="mav">我</div><div class="bub">run the checks</div></div>
+            <div class="msg me"><div class="mav">我</div><div class="bub">跑一遍 check-desk，把 abort 那几条也验了。</div></div>
             <div class="msg bot"><div class="mav">N</div><div class="bub">done, hooks still running</div></div>
             <div class="meta">12:04:02 · 回答已落库 · 会话仍忙（run 70 在场）</div>
             <div class="p05-arline"><span class="sdot warn"></span>afterRun · task 701 hooks 仍在跑 · 停止仍会停它</div>
@@ -1752,7 +2118,7 @@ RUN abort.settling…</div></div></div>
             <span class="hicon">⋯</span>
           </div>
           <div class="cbody" style="padding-right:38px">
-            <div class="msg me"><div class="mav">我</div><div class="bub">跑 check-desk，abort 收尾也要。</div></div>
+            <div class="msg me"><div class="mav">我</div><div class="bub">跑一遍 check-desk，把 abort 那几条也验了。</div></div>
             <div class="msg bot"><div class="mav">N</div><div class="bub partial">abort 回 200 了，但还不能算停 —— 引擎只是把 <code>abortRequested</code> 写进任务表。<span class="cut">半截 184 字 · 已留</span></div></div>
             <div class="toolcard"><span class="ticon">▸</span><div class="tbody"><div><span class="tname">bash</span> <span class="tstat"><span class="tspin"></span>收尾</span> · scripts/check-desk.sh</div><div class="tout">RUN abort.settling · 等 701…</div></div></div>
           </div>
@@ -1892,7 +2258,7 @@ RUN abort.settling…</div></div></div>
             <span class="hicon">⋯</span>
           </div>
           <div class="cbody">
-            <div class="msg me"><div class="mav">我</div><div class="bub">跑 check-desk，abort 的收尾用例也要。</div></div>
+            <div class="msg me"><div class="mav">我</div><div class="bub">跑一遍 check-desk，把 abort 那几条也验了。</div></div>
             <div class="msg bot"><div class="mav">N</div><div class="bub partial">abort 回 200 了，但还不能算停 —— 引擎只是把 <code>abortRequested</code> 写进任务表，701 hooks 还在收尾。这半截会留着。<span class="cut">半截 184 字 · 按停止也保留</span></div></div>
             <div class="p07-legendline"><span class="sdot warn"></span>task 701 afterRun · 会随这一轮一起停</div>
           </div>
@@ -1962,7 +2328,7 @@ RUN abort.settling…</div></div></div>
     </div>
     <div class="cover"><span class="cov"><b>✓</b> 五态</span><span class="cov"><b>✓</b> 半截保留</span><span class="cov"><b>✓</b> afterRun</span><span class="cov"><b>✓</b> 灰态+理由</span></div>
   </div>
-  <p class="scalehint">Industrial 皮（暖纸 #f4f2ee + 黑线 + 直角）· 台账列宽固定 · 对话保留在上方 132px，停止不清聊天</p>
+  <p class="scalehint">Industrial 皮（暖纸 #f4f2ee + 黑线 + 直角）· 台账列宽固定 · 对话保留在上方 300px，停止不清聊天</p>
   <div class="stage">
     <div class="shell" data-skin="industrial">
       <div class="tbar">
@@ -2050,7 +2416,7 @@ RUN abort.settling…</div></div></div>
       <p>把停止与后台任务当成一笔账来查：一行一个对象、一行一个归属、一行一个动作。谁停的、停到哪、为什么灰，全部落在表里，不依赖用户记住上一屏。</p>
       <h3>信息架构 / 位置</h3>
       <ul>
-        <li>「运行台账」是主内容区的页签，和「对话」并列；对话被压到上方 132px，证明停止不清聊天。</li>
+        <li>「运行台账」是主内容区的页签，和「对话」并列；对话被压到上方 300px，证明停止不清聊天。</li>
         <li>每一行是一个可停止对象；会话级 Stop 变成 run 行上的动作，不再有一颗大按钮。</li>
         <li>灰行下面直接挂一条 why 子行，写 <code>backgroundTasks.abort=false</code>；不塞进 tooltip。</li>
       </ul>
@@ -2111,8 +2477,8 @@ RUN abort.settling…</div></div></div>
         <div class="rlist">
           <div class="ltop"><div class="search">⌕　搜索会话</div><div class="plus">＋</div></div>
           <div class="lscroll">
-            <div class="sess on"><div class="sav">RC</div><div class="si"><div class="sr"><span class="sn">run the checks</span><span class="st">12:04</span></div><div class="sp">答已落库 · 会话仍忙</div></div><span class="lstate"></span></div>
-            <div class="sess"><div class="sav">84</div><div class="si"><div class="sr"><span class="sn">#84 停止与后台任务</span><span class="st">12:04</span></div><div class="sp">收尾中 · 半截 184 字已留</div></div></div>
+            <div class="sess on"><div class="sav">84</div><div class="si"><div class="sr"><span class="sn">#84 停止与后台任务</span><span class="st">12:04</span></div><div class="sp">答已落库 · 会话仍忙</div></div><span class="lstate"></span></div>
+            <div class="sess"><div class="sav">RC</div><div class="si"><div class="sr"><span class="sn">run the checks</span><span class="st">11:42</span></div><div class="sp">done, hooks still running</div></div></div>
             <div class="sess"><div class="sav">CI</div><div class="si"><div class="sr"><span class="sn">wait for ci</span><span class="st">11:58</span></div><div class="sp">waiting · ci.done 26s</div></div><span class="unread">2</span></div>
             <div class="sess"><div class="sav">J1</div><div class="si"><div class="sr"><span class="sn">j1900 部署清单</span><span class="st">11:20</span></div><div class="sp">faux · 2 个后台任务</div></div></div>
             <div class="sess"><div class="sav">CC</div><div class="si"><div class="sr"><span class="sn">缓存清理</span><span class="st">10:51</span></div><div class="sp">run 63 · 已停止 0:12</div></div></div>
@@ -2121,14 +2487,14 @@ RUN abort.settling…</div></div></div>
         </div>
         <div class="main p09">
           <div class="chead">
-            <span class="ct">run the checks</span>
+            <span class="ct">#84 停止与后台任务</span>
             <span class="cs">run 70 · seq 1483</span>
             <span class="grow"></span>
             <span class="hchip"><span class="sdot warn"></span>会话仍忙 · 收尾 0:12</span>
             <span class="hicon">⋯</span>
           </div>
           <div class="cbody">
-            <div class="msg me"><div class="mav">我</div><div class="bub">run the checks，慢 afterRun 也算上。</div></div>
+            <div class="msg me"><div class="mav">我</div><div class="bub">跑一遍 check-desk，把 abort 那几条也验了。</div></div>
             <div class="msg bot"><div class="mav">N</div><div class="bub">done, hooks still running</div></div>
           </div>
           <div class="p09-groups">
@@ -2257,7 +2623,7 @@ RUN abort.settling…</div></div></div>
                 <div class="ed-fn"><span class="sup">2</span><span class="ft">会话之外：task 88 巡检仍在 running，普通 Stop 不跨 ownership</span><span class="fa off">停不了</span></div>
               </div>
               <div class="ed-turn">
-                <div class="ed-q" style="margin-top:4px"><span class="qm">问</span><span class="qt">再跑 check-desk，把 abort 的收尾用例也验了。</span></div>
+                <div class="ed-q" style="margin-top:4px"><span class="qm">问</span><span class="qt">跑一遍 check-desk，把 abort 那几条也验了。</span></div>
                 <div class="ed-a part">abort 回 200 了，但还不能算停 —— 引擎只是把 <code>abortRequested</code> 写进任务表，701 hooks 还在收尾。已经写下的这半截先留着。<div class="edcut"><span class="keep">半截 <b>184 字</b></span><span>已落库 · <code>user_cancel</code></span></div></div>
                 <div class="ed-fn active"><span class="sup">3</span><span class="ft"><b>收尾中</b> · task 701 afterRun · 0:12 · 12:03:44 失败 502 → 12:03:51 重试 200</span><span class="fa stop"><span class="tspin" style="width:8px;height:8px;border-color:var(--line-strong);border-top-color:var(--accent)"></span>已发 · 等终态</span></div>
               </div>
@@ -2322,7 +2688,7 @@ RUN abort.settling…</div></div></div>
       </tr></thead>
       <tbody>
         <tr><th>可停止</th>
-          <td>深色「■ 停止」+ 四格游标</td><td>台头「停止这一轮」</td><td>输入行 <code>stop</code> 命令</td><td>冻结面之上的背景态</td><td>26px 方点 + 边缘线</td><td>环形仪表 0% + 任务树</td><td>按住护盖 + 范围清单</td><td>run 行的「停止」</td><td>第一组组头「停止」</td><td>脚注 ③ 右端的「停止」</td></tr>
+          <td>深色「■ 停止」+ 四格游标</td><td>台头「停止这一轮」</td><td>时间线里的 <code>stop</code> 事件行</td><td>冻结面之上的背景态</td><td>26px 方点 + 边缘线</td><td>环形仪表 0% + 任务树</td><td>按住护盖 + 范围清单</td><td>run 行的「停止」</td><td>第一组组头「停止」</td><td>脚注 ③ 右端的停止 / 已发</td></tr>
         <tr><th>请求中</th>
           <td>细 spinner +「停止中」</td><td>「停止已发出 1.2s」+ 进度条</td><td>一行 <code>POST /abort …</code></td><td>不出现（失败才接管）</td><td>缘线转琥珀、HUD 计数</td><td>环 24% + 按钮禁用</td><td>橙环按住进度、松手取消</td><td>run 行「已发」spinner</td><td>第一组「请求已发出」</td><td>脚注「已发 · 等回执」</td></tr>
         <tr><th>收尾中</th>
@@ -2355,8 +2721,8 @@ RUN abort.settling…</div></div></div>
 
   <footer style="margin-top:22px;font-size:11px;color:#8a8f98;line-height:1.7;max-width:100ch">
     单文件、静态、不联网：字体只走 <code>local()</code> 回退栈，图标复用 <code>rail_icons.rs</code> 的六条 path，
-    里层所有颜色/圆角/密度取自 <code>theme.rs</code> 的 Palette / Skin。窗口按 1120 × 600 画，未做响应式缩放；
-    实机字号与栏宽（rail 56 / list 280 / 正文 13）落地时以 Rust 渲染为准。会话与任务数据取自
+    里层所有颜色/圆角/密度取自 <code>theme.rs</code> 的 Palette / Skin。窗口按 1280 × 800 的真实四栏画；顶栏「窄窗 <960」只演示目录列整列让位，不重排各案自己的附加面板。
+    实机字号与栏宽（rail 56 / list 253 / nav 240 / 正文 13）落地时以 Rust 渲染为准。会话与任务数据取自
     <code>crates/nous-engine/tests/fixtures/agent/{afterrun,park,nested}.json</code> 与 #84 票面。
   </footer>
 </main>
@@ -2370,9 +2736,9 @@ RUN abort.settling…</div></div></div>
 
 <script>
 const PLANS = [
-  { id:'p01', no:'01', name:'按键即状态',   why:'一颗键原地换文案，四格游标说明停到哪一步。' },
+  { id:'p01', no:'01', name:'按键即状态',   why:'一颗键原地换文案，afterRun 挂在回答下面。' },
   { id:'p02', no:'02', name:'常驻任务台',   why:'右侧常驻任务表，run 行是唯一总闸。' },
-  { id:'p03', no:'03', name:'事件日志',     why:'停止写进时间线：回执、收尾、终态分开记。' },
+  { id:'p03', no:'03', name:'事件日志',     why:'停止写进时间线；工具卡默认展开成完整时间轴。' },
   { id:'p04', no:'04', name:'冻结面',       why:'失败时整片接管，只留重试或继续跑。' },
   { id:'p05', no:'05', name:'边缘呼吸',     why:'状态退到右边缘一条线，任务收进左下角 HUD。' },
   { id:'p06', no:'06', name:'驾驶舱',       why:'⌘. 弹环形仪表 + ownership 任务树。' },
@@ -2470,5 +2836,285 @@ document.addEventListener('keydown', (e) => {
   else { paint(0); }
 })();
 </script>
+
+<script>
+/* ══════════════════════════════════════════════════════════════════
+   2.0 结构接线：把真实四栏（你问过的 240）与 #81-12 工具卡
+   注进 1.0 的十个方案壳里。所有壳共用同一份 chrome；每案只换
+   停止/后台这一层。数据仍取 #84 faux 夹具（run 70 / task 701 / ci.done）。
+   ══════════════════════════════════════════════════════════════════ */
+(function () {
+  const LIVE = {
+    p01: ['收尾', 'warn'], p02: ['请求', 'warn'], p03: ['已停', 'ok'],
+    p04: ['失败', 'bad'], p05: ['忙', 'warn'], p06: ['收尾', 'warn'],
+    p07: ['可停', 'ok'], p08: ['收尾', 'warn'], p09: ['忙', 'warn'],
+    p10: ['收尾', 'warn'],
+  };
+
+  function navHTML(live) {
+    const [label, kind] = live;
+    const row = (n, tx, marks, opts) => {
+      opts = opts || {};
+      return '<div class="nav-row' + (opts.on ? ' on' : '') + (opts.old ? ' old' : '') + '"' +
+        (opts.on ? ' aria-current="true"' : '') + ' title="' + tx.replace(/"/g, '&quot;') + '">' +
+        '<span class="no">' + n + '</span>' +
+        '<span class="tx">' + tx + '</span>' +
+        (opts.live ? '<span class="nav-live ' + kind + '">' + label + '</span>' : '') +
+        (marks || '') +
+        (opts.dot ? '<span class="nav-dot"></span>' : '') +
+      '</div>';
+    };
+    return '<div class="nav-head"><span class="t">你问过的</span><span class="c">按天 · 8 条</span></div>' +
+      '<div class="nav-toggles"><span>折叠旧组</span><span class="on">自动展开</span><span class="on">悬停预览</span></div>' +
+      '<div class="nav-body"><div class="nav-scroll">' +
+        '<div class="nav-day"><div class="nav-day-h"><span class="cv">▾</span>今天<span class="cnt">3</span></div>' +
+          row(1, 'sleeping 的那个 CI 好了叫我', '<span class="nav-mark">2</span>') +
+          row(2, 'afterRun 的 hooks 为什么还占着会话？', '<span class="nav-mark">3</span><span class="nav-mark">{}</span>', { dot: true }) +
+          row(3, '跑一遍 check-desk，把 abort 那几条也验了', '<span class="nav-mark">5</span>', { on: true, live: true }) +
+        '</div>' +
+        '<div class="nav-day"><div class="nav-day-h"><span class="cv">▾</span>昨天<span class="cnt">2</span></div>' +
+          row(4, '停止的收尾到底算不算已停止？', '<span class="nav-mark">4</span>', { old: true }) +
+          row(5, '409 拒收之后正文去哪了？', '<span class="nav-mark">1</span>', { old: true, dot: true }) +
+        '</div>' +
+        '<div class="nav-day"><div class="nav-day-h"><span class="cv">▾</span>12-08<span class="cnt">2</span></div>' +
+          row(6, '工具卡折叠时摘要写什么？', '<span class="nav-mark">4</span><span class="nav-mark">{}</span>', { old: true }) +
+          row(7, '保留和撤销在抽屉里怎么标？', '<span class="nav-mark">2</span>', { old: true }) +
+        '</div>' +
+        '<div class="nav-day"><div class="nav-day-h"><span class="cv">▸</span>12-02<span class="cnt">1</span></div></div>' +
+      '</div></div>';
+  }
+
+  function addNavs() {
+    document.querySelectorAll('.shell').forEach(shell => {
+      if (shell.querySelector(':scope > .app > .navcol')) return;
+      const list = shell.querySelector(':scope > .app > .rlist');
+      if (!list) return;
+      const plan = shell.closest('.plan');
+      const live = LIVE[plan ? plan.id : ''] || ['收尾', 'warn'];
+      const nav = document.createElement('div');
+      nav.className = 'navcol';
+      nav.innerHTML = navHTML(live);
+      list.after(nav);
+    });
+  }
+
+  const HIST = '<div class="morebar"><span class="mi">↺</span>更早的 37 条 · 打开历史' +
+    '<span class="r">主视图只留最近几轮 →</span></div>' +
+    '<div class="hintline">下面是最近 12 条 · 旧的都在右侧抽屉里</div>';
+
+  function addHistoryHints() {
+    document.querySelectorAll('.shell').forEach(shell => {
+      const plan = shell.closest('.plan');
+      const id = plan ? plan.id : '';
+      if (id === 'p03') {
+        const host = shell.querySelector('.p03-log');
+        if (host) host.insertAdjacentHTML('afterbegin', HIST);
+      } else if (id === 'p08') {
+        const host = shell.querySelector('.p08-frozen .fz');
+        if (host) host.insertAdjacentHTML('afterbegin', HIST);
+      } else if (id === 'p10') {
+        const host = shell.querySelector('.ed-body .ed-col');
+        if (host) host.insertAdjacentHTML('afterbegin', HIST);
+      } else {
+        const host = shell.querySelector('.p02-chat .cbody') || shell.querySelector('.cbody');
+        if (host) host.insertAdjacentHTML('afterbegin', HIST);
+      }
+    });
+  }
+
+  function addHistTabs() {
+    const map = {
+      p01: '.main', p02: '.p02-chat', p03: '.main', p04: '.main',
+      p06: '.main', p07: '.main', p09: '.main',
+    };
+    document.querySelectorAll('.shell').forEach(shell => {
+      const plan = shell.closest('.plan');
+      const sel = plan ? map[plan.id] : null;
+      if (!sel) return;
+      const host = shell.querySelector(sel);
+      if (!host) return;
+      const tab = document.createElement('div');
+      tab.className = 'histab';
+      tab.innerHTML = '<span class="hi">↺</span>历史';
+      tab.title = '打开全量历史';
+      host.appendChild(tab);
+    });
+  }
+
+  function addNavButtons() {
+    document.querySelectorAll('.shell .chead').forEach(head => {
+      if (head.querySelector('.navbtn')) return;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'hbtn navbtn';
+      b.setAttribute('data-nav-open', '');
+      b.textContent = '目录';
+      head.appendChild(b);
+    });
+  }
+
+  function tlItem(time, status, inner) {
+    return '<div class="tl-item"><div class="tl-time">' + time + '</div>' +
+      '<div class="tl-dot ' + status + '"></div>' + inner + '</div>';
+  }
+
+  function plate(status, label, main, read, kids) {
+    return '<div class="plate ' + (status === 'run' ? '' : status) + '">' +
+      '<div class="strip">' + label + '</div>' +
+      '<div class="p-main">' + main + '</div>' +
+      '<div class="p-read">' + read + '</div>' +
+      (kids ? '<div class="kids">' + kids + '</div>' : '') +
+    '</div>';
+  }
+
+  function readRows(task, call, dur, extra) {
+    return '<div><span>TASK</span><em>' + task + '</em></div>' +
+      '<div><span>CALL</span><em>' + call + '</em></div>' +
+      '<div><span>DUR</span><em>' + dur + '</em></div>' +
+      (extra || '');
+  }
+
+  function toolCardHTML(open) {
+    const childSearch =
+      '<div class="skid"><span class="sk-time">12:03:21</span><span class="sk-dot done"></span>' +
+        '<div class="kid done"><div class="strip">DONE</div>' +
+          '<div class="p-main"><div class="p-h"><b>search</b><span class="tt">glob</span><span class="ci">call-1/a</span></div>' +
+            '<div class="p-args">{q:\'release-engine\', limit:5}</div>' +
+            '<div class="p-note">模型参数 {q} → 实参 {q, limit:5}</div></div>' +
+          '<div class="p-read">' + readRows('72', 'c1/a', '3.0 s') + '</div>' +
+        '</div></div>';
+    const childRead =
+      '<div class="skid"><span class="sk-time">12:03:24</span><span class="sk-dot done"></span>' +
+        '<div class="kid done"><div class="strip">DONE</div>' +
+          '<div class="p-main"><div class="p-h"><b>read</b><span class="tt">fs</span><span class="ci">call-1/b</span></div>' +
+            '<div class="p-args">{path:\'src/stop_state.rs\'}</div>' +
+            '<div class="p-note">整段读完 · 不截断</div></div>' +
+          '<div class="p-read">' + readRows('73', 'c1/b', '0.8 s') + '</div>' +
+        '</div></div>';
+    const script =
+      '<div class="p-h"><b>script</b><span class="tt">bash</span><span class="ci">call-1</span></div>' +
+      '<div class="p-args">{cmd:\'scripts/check-desk.sh\'}</div>' +
+      '<div class="p-note">输出增长中 · 1:12 · 217 B</div>' +
+      '<pre class="p-out">$ scripts/check-desk.sh\nOK pin.write / pin.replay</pre>';
+    const wait =
+      '<div class="p-h"><b>wait</b><span class="tt">sleep</span><span class="ci">call-2</span></div>' +
+      '<div class="p-args">{until:\'12:04:58\', on:\'ci.done\'}</div>' +
+      '<div class="p-note">park · signal ci.done=ci-1 · 26s 到 deadline</div>';
+    const join =
+      '<div class="p-h"><b>join</b><span class="tt">any</span><span class="ci">call-3</span></div>' +
+      '<div class="p-args">{on:[74], policy:\'any\'}</div>' +
+      '<div class="p-note">等 1 个子任务 · 不占线程</div>';
+
+    return '<div class="toolcard' + (open ? ' open' : '') + '">' +
+      '<section class="agg">' +
+        '<div class="agg-h"><b>本轮执行</b><span class="sub">task 70 · 5 次调用 · 2 嵌套</span>' +
+          '<button type="button" class="xbtn" data-tool-open>展开全部调用 ›</button></div>' +
+        '<div class="bar"><i class="d" style="width:40%"></i><i class="r" style="width:20%"></i><i class="p" style="width:40%"></i></div>' +
+        '<div class="legend">' +
+          '<span><i style="background:var(--ok)"></i>✓ 2 完成</span>' +
+          '<span><i style="background:var(--accent)"></i>▸ 1 运行</span>' +
+          '<span><i style="background:#e0b062"></i>⏸ 2 等待</span>' +
+          '<span><i style="background:var(--danger)"></i>✕ 0 需处理</span>' +
+        '</div>' +
+        '<div class="chips">' +
+          '<span class="tchip run"><i class="d"></i>script <em>1:12</em></span>' +
+          '<span class="tchip done sub"><i class="d"></i>└ search <em>3.0 s</em></span>' +
+          '<span class="tchip done sub"><i class="d"></i>└ read <em>0.8 s</em></span>' +
+          '<span class="tchip park"><i class="d"></i>wait <em>26 s</em></span>' +
+          '<span class="tchip park"><i class="d"></i>join <em>1 子</em></span>' +
+        '</div>' +
+        '<div class="park-line"><span>⏸ wait 睡到 12:04:58 · 等 ci.done=ci-1</span><span>⏸ join 等 1 个子任务（any）</span></div>' +
+      '</section>' +
+      '<div class="tlwrap">' +
+        '<div class="v12bar"><span class="sq"></span><b>时间轴</b>' +
+          '<span>按调用开始时刻 · task 70 · 5 次调用 · 2 嵌套</span>' +
+          '<button type="button" class="vbtn" data-tool-close>▾ 折叠成聚合卡</button></div>' +
+        '<div class="tl"><div class="tl-line"></div>' +
+          tlItem('12:03:18', '', plate('run', 'RUN', script,
+            readRows('71', 'c1', '1:12', '<div><span>BYTES</span><em>217 B</em></div>'),
+            childSearch + childRead)) +
+          tlItem('12:03:40', 'park', plate('park', 'WAIT', wait, readRows('74', 'c2', '26 s'))) +
+          tlItem('12:03:41', 'park', plate('park', 'WAIT', join, readRows('75', 'c3', '—'))) +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function mountTools() {
+    document.querySelectorAll('.shell').forEach(shell => {
+      const plan = shell.closest('.plan');
+      const id = plan ? plan.id : '';
+      const open = id === 'p03';
+      const old = shell.querySelector('.toolcard');
+      if (old) {
+        old.outerHTML = toolCardHTML(open);
+        return;
+      }
+      if (id === 'p03') {
+        const row = shell.querySelector('.p03-row.tool');
+        if (row) row.outerHTML = toolCardHTML(true);
+      } else if (id === 'p05') {
+        const anchor = shell.querySelector('.p05-arline');
+        if (anchor) anchor.insertAdjacentHTML('beforebegin', toolCardHTML(false));
+      } else if (id === 'p07') {
+        const anchor = shell.querySelector('.p07-legendline');
+        if (anchor) anchor.insertAdjacentHTML('beforebegin', toolCardHTML(false));
+      } else if (id === 'p08') {
+        const host = shell.querySelector('.p08-frozen .fz');
+        if (host) host.insertAdjacentHTML('beforeend', toolCardHTML(false));
+      } else if (id === 'p09') {
+        const host = shell.querySelector('.cbody');
+        if (host) host.insertAdjacentHTML('beforeend', toolCardHTML(false));
+      } else if (id === 'p10') {
+        const host = shell.querySelector('.ed-body .ed-col');
+        if (host) host.insertAdjacentHTML('beforeend', toolCardHTML(false));
+      }
+    });
+  }
+
+  function wire() {
+    document.addEventListener('click', e => {
+      const open = e.target.closest('[data-tool-open]');
+      if (open) {
+        const card = open.closest('.toolcard');
+        if (card) card.classList.add('open');
+        return;
+      }
+      const close = e.target.closest('[data-tool-close]');
+      if (close) {
+        const card = close.closest('.toolcard');
+        if (card) card.classList.remove('open');
+        return;
+      }
+      const nav = e.target.closest('[data-nav-open]');
+      if (nav) {
+        if (document.body.classList.contains('narrow')) {
+          const b = document.getElementById('narrowbtn');
+          if (b) b.click();
+        }
+        return;
+      }
+    });
+
+    const btn = document.getElementById('narrowbtn');
+    if (btn) {
+      btn.addEventListener('click', () => {
+        const on = document.body.classList.toggle('narrow');
+        if (!on) document.body.classList.remove('show-nav');
+        btn.setAttribute('aria-pressed', String(on));
+        btn.textContent = on ? '宽窗 1280' : '窄窗 <960';
+      });
+    }
+  }
+
+  addNavs();
+  addHistoryHints();
+  addHistTabs();
+  addNavButtons();
+  mountTools();
+  wire();
+})();
+</script>
+
 </body>
 </html>
