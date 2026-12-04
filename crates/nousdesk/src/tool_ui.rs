@@ -220,7 +220,7 @@ pub fn groups(tools: &[ToolRun]) -> Vec<Group<'_>> {
 pub fn dur_text(ms: Option<u64>) -> String {
     match ms {
         None => "—".into(),
-        Some(ms) if ms == 0 => "0 ms".into(),
+        Some(0) => "0 ms".into(),
         Some(ms) if ms < 1_000 => format!("{ms} ms"),
         Some(ms) if ms < 10_000 => {
             let seconds = format!("{:.1}", ms as f64 / 1000.0);
@@ -322,7 +322,7 @@ pub fn meta_line(run: &ToolRun, entry: Option<&crate::history::ToolFact>) -> Str
         ToolState::Blocked
         | ToolState::Interrupted
         | ToolState::Aborted
-        | ToolState::InvalidPark => error_text(run).unwrap_or_else(|| dur),
+        | ToolState::InvalidPark => error_text(run).unwrap_or(dur),
         ToolState::Other(raw) => format!("{raw} · {dur}"),
     }
 }

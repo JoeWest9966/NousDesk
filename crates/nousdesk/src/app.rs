@@ -7662,10 +7662,7 @@ impl Desktop {
     ///
     /// 借用返回（`Cow`）：实时那份是 `run.output` 本身，不每帧克隆一遍正文
     /// （Desk-A11 判据 9 的正文是有上限的，但 16ms 一帧克隆仍是无谓的开销）。
-    fn tool_body<'a>(
-        &'a self,
-        run: &'a crate::live::ToolRun,
-    ) -> Option<std::borrow::Cow<'a, str>> {
+    fn tool_body<'a>(&'a self, run: &'a crate::live::ToolRun) -> Option<std::borrow::Cow<'a, str>> {
         if let Some(entry) = self.entries.iter().find(|entry| {
             crate::history::tool_fact(entry)
                 .and_then(|fact| fact.call_id)
@@ -7842,10 +7839,25 @@ impl Desktop {
                     .gap(t().d(11.))
                     .text_size(t().fs(9.5))
                     .text_color(rgb(t().p.muted))
-                    .child(legend(crate::tool_ui::Tone::Done, "✓", account.done, "完成"))
+                    .child(legend(
+                        crate::tool_ui::Tone::Done,
+                        "✓",
+                        account.done,
+                        "完成",
+                    ))
                     .child(legend(crate::tool_ui::Tone::Run, "▸", account.run, "运行"))
-                    .child(legend(crate::tool_ui::Tone::Park, "⏸", account.park, "等待"))
-                    .child(legend(crate::tool_ui::Tone::Bad, "✕", account.bad, "需处理")),
+                    .child(legend(
+                        crate::tool_ui::Tone::Park,
+                        "⏸",
+                        account.park,
+                        "等待",
+                    ))
+                    .child(legend(
+                        crate::tool_ui::Tone::Bad,
+                        "✕",
+                        account.bad,
+                        "需处理",
+                    )),
             )
             // ── 调用 chip（父在前，嵌套带虚线框） ──
             .child(
@@ -7895,11 +7907,7 @@ impl Desktop {
                     .rounded(t().r(3.))
                     .bg(rgb(tool_tone_color(tone))),
             )
-            .child(format!(
-                "{}{}",
-                if nested { "↳ " } else { "" },
-                run.name
-            ))
+            .child(format!("{}{}", if nested { "↳ " } else { "" }, run.name))
             .child(
                 div()
                     .flex_none()
@@ -7978,12 +7986,7 @@ impl Desktop {
                     .bg(rgb(t().p.panel))
                     .font_family(crate::board_art::mono())
                     .text_size(t().fs(8.5))
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(t().d(5.))
-                            .bg(rgb(t().p.text)),
-                    )
+                    .child(div().flex_none().size(t().d(5.)).bg(rgb(t().p.text)))
                     .child(
                         div()
                             .flex_none()
@@ -8125,23 +8128,23 @@ impl Desktop {
                 .into_any_element(),
         );
         // 模型原参数 vs 实参：`beforeTool` 改写过才出这两行（否则是同一份）。
-        if crate::tool_ui::args_rewritten(run) {
-            if let Some(model) = &run.model_arguments {
-                rows.push(
-                    div()
-                        .flex_none()
-                        .mt(t().d(2.))
-                        .font_family(crate::board_art::mono())
-                        .text_size(t().fs(9.))
-                        .text_color(rgb(t().p.faint))
-                        .child(format!(
-                            "模型参数 {} → 实参 {}（beforeTool 改写）",
-                            crate::tool_ui::json_text(model),
-                            crate::tool_ui::args_text(run).unwrap_or_default()
-                        ))
-                        .into_any_element(),
-                );
-            }
+        if crate::tool_ui::args_rewritten(run)
+            && let Some(model) = &run.model_arguments
+        {
+            rows.push(
+                div()
+                    .flex_none()
+                    .mt(t().d(2.))
+                    .font_family(crate::board_art::mono())
+                    .text_size(t().fs(9.))
+                    .text_color(rgb(t().p.faint))
+                    .child(format!(
+                        "模型参数 {} → 实参 {}（beforeTool 改写）",
+                        crate::tool_ui::json_text(model),
+                        crate::tool_ui::args_text(run).unwrap_or_default()
+                    ))
+                    .into_any_element(),
+            );
         }
         if let Some(text) = &body {
             let lines = text.lines().count().max(1);
@@ -8174,22 +8177,23 @@ impl Desktop {
                     .font_family(crate::board_art::mono())
                     .text_size(t().fs(9.))
                     .text_color(rgb(t().p.danger_fg))
-                    .child(format!("[{code}] {}", crate::tool_ui::error_text(run).unwrap_or_default()))
+                    .child(format!(
+                        "[{code}] {}",
+                        crate::tool_ui::error_text(run).unwrap_or_default()
+                    ))
                     .into_any_element(),
             );
-        } else if bad {
-            if let Some(reason) = crate::tool_ui::error_text(run) {
-                rows.push(
-                    div()
-                        .flex_none()
-                        .mt(t().d(4.))
-                        .font_family(crate::board_art::mono())
-                        .text_size(t().fs(9.))
-                        .text_color(rgb(t().p.danger_fg))
-                        .child(reason)
-                        .into_any_element(),
-                );
-            }
+        } else if bad && let Some(reason) = crate::tool_ui::error_text(run) {
+            rows.push(
+                div()
+                    .flex_none()
+                    .mt(t().d(4.))
+                    .font_family(crate::board_art::mono())
+                    .text_size(t().fs(9.))
+                    .text_color(rgb(t().p.danger_fg))
+                    .child(reason)
+                    .into_any_element(),
+            );
         }
         if let Some(text) = crate::tool_ui::truncation_text(run) {
             rows.push(
@@ -8335,7 +8339,8 @@ impl Desktop {
                     .tooltip({
                         let tip = format!("{} · {}", state.zh(), run.id);
                         move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                            gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                .build(window, cx)
                         }
                     })
                     .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
@@ -8368,9 +8373,7 @@ impl Desktop {
                                 .w(gpui::px(1.))
                                 .bg(rgb(t().p.faint)),
                         )
-                        .children(kids.iter().map(|kid| {
-                            self.tool_kid(kid, cx)
-                        })),
+                        .children(kids.iter().map(|kid| self.tool_kid(kid, cx))),
                 )
             });
         plate.into_any_element()
