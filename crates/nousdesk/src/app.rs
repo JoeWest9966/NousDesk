@@ -1188,7 +1188,9 @@ impl Desktop {
                     app.stop_propagation();
                     return;
                 }
-                if !matches!(key, "up" | "down" | "enter" | "escape") {
+                // `tab` 也要放进来：`/` 面板用它补全（`commands::Palette::complete`）。
+                // 不放进来 Tab 会被 GPUI 当焦点遍历键吃掉，面板还开着、输入框已经失焦。
+                if !matches!(key, "up" | "down" | "enter" | "escape" | "tab") {
                     return;
                 }
                 // 修饰键组合（Ctrl+Enter 之类）不归面板管。
