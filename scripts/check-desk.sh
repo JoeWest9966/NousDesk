@@ -388,7 +388,6 @@ for assert_name in tools.parent.slot tools.nested.count tools.nested.parent \
     || { echo "FAIL: 工具时间线场景少了一条断言：$assert_name"; exit 1; }
 done
 
-<<<<<<< HEAD
 # Desk-A3（#82）：审批 / signal 场景 —— 独立的引擎实例（NOUS_FAUX_SCENARIO=approval），
 # 钉两件事：① 待办的发现形状（`tasks[].state.signals` + `signals[]` 的 arrived 标志 +
 # `live.tools` + `checkpoint {phase:"call"}` + `state.until` 的 deadline）；
@@ -435,7 +434,8 @@ for assert_name in approval.pending.task approval.pending.checkpoint approval.pe
                   approval.signal.replay.duplicate approval.signal.wrong-token-401; do
   grep -q "^ASSERT OK $assert_name" "$WORK/approval.log" \
     || { echo "FAIL: 审批 / signal 场景少了一条断言：$assert_name"; exit 1; }
-=======
+done
+
 # Desk-A10（#89）：历史一致性场景 —— 独立引擎实例（NOUS_FAUX_SCENARIO=compaction），
 # 钉「context 边界是 pi.compaction（不是 reset）、摘要 entry 带 head、entries 只有
 # 六种公开 kind、未读水位由引擎算且重复标记不倒退」。
@@ -445,7 +445,7 @@ cleanup_history() {
   if [[ -n "$HISTORY_SERVER_PID" ]]; then kill "$HISTORY_SERVER_PID" 2>/dev/null || true; wait "$HISTORY_SERVER_PID" 2>/dev/null || true; fi
   rm -rf "$HISTORY_WORK"
 }
-trap 'cleanup; cleanup_reset; cleanup_resync; cleanup_tools; cleanup_history' EXIT
+trap 'cleanup; cleanup_reset; cleanup_resync; cleanup_tools; cleanup_approval; cleanup_history' EXIT
 mkdir -p "$HISTORY_WORK/home/.config/nous"
 printf '%s\n' "$TOKEN" > "$HISTORY_WORK/home/.config/nous/token"
 chmod 600 "$HISTORY_WORK/home/.config/nous/token"
@@ -478,7 +478,6 @@ for assert_name in history.context.start history.context.boundary-entry history.
                   history.unread.read-zero history.unread.monotonic history.unread.waterline; do
   grep -q "^ASSERT OK $assert_name" "$WORK/history.log" \
     || { echo "FAIL: 历史一致性场景少了一条断言：$assert_name"; exit 1; }
->>>>>>> feat/desk-a10-history
 done
 
 echo "DONE"

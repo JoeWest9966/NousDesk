@@ -541,6 +541,9 @@ pub fn render(view: View<'_>, hooks: &Hooks) -> AnyElement {
                 .when(!t().font.is_empty(), |el| el.font_family(t().font))
                 .child(
                     div()
+                        // 面板本体自己也要一颗 id：`on_click` 只在 stateful 元素上才有
+                        // （普通 `Div` 没有这个方法，第一版就是这么红的）。
+                        .id(ElementId::Name("delivery-card".into()))
                         .w(t().d(PALETTE_W))
                         .max_w(relative(1.0))
                         .flex()
@@ -617,11 +620,17 @@ pub fn render(view: View<'_>, hooks: &Hooks) -> AnyElement {
 }
 
 /// 一个 tab 按钮。选中的那颗用主色浅底 + 一道下边（demo 的 `pal-tabs .on`）。
+///
+/// 图标只给「投递去向」那颗（demo 07 的 `#i-turn`；lucide 里对应 `rotate-ccw`，
+/// 和面板头那颗同一套语汇）；发件箱 tab 在 demo 里就是纯字。
 fn tab_button(tab: Tab, label: &str, current: Tab, hooks: &Hooks) -> AnyElement {
     let on = tab == current;
     let pick = hooks.tab.clone();
     div()
         .id(ElementId::Name(format!("delivery-tab-{tab:?}").into()))
+        .flex()
+        .items_center()
+        .gap(t().d(5.))
         .px(t().d(9.))
         .py(t().d(4.))
         .text_size(t().fs(11.))
@@ -636,6 +645,11 @@ fn tab_button(tab: Tab, label: &str, current: Tab, hooks: &Hooks) -> AnyElement 
         })
         .when(!on, |el| el.text_color(rgb(t().p.muted)))
         .on_click(move |_, window, cx| pick(&tab, window, cx))
+        .children((tab == Tab::Dest).then(|| {
+            Icon::new(IconName::RotateCcw)
+                .text_color(rgb(t().p.muted))
+                .size(t().d(11.))
+        }))
         .child(label.to_string())
         .into_any_element()
 }

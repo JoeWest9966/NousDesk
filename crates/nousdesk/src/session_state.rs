@@ -782,7 +782,6 @@ impl SessionState {
 
     /// 按 durable id 查一条 submission（Desk-A4：不再用单一 `pending` 代表全部）。
     /// 找不到 = 还没见过这条（快照没带、事件没到）—— 返回 `None`，不猜。
-    #[cfg_attr(not(test), expect(dead_code, reason = "Desk-A4 UI 消费（Composer 队列指示 / 失败对账）"))]
     pub fn submission(&self, id: i64) -> Option<&SubmissionState> {
         self.submissions
             .iter()
