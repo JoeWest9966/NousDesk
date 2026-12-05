@@ -362,7 +362,10 @@ fn day_group(
         .into_any_element()
 }
 
-/// 目录一行：序号 + 两行截断的问题 + 轮次小标记 + 悬停浮窗。
+/// 目录一行：**两行账本**（Desk-A10 / #101，demo 01「目录账本」）。
+///
+/// 第一行 = 序号 + 问题（截断）+ 未读红点；第二行 = 计数 chip + 时刻（右对齐）。
+/// 悬停浮窗照旧挂在整行上。
 fn nav_row(
     r: &NavRound,
     g: &NavDay,
@@ -379,7 +382,10 @@ fn nav_row(
     let old = r.entry_index < main_from && !drawer_open;
     let idx = r.index;
     let label = g.label.clone();
-    let marks = marks(r);
+    let unread = marks(r);
+    let chips = chips(r);
+    let at = at_hhmm(r.at);
+    let has_l2 = !chips.is_empty() || at.is_some();
     let where_to = if drawer_open {
         "抽屉里定位"
     } else if !old {
@@ -395,11 +401,11 @@ fn nav_row(
     let trigger = div()
         .id(ElementId::Name(format!("nav-round-{idx}").into()))
         .flex()
-        .items_center()
-        .gap(t().d(7.))
+        .flex_col()
+        .gap(t().d(2.))
         .w_full()
         .px(t().d(8.))
-        .py(t().d(6.))
+        .py(t().d(5.))
         .rounded(t().r(4.))
         // 透明**必须**用 rgba：`rgb(0x00000000)` 会被当成不透明白->黑
         // （gpui 的 rgb 只吃 24 位），真踩过：目录里半数列变成黑块。
@@ -415,30 +421,62 @@ fn nav_row(
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             this.nav_jump(idx, label.clone(), cx);
         }))
+        // 第一行：序号 + 问题 + 未读红点（票 #101：圆点形态，且只在这一行）。
         .child(
             div()
-                .flex_none()
-                .w(t().d(18.))
-                .text_size(t().fs(11.))
-                .text_color(rgb(if on { t().p.accent } else { t().p.faint }))
-                .child(format!("{}", idx + 1)),
-        )
-        .child(
-            div()
-                .flex_1()
+                .flex()
+                .items_center()
+                .gap(t().d(6.))
+                .w_full()
                 .min_w(t().d(0.))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(t().fs(12.5))
-                .text_color(rgb(if on || !old {
-                    t().p.text_2
-                } else {
-                    t().p.faint
-                }))
-                .child(one_line(&r.text)),
+                .child(
+                    div()
+                        .flex_none()
+                        .w(t().d(17.))
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(if on { t().p.accent } else { t().p.faint }))
+                        .child(format!("{}", idx + 1)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(t().d(0.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(t().fs(12.))
+                        .text_color(rgb(if on || !old {
+                            t().p.text_2
+                        } else {
+                            t().p.faint
+                        }))
+                        .child(one_line(&r.text)),
+                )
+                .children(unread),
         )
-        .children(marks);
+        // 第二行：计数 chip + 时刻。两样都没有就整行不画（不留空档）。
+        .when(has_l2, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t().d(3.))
+                    .w_full()
+                    .pl(t().d(23.))
+                    .children(chips)
+                    .when_some(at, |el, tm| {
+                        el.child(
+                            div()
+                                .ml_auto()
+                                .flex_none()
+                                .font_family(crate::board_art::mono())
+                                .text_size(t().fs(9.))
+                                .text_color(rgb(t().p.faint))
+                                .child(tm),
+                        )
+                    }),
+            )
+        });
 
     if !hover_preview {
         return trigger.into_any_element();
@@ -525,38 +563,73 @@ fn meta_line(r: &NavRound, day: &str) -> String {
     bits.join(" · ")
 }
 
-/// 目录一行上的小标记。**纯数据**：`marks()` 只按这个顺序画，标签口径不在这里。
+/// 目录一行上的小标记。**纯数据**：`marks()` / `chips()` 只按这个顺序画，
+/// 标签口径不在这里。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mark {
     /// 上下文边界（reset / compaction 同一形态，文案来自 [`BoundaryKind::label`]）。
     Boundary(&'static str),
-    /// 这一轮的工具调用数。
+    /// 这一轮不是用户发起的（`continue` / 后台续写）。
+    Synthetic,
+    /// 这一轮里 assistant 段数。**> 1 才画**（一段是常态）。
+    Assistants(usize),
+    /// 这一轮的工具调用数（按 durable callId 去重）。
     Tools(usize),
-    /// 含代码块。
-    Codes,
+    /// 这一轮里写入型 entry（`pi.system`）的条数。
+    Writes(usize),
     /// 未读从这里开始。
     Unread,
 }
 
-/// `NavRound` → 目录行的标记序列（纯函数，单测在 `nav_ui_tests.rs`）。
+/// `NavRound` → 目录**第一行**的标记序列（纯函数，单测在 `nav_ui_tests.rs`）。
 ///
-/// Desk-A10（#99）：reset 与 compaction 都是上下文边界，走**同一个** chip
-/// （A6 已落地的小 chip 形态，demo A1）；`reset` 布尔不再单独判，避免两条分支漂。
+/// 票 #101 拍板 B 组圆点形态：未读只有一个 5px 红点，贴在问题后面；
+/// 计数一律去第二行（[`row_chips`]），两种形态不混。
+/// 未读只认引擎水位（`NavRound::after_read`），不按本地条数数。
 pub(crate) fn row_marks(r: &NavRound) -> Vec<Mark> {
     let mut out = Vec::new();
-    if let Some(label) = boundary_chip(r) {
-        out.push(Mark::Boundary(label));
-    }
-    if r.tools > 0 {
-        out.push(Mark::Tools(r.tools));
-    }
-    if r.codes > 0 {
-        out.push(Mark::Codes);
-    }
     if r.after_read {
         out.push(Mark::Unread);
     }
     out
+}
+
+/// `NavRound` → 目录**第二行**的计数 chip 序列，口径照 demo 01 `roundMarks()`：
+/// 边界 → 续跑 → N 段 → N 工具 → 写 N。
+///
+/// Desk-A10（#99）：reset 与 compaction 都是上下文边界，走**同一个** chip
+/// （A6 已落地的小 chip 形态）；`reset` 布尔不再单独判，避免两条分支漂。
+pub(crate) fn row_chips(r: &NavRound) -> Vec<Mark> {
+    let mut out = Vec::new();
+    if let Some(label) = boundary_chip(r) {
+        out.push(Mark::Boundary(label));
+    }
+    if r.synthetic {
+        out.push(Mark::Synthetic);
+    }
+    if r.assistants > 1 {
+        out.push(Mark::Assistants(r.assistants));
+    }
+    if r.tools > 0 {
+        out.push(Mark::Tools(r.tools));
+    }
+    if r.writes > 0 {
+        out.push(Mark::Writes(r.writes));
+    }
+    out
+}
+
+/// `NavRound::at`（epoch ms）→ 当地 `%H:%M`。
+///
+/// **没有就是没有**：引擎没给时刻，目录就不画时刻，别编一个。
+pub(crate) fn at_hhmm(at: Option<i64>) -> Option<String> {
+    let ts = at?;
+    let utc = chrono::DateTime::from_timestamp_millis(ts)?;
+    Some(
+        utc.with_timezone(&chrono::Local)
+            .format("%H:%M")
+            .to_string(),
+    )
 }
 
 /// 这一轮的边界 chip 文案。**口径只有 [`BoundaryKind::label`] 一处**：
@@ -565,32 +638,53 @@ pub(crate) fn boundary_chip(r: &NavRound) -> Option<&'static str> {
     r.boundary.map(BoundaryKind::label)
 }
 
+/// 第一行的标记：眼下只有未读红点（票 #101 B 组圆点形态）。
 fn marks(r: &NavRound) -> Vec<AnyElement> {
     row_marks(r)
         .into_iter()
         .map(|chip| match chip {
-            // Desk-A6（#85）+ Desk-A10（#99）：边界标记沿用同一形态（小 chip），
-            // 「旧轮与新一轮怎么分」在目录里也说清楚。
-            Mark::Boundary(label) => div()
-                .flex_none()
-                .px(t().d(3.))
-                .py(t().d(1.))
-                .rounded(t().r(3.))
-                .bg(rgb(t().p.code_bg))
-                .text_size(t().fs(10.))
-                .text_color(rgb(t().p.accent))
-                .child(label.to_string())
-                .into_any_element(),
-            Mark::Tools(count) => mark(count.to_string()),
-            Mark::Codes => mark("{}".into()),
             Mark::Unread => div()
                 .flex_none()
                 .size(t().d(5.))
                 .rounded(t().r(3.))
                 .bg(rgb(t().p.badge))
                 .into_any_element(),
+            // 其余变体属于第二行（`chips()`）；防御性兜底：画成普通 chip。
+            other => chip_element(other),
         })
         .collect()
+}
+
+/// 第二行的计数 chip。
+fn chips(r: &NavRound) -> Vec<AnyElement> {
+    row_chips(r).into_iter().map(chip_element).collect()
+}
+
+fn chip_element(chip: Mark) -> AnyElement {
+    match chip {
+        // Desk-A6（#85）+ Desk-A10（#99）：边界标记沿用同一形态（小 chip），
+        // 「旧轮与新一轮怎么分」在目录里也说清楚。
+        Mark::Boundary(label) => div()
+            .flex_none()
+            .px(t().d(3.))
+            .py(t().d(1.))
+            .rounded(t().r(3.))
+            .bg(rgb(t().p.code_bg))
+            .text_size(t().fs(9.5))
+            .text_color(rgb(t().p.accent))
+            .child(label.to_string())
+            .into_any_element(),
+        Mark::Synthetic => mark("续跑".to_string()),
+        Mark::Assistants(n) => mark(format!("{n} 段")),
+        Mark::Tools(count) => mark(format!("{count} 工具")),
+        Mark::Writes(n) => mark(format!("写 {n}")),
+        Mark::Unread => div()
+            .flex_none()
+            .size(t().d(5.))
+            .rounded(t().r(3.))
+            .bg(rgb(t().p.badge))
+            .into_any_element(),
+    }
 }
 
 fn mark(text: String) -> AnyElement {
@@ -600,7 +694,7 @@ fn mark(text: String) -> AnyElement {
         .py(t().d(1.))
         .rounded(t().r(3.))
         .bg(rgb(t().p.code_bg))
-        .text_size(t().fs(10.))
+        .text_size(t().fs(9.5))
         .text_color(rgb(t().p.muted))
         .child(text)
         .into_any_element()
