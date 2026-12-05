@@ -168,7 +168,7 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// 「默认」：微信基线（骨架照微信桌面版，取值照渲染层原来的常量 / 字面量抄）。
+    /// 「默认」：基线皮（取值照渲染层原来的常量 / 字面量抄）。
     pub const DEFAULT: Palette = Palette {
         sidebar: 0x2e2e2e,
         sidebar_hover: 0x3a3a3a,
@@ -453,7 +453,7 @@ impl Palette {
         code_bg: 0x17150f,
     };
 
-    /// 「赛博」：demo `demo/tesla-themes` 的 03 号，用户挑的那套。
+    /// 「赛博」：demo `demo/style-sets` 的 03 号，用户挑的那套。
     ///
     /// 不锈钢原色 —— 钢灰打底，**直角**（`radius_scale: 0`），一整片灰里只有一条橙。
     /// 橙是这套唯一的彩色，所以它出现在哪儿就是「这才是重点」：发送、选中、
@@ -1050,7 +1050,7 @@ mod tests {
         assert_eq!(p.bubble_me, crate::app::BUBBLE_ME, "我方气泡");
         assert_eq!(p.bubble_other, crate::app::BUBBLE_OTHER, "对方气泡");
         assert_eq!(p.muted, crate::app::MUTED, "次要文字");
-        assert_eq!(p.accent, crate::app::WECHAT_GREEN, "主色");
+        assert_eq!(p.accent, crate::app::ACCENT_GREEN, "主色");
         assert_eq!(Skin::DEFAULT.rail_w, crate::app::ICON_BAR_W);
         assert_eq!(Skin::DEFAULT.list_w, crate::app::SESSION_LIST_W);
         assert_eq!(Skin::DEFAULT.preset_tree_w, crate::app::PRESET_TREE_W);

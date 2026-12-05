@@ -194,7 +194,7 @@ PLANS["3"] = (
 
 PLANS["4"] = (
     "下划线 tab",
-    "不带框，只有文字；选中的那条底下一条 2px 黑线。最像浏览器/微信顶部标签。",
+    "不带框，只有文字；选中的那条底下一条 2px 黑线。最像浏览器/顶部标签。",
     '<div class="btnrow v4">'
     '<button class="tab on">全部</button><button class="tab">未读 <b>3</b></button>'
     '<button class="tab">置顶</button><button class="tab">归档</button>'

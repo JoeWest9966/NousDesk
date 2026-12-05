@@ -1,6 +1,6 @@
 # NousDesk
 
-Nous 的桌面客户端。**骨架照微信桌面版，设计语言照 Tesla**，原生应用，不是网页。
+Nous 的桌面客户端。**桌面 IM 的骨架 + 几何极简的设计语言**，原生应用，不是网页。
 
 - **引擎**：Nous。这个客户端只做皮 + 一个哑的协议层，不跑 agent。
   - **现状**：连的是 **Rust 版引擎 `nous-app` 的一个地址**，启动拉一次 `/v1/capabilities`，
@@ -16,16 +16,16 @@ Nous 的桌面客户端。**骨架照微信桌面版，设计语言照 Tesla**�
 
 > 2026-11-12 决定：机器都换 Linux 了，Windows 那条从主线降成「冻结存档」，见 `decisions.md`。
 
-## 设计参考：微信 + Tesla
+## 设计参考：桌面 IM 的骨架 + 几何极简的设计语言
 
-**信息架构听微信，长相和手感听 Tesla。**
+**信息架构按桌面 IM 的通行做法，长相和手感按几何极简。**
 
-- **骨架（微信）**：窄图标条 → 列表 → 聊天区三栏；会话行的头像 / 摘要 / 时间 / 未读角标；
+- **骨架**：窄图标条 → 列表 → 聊天区三栏；会话行的头像 / 摘要 / 时间 / 未读角标；
   右键菜单、置顶、搜索、`≡ 更多` 的位置。这些是用户已经会的动作，不随便挪。
-- **设计语言（Tesla）**：几何无衬线字体、大留白、黑白灰 + 一个强调色、少分隔线、
+- **设计语言**：几何无衬线字体、大留白、黑白灰 + 一个强调色、少分隔线、
   短而有目的的动效；功能上先删后加 —— 一个动作一个入口，能用默认值的不做设置项。
 
-分不清时以「用户肌肉记忆照微信、观感手感照 Tesla」为准，判不下来的写进 `decisions.md`。
+分不清时以「习惯动作跟通行做法、观感手感跟几何极简」为准，判不下来的写进 `decisions.md`。
 细则见 `AGENTS.md` 那节「设计参考」。
 
 ## 开发宗旨
@@ -52,11 +52,11 @@ cargo build --release -p nousdesk   # 出包：target/release/nousdesk
    写回时仍然写回它（不搬家，免得用户以为配置丢了）
 
 ```toml
-host = "http://192.168.1.7:4789"
+host = "http://127.0.0.1:4789"
 # token = "…"     # 可选；也可以不写在这里，见下面
 ```
 
-一个都没有也能开：用默认值（`192.168.1.7:4789`），连不上时左栏会把该改的路径显示出来。
+一个都没有也能开：用默认值（`127.0.0.1:4789`），连不上时左栏会把该改的路径显示出来。
 
 **老配置里的 `board = "…"` 会被警告并忽略**，不会让升级后的客户端开不起来（便携包那份
 `desktop.toml` 是手工放的，不能因为升级就开不了）。
@@ -109,7 +109,7 @@ Nous 已经整体重写成 Rust（`/opt/Nous`，一个 `nous-app`）。这次重
 ```bash
 scripts/package-linux.sh                  # 编 release + 出 dist/ 下两个包
 scripts/package-linux.sh --no-build       # 复用已有的 target/release/nousdesk
-NOUS_HOST=http://192.168.1.7:4789 scripts/package-linux.sh   # 顺手把宿主地址写进便携包
+NOUS_HOST=http://127.0.0.1:4789 scripts/package-linux.sh   # 顺手把宿主地址写进便携包
 ```
 
 | 产物 | 怎么用 |
@@ -147,6 +147,12 @@ crates/nousdesk/      GPUI 应用：三栏布局、会话、输入、置顶。
 ```
 
 分层是硬的：UI 层不碰 HTTP，协议层不碰 GPUI。以后想换 UI（Slint / 别的）只动 `nousdesk`。
+
+## 许可证
+
+[MIT](LICENSE)。随包字体（Inter / Manrope / Archivo / JetBrains Mono）是 SIL OFL 1.1，
+许可原文在 `assets/fonts/OFL-*.txt`，随 tar.gz 与 `.deb` 一起发；依赖与第三方组件清单见
+[`THIRD-PARTY.md`](THIRD-PARTY.md)。
 
 ## 三条规矩
 

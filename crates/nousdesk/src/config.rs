@@ -16,11 +16,12 @@ pub const LEGACY_APP_DIR: &str = "nous";
 
 /// 没有配置文件时用的默认宿主。这是**宿主**地址，不是引擎地址。
 ///
-/// 默认指向本机 —— 对任何跑着 Nous 的机器都成立。走 tailnet / 反代 / 域名的
-/// 写进 `desktop.toml`，别改这里（这里是所有人共用的默认值）。
+/// 默认指向本机 —— 对任何跑着 Nous 的机器都成立。走内网 / 反代 / 域名的
+/// 写进 `desktop.toml`，别改这里（这里是所有人共用的默认值；指向某台私有
+/// 主机的地址对公库用户没有意义，见 decisions.md 2026-11-08）。
 /// 端口是 Rust 版引擎的默认值（`NOUS_LISTEN` 缺省 4789）。旧面板的 4790 已于
 /// 2026-11-18 停用 —— 指着它是「无配置的新装连一个死地址」。
-pub const DEFAULT_HOST: &str = "http://192.168.1.7:4789";
+pub const DEFAULT_HOST: &str = "http://127.0.0.1:4789";
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct Config {

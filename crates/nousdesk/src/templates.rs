@@ -84,7 +84,7 @@ fn warn() -> u32 { t().p.warn }
 fn selected_bg() -> u32 { t().p.accent_soft }
 /// 原 `SELECTED_FG = 0x14602a`；由 accent_fg 这个语义槽接管。
 fn selected_fg() -> u32 { t().p.accent_fg }
-/// 能开的行：微信通讯录那种「头像方块」的底色。
+/// 能开的行：「头像方块」的底色。
 /// 原 `AVATAR_BG = 0x7ba7d7`；由 avatar 这个语义槽接管。
 fn avatar_bg() -> u32 { t().p.avatar }
 /// 状态 pill（描边，不是实心）：边框和字同色，底透明。
@@ -4643,7 +4643,7 @@ impl Desktop {
             .border_b(t().d(1.))
             .border_color(rgb(t().p.line_strong))
             // 行永远是 Stateful，且**点行 = 选中**（看右栏那张图），不是直接开会话。
-            // 开会话挪到行尾那个圆按钮上 —— 微信里点联系人是看资料，不是发消息。
+            // 开会话挪到行尾那个圆按钮上 —— 点行体是看资料，不是发消息。
             .id(ElementId::Name(format!("preset-{}", p.name).into()))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 // 拖到列表外松手会留下一条落点线 / 一行为高亮（没有 drop 可收），

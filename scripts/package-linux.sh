@@ -59,6 +59,8 @@ PKG="$STAGE/nousdesk"
 mkdir -p "$PKG"
 install -m755 "$BIN" "$PKG/nousdesk"
 install -m644 README.md LICENSE "$PKG/"
+# 随包字体的 OFL 原文：字体嵌在二进制里，许可副本得跟着安装包走（OFL 1.1 §一）。
+install -m644 assets/fonts/OFL-*.txt "$PKG/"
 install -m644 assets/nousdesk.desktop "$PKG/nousdesk.desktop"
 install -m644 assets/icon.png "$PKG/nousdesk.png"
 
@@ -71,7 +73,7 @@ else
 # 复制成 desktop.toml（和 nousdesk 同一个目录）就是这份安装的配置。
 # 客户端和引擎不在同一台机器：host 写引擎那台（不是 127.0.0.1），端口默认 4789。
 # token 取值顺序：NOUS_DESK_TOKEN → 本文件 token = "..." → 同目录 token 文件（0600）。
-host = "http://192.168.1.7:4789"
+host = "http://127.0.0.1:4789"
 TOML
 fi
 
@@ -91,6 +93,7 @@ install -m644 assets/nousdesk.desktop "$DEB/usr/share/applications/nousdesk.desk
 install -m644 assets/icon.png "$DEB/usr/share/icons/hicolor/256x256/apps/nousdesk.png"
 install -m644 README.md "$DEB/usr/share/doc/nousdesk/README.md"
 install -m644 LICENSE "$DEB/usr/share/doc/nousdesk/LICENSE"
+install -m644 assets/fonts/OFL-*.txt "$DEB/usr/share/doc/nousdesk/"
 
 # Installed-Size 的单位是 KiB 且按 1KiB 向上取整 —— dpkg-deb 自己不查，lintian 会。
 INSTALLED_KIB="$(( ($(du -sk "$DEB/usr" | cut -f1)) ))"

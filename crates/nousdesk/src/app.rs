@@ -1,6 +1,6 @@
 //! 应用主体。三栏：图标条 / 会话列表 / 聊天区。
 //!
-//! 微信的骨头 + Tesla 的设计语言（见 `AGENTS.md` 那节「设计参考」）。
+//! 桌面 IM 的骨架 + 几何极简的设计语言（见 `AGENTS.md` 那节「设计参考」）。
 //! 流式在 `live.rs`：SSE 合帧到 16ms 再 `cx.notify()`，这里只管把帧画出来。
 
 // 主题接线：所有硬编码色 / 尺寸都走这里。`t()` 取的是 `Desktop::render`
@@ -154,7 +154,7 @@ use crate::config::Config;
 use crate::live::Live;
 use crate::md::{chat_md, code_copy_button, code_highlighter, md_style, strip_harness};
 
-// 微信桌面版的几个固定色。
+// 默认主题的几个固定色。
 //
 // ⚠️ 这几个是「默认主题」的取值：`theme.rs` 的 `Theme::DEFAULT` 抄了同样的数字，
 // 并有测试钉住两边一致。只在这里改色 = 主题卡片的色块和界面不符。
@@ -169,8 +169,8 @@ pub(crate) const BUBBLE_ME: u32 = 0x95ec69;
 #[allow(dead_code)]
 pub(crate) const BUBBLE_OTHER: u32 = 0xffffff;
 pub(crate) const MUTED: u32 = 0x999999;
-/// 微信的绿：左栏选中图标就是这个颜色。
-pub(crate) const WECHAT_GREEN: u32 = 0x07c160;
+/// 默认主题的强调绿：左栏选中图标就是这个颜色。
+pub(crate) const ACCENT_GREEN: u32 = 0x07c160;
 
 // 三栏的固定宽度。**右格宽度靠它们算出来**（`board_art::pane_width`），
 // 所以改这里就必须同步那份表 —— 不然 New Manual 盘面的 cqmin 会算错。
@@ -832,7 +832,7 @@ impl std::fmt::Display for ReadOutcome {
 
 impl Desktop {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // 多行：3~8 行自动长高（最少 3 行：空框也占 3 行高，跟微信的写字区一样），
+        // 多行：3~8 行自动长高（最少 3 行：空框也占 3 行高，与常见写字区一致），
         // 超过就在框里滚。回车发送、Shift+回车换行。
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -2070,7 +2070,7 @@ impl Desktop {
         let before = self.pins.clone();
         if want {
             self.pins.retain(|x| *x != id);
-            self.pins.insert(0, id); // 新置顶的排最前 —— 和微信一致
+            self.pins.insert(0, id); // 新置顶的排最前
         } else {
             self.pins.retain(|x| *x != id);
         }
@@ -5257,7 +5257,7 @@ impl Desktop {
     // ── 三个栏 ──────────────────────────────────────────────
 
     fn render_icon_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        // 微信桌面版最左的深色窄条：聊天 / 通讯录两个入口，底部「≡ 更多」。
+        // 最左的深色窄条：聊天 / 通讯录两个入口，底部「≡ 更多」。
         div()
             .flex()
             .flex_col()
@@ -7493,7 +7493,7 @@ impl Desktop {
                     .items_center()
                     .gap(t().d(6.))
                     .child(if busy {
-                        // 忙闲：微信那句「正在输入…」+ 一个小圆点。比一个「忙」字可读。
+                        // 忙闲：一句「正在输入…」+ 一个小圆点。比一个「忙」字可读。
                         div()
                             .flex_1()
                             .min_w(t().d(0.))
@@ -7745,7 +7745,7 @@ impl Desktop {
 
     /// 未读数红点。0 条就返回 `None`（别画个「0」在那儿）。
     ///
-    /// `99+` 封顶：微信就是这么干的，条数到三位数对谁都没信息量。
+    /// `99+` 封顶：条数到三位数对谁都没信息量。
     fn unread_badge(&self, id: i64) -> Option<AnyElement> {
         let n = self.unread.count(id);
         if n == 0 {
@@ -8465,7 +8465,7 @@ fn size_text(bytes: usize) -> String {
 /// 列表右上角那格时间。`updatedAt` 为 null 就返回 `None` —— **不编时间**
 /// （引擎没记过就是没记过，拿文件 mtime 冒充是错的）。
 ///
-/// 微信的规矩：今天给钟点、昨天给「昨天」、一周内给几天前、今年给月日、再往前给年月日。
+/// 相对时间的规矩：今天给钟点、昨天给「昨天」、一周内给几天前、今年给月日、再往前给年月日。
 pub(crate) fn when_text(updated_at: Option<i64>) -> Option<String> {
     use chrono::{Datelike as _, Local, TimeZone as _};
     let t = Local.timestamp_millis_opt(updated_at?).single()?;
