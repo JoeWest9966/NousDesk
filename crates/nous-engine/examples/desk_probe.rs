@@ -799,6 +799,137 @@ async fn history_scenario_checks(client: &EngineClient) {
         "history.unread.waterline",
         format!("{:?}", unread.of(1)),
     );
+
+    // ── Desk#100：分页（`?limit=&cursor=`）────────────────────────────────
+    //
+    // faux 场景 seed 不出 1000 条 entry（这条会话一共 3 条：21 / 20 / 10），所以走
+    // 「小 limit 多页」的等价证明：一页 2 条 → 2 页（最后一页不满），逐页翻到
+    // `next == null`，拼起来必须与「一次性拉全」**同一份列表**。Desk 侧翻正之后
+    // `history::merge` 按 id 幂等前插 —— 拼起来等同全量，就是「目录的
+    // `entry_index` 不错位」在协议层能拿到的那份证据。1000 条那档由
+    // `crates/nousdesk/src/paging.rs` 的单测覆盖（100 条一页 × 7 页）。
+    let full: Vec<serde_json::Value> = entries.items.iter().map(|e| e.id.clone()).collect();
+    let total = full.len();
+    const PAGE: usize = 2;
+    let mut pages = 0usize;
+    let mut paged: Vec<serde_json::Value> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut first_next: Option<serde_json::Value> = None;
+    let mut per_page_desc = true;
+    let mut page_lens: Vec<usize> = Vec::new();
+    loop {
+        let page = client
+            .entries_page(1, Some(PAGE), cursor.as_deref())
+            .await
+            .expect("分页读得到");
+        pages += 1;
+        if pages > 100 {
+            // 游标不推进就会在这儿打转：宁可红，别把探针挂死。
+            assert_line(false, "history.page.converges", format!("翻了 {pages} 页"));
+        }
+        page_lens.push(page.items.len());
+        let ids: Vec<serde_json::Value> = page.items.iter().map(|e| e.id.clone()).collect();
+        per_page_desc &= ids.windows(2).all(|pair| {
+            matches!((pair[0].as_i64(), pair[1].as_i64()), (Some(a), Some(b)) if a > b)
+        });
+        paged.extend(ids);
+        let next = page.next.clone();
+        if pages == 1 {
+            first_next = next.clone();
+        }
+        match next.as_ref() {
+            // 游标不透明：**原样**回传（客户端不解码，见 `wire.md`）。
+            Some(serde_json::Value::String(text)) if !text.is_empty() => {
+                cursor = Some(text.clone());
+            }
+            None => break,
+            other => {
+                assert_line(false, "history.page.cursor-shape", format!("{other:?}"));
+                break;
+            }
+        }
+    }
+    assert_line(
+        pages == total.div_ceil(PAGE) && pages >= 2,
+        "history.page.pages",
+        format!("{pages} 页（total={total} limit={PAGE}）"),
+    );
+    assert_line(
+        first_next.is_some(),
+        "history.page.first-has-next",
+        format!("total={total} limit={PAGE} next={first_next:?}"),
+    );
+    assert_line(
+        per_page_desc,
+        "history.page.desc-per-page",
+        format!("{pages} 页，每页内新的在前"),
+    );
+    assert_line(
+        paged.len() == total,
+        "history.page.count",
+        format!("逐页 {} 条 / 一次性 {total} 条", paged.len()),
+    );
+    let unique: std::collections::HashSet<String> =
+        paged.iter().map(|id| id.to_string()).collect();
+    assert_line(
+        unique.len() == paged.len(),
+        "history.page.no-duplicate",
+        format!("{} 条不重 / 共 {}", unique.len(), paged.len()),
+    );
+    // 逐页拼起来 == 一次性拉全：Desk 翻正之后按 id 前插，顺序唯一 ⇒ 目录不错位。
+    assert_line(
+        paged == full,
+        "history.page.concat-equals-full",
+        format!("第 1 条 {:?} / 最后 1 条 {:?}", paged.first(), paged.last()),
+    );
+    let last_len = page_lens.last().copied().unwrap_or(0);
+    assert_line(
+        last_len < PAGE,
+        "history.page.last-short",
+        format!("最后一页 {last_len} 条（不满一页 = next == null 才停）"),
+    );
+    // 最旧那条是**公开** kind：分页不把内部 record 带进来（A10 判据 11 的时间轴）。
+    let oldest_kind = entries
+        .items
+        .last()
+        .map(|e| e.kind.clone())
+        .unwrap_or_default();
+    assert_line(
+        PUBLIC.contains(&oldest_kind.as_str()),
+        "history.page.oldest-public-kind",
+        oldest_kind.clone(),
+    );
+    // 上限：超 1000 截断**不报错**（客户端不该自己算上限）。
+    let capped = client
+        .entries_page(1, Some(100_000), None)
+        .await
+        .expect("limit 超上限不该报错");
+    assert_line(
+        capped.items.len() == total,
+        "history.page.limit-cap",
+        format!("limit=100000 → {} 条 / 共 {total}", capped.items.len()),
+    );
+    // 负向：伪造的游标 / limit=0 是 400 —— 客户端不许当成功（`wire.md`）。
+    let forged = client.entries_page(1, None, Some("d-not-a-cursor")).await;
+    let forged_status = match &forged {
+        Err(EngineError::Engine { status, .. }) => Some(*status),
+        _ => None,
+    };
+    assert_line(
+        forged_status == Some(400),
+        "history.page.bad-cursor-400",
+        format!("{forged:?}"),
+    );
+    let zero = client.entries_page(1, Some(0), None).await;
+    let zero_status = match &zero {
+        Err(EngineError::Engine { status, .. }) => Some(*status),
+        _ => None,
+    };
+    assert_line(
+        zero_status == Some(400),
+        "history.page.zero-limit-400",
+        format!("{zero:?}"),
+    );
 }
 
 /// Desk-A2（#81）：工具时间线场景的引擎侧断言（`--tools` 模式）。
