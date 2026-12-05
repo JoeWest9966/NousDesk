@@ -50,6 +50,29 @@ pub struct NavRound {
     pub boundary: Option<BoundaryKind>,
     /// 这一轮不是用户发起的（`continue` / 后台任务续写），没有用户消息可跳。
     pub synthetic: bool,
+    /// Desk-A6R2（#94）：这一轮**整轮**都不在当前分支的模型上下文里时的成因。
+    /// `None` = 至少有一条正文在上下文里（部分排除不算整轮灰）。
+    pub gray: Option<GrayCause>,
+    /// 连续灰段号：相邻、同成因的灰轮**共用一个号**（判据 3 的「合并」）。
+    /// UI 画一条带，不画 N 块；不同成因 / 中间夹着非灰轮就换号。
+    pub gray_segment: Option<usize>,
+    /// 这一轮里被条目级排除的正文条目数（部分排除也数）。#95 用它标
+    /// 「N 条已排除」，不靠 UI 再数一遍。reset 灰因不计在这里（两件事）。
+    pub excluded: usize,
+}
+
+/// 灰段成因（Desk-A6R2 / #94 判据 3）。**两种不许混称**：
+/// 它们表达的是两件不同的事，画法可以像，恢复方式完全不同。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrayCause {
+    /// 在当前上下文起点（`snapshot.context.startEntryId`）**之前**：reset 开的
+    /// 新上下文（compaction 也移动这个下界 —— 二者共用同一个边界概念，
+    /// 这里不新增第二种边界）。恢复方式是从旧上下文 fork / 往回翻，不是「恢复条目」。
+    Reset,
+    /// 被**条目级排除**（`contextExcluded`）从当前分支的模型上下文里拿掉：
+    /// 条目还在库里、还能读，用 `POST …/context/exclusions` 的 restore 恢复。
+    /// **不是删除、不是归档**（#94 判据 6）。
+    Excluded,
 }
 
 /// 一组（一天，或者「更早」）。
@@ -72,16 +95,28 @@ pub fn main_from(len: usize) -> usize {
 /// `times` 是「entry id → epoch ms」，来自 SSE snapshot；查不到的就是 `None`。
 /// `read_at` / `has_unread` 决定要不要画红点：**没未读就一个都不标**，
 /// 水位的真相在引擎那边（见 `UnreadState`），客户端不数数。
+///
+/// `context_start` 是 `snapshot.context.startEntryId`（`None` = 从第一条起）；
+/// 起点之前的轮整轮灰（[`GrayCause::Reset`]）。条目级排除（[`GrayCause::Excluded`]）
+/// 直接从每条 entry 的 `contextExcluded` 投影读 —— **不存第二份排除表**。
 pub fn build_nav(
     entries: &[Entry],
     times: &HashMap<String, i64>,
     read_at: Option<i64>,
     has_unread: bool,
+    context_start: Option<i64>,
 ) -> Vec<NavDay> {
     // 一轮的构建器：`NavRound` 是输出形状，工具去重 / 计数在本地攒。
     struct Round {
         round: NavRound,
         tool_keys: Vec<String>,
+        /// 这一轮里参与灰态判定的正文条目数（不含内部 / 审计 / 边界）。
+        chat_entries: usize,
+        /// 其中不在当前上下文里的条数。
+        gray_entries: usize,
+        /// 第一条灰条目的成因；`mixed` = 一轮里混了两种成因（整轮不算灰，换段）。
+        first_gray: Option<GrayCause>,
+        mixed: bool,
     }
 
     impl Round {
@@ -107,8 +142,30 @@ pub fn build_nav(
                     reset: boundary == Some(BoundaryKind::Reset),
                     boundary,
                     synthetic,
+                    gray: None,
+                    gray_segment: None,
+                    excluded: 0,
                 },
                 tool_keys: Vec::new(),
+                chat_entries: 0,
+                gray_entries: 0,
+                first_gray: None,
+                mixed: false,
+            }
+        }
+
+        /// 记账一条正文条目的灰态（#94）：整轮灰才给 `gray`，部分排除只报条数。
+        fn account(&mut self, cause: Option<GrayCause>) {
+            self.chat_entries += 1;
+            let Some(cause) = cause else { return };
+            self.gray_entries += 1;
+            match self.first_gray {
+                None => self.first_gray = Some(cause),
+                Some(seen) if seen != cause => self.mixed = true,
+                _ => {}
+            }
+            if cause == GrayCause::Excluded {
+                self.round.excluded += 1;
             }
         }
 
@@ -118,6 +175,9 @@ pub fn build_nav(
             round.after_read = has_unread
                 && read_at.is_some()
                 && round.at.is_some_and(|t| t > read_at.unwrap_or(i64::MAX));
+            if self.chat_entries > 0 && self.gray_entries == self.chat_entries && !self.mixed {
+                round.gray = self.first_gray;
+            }
             round
         }
     }
@@ -130,8 +190,9 @@ pub fn build_nav(
 
     for (i, entry) in entries.iter().enumerate() {
         let kind = classify(&entry.kind);
-        if kind == Kind::Internal {
+        if matches!(kind, Kind::Internal | Kind::ContextEdit) {
             // 文档 / 任务 record 冒进了 entries：不是聊天，不切轮、不计数。
+            // 审计记录（`pi.context-edit`）同理：灰态在目标条目上，这条自己不占轮。
             continue;
         }
         if let Some(boundary) = kind.boundary() {
@@ -144,6 +205,7 @@ pub fn build_nav(
         }
         let id = entry_key(&entry.id);
         let at = times.get(&id).copied();
+        let gray = gray_cause(entry, context_start);
         if kind == Kind::User {
             if let Some(done) = cur.take() {
                 rounds.push(done.finish(read_at, has_unread));
@@ -163,11 +225,9 @@ pub fn build_nav(
                 pending.take(),
                 false,
             ));
-            continue;
-        }
-        // 非用户 entry：没有当前轮就表明这是 `continue` / 后台续写起的一轮
-        // （没有用户消息可挂）。目录里给它一行，而不是把这些 entry 整段吞掉。
-        if cur.is_none() {
+        } else if cur.is_none() {
+            // 非用户 entry：没有当前轮就表明这是 `continue` / 后台续写起的一轮
+            // （没有用户消息可挂）。目录里给它一行，而不是把这些 entry 整段吞掉。
             cur = Some(Round::new(
                 rounds.len(),
                 i,
@@ -180,7 +240,9 @@ pub fn build_nav(
         let Some(round) = cur.as_mut() else {
             continue;
         };
+        round.account(gray);
         match kind {
+            Kind::User => {}
             Kind::Assistant => {
                 round.round.assistants += 1;
                 if entry.text.as_deref().is_some_and(|t| t.contains("```")) {
@@ -202,11 +264,34 @@ pub fn build_nav(
             Kind::System => round.round.writes += 1,
             // 未知公开 kind：保留在轮里（没有独立计数），不丢事实。
             Kind::Unknown => {}
-            Kind::User | Kind::Reset | Kind::Compaction | Kind::Internal => unreachable!(),
+            Kind::Reset | Kind::Compaction | Kind::Internal | Kind::ContextEdit => {
+                unreachable!()
+            }
         }
     }
     if let Some(done) = cur {
         rounds.push(done.finish(read_at, has_unread));
+    }
+
+    // 判据 3：连续、同成因的灰轮共用一个段号；中间夹一条非灰轮就换段。
+    let mut last_gray: Option<(GrayCause, usize)> = None;
+    let mut next_segment = 0usize;
+    for round in &mut rounds {
+        match round.gray {
+            Some(cause) => {
+                let segment = match last_gray {
+                    Some((seen, segment)) if seen == cause => segment,
+                    _ => {
+                        let segment = next_segment;
+                        next_segment += 1;
+                        segment
+                    }
+                };
+                round.gray_segment = Some(segment);
+                last_gray = Some((cause, segment));
+            }
+            None => last_gray = None,
+        }
     }
 
     // 按时间顺序分组，相邻的同Label合成一组；「更早」永远排最前。
@@ -238,6 +323,22 @@ pub fn build_nav(
         );
     }
     out
+}
+
+/// 这条 entry 在不在当前分支的模型上下文里；不在就给成因（#94）。
+///
+/// 两种成因分开：起点之前（[`GrayCause::Reset`]）与条目级排除
+/// （[`GrayCause::Excluded`]）。**不新增第二个边界概念** —— 起点就是引擎
+/// `snapshot.context.startEntryId` 那一个下界（reset / compaction 共用）。
+/// #95 起也由 `context_edit.rs` 复用（目录勾选 / 气泡灰标 / 可恢复集合都得跟
+/// 这里判同一个成因），所以是 `pub(crate)` —— **判定只有这一份**。
+pub(crate) fn gray_cause(entry: &Entry, context_start: Option<i64>) -> Option<GrayCause> {
+    if let (Some(start), Some(id)) = (context_start, entry.id.as_i64())
+        && id < start
+    {
+        return Some(GrayCause::Reset);
+    }
+    entry.context_excluded().then_some(GrayCause::Excluded)
 }
 
 /// 当前活跃这一轮从哪条 entry 起（KEEP=12 不许把正在跑的那轮截掉）。
@@ -361,7 +462,7 @@ mod tests {
             e(4, "pi.user", "新对话"),
             e(5, "pi.assistant", "新回答"),
         ];
-        let days = build_nav(&es, &HashMap::new(), None, false);
+        let days = build_nav(&es, &HashMap::new(), None, false, None);
         let mut all: Vec<_> = days.iter().flat_map(|g| g.rounds.iter()).collect();
         all.sort_by_key(|r| r.index);
         assert_eq!(all.len(), 2, "reset 不额外占一轮");
@@ -375,7 +476,7 @@ mod tests {
     #[test]
     fn 无交接说明的_reset_也切轮() {
         let es = vec![e(1, "pi.user", "旧"), e(2, "pi.reset", ""), e(3, "pi.user", "新")];
-        let days = build_nav(&es, &HashMap::new(), None, false);
+        let days = build_nav(&es, &HashMap::new(), None, false, None);
         let mut all: Vec<_> = days.iter().flat_map(|g| g.rounds.iter()).collect();
         all.sort_by_key(|r| r.index);
         assert_eq!(all.len(), 2);
@@ -397,7 +498,7 @@ mod tests {
             ("1".into(), 1_700_000_000_000),
             ("4".into(), 1_700_000_000_001),
         ]);
-        let days = build_nav(&es, &times, Some(1_700_000_000_000), true);
+        let days = build_nav(&es, &times, Some(1_700_000_000_000), true, None);
         // 没时间的第三轮被排到最前（「更早」组），所以按轮次号找，不按下标。
         let mut all: Vec<_> = days.iter().flat_map(|g| g.rounds.iter()).collect();
         all.sort_by_key(|r| r.index);
@@ -415,7 +516,7 @@ mod tests {
         let now = Local::now().timestamp_millis();
         let es = vec![e(1, "pi.user", "老"), e(2, "pi.user", "新")];
         let times = HashMap::from([("2".into(), now)]);
-        let days = build_nav(&es, &times, None, false);
+        let days = build_nav(&es, &times, None, false, None);
         assert_eq!(days[0].label, "更早");
         assert_eq!(days[1].label, "今天");
         assert_eq!(day_label(None, now), "更早");
@@ -427,11 +528,11 @@ mod tests {
     fn 没未读不标红点() {
         let es = vec![e(1, "pi.user", "问"), e(2, "pi.assistant", "答")];
         let times = HashMap::from([("1".into(), 1_700_000_000_000)]);
-        let a = build_nav(&es, &times, Some(1), false);
+        let a = build_nav(&es, &times, Some(1), false, None);
         assert!(a.iter().all(|g| g.rounds.iter().all(|r| !r.after_read)));
-        let b = build_nav(&es, &times, Some(1), true);
+        let b = build_nav(&es, &times, Some(1), true, None);
         assert!(b[0].rounds[0].after_read);
-        let c = build_nav(&es, &times, None, true);
+        let c = build_nav(&es, &times, None, true, None);
         assert!(!c[0].rounds[0].after_read, "没水位就别猜");
     }
 
@@ -446,7 +547,7 @@ mod tests {
     #[test]
     fn 空正文的用户消息仍占一轮() {
         let es = vec![e(1, "pi.user", ""), e(2, "pi.assistant", "答")];
-        let days = build_nav(&es, &HashMap::new(), None, false);
+        let days = build_nav(&es, &HashMap::new(), None, false, None);
         assert_eq!(days[0].rounds[0].text, "（空消息）");
     }
 
@@ -457,7 +558,7 @@ mod tests {
             e(2, "pi.assistant", "**结论**：能上。\n第二行"),
             e(3, "pi.user", "再问"),
         ];
-        let days = build_nav(&es, &HashMap::new(), None, false);
+        let days = build_nav(&es, &HashMap::new(), None, false, None);
         let mut all: Vec<_> = days.iter().flat_map(|g| g.rounds.iter()).collect();
         all.sort_by_key(|r| r.index);
         let p = answer_preview(&es, all[0], &days).unwrap();
@@ -490,7 +591,7 @@ mod tests {
             tool(6, "call-b"),
             tool(7, "call-a"), // 同一 callId 的结果重放：不涨
         ];
-        let days = build_nav(&es, &HashMap::new(), None, false);
+        let days = build_nav(&es, &HashMap::new(), None, false, None);
         let all: Vec<_> = days.iter().flat_map(|g| g.rounds.iter()).collect();
         assert_eq!(all.len(), 1, "afterRun / 多段回答都属于同一轮");
         assert_eq!(all[0].assistants, 2);
@@ -507,7 +608,7 @@ mod tests {
             tool(2, "call-a"),
             e(3, "pi.user", "下一问"),
         ];
-        let days = build_nav(&es, &HashMap::new(), None, false);
+        let days = build_nav(&es, &HashMap::new(), None, false, None);
         let mut all: Vec<_> = days.iter().flat_map(|g| g.rounds.iter()).collect();
         all.sort_by_key(|r| r.index);
         assert_eq!(all.len(), 2);
@@ -528,7 +629,7 @@ mod tests {
             e(3, "pi.system", "系统提示已更新"),
             e(4, "pi.user", "再问"),
         ];
-        let days = build_nav(&es, &HashMap::new(), None, false);
+        let days = build_nav(&es, &HashMap::new(), None, false, None);
         let mut all: Vec<_> = days.iter().flat_map(|g| g.rounds.iter()).collect();
         all.sort_by_key(|r| r.index);
         assert_eq!(all.len(), 2);
@@ -547,7 +648,7 @@ mod tests {
             e(3, "pi.compaction", "<summary>旧上下文摘要</summary>"),
             e(4, "pi.user", "压缩后第一问"),
         ];
-        let days = build_nav(&es, &HashMap::new(), None, false);
+        let days = build_nav(&es, &HashMap::new(), None, false, None);
         let mut all: Vec<_> = days.iter().flat_map(|g| g.rounds.iter()).collect();
         all.sort_by_key(|r| r.index);
         assert_eq!(all.len(), 2, "摘要 entry 不额外占一轮");
@@ -565,11 +666,153 @@ mod tests {
             e(3, "pi.memo", "secret"),
             e(4, "pi.assistant", "答"),
         ];
-        let days = build_nav(&es, &HashMap::new(), None, false);
+        let days = build_nav(&es, &HashMap::new(), None, false, None);
         let all: Vec<_> = days.iter().flat_map(|g| g.rounds.iter()).collect();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].assistants, 1);
         assert_eq!(all[0].text, "问");
+    }
+
+    /// 一条不在当前上下文里的目标（引擎投影形状：`contextExcluded` + 谁排除的）。
+    fn gray(mut entry: Entry, by: i64) -> Entry {
+        entry
+            .extra
+            .insert("contextExcluded".into(), serde_json::Value::Bool(true));
+        entry
+            .extra
+            .insert("contextExcludedBy".into(), json!(by));
+        entry
+    }
+
+    fn rounds_of(days: &[NavDay]) -> Vec<&NavRound> {
+        let mut all: Vec<_> = days.iter().flat_map(|g| g.rounds.iter()).collect();
+        all.sort_by_key(|r| r.index);
+        all
+    }
+
+    /// Desk-A6R2（#94）判据 3：连续被排除的条目按 entry 顺序合并成**一个灰段** ——
+    /// 三个整轮都灰，共享同一个 `gray_segment`，目录画一条带而不是三块。
+    #[test]
+    fn 连续排除段合并成一个灰段() {
+        let es = vec![
+            gray(e(1, "pi.user", "一"), 50),
+            gray(e(2, "pi.assistant", "答一"), 50),
+            gray(e(3, "pi.user", "二"), 50),
+            gray(e(4, "pi.assistant", "答二"), 50),
+            gray(e(5, "pi.user", "三"), 50),
+            gray(e(6, "pi.assistant", "答三"), 50),
+        ];
+        let days = build_nav(&es, &HashMap::new(), None, false, None);
+        let all = rounds_of(&days);
+        assert_eq!(all.len(), 3);
+        for round in &all {
+            assert_eq!(round.gray, Some(GrayCause::Excluded), "整轮都排除 = 灰轮");
+            assert_eq!(round.gray_segment, Some(0), "连续灰轮共用一个段号");
+        }
+        assert_eq!(all[0].excluded, 2, "这一轮有 2 条被排除的正文条目");
+    }
+
+    /// 判据 3：reset 灰段沿用 `context.startEntryId` —— 起点之前的轮整轮灰；
+    /// 起点那条及其之后不灰（排除集合与起点是两件事）。
+    #[test]
+    fn 起点之前的轮是_reset_灰因() {
+        let es = vec![
+            e(1, "pi.user", "旧一"),
+            e(2, "pi.assistant", "旧答一"),
+            e(3, "pi.user", "旧二"),
+            e(4, "pi.assistant", "旧答二"),
+            e(5, "pi.user", "新上下文第一问"),
+            e(6, "pi.assistant", "新答"),
+        ];
+        let days = build_nav(&es, &HashMap::new(), None, false, Some(5));
+        let all = rounds_of(&days);
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].gray, Some(GrayCause::Reset));
+        assert_eq!(all[1].gray, Some(GrayCause::Reset));
+        assert_eq!(all[0].gray_segment, all[1].gray_segment, "同一段旧上下文合并");
+        assert_eq!(all[2].gray, None, "起点那轮在新上下文里");
+        assert_eq!(all[2].excluded, 0);
+    }
+
+    /// 判据 3：两种灰因**不许合并** —— 相邻的「起点之前」与「条目级排除」
+    /// 是两个段，`gray` 也不同。
+    #[test]
+    fn reset_灰段与挑选灰段分开标记() {
+        let es = vec![
+            e(1, "pi.user", "旧一"),
+            e(2, "pi.assistant", "旧答一"),
+            gray(e(3, "pi.user", "二"), 50),
+            gray(e(4, "pi.assistant", "答二"), 50),
+        ];
+        let days = build_nav(&es, &HashMap::new(), None, false, Some(3));
+        let all = rounds_of(&days);
+        assert_eq!(all[0].gray, Some(GrayCause::Reset));
+        assert_eq!(all[1].gray, Some(GrayCause::Excluded));
+        assert_ne!(
+            all[0].gray_segment, all[1].gray_segment,
+            "成因不同就是两个灰段，不许并成一条"
+        );
+    }
+
+    /// 部分排除的轮**不算整轮灰**（不能把整轮都画灰），但排除条数要报出来 ——
+    /// #95 画「N 条已排除」用它，不靠 UI 再数一遍。
+    #[test]
+    fn 部分排除只报条数不整轮灰() {
+        let es = vec![
+            e(1, "pi.user", "问"),
+            gray(e(2, "pi.assistant", "答"), 50),
+            e(3, "pi.user", "再问"),
+            e(4, "pi.assistant", "再答"),
+        ];
+        let days = build_nav(&es, &HashMap::new(), None, false, None);
+        let all = rounds_of(&days);
+        assert_eq!(all[0].gray, None, "还有一条在上下文里");
+        assert_eq!(all[0].excluded, 1);
+        assert_eq!(all[0].gray_segment, None);
+        assert_eq!(all[1].excluded, 0);
+    }
+
+    /// 判据：restore 之后灰段消失（重建目录 = 读当前投影，没有第二份排除表）。
+    #[test]
+    fn restore_后灰段消失() {
+        let mut es = vec![
+            gray(e(1, "pi.user", "问"), 50),
+            gray(e(2, "pi.assistant", "答"), 50),
+        ];
+        let before = build_nav(&es, &HashMap::new(), None, false, None);
+        assert_eq!(rounds_of(&before)[0].gray, Some(GrayCause::Excluded));
+        for entry in &mut es {
+            entry
+                .extra
+                .insert("contextExcluded".into(), serde_json::Value::Bool(false));
+            entry
+                .extra
+                .insert("contextExcludedBy".into(), serde_json::Value::Null);
+        }
+        let after = build_nav(&es, &HashMap::new(), None, false, None);
+        assert_eq!(rounds_of(&after)[0].gray, None);
+        assert_eq!(rounds_of(&after)[0].excluded, 0);
+    }
+
+    /// `pi.context-edit` 是审计记录：不占轮、不切轮、不进计数。
+    #[test]
+    fn 上下文编辑不占一轮() {
+        let audit = Entry {
+            id: json!(3),
+            kind: "pi.context-edit".into(),
+            text: Some(String::new()),
+            parent: None,
+            extra: HashMap::from([(
+                "edits".into(),
+                json!([{ "action": "omit", "target": 2 }]),
+            )]),
+        };
+        let es = vec![e(1, "pi.user", "问"), e(2, "pi.assistant", "答"), audit, e(4, "pi.user", "再问")];
+        let days = build_nav(&es, &HashMap::new(), None, false, None);
+        let all = rounds_of(&days);
+        assert_eq!(all.len(), 2, "审计记录不额外占一轮");
+        assert_eq!(all[0].text, "问");
+        assert_eq!(all[0].assistants, 1);
     }
 
     /// 判据 5：KEEP=12 的裁剪不许藏掉当前活跃 run 的起点；

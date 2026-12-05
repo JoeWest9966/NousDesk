@@ -49,6 +49,8 @@ mod export;
 mod fonts;
 // Desk-A10（#89）：历史 / 目录 / 导出 / 搜索对新增 entry 类型的一致口径。
 mod history;
+// Desk-A6R3（#95）：上下文条目级管理（挑选态 · 请求装配 · 回执口径）。
+mod context_edit;
 mod link_bar;
 mod live;
 mod list_action_icons;

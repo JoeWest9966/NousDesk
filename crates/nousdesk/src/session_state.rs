@@ -291,10 +291,7 @@ impl SessionState {
     /// 新上下文第一条 entry 的 durable id。`None` = 从第一条 entry 起（没 reset /
     /// compaction 过）。UI 拿它画上下文分隔线：历史里 id 等于它的那条就是边界。
     /// **本地不存第二份边界表** —— 重启后从快照恢复的就是同一个切点。
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Desk-A6 UI 渲染分隔线（demo 定案后消费）")
-    )]
+    /// Desk-A6R2（#94）：目录的「起点之前」灰段消费它（`session_nav::build_nav`）。
     pub fn context_start_entry_id(&self) -> Option<i64> {
         self.context.as_ref().and_then(|c| c.start_entry_id)
     }
@@ -659,7 +656,13 @@ impl SessionState {
             SseEvent::TaskFailed { message, task_id } => {
                 self.attribute_failure(task_id.as_ref(), message.as_deref().unwrap_or("任务挂了"))
             }
-            // 别的标签页加的东西：历史重拉会带上，不在这里塞 entry。
+            // 别的标签页加的东西：历史会带上（`Live` 的 `pending_history`），
+            // 不在这里塞 entry —— 状态机不存第二份历史。
+            //
+            // Desk-A6R2（#94）：`pi.context-edit` 的 `edits` 也走这一帧，落点在
+            // `history::merge` → `history::project_context_edit`（写条目上的引擎投影
+            // 字段）。这里**不**记一份排除集合：灰态的真相是每条 entry 的
+            // `contextExcluded` / `contextExcludedBy`，重连快照按 id 覆盖掉（`merge`）。
             SseEvent::EntryAppended { .. } => false,
             SseEvent::Snapshot(_) => {
                 log::warn!("snapshot 走了 apply_event（应该走 apply_snapshot）");

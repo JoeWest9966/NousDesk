@@ -36,6 +36,9 @@ use nous_engine::types::Skill;
 /// `/` 命令要做的事。**只是标签**：真正干活的在 `app.rs`，这里不碰 HTTP。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
+    /// Desk-A6R3（#95）：进入目录勾选模式（条目级排除 / 恢复的键盘入口）。
+    /// 引擎没声明 `contextExclusions` 就整条灰掉，理由照抄能力表。
+    Context,
     /// 立即压缩当前上下文（手动触发器）。端点在插件：引擎没声明 `manual`
     /// 就整条灰掉，理由照抄能力表。
     Compact,
@@ -59,7 +62,13 @@ pub struct Spec {
 }
 
 /// 内置命令表。顺序 = 面板里的顺序（`/compact` 在最上：这是本票的主入口）。
-pub const COMMANDS: [Spec; 5] = [
+pub const COMMANDS: [Spec; 6] = [
+    Spec {
+        name: "/context",
+        desc: "进入目录勾选模式：单删 / 勾选批量排除或恢复",
+        args: "键盘 · 排除走引擎",
+        action: Action::Context,
+    },
     Spec {
         name: "/compact",
         desc: "立即压缩当前上下文（手动触发，走引擎）",
@@ -529,7 +538,8 @@ mod tests {
         let names = |q: &str| -> Vec<&'static str> {
             matches(q).into_iter().map(|s| s.name).collect()
         };
-        assert_eq!(names("").len(), 5, "空查询列全部");
+        assert_eq!(names("").len(), 6, "空查询列全部");
+        assert_eq!(names("context"), vec!["/context"]);
         assert_eq!(names("compact"), vec![
             "/compact",
             "/compact status",
@@ -554,10 +564,10 @@ mod tests {
     fn 行序_命令在前技能在后() {
         let skills = vec![skill("deep-dive"), skill("weekly")];
         let r = rows("", skills.clone());
-        assert_eq!(r.rows.len(), 5 + 2);
+        assert_eq!(r.rows.len(), 6 + 2);
         assert_eq!(r.skills, 2);
         assert!(matches!(r.rows[0], Row::Command(_)));
-        assert!(matches!(r.rows[5], Row::Skill(_)));
+        assert!(matches!(r.rows[6], Row::Skill(_)));
         // `/compact` 精确命中后只剩命令。
         let r = rows("compact", skills);
         assert_eq!(r.rows.len(), 5);
@@ -574,7 +584,7 @@ mod tests {
             Enter::Run(Action::Status)
         ));
         assert!(matches!(enter(&r.rows, 0, &manual_off), Enter::Run(Action::Status)));
-        assert!(matches!(enter(&r.rows, 9, &open), Enter::Nothing));
+        assert!(matches!(enter(&r.rows, 10, &open), Enter::Nothing));
 
         let r = rows("compact", vec![]);
         assert!(matches!(
@@ -584,7 +594,7 @@ mod tests {
         assert!(matches!(enter(&r.rows, 0, &open), Enter::Run(Action::Compact)));
 
         let r = rows("", vec![skill("deep-dive")]);
-        assert!(matches!(enter(&r.rows, 5, &open), Enter::Skill(5)));
+        assert!(matches!(enter(&r.rows, 6, &open), Enter::Skill(6)));
     }
 
     #[test]
@@ -602,8 +612,8 @@ mod tests {
 
         let r = rows("", vec![skill("deep-dive")]);
         p.cursor = 0;
-        assert_eq!(p.complete(&r.rows).as_deref(), Some("/compact"));
-        p.cursor = 5;
+        assert_eq!(p.complete(&r.rows).as_deref(), Some("/context"));
+        p.cursor = 6;
         assert_eq!(p.complete(&r.rows).as_deref(), Some("/deep-dive"));
         p.cursor = 99;
         assert!(p.complete(&r.rows).is_none());
@@ -615,7 +625,18 @@ mod tests {
         names.sort();
         names.dedup();
         assert_eq!(names.len(), COMMANDS.len());
-        assert_eq!(COMMANDS.len(), 5);
+        assert_eq!(COMMANDS.len(), 6);
+    }
+
+    /// Desk-A6R3（#95）：`/context` 也吃能力门 —— 关了就 Blocked，与 Compact 同一条口径。
+    #[test]
+    fn context_命令也吃能力门() {
+        let gate =
+            |action: Action| (action == Action::Context).then(|| "服务端未声明这个功能".to_string());
+        let r = rows("context", vec![]);
+        assert_eq!(r.rows.len(), 1);
+        assert!(matches!(enter(&r.rows, 0, &gate), Enter::Blocked(_)));
+        assert!(matches!(enter(&r.rows, 0, &open), Enter::Run(Action::Context)));
     }
 
     fn skill(name: &str) -> nous_engine::types::Skill {

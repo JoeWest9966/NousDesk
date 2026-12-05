@@ -3825,3 +3825,135 @@ terminate 轮 run.last）未由产物覆盖，如实记。
 3. `ext_history::kind_has_history` 从「只认启用中」放宽到「在私库里发布过」
    （启用中 / 已停止 / 需重编）：回滚是 git 动作，跟进程起没起来无关；否则新拆出的
    两档会被写成「这条不在私库里（…加载失败），没有历史可回」。
+
+---
+
+## Desk-A6R1（#93）：上下文条目级排除 · 只有哑协议层与能力门（2026-12-09）
+
+- **选了什么**：
+  1. **只做协议层与能力门**。`nous-engine` 加 `POST /v1/sessions/{id}/context/exclusions`
+     的请求 / 回执 / 失败拆包（`nous_engine::context`）+ `AgentFeatures::context_exclusions`
+     + `Entry::context_excluded` / `context_excluded_by`；`nousdesk` 加唯一
+     `Feature::ContextExclusions`（进 `Feature::AGENT`、`feature_for_path` 认这条路径）。
+     **不存本地 excluded ids、不做数据层呈现、不做 UI 外观**（那是 #94 / #92 / #95）。
+  2. **忙时 409、不排队**（内核 Nous#167 的语义，Desk 只是不跟它抢生意）：排除改变的是
+     **下一轮**的取材，轮到一半改它只会让人看不懂这一轮的答案。协议层把三档拒绝拆成
+     `ContextRefusalKind::{Invalid, MissingSession, Busy}`：`Invalid` 改请求、
+     `MissingSession` 不许当成功、`Busy` 等这一轮跑完再发（`requestId` 可复用）。
+     `EngineError::retryable()` 对 409 本来就是 false —— **不许**在调用方无条件退避重发。
+  3. **引擎未上线期间登记等票**：`dead_paths.rs` 的 `DeadPath::wait(…, "Nous#167")`，
+     **不**同时进 `ENGINE_ROUTES`。这条与 reset（`Nous#137`）同一个处置：等票期不进
+     `CLIENT_PATHS`（那张表是活路径清单），只进等票台账 —— 源码字面量审计照样把它算进账。
+- **为什么**：
+  - 协议层哑：排除状态是引擎算完的投影（latest-wins 的 `omit` / `replace` 在审计 entry
+    里），客户端再存一份就是第三个真相；重放 / 崩溃恢复都会让它和引擎打架。
+  - 能力门单点：`agent_gate` 的 `match` 有 `other =>` catch-all，**漏一格编译不会红**，
+    只会永远判 `Unknown`；所以这条能力同时钉了「声明 true 亮 / false 与没声明都灰」和
+    「按路径判的入口也走这条门」两组判据（`context_exclusions_gate_follows_the_declaration`）。
+  - 等票不改进活路由表：`/v1/_routes` 与 `routes.json` 夹具里都还没有这条，登记成活路由会
+    让「夹具对表」放过它 —— 那正是这张票要防的假绿。
+- **反悔点**：
+  - 引擎把「排队」做成可声明（`whenBusy` 那样的封闭清单）→ 409 的「不排队」要跟着改，
+    这条决策作废（届时 `ContextRefusal::wait_for_idle` 的语义也要重写）。
+  - 引擎上线这条端点 → `dead_paths.rs` 那条**整条搬进 `ENGINE_ROUTES`**，同时重抓
+    `routes.json` 与 `fixtures/agent/capabilities-agent.json`（不手改夹具）；
+    `scripts/check-desk.sh` 的 `context.dead-path.not-live` 会在同一刻变红提醒。
+  - 若产品要求「排除即时生效于正在跑的这一轮」→ 那是引擎语义的大改（现状明确不做），
+    客户端一侧不要偷偷实现。
+
+## Desk-A6R2（#94）：上下文条目级排除 · 投影消费、目录灰段与导出双视图（2026-12-11）
+
+- **选了什么**：
+  1. **灰态就是每条 entry 上的引擎投影字段**，不另存一张排除表：
+     `contextExcluded` / `contextExcludedBy` 是唯一真相（快照 / `GET …/entries` 给）。
+     `entry_appended` 的 `pi.context-edit` 帧带**完整 `edits`**，落点放在
+     `history::project_context_edit`：`omit` → `true` + `contextExcludedBy:<审计 id>`，
+     `replace` → `false` / `null`。一帧到位，**不再为灰态发第二次 `GET /v1/entries`**；
+     帧走既有通道、不进 16ms 合帧（只合 `message_update`，一次 POST 一帧）。
+  2. **快照 / `GET …/entries` 是权威面**：带投影键的审计条目**不**按 `edits` 本地推
+     （`project_context_edit` 直接跳过）—— 重连 / resync / fork 后整份盖掉本地灰态。
+     latest-wins 按审计 entry id：目标已被更新的审计决定（`contextExcludedBy` 更大）就不回头。
+  3. `Kind::ContextEdit`：`pi.context-edit` 是公开 entry，但不是聊天正文 —— 不出气泡、
+     不占目录轮、导出只在「完整历史」里留一行审计（`edits` 不在 `/v1/entries` 的投影里，
+     不编它做了什么）。左栏摘要给「上下文条目有调整」。
+  4. 目录 `build_nav(..., context_start)` 给每轮三个派生量：`gray: Option<GrayCause>`
+     （整轮都不在当前分支的模型上下文里时的成因）、`gray_segment`（相邻同成因灰轮的段号，
+     判据「连续灰段合并」）、`excluded`（这一轮被条目级排除的正文条数，部分排除只报数）。
+     两种成因**分开**：`Reset`（`snapshot.context.startEntryId` 之前；reset / compaction
+     共用这一个下界，**不新增第二个边界概念**）与 `Excluded`（条目级排除）。
+  5. 导出 `Opts.view: View::{Full, Active}`，**两种不可混称**：`Full` = 一条不丢 +
+     「⚠ 已从模型上下文排除（审计 #N）—— 条目仍在历史里，可恢复」+ 审计行；
+     `Active` = 只导出 `contextExcluded == false` 的条目、不写标注与审计行。
+     文件头各带视图名；头部「N 条消息」只数真消息（边界 / 审计 / 标注都不算）。
+     `Active` 的口径只按**条目级排除**，reset 边界归目录灰段 —— 不在这里再编一套。
+- **为什么**：
+  - 判据 6「不存第二份排除表」：排除的真相是引擎的 latest-wins 投影；客户端再存一份
+    `excluded_ids`，重连 / fork / 多客户端三个入口都会和引擎打架。写回条目自己的投影字段
+    既满足「一帧更新灰态」，又让快照能整份覆盖。
+  - 两种灰因必须分开：`Reset` 是「这条分支的上下文从哪儿开始」（只能 fork / 往回翻），
+    `Excluded` 是「这一条被拿掉了」（restore 就回来）。合并成一种灰会让用户找不到恢复入口。
+  - 导出是审计面：默认完整历史；「仅有效上下文」是另一个明确选择，不偷偷过滤。
+- **反悔点**：
+  - 引擎若把 `entry_appended` 也改成带投影字段（或新增事件族）→ 本地 `edits` 推导整段删掉，
+    只保留 `project_context_edit` 的「带投影键就跳过」分支（调用方不用改）。
+  - 若产品要求「仅有效上下文」也按 reset 起点裁剪 → 给 `Opts` 加 `context_start` 并让
+    `app.rs` 导出前取 `context.startEntryId`；不要偷偷按 `pi.reset` 位置猜。
+  - 若要显示「这条是谁排除的」之外的审计细节（`replace` 换成了什么）→ 需要引擎在
+    `/v1/entries` 的 `pi.context-edit` items 上投影 `edits`（今天没有），客户端不补。
+
+## Desk-A6R 评审修复（#93 / #94 / #92，2026-12-12）：口径名实、restore 水位、哨兵补齐
+
+- **选了什么**：
+  1. **导出口径按名实取**（评审 SP-2）：`View::Active` 的文件头从「仅有效上下文」改成
+     「仅未排除条目」。它只按**条目级排除**过滤，reset / compaction 起点归目录灰段 ——
+     叫「仅有效上下文」会让人以为这是「模型实际看到什么」，而它会把 reset 之前的整段原文
+     一起导出来。**不改行为**（不接 `context_start`）：上面 #94 的反悔点仍然有效，等产品
+     真要「按模型取材面导出」时再加 `Opts.context_start`，那时名字才配改回去。
+  2. **restore 后留水位、迟到的旧 `omit` 不重新灰化**（评审 SP-5）：引擎投影在「没被排除」
+     时把 `contextExcludedBy` 写回 `null`，「最后一次审计是 13 号 restore」就没有痕迹了；
+     而 `live.rs` 的重复帧去重窗口只有 2048 帧 —— 超窗的旧 `omit` 帧会把刚恢复的条目
+     重新灰掉。加本机键 `history::AUDITED_BY`（`contextAuditedBy`）= 落到这条目标上的
+     **最后一条审计 id**，latest-wins 取 `max(contextExcludedBy, 水位)`。
+     **它不是第二份排除表**：灰态仍然只看 `contextExcluded`，它不参与渲染（不画、不导出、
+     不参与目录），快照 / `GET …/entries` 按 durable id 覆盖时一起被换掉（引擎永远是权威面）。
+  3. **快照口径写清是 merge**（评审 SP-4）：`wire.md` / `history.rs` 里「快照整份替换」改成
+     「按 durable id 覆盖（`history::merge`）+ 快照投影优先」。整份 `replace` 只在首次 / 切
+     会话 / 导出用；SSE 快照走 `merge`，所以同 id 的目标被换、别的条目留着。补一条
+     `live` + `history` 联动的哨兵（`live.rs::重连快照按_durable_id_覆盖同一目标的灰态`）。
+  4. **demo 不掺假**（评审 SP-1 / ST-3）：`demo/desk-a6r-selective` 里「写路径照**已落地**的
+     `POST …/context/exclusions`」改成「按 `Nous#167` 的契约画（**未上线**）」，并补一句
+     「能力声明 false 时入口一律灰；真引擎上今天一律灰」。`preview.html` 用 `build.py` 重拼。
+- **为什么**：
+  - 名字与内容不符等于在验收时骗人（ST-3 是同一条毛病在 demo 里的样子）。
+  - 「迟到帧」不是假想：`live.rs` 自己去重窗口的注释里就写着「很久以前的重复帧不再被拦住」，
+    窗口外唯一的兜底是下一次快照 —— 灰态自己抖一下再纠正，比不许它抖差。
+- **反悔点**：
+  - 引擎哪天把「最后一条审计 id」也投影出来（`contextAuditedBy` 之类）→ 本机水位整段删掉，
+    只读引擎字段（`project_context_edit` 的不变量 2 已经给了「投影面优先」的入口）。
+  - 产品要求导出「模型实际取材面」→ 加 `Opts.context_start`，`Active` 才配叫
+    「仅有效上下文」（届时改回 `label`，并补按 id 裁剪的单测）。
+
+## Desk-A6R3（#95）：上下文条目级管理 UI —— 方案定案与实现选择
+
+**方案定案**：demo 十案里选 **01「目录勾选」**。理由：#92 票面里用户原始设计描述
+（「只删某一条 / 勾选批量、目录列灰化、多条合并灰、reset 整段灰 + 边界、单删只灰
+那一条」）与方案 01 逐条对应；方案 07（命令面板）作为键盘入口并入（`/context`
+进勾选模式），不另开第二块浮层。反悔点：换方案 = 换 `nav_ui.rs` 的行渲染与
+批量条，逻辑层（`context_edit.rs`）与数据层（#94）不动。
+
+**实现选择**：
+
+- 键盘入口走 `/` 命令面板（`/context`）而不是全局快捷键：复用 `command_gate` 的
+  Blocked 通道，「capabilities false 时键盘 Action 被拦」与 Compact 同一条口径，
+  不新增第二套键盘拦截链。Esc 退出勾选模式是唯一的全局键（Clear 不走能力门 ——
+  退出永远可以）。
+- 灰态不进 `ContextEdit`（那是勾选 / 锚 / 回执）：目录列每帧从 `context_map()`
+  现算（`build(&entries, &nav_groups(), context_start)`），气泡灰标走
+  `session_nav::gray_cause`。UI 层零第二份排除表。
+- `⊘`/`↺` 行内钮在能力门关着时不挂点击（灰点），点不动也不冒充可用；批量条同
+  理，`inflight` 时也灰（一次只发一个）。
+- 恢复整段（灰带 ↺）发的是那一段的 `restoreable` 集合 —— 一次请求一次提交，
+  引擎侧 latest-wins（#94 水位）兜迟到帧。
+
+**反悔点**：若后续想要方案 06（暂存托盘）或 10（排除收件箱），勾选集合已经有
+（`Picking.selected`），只差呈现层一块托盘 / 收件箱。
