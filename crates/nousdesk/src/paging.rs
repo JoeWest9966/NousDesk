@@ -446,6 +446,33 @@ mod tests {
         }
     }
 
+    /// 相邻两页**重叠一条**（引擎的游标边界允许重叠）：按 durable id 去重，
+    /// 历史里不许多出一条 —— 主视图宁可少拉一条，也不许同一句话出现两遍。
+    #[test]
+    fn 相邻两页重叠一条不重复() {
+        let mut entries: Vec<Entry> = Vec::new();
+        // 首屏（新的在前）→ 翻正 → 并：4、5。
+        let first: Vec<Entry> = vec![e(5, "pi.assistant", "答二"), e(4, "pi.user", "问二")]
+            .into_iter()
+            .rev()
+            .collect();
+        assert_eq!(history::merge(&mut entries, &first).added, 2);
+        // 第二页把 4 又给了一遍（重叠 1 条）+ 更早的 2、3。
+        let second: Vec<Entry> = vec![
+            e(4, "pi.user", "问二"),
+            e(3, "pi.assistant", "答一"),
+            e(2, "pi.user", "问一"),
+        ]
+        .into_iter()
+        .rev()
+        .collect();
+        let report = history::merge(&mut entries, &second);
+        assert_eq!(report.added, 2, "重叠的那条不算新的");
+        assert_eq!(report.replaced, 1, "同 id 就地换内容，不长第二条");
+        let ids: Vec<i64> = entries.iter().filter_map(|e| e.id.as_i64()).collect();
+        assert_eq!(ids, vec![2, 3, 4, 5]);
+    }
+
     /// 未读只看引擎水位 + entry 时间：前插 100 条旧账之后，原来那几轮的
     /// 「读过没有」不许变（`/v1/unread` 的水位不给客户端改）。
     #[test]
