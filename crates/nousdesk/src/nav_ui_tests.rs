@@ -28,7 +28,6 @@ fn round() -> NavRound {
         writes: 0,
         codes: 0,
         after_read: false,
-        reset: false,
         boundary: None,
         synthetic: false,
         gray: None,
@@ -39,7 +38,6 @@ fn round() -> NavRound {
 
 fn with_boundary(boundary: BoundaryKind) -> NavRound {
     NavRound {
-        reset: boundary == BoundaryKind::Reset,
         boundary: Some(boundary),
         ..round()
     }
