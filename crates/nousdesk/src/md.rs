@@ -62,7 +62,7 @@ use std::sync::{Arc, OnceLock};
 use gpui_kit::base::text::{CodeBlock, TextViewStyle};
 use gpui_kit::*;
 
-/// 微信绿（复制按钮用）。md.rs 得能单独被 example 编进来，所以颜色自己带一份。
+/// 默认强调绿（复制按钮用）。md.rs 得能单独被 example 编进来，所以颜色自己带一份。
 /// 原 `COPY_GREEN = 0x07c160`；由 accent 这个语义槽接管。
 fn copy_green() -> u32 { t().p.accent }
 

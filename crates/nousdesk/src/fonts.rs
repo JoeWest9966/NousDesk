@@ -1,7 +1,7 @@
 //! 随包字体：注册一次，之后 `Skin.font` 才认得那些族名。
 
 /// 随包发的字体。**为什么要有这一层**：`Skin.font` 只能是 GPUI 认得的
-/// 真实族名，而 Tesla 那几套皮用的是 Inter / Manrope / Archivo / JetBrains Mono。
+/// 真实族名，而几套皮用的是 Inter / Manrope / Archivo / JetBrains Mono。
 /// 系统里没装这些名字时，`font_family("Inter")` 会静静退回默认字体 ——
 /// 换皮就只换了颜色。所以把它们嵌进二进制、启动时 `add_fonts` 注册一遍。
 ///

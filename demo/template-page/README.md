@@ -26,7 +26,7 @@ http://localhost:8765/#a2,b3,dark
 ```
 
 
-## 四套 Tesla 方向（skins）
+## 四套 几何极简方向（skins）
 
 ```
 /opt/NousDesk-tpl/demo/template-page/skins-preview.html
@@ -37,7 +37,7 @@ http://localhost:8765/#a2,b3,dark
 | | 名字 | 想做什么 |
 | --- | --- | --- |
 | A | MCU | 纯黑车机屏：全直角、1px 细线、白色只留给值和动作 |
-| B | Site | 特斯拉官网：白底细线、两列网格、字重最轻、靠留白分组 |
+| B | Site | 极简官网：白底细线、两列网格、字重最轻、靠留白分组 |
 | C | Steel | Cybertruck：冷灰 + 2px 结构线、状态做成块 |
 | D | Data | 仪表盘：密度最高、等宽数字、表格化 |
 
@@ -190,7 +190,7 @@ curl -s "$ENG/v1/presets/Session-Template/pending" -o pending-st.json
 | 13 | diff 主视图 | 默认落在 diff 上，表单退到第二 tab |
 | 14 | 三栏 | 目录 / 表单 / 实时 JSON 同时在场 |
 | 15 | 长表单 | 全部字段一屏滚到底，按钮粘底栏 |
-| 16 | Tesla 大字 | 一个值一行大字，看结论不看键名 |
+| 16 | 极简大字 | 一个值一行大字，看结论不看键名 |
 | 17 | 命令面板 | 一行一项，点哪行改哪项 |
 | 18 | 看板 | 横向摊开五个维度，宽窗爽窄窗难受 |
 

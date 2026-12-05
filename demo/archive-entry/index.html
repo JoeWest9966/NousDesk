@@ -633,7 +633,7 @@ function phoneMock(opts) {
 
   const top = el("div", "ph-top");
   top.append(el("span", "", "‹"));
-  top.append(el("span", "", opts.title || "微信"));
+  top.append(el("span", "", opts.title || "桌面 IM"));
   top.append(el("div", "sp"));
   const k = el("div", "k", "⋯");
   top.append(k);
@@ -916,11 +916,11 @@ const mobilePanel = document.getElementById("p-mobile");
 {
   const p = phoneMock({ longPress: true, sheet: true });
   mobilePanel.append(card({
-    title: "H · 长按 → 底部动作面板", tags: ["推荐", "微信习惯"],
+    title: "H · 长按 → 底部动作面板", tags: ["推荐", "通行习惯"],
     why: "按住会话 0.5 秒，底部滑出面板：置顶 / 归档 / 撕原件。",
     hint: "按住任意一条会话不放（鼠标按住也行），等面板滑出来。",
     body: p.ph,
-    foot: "优点：微信用户零学习成本、手指够得着、危险项可以标红。代价：一步变两步；面板里塞超过 5 项就要滚。",
+    foot: "优点：老用户零学习成本、手指够得着、危险项可以标红。代价：一步变两步；面板里塞超过 5 项就要滚。",
     tools: [b("演示长按 → 底部面板", () => p.demo(3), true)],
   }));
 }

@@ -5999,7 +5999,7 @@ impl Desktop {
     }
 }
 
-/// 参数卡里一行「左标签 · 右值」：标签右对齐成一条轴（Tesla 那条主内容轴）。
+/// 参数卡里一行「左标签 · 右值」：标签右对齐成一条轴（与主内容轴对齐）。
 fn param_meta_row(label: &str, value: String, accent: bool) -> AnyElement {
     div()
         .flex()
