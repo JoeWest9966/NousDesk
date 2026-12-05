@@ -99,6 +99,15 @@ Nous 已重写成 Rust（一个进程 `nous-app`，`board` / `block` / `resolve`
   帧（Desk-A6R2 / #94）：那帧没有投影键，Desk 把 `edits` 落到**目标条目自己的**
   这对字段上（latest-wins 按审计 entry id），**不另存一张排除表**。
   `items[]` **不带** `edits` —— 审计原文只能从 `entry_appended` 那帧或投影字段看。
+- `next` 是分页游标，`?limit=` 上限 1000。**不带 `limit` = 引擎的默认页，就是上限
+  1000 条**（`ENTRIES_MAX_LIMIT`）—— 一屏只要几十条，所以客户端自己显式要小页。
+- 游标是**不透明串**（`d<base36>`）：客户端只许原样回传，不解码、不换算页码；
+  伪造的游标与 `limit=0` 都是 400（不当成功、不重试）。
+- **客户端怎么翻**（Desk#100，`crates/nousdesk/src/paging.rs`）：首屏要 100 条；
+  主视图滚到顶附近（160px）且 `next` 非空时自动拉更早的一页，翻正后按 `entry.id`
+  幂等 prepend（`history::merge`）。前插之后视口钉在原来那条 entry 上
+  （`paging::Anchor`，按 durable id 找回来，不按下标），`nav.main_from` /
+  目录高亮这些**下标型的指针**跟着 entries 一起挪。
 
 #### entry 边界：七种公开 entry vs 文档 / 任务 record（Desk-A10 / #89，Desk-A6R1 / #93）
 

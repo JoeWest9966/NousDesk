@@ -93,6 +93,29 @@
 
 ---
 
+## 2026-12-05 · 开源合规整改：字体许可证 / 删运行期库 / 默认地址回本机
+
+**决定**：
+1. 随包字体换成**真字重**（Inter 300–700 / Manrope 400–700 / Archivo 400–700 / JetBrains Mono 400–500），
+   从 Google Fonts 的可变字体用 fontTools 实例化 + 拉丁子集化得到；OFL 原文进 `assets/fonts/OFL-*.txt`，
+   `scripts/package-linux.sh` 与 `windows.yml` 把它随产物发。
+2. **删掉 IBM Plex Sans**（4 个文件）：上游声明 `Reserved Font Name "Plex"`，子集化后沿用原名不合规，
+   而没有任何皮肤引用它（`theme.rs` 的 `font` 只用到 Inter / Manrope / Archivo）。
+3. **删掉根目录的 `nous.db` / `nous.db-wal` / `nous.db-shm` / `nous-plugins.db`** 并补进 `.gitignore`：
+   那是跑一次二进制留下的运行期产物（内容只有 `nous.dispatcher.tick` 与空表），不该在公开仓根目录。
+4. `DEFAULT_HOST` 从 `http://192.168.1.7:4789` 改回 `http://127.0.0.1:4789`，README / AGENTS / 打包脚本 /
+   `windows.yml` 的样例同步改。
+
+**为什么**：① 原来 19 个 ttf 其实是 4 个文件复制成 5 份（md5 相同），设 `font_weight(700)` 不会变粗；
+② OFL 1.1 要求随字体分发许可副本，而字体是 `include_bytes!` 进二进制的，仓里与安装包里都没有；
+③ 公开仓的默认值不该指向某个人的内网机器（2026-11-08 那条自己写过「公库的默认值对别人没意义」，
+   后来 `103f0a0` 又改回去了）。
+
+**反悔点**：字体若哪天真需要更全的字形（不只是拉丁子集），改回用 `google/fonts` 的完整可变字体、
+别再做子集化 —— 代价是二进制 +1 MB 左右；`DEFAULT_HOST` 若哪天要做「开箱连官方云」，改的是
+`desktop.toml.example`，不是这个常量。
+
+---
 ## 2026-12-04 · Desk-A5（#84）停止与后台任务控制 —— 逻辑层落地 + UI 待 demo 定案
 
 **选了什么**（已落，不涉外观）：
@@ -3957,3 +3980,106 @@ terminate 轮 run.last）未由产物覆盖，如实记。
 
 **反悔点**：若后续想要方案 06（暂存托盘）或 10（排除收件箱），勾选集合已经有
 （`Picking.selected`），只差呈现层一块托盘 / 收件箱。
+**外观定案（#101，2026-12-09）**：demo 十案里选 **01「目录账本」**
+（`demo/desk-a10-consistency/preview.html` 的 `#s01` + `roundMarks()`；demo 在
+`feat/desk-a10-history` 的 be8aa50，不进构建）。落在 `nav_ui.rs` 的 `nav_row` /
+`row_marks` / `row_chips` / `at_hhmm`，只动目录行，不加新页面、不改骨架。
+
+1. **目录行两行**：第一行 = 序号 + 问题（截断）+ **未读红点**；第二行 = 计数 chip
+   + 时刻（`at` → 当地 `%H:%M`，`at` 没有就不画，不编）。行内未读与计数分家，
+   避免「红点混在一排 chip 里认不出是未读还是计数」。
+2. **计数口径 = demo `roundMarks()` 的顺序**：边界 →「续跑」（`synthetic`）→「N 段」
+   （`assistants > 1`）→「N 工具」（`tools > 0`）→「写 N」（`writes > 0`）。
+   **目录显示 assistants / writes 计数**（票面待拍板项 1 = 显示）。一条 `assistants == 1`
+   是常态，不占 chip。
+3. **未读形态 = B 组圆点**（票面待拍板项 2）：5px `badge` 色圆点贴在问题后面，
+   不进第二行。未读只认 `NavRound::after_read`（引擎水位），不按本地条数数。
+4. **列表 / 搜索预览维持 C1 前缀式**（票面待拍板项 3）：`history::list_preview`
+   的「工具输出 · …」「上下文已重置 · handoff」等前缀同一来源给列表第二行与搜索预览，
+   不改。
+5. **边界 chip 仍按 #99 的定案**：reset / compaction 同形不同字，文案只认
+   `BoundaryKind::label()`（`新上下文` / `上下文已压缩`），**不抄 demo 的「已压缩」**
+   —— 文案口径一处，改字先改那里。demo 给 compaction 的 warn 色也没抄（同形 chip）。
+6. **代码块 chip 从目录行撤掉**（demo `roundMarks()` 里没有）：`codes` 仍进悬停浮窗
+   的 `meta_line`（「含代码块」），只是不占目录那排 chip —— 第二行要留给计数，
+   一段回答常带代码块，chip 会一直亮着、失去信息量。
+
+**为什么 01**：目录的职责是「这趟聊了什么、哪轮有几个工具」，两行式把「问题」和
+「账目」分开——单行里计数 chip 一多就把问题挤没了；红点又在第一行原位（微信肌肉记忆
+里的角标位置），不用重新学。
+
+**反悔点**：如果目录列宽变窄（< 220px）或某轮 chip 超过 4 个导致第二行换行，
+先回到 demo 补一个「+N」折叠方案再改 `row_chips`；如果用户要「边界成行」（demo A3）
+或「点 + 右侧计数」（A2），先改 demo 再改 `nav_ui`，别在 `chips()` 里就地画；
+如果产品要恢复「含代码块」chip，改 `roundMarks` 口径（decisions 先写）而不是只在
+`chip_element` 里加一条。
+
+## Desk#100：`/v1/entries` 分页（自动拉旧页 + 滚动锚）
+
+**选了什么**：
+1. **首屏显式 `?limit=100`，往后一页一页翻**。引擎不带 `limit` 时默认就是上限 1000 条
+   （`ENTRIES_MAX_LIMIT`），主视图一屏只画最近 `KEEP=12` 条 —— 首屏要 1000 条是白等。
+   `paging::PAGE = 100`，`paging::Paging` 里**只有游标、没有页码**。
+2. **游标原样回传**。`next` 是引擎的不透明串（`d<base36>`），客户端不解码、不换算、
+   不自己造；伪造游标 / `limit=0` 的 400 直接当失败（不重试、不降级）。
+3. **触发只在「主视图滚到顶附近」**（`paging::at_top`，160px）且 `next` 非空并且没开
+   抽屉。**不自动展开主视图** —— 「主视图永远 12 行」（A6 用户拍板的那条）没改：
+   前插之后 `main_from` 跟着挪，看到的还是同一屏；想往上读就继续滚，页面在后台补齐
+   （目录 / 抽屉的全量历史跟着变长）。
+4. **滚动锚按 durable `entry.id` 记，不按下标**（`paging::Anchor`）：抓「视口顶上那条
+   entry + 这一行里被滚掉的像素」，prepend 之后用 `scroll_to_top_of_item` 放回视口顶，
+   再等一帧布局（`flush_anchor`，帧号 +2）把那段像素补回去。用户中途自己滚了就把位置
+   还给他（偏移对不上就不动）。
+5. **下标型的指针一律跟着 entries 挪**：`nav.main_from`（主视图从哪条起）按「首个旧
+   entry 的新下标」饱和前移；目录高亮（轮次序号）按 durable id 重绑
+   （`rebind_nav_current`）。不挪，前插之后主视图会自己滑一屏、目录会指到别的轮次上。
+6. **重连快照 / 别的客户端的写入前插时走同一条路**（`peek` 出「有没有比手上第一条更
+   旧的」，有才动）；追加（最常见）一律走原来的路，不给每帧加活。
+7. **未读语义一个字没动**：水位仍只跟 `GET /v1/unread`，前插不数条数、不推水位。
+
+**为什么**：`history::merge` 早就按 id 幂等、`follow_bottom` 早就只在贴底时跟随，
+缺的就是「游标往哪传」和「前插之后视口 / 下标怎么办」。把这两件事收进
+`paging.rs` 的纯函数 + `app.rs` 的接线，协议层只多一个 `entries_page(id, limit, cursor)`。
+
+**反悔点**：① 如果引擎开始给「稳定 offset / 页码」（不是游标），`Paging` 换成页码 +
+`Anchor` 可以简化成 offset 直算 —— 但别在客户端自己造 offset。② 如果用户抱怨「滚到顶
+看不到更早的内容，还得先去目录里展开」，那就是**无限滚动**这个产品决定要重做：先按
+仓库规矩出 HTML demo（滚动到顶自动展开主视图 vs 保持 12 行 + 抽屉），用户挑完再改；
+不要直接改 `KEEP` / `main_from`。③ 主视图没有虚拟化（跟抽屉一样整段渲染）：真遇到过
+千条会话卡顿，先做 `nav_rows` 的窗口化，再谈把 `PAGE` 调大。
+
+**修订（2026-12-09，`fix/desk-a10-review`）——上面第 3 条「不自动展开主视图」作废**
+（原行保留在上面，不删；反悔点 ② 正是这次触发的那一条）：
+
+- **症状（实现证明与票面冲突）**：`load_older_page` 用 `shift_main_from` 把
+  `nav.main_from` 跟着前插条数往后挪，`nav.from_of(len)` 仍是原来那最近 12 条 ——
+  新拉到的旧页永远待在窗口上面，主视图里**根本滚不到**（#100 票面要的「往上读」没
+  实现）；同时 `capture_anchor` 抓到的 entry 前插后孩子下标不变，`arm_anchor` 必然
+  `child == anchor.child` 提前 return，滚动锚 / `flush_anchor` 是死代码。
+- **改为**：前插之后窗口**向上扩到第 0 条**（`paging::main_from_after_prepend`），
+  已加载的历史整段摆开，用户真的能往上滚着读；顶栏既有的「收起」
+  （`SessionNav::is_short` / `nav_ui::collapse_button`）负责还原成最近 `KEEP=12` 条。
+  A6 那条「主视图**默认** 12 行」没变，变的是「拉回旧页之后允许它变长」。
+- **删掉的工具**：`paging::shift_index` + `app::shift_main_from`（不再拿下标挪窗口）；
+  原单测「下标前插之后跟着挪」换成 `前插后主视图窗口从_0_起` /
+  `前插后窗口把已加载的历史整段摆开`，另把「孩子下标没变就别动视口」这条判据抽成
+  纯函数 `paging::rearmed_child`（`锚行孩子下标变了才要钉回去` +
+  `app::tests::前插之后锚行孩子下标往后挪_不再提前_返回`）。
+- **第 5 条部分收窄**：「下标型的指针跟着 entries 挪」只对**目录高亮**有效（仍按
+  durable id 重绑，`rebind_nav_current`）；`main_from` 不再「挪」，而是「扩」。
+- **第 2 条补一句**：`paging::cursor_text` 只把**非空字符串**当游标，`null` / 空串 /
+  对象 / 数字一律当「没有下一页」—— 原先 `other.to_string()` 是把不认识的形状序列化
+  回传，那是自造契约（`wire.md` 只要求「原样回传」，没让客户端改形状）。
+- **反悔点**：① 千条会话展开后真卡顿了（主视图没有虚拟化），先做窗口化，再谈把窗口
+  收窄 —— 不许拿「把旧页藏起来」当性能手段。② 用户嫌「一往上滚就多出 100 行」，先按
+  仓库规矩出 HTML demo 拍板（滑到顶自动展开 vs 顶栏插一条「已加载更早 100 条，点开读」），
+  别直接回退 `shift_main_from`。③ 若真机验出「视口钉回原位」抖（GPUI `scroll_to_top_of_item`
+  + `flush_anchor` 那两帧），先量再改 `flush_anchor` 的帧号，别把 `arm_anchor` 关掉。
+
+## Desk-A10 边界标记（#99）
+
+**边界标记定案（#99）**：目录边界 chip 用 **demo A1 的小 chip**，与已经落地的 reset
+chip 同一形态、只换文案（`BoundaryKind::label()`：`新上下文` / `上下文已压缩`）——
+**不是新外观**，不加控件、不加行、不加右侧计数。反悔点：将来要「边界成行」（A3）或
+「点 + 右侧计数」（A2），先改 demo 再改 `nav_ui::row_chips`（#101 之后计数 chip 全在第二行），
+别在 `chips()` 里就地画。

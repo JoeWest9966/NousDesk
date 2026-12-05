@@ -792,12 +792,27 @@ impl EngineClient {
     }
 
     /// 历史。**新的在前**，调用方自己翻正。
+    ///
+    /// 不带 `?limit=` = 引擎的默认页（今天就是上限 1000 条，`wire.md`）。
+    /// 需要往回翻的时候用 [`Self::entries_page`]。
     pub async fn entries(&self, id: i64) -> Result<Entries, EngineError> {
-        let resp = self
-            .http
-            .get(self.url(&format!("v1/sessions/{id}/entries"))?)
-            .send()
-            .await?;
+        self.entries_page(id, None, None).await
+    }
+
+    /// 历史分页（Desk#100）：`GET /v1/sessions/:id/entries?limit=&cursor=`。
+    ///
+    /// `cursor` 是引擎给的不透明游标（`Entries.next`），**原样回传** —— 不解码、
+    /// 不换算页码、不自己造（`wire.md`「`next` 是分页游标」，非法游标是 400）。
+    /// `limit` 超 1000 引擎自己截断，不报错。
+    pub async fn entries_page(
+        &self,
+        id: i64,
+        limit: Option<usize>,
+        cursor: Option<&str>,
+    ) -> Result<Entries, EngineError> {
+        let mut url = self.url(&format!("v1/sessions/{id}/entries"))?;
+        entries_query(&mut url, limit, cursor);
+        let resp = self.http.get(url).send().await?;
         self.json(resp).await
     }
 
@@ -2039,9 +2054,24 @@ mod 批量与登记表 {
     }
 }
 
+/// `entries` 的分页查询串。**只做 URL-encode**：`cursor` 是引擎的不透明串，
+/// 这里不解码、不改写、不补默认值（`wire.md`「GET /v1/sessions/:id/entries」）。
+fn entries_query(url: &mut Url, limit: Option<usize>, cursor: Option<&str>) {
+    if limit.is_none() && cursor.is_none() {
+        return;
+    }
+    let mut query = url.query_pairs_mut();
+    if let Some(limit) = limit {
+        query.append_pair("limit", &limit.to_string());
+    }
+    if let Some(cursor) = cursor {
+        query.append_pair("cursor", cursor);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::EngineError;
+    use super::{EngineError, entries_query};
     use url::Url;
 
     /// 造一条 `Engine{status}`（message/body 对判定没影响）。
@@ -2070,5 +2100,29 @@ mod tests {
     fn url_error_is_not_retryable() {
         let err = EngineError::Url(Url::parse("").unwrap_err());
         assert!(!err.retryable(), "{err}");
+    }
+
+    fn entries_url() -> Url {
+        Url::parse("http://192.0.2.7:4789/v1/sessions/7/entries").unwrap()
+    }
+
+    /// Desk#100：分页参数只做 URL-encode。**游标是引擎给的不透明串**，
+    /// 客户端一个字节都不解释、不加（非法游标由引擎回 400，见 `wire.md`）。
+    #[test]
+    fn entries_query_keeps_cursor_verbatim() {
+        let mut url = entries_url();
+        entries_query(&mut url, Some(100), Some("d3f"));
+        assert_eq!(url.query(), Some("limit=100&cursor=d3f"));
+
+        // 特殊字节照样带过去（encode，不丢、不改写）。
+        let mut url = entries_url();
+        entries_query(&mut url, None, Some("d1/a b"));
+        assert_eq!(url.query(), Some("cursor=d1%2Fa+b"));
+
+        // 首屏不带任何参数 = 引擎的默认页，别自己编一个 limit 上去。
+        let mut url = entries_url();
+        entries_query(&mut url, None, None);
+        assert_eq!(url.query(), None);
+        assert_eq!(url.as_str(), "http://192.0.2.7:4789/v1/sessions/7/entries");
     }
 }

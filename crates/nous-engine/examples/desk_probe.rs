@@ -635,6 +635,22 @@ async fn reset_scenario_checks(client: &EngineClient) {
         "reset.run.continues",
         "handoff 落地不停 run（不能因 reset entry 出现就停止 streaming）"
     );
+    // 判据（#99）：reset 之后历史保留（旧 entry 10 + reset entry 12 都在），
+    // 并且会话列表说人话 —— `last.kind` 是 `pi.reset`，不是内部 record `pi.live`。
+    let kept = client.entries(1).await.expect("entries 可读");
+    let sessions = client.sessions().await.expect("sessions 可读");
+    let row = sessions.items.iter().find(|s| s.id == 1).expect("会话 1");
+    let kept_ids: Vec<String> = kept.items.iter().map(|e| e.id.to_string()).collect();
+    assert_line(
+        kept.items.iter().any(|e| e.id == serde_json::json!(10))
+            && kept
+                .items
+                .iter()
+                .any(|e| e.id == serde_json::json!(12) && e.kind == "pi.reset")
+            && row.last.as_ref().is_some_and(|last| last.kind == "pi.reset"),
+        "reset.sessions.last-not-live",
+        format!("entries={kept_ids:?}, last={:?}", row.last),
+    );
     // 能力门（判据：入口灰不灰按引擎声明）：今天部署引擎 reset = false
     // （只有库面，没有 /v1 入口）—— 入口灰，引擎接线翻 true 才亮。
     let caps = client.capabilities().await.expect("capabilities 可读");
@@ -751,6 +767,65 @@ async fn history_scenario_checks(client: &EngineClient) {
         "history.last.public-kind",
         format!("{:?}", row.last),
     );
+    // 判据（#99）：重复帧幂等 —— 同一份快照重放（另开一条 SSE 重连）不长第二条
+    // 历史、不重复回答。Desk 侧按 durable entry id 合并（`history::merge`），
+    // 这里钉引擎侧的前提：重放回来的就是同一份 id、`GET /v1/entries` 的条数不动。
+    let first_ids: Vec<String> = snapshot.entries.iter().map(|e| e.key()).collect();
+    let mut replayed = client.events(1).await.expect("重连 SSE 200").boxed_local();
+    let second: Frame = tokio::time::timeout(Duration::from_secs(5), replayed.next())
+        .await
+        .expect("重连首帧及时")
+        .expect("重连有首帧")
+        .expect("重连首帧可解析");
+    let SseEvent::Snapshot(replay) = &second.event else {
+        panic!("重连首帧不是 snapshot");
+    };
+    let replay_ids: Vec<String> = replay.entries.iter().map(|e| e.key()).collect();
+    let after_replay = client.entries(1).await.expect("重放后 entries 可读");
+    let after_ids: Vec<String> = after_replay
+        .items
+        .iter()
+        .map(|e| e.id.to_string())
+        .collect();
+    let unique_after: std::collections::HashSet<&String> = after_ids.iter().collect();
+    assert_line(
+        replay_ids == first_ids
+            && ids.len() == entries.items.len()
+            && after_ids.len() == entries.items.len()
+            && unique_after.len() == after_ids.len(),
+        "history.frame.replay.idempotent",
+        format!(
+            "快照 {:?} → 重放 {:?}；entries {} → {}",
+            first_ids,
+            replay_ids,
+            entries.items.len(),
+            after_ids.len()
+        ),
+    );
+    // 判据（#99）：导出负向哨兵 —— 内部 state / checkpoint 只在 `tasks` / `documents`
+    // 里，不进 `entries`。Desk 的导出只吃 entries（`history::is_internal` 再兜一层），
+    // 这里钉「导出源里根本没有它们」。
+    let state_in_tasks = snapshot.tasks.iter().any(|task| {
+        task.state
+            .as_ref()
+            .is_some_and(|state| state.checkpoint.is_some())
+    });
+    let live_document = snapshot.documents.iter().any(|doc| doc.kind == "pi.live");
+    // `Entry` 只反序列化（客户端吃引擎的形状），导出源就按「正文 + 透传字段」扫一遍：
+    // 内部 record 的 checkpoint / pi.live 载荷一旦混进 entries，这里会照出来。
+    let leaked = entries.items.iter().find_map(|entry| {
+        let payload = format!("{}{:?}", entry.text.as_deref().unwrap_or(""), entry.extra);
+        (payload.contains("checkpoint") || payload.contains("pi.live"))
+            .then_some((entry.kind.clone(), payload))
+    });
+    assert_line(
+        state_in_tasks && live_document && leaked.is_none(),
+        "history.export.no-internal-state",
+        format!(
+            "tasks.checkpoint={state_in_tasks} pi.live={live_document} entries={} 条, leak={leaked:?}",
+            entries.items.len()
+        ),
+    );
     // 未读水位（判据 7）：引擎算，客户端不数；重复标记不倒退。
     let read = client.mark_read(1).await.expect("mark_read 可读");
     assert_line(
@@ -769,6 +844,137 @@ async fn history_scenario_checks(client: &EngineClient) {
         unread.count(1) == 0,
         "history.unread.waterline",
         format!("{:?}", unread.of(1)),
+    );
+
+    // ── Desk#100：分页（`?limit=&cursor=`）────────────────────────────────
+    //
+    // faux 场景 seed 不出 1000 条 entry（这条会话一共 3 条：21 / 20 / 10），所以走
+    // 「小 limit 多页」的等价证明：一页 2 条 → 2 页（最后一页不满），逐页翻到
+    // `next == null`，拼起来必须与「一次性拉全」**同一份列表**。Desk 侧翻正之后
+    // `history::merge` 按 id 幂等前插 —— 拼起来等同全量，就是「目录的
+    // `entry_index` 不错位」在协议层能拿到的那份证据。1000 条那档由
+    // `crates/nousdesk/src/paging.rs` 的单测覆盖（100 条一页 × 7 页）。
+    let full: Vec<serde_json::Value> = entries.items.iter().map(|e| e.id.clone()).collect();
+    let total = full.len();
+    const PAGE: usize = 2;
+    let mut pages = 0usize;
+    let mut paged: Vec<serde_json::Value> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut first_next: Option<serde_json::Value> = None;
+    let mut per_page_desc = true;
+    let mut page_lens: Vec<usize> = Vec::new();
+    loop {
+        let page = client
+            .entries_page(1, Some(PAGE), cursor.as_deref())
+            .await
+            .expect("分页读得到");
+        pages += 1;
+        if pages > 100 {
+            // 游标不推进就会在这儿打转：宁可红，别把探针挂死。
+            assert_line(false, "history.page.converges", format!("翻了 {pages} 页"));
+        }
+        page_lens.push(page.items.len());
+        let ids: Vec<serde_json::Value> = page.items.iter().map(|e| e.id.clone()).collect();
+        per_page_desc &= ids.windows(2).all(|pair| {
+            matches!((pair[0].as_i64(), pair[1].as_i64()), (Some(a), Some(b)) if a > b)
+        });
+        paged.extend(ids);
+        let next = page.next.clone();
+        if pages == 1 {
+            first_next = next.clone();
+        }
+        match next.as_ref() {
+            // 游标不透明：**原样**回传（客户端不解码，见 `wire.md`）。
+            Some(serde_json::Value::String(text)) if !text.is_empty() => {
+                cursor = Some(text.clone());
+            }
+            None => break,
+            other => {
+                assert_line(false, "history.page.cursor-shape", format!("{other:?}"));
+                break;
+            }
+        }
+    }
+    assert_line(
+        pages == total.div_ceil(PAGE) && pages >= 2,
+        "history.page.pages",
+        format!("{pages} 页（total={total} limit={PAGE}）"),
+    );
+    assert_line(
+        first_next.is_some(),
+        "history.page.first-has-next",
+        format!("total={total} limit={PAGE} next={first_next:?}"),
+    );
+    assert_line(
+        per_page_desc,
+        "history.page.desc-per-page",
+        format!("{pages} 页，每页内新的在前"),
+    );
+    assert_line(
+        paged.len() == total,
+        "history.page.count",
+        format!("逐页 {} 条 / 一次性 {total} 条", paged.len()),
+    );
+    let unique: std::collections::HashSet<String> =
+        paged.iter().map(|id| id.to_string()).collect();
+    assert_line(
+        unique.len() == paged.len(),
+        "history.page.no-duplicate",
+        format!("{} 条不重 / 共 {}", unique.len(), paged.len()),
+    );
+    // 逐页拼起来 == 一次性拉全：Desk 翻正之后按 id 前插，顺序唯一 ⇒ 目录不错位。
+    assert_line(
+        paged == full,
+        "history.page.concat-equals-full",
+        format!("第 1 条 {:?} / 最后 1 条 {:?}", paged.first(), paged.last()),
+    );
+    let last_len = page_lens.last().copied().unwrap_or(0);
+    assert_line(
+        last_len < PAGE,
+        "history.page.last-short",
+        format!("最后一页 {last_len} 条（不满一页 = next == null 才停）"),
+    );
+    // 最旧那条是**公开** kind：分页不把内部 record 带进来（A10 判据 11 的时间轴）。
+    let oldest_kind = entries
+        .items
+        .last()
+        .map(|e| e.kind.clone())
+        .unwrap_or_default();
+    assert_line(
+        PUBLIC.contains(&oldest_kind.as_str()),
+        "history.page.oldest-public-kind",
+        oldest_kind.clone(),
+    );
+    // 上限：超 1000 截断**不报错**（客户端不该自己算上限）。
+    let capped = client
+        .entries_page(1, Some(100_000), None)
+        .await
+        .expect("limit 超上限不该报错");
+    assert_line(
+        capped.items.len() == total,
+        "history.page.limit-cap",
+        format!("limit=100000 → {} 条 / 共 {total}", capped.items.len()),
+    );
+    // 负向：伪造的游标 / limit=0 是 400 —— 客户端不许当成功（`wire.md`）。
+    let forged = client.entries_page(1, None, Some("d-not-a-cursor")).await;
+    let forged_status = match &forged {
+        Err(EngineError::Engine { status, .. }) => Some(*status),
+        _ => None,
+    };
+    assert_line(
+        forged_status == Some(400),
+        "history.page.bad-cursor-400",
+        format!("{forged:?}"),
+    );
+    let zero = client.entries_page(1, Some(0), None).await;
+    let zero_status = match &zero {
+        Err(EngineError::Engine { status, .. }) => Some(*status),
+        _ => None,
+    };
+    assert_line(
+        zero_status == Some(400),
+        "history.page.zero-limit-400",
+        format!("{zero:?}"),
     );
 }
 

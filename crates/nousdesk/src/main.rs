@@ -59,10 +59,14 @@ mod md;
 mod nav_ui;
 #[cfg(test)]
 mod nav_toggle_tests;
+#[cfg(test)]
+mod nav_ui_tests;
 mod new_entry;
 // 发布结果桌面通知（Desk#71）。
 mod notifier;
 mod outbox;
+// Desk#100：`/v1/entries` 的分页（自动拉旧页 + 滚动锚）。纯逻辑，不碰 HTTP / GPUI。
+mod paging;
 mod perf;
 mod plugin_chain;
 mod plugin_doc;
