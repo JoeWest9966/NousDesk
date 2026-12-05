@@ -7,3 +7,11 @@ Cargo.lock.orig
 *.AppImage
 *.deb
 dist/
+
+# 运行时产物：跑一次二进制就在 cwd 留一份，永不入库（#合规整改）
+nous.db
+nous.db-wal
+nous.db-shm
+nous-plugins.db
+nous-plugins.db-wal
+nous-plugins.db-shm

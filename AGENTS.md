@@ -88,7 +88,7 @@ NousDesk（你的桌面）──HTTP + Bearer token──▶ nous-app（j1900:47
 ```toml
 # ~/.config/nousdesk/desktop.toml（查找顺序：NOUS_DESKTOP_CONFIG → 二进制旁边的
 # desktop.toml（发布包那份）→ ~/.config/nousdesk/；旧目录 ~/.config/nous/ 只读兜底）
-host = "http://192.168.1.7:4789"
+host = "http://127.0.0.1:4789"
 token = "…"            # 可选；也可放 ~/.config/nousdesk/token（0600），或 env NOUS_DESK_TOKEN
 ```
 

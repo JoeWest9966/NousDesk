@@ -4,6 +4,30 @@
 
 ---
 
+## 2026-12-05 · 开源合规整改：字体许可证 / 删运行期库 / 默认地址回本机
+
+**决定**：
+1. 随包字体换成**真字重**（Inter 300–700 / Manrope 400–700 / Archivo 400–700 / JetBrains Mono 400–500），
+   从 Google Fonts 的可变字体用 fontTools 实例化 + 拉丁子集化得到；OFL 原文进 `assets/fonts/OFL-*.txt`，
+   `scripts/package-linux.sh` 与 `windows.yml` 把它随产物发。
+2. **删掉 IBM Plex Sans**（4 个文件）：上游声明 `Reserved Font Name "Plex"`，子集化后沿用原名不合规，
+   而没有任何皮肤引用它（`theme.rs` 的 `font` 只用到 Inter / Manrope / Archivo）。
+3. **删掉根目录的 `nous.db` / `nous.db-wal` / `nous.db-shm` / `nous-plugins.db`** 并补进 `.gitignore`：
+   那是跑一次二进制留下的运行期产物（内容只有 `nous.dispatcher.tick` 与空表），不该在公开仓根目录。
+4. `DEFAULT_HOST` 从 `http://192.168.1.7:4789` 改回 `http://127.0.0.1:4789`，README / AGENTS / 打包脚本 /
+   `windows.yml` 的样例同步改。
+
+**为什么**：① 原来 19 个 ttf 其实是 4 个文件复制成 5 份（md5 相同），设 `font_weight(700)` 不会变粗；
+② OFL 1.1 要求随字体分发许可副本，而字体是 `include_bytes!` 进二进制的，仓里与安装包里都没有；
+③ 公开仓的默认值不该指向某个人的内网机器（2026-11-08 那条自己写过「公库的默认值对别人没意义」，
+   后来 `103f0a0` 又改回去了）。
+
+**反悔点**：字体若哪天真需要更全的字形（不只是拉丁子集），改回用 `google/fonts` 的完整可变字体、
+别再做子集化 —— 代价是二进制 +1 MB 左右；`DEFAULT_HOST` 若哪天要做「开箱连官方云」，改的是
+`desktop.toml.example`，不是这个常量。
+
+---
+
 ## 2026-12-09 · Desk#73 评审修复：回包追加不覆盖 / 切会话作废上传 / 气泡卡片是渲染层认正文
 
 **D1**：上传那一两秒里输入框仍可编辑，回包把「原文 + 引用」**追加**在当前内容后
