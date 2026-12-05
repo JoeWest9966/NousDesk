@@ -475,6 +475,7 @@ mod tests {
             &std::collections::HashMap::new(),
             None,
             false,
+            None,
         );
         let rounds: Vec<&crate::session_nav::NavRound> =
             groups.iter().flat_map(|g| g.rounds.iter()).collect();
@@ -539,7 +540,7 @@ mod tests {
             ("3".to_string(), now + 60_000),
         ]);
         let before: Vec<(usize, bool)> =
-            crate::session_nav::build_nav(&entries, &times, Some(now), true)
+            crate::session_nav::build_nav(&entries, &times, Some(now), true, None)
                 .iter()
                 .flat_map(|g| g.rounds.iter())
                 .map(|r| (r.entry_index, r.after_read))
@@ -553,7 +554,7 @@ mod tests {
             &[e(-2, "pi.user", "很久以前"), e(-1, "pi.assistant", "")],
         );
         let after: Vec<(usize, bool)> =
-            crate::session_nav::build_nav(&entries, &times, Some(now), true)
+            crate::session_nav::build_nav(&entries, &times, Some(now), true, None)
                 .iter()
                 .flat_map(|g| g.rounds.iter())
                 .map(|r| (r.entry_index, r.after_read))

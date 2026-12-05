@@ -851,7 +851,7 @@ mod tests {
             e(2, "pi.assistant", "压缩后续写"),
             e(3, "pi.assistant", "afterRun 又一段"),
         ];
-        let days = build_nav(&es, &HashMap::new(), None, false);
+        let days = build_nav(&es, &HashMap::new(), None, false, None);
         let all: Vec<_> = days.iter().flat_map(|g| g.rounds.iter()).collect();
         assert_eq!(all.len(), 1, "续跑不按 assistant 再切轮");
         assert!(all[0].synthetic);
