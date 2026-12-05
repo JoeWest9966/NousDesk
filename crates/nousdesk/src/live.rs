@@ -2964,4 +2964,66 @@ mod tests {
         assert_eq!(ids, vec![41, 42], "旧的在前（UI 侧按 id 幂等合并）");
         assert_eq!(history[1].text.as_deref(), Some("新答案"));
     }
+
+    /// 秒回收场（#80 补丁）的前置事实：desk 的 SSE 连接建立晚于「一轮秒回」时，
+    /// reset_round 之后的**首帧快照已 idle**（run / generation 都不在）——
+    /// `apply_snapshot` 因 `had_run = false` 不会发 `run_settled`（旧逻辑只能等
+    /// 8 秒看门狗报「没跑起来」）；但快照 entries 里的 assistant 照样进 history，
+    /// 所以 app 层「idle + 本地有回复 → 立即收场重拉」能接住，回复不会丢。
+    #[test]
+    fn 秒回_首帧快照即_idle_不触发_run_settled_但_history_带回复() {
+        let live = Live::new();
+        // 用户刚发一条 → 新一轮（run 从 None 起）。
+        live.reset_round();
+        // 连接建立时这一轮已经答完：快照 run=None，entries 带 user + assistant。
+        feed(
+            &live,
+            SseEvent::Snapshot(Box::new(nous_engine::Snapshot {
+                entries: vec![
+                    nous_engine::sse::SnapshotEntry {
+                        id: serde_json::json!(139247),
+                        kind: "pi.assistant".into(),
+                        model: vec![serde_json::json!({
+                            "role": "assistant",
+                            "timestamp": 1_700_000_000_001i64,
+                            "content": "你好！我是混元",
+                        })],
+                        extra: std::collections::HashMap::from([(
+                            "text".into(),
+                            serde_json::json!("你好！我是混元"),
+                        )]),
+                    },
+                    nous_engine::sse::SnapshotEntry {
+                        id: serde_json::json!(139243),
+                        kind: "pi.user".into(),
+                        model: vec![serde_json::json!({
+                            "role": "user",
+                            "timestamp": 1_700_000_000_000i64,
+                            "content": "你好",
+                        })],
+                        extra: std::collections::HashMap::from([(
+                            "text".into(),
+                            serde_json::json!("你好"),
+                        )]),
+                    },
+                ],
+                ..Default::default()
+            })),
+            2,
+        );
+        let d = live.drain().expect("快照有变化");
+        // ① 首帧快照即 idle（run / generation 都不在）——
+        assert!(d.state.idle_snapshot, "快照里没 run，就是 idle");
+        // ② 旧逻辑的发条：run_settled **不发**（had_run=false）——这是要修的那条缝。
+        assert!(
+            !d.notices.run_settled,
+            "reset 后首帧 idle 快照不会发 run_settled（旧看门狗因此误报）"
+        );
+        // ③ 但 history 仍带 assistant —— app 合并后末条就是它，
+        //    「idle + 本地有回复」判据成立，能立即收场重拉，回复不丢。
+        let history = d.history.expect("快照历史要交给 UI");
+        let last = history.last().expect("有历史");
+        assert_eq!(last.kind, "pi.assistant");
+        assert_eq!(last.text.as_deref(), Some("你好！我是混元"));
+    }
 }
