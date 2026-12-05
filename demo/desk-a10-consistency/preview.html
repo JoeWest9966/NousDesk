@@ -1,265 +1,1515 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>Desk-A10 · 目录 / 未读 / 搜索一致性 · 外观候选</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NousDesk · Desk-A10 #89 历史/目录/搜索/导出/未读一致性 · 十方案（真实四栏 · #81-12 工具卡）</title>
 <style>
-  :root{
-    --bg:#0d0f11; --panel:#14171a; --panel-2:#191d21; --line:#242a2f;
-    --text:#e8ecef; --text-2:#b8c0c6; --muted:#7c868e; --faint:#525b63;
-    --accent:#3e9e6b; --accent-soft:#173526; --badge:#2f8f5b;
-    --bubble-me:#20543a; --bubble-other:#1b2024; --selected:#1d2621;
-    --chip:#20262b; --chip-fg:#9aa4ac; --warn:#c58a3d; --danger:#c05a4e;
-  }
-  *{box-sizing:border-box}
-  html,body{margin:0;background:var(--bg);color:var(--text);
-    font-family:"Inter","Manrope","Noto Sans SC","Source Han Sans SC",system-ui,-apple-system,sans-serif;
-    -webkit-font-smoothing:antialiased}
-  a{color:var(--accent)}
-  .wrap{max-width:1180px;margin:0 auto;padding:34px 26px 90px}
-  h1{font-size:22px;font-weight:650;letter-spacing:.2px;margin:0 0 6px}
-  .sub{color:var(--muted);font-size:12.5px;line-height:1.7;max-width:820px}
-  .sub code{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:11.5px;color:var(--text-2)}
-  h2{font-size:14px;font-weight:600;margin:38px 0 4px;letter-spacing:.3px}
-  h2 .n{color:var(--accent);margin-right:7px}
-  .why{color:var(--muted);font-size:12px;margin:0 0 16px}
-  .row{display:flex;gap:18px;flex-wrap:wrap}
-  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden}
-  .card-head{display:flex;align-items:baseline;gap:8px;padding:12px 14px;border-bottom:1px solid var(--line)}
-  .card-head b{font-size:12.5px;font-weight:600}
-  .card-head span{color:var(--muted);font-size:11.5px;line-height:1.5}
-  .tag{font-size:10px;color:var(--chip-fg);background:var(--chip);border-radius:4px;padding:2px 6px;letter-spacing:.3px}
-  .tag.on{background:var(--accent-soft);color:#7fd0a3}
-  .mock{display:flex;height:430px;background:var(--bg)}
-  /* 微信骨架：窄图标条 → 列表 253 → 目录 240 → 主内容 */
-  .rail{width:52px;background:#101315;border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;gap:14px;padding:14px 0}
-  .rail i{width:22px;height:22px;border-radius:6px;background:#1c2227;display:block}
-  .rail i.on{background:var(--accent-soft);outline:1px solid #2a5f43}
-  .list{width:253px;border-right:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column}
-  .list-top{padding:12px 12px 8px;border-bottom:1px solid var(--line)}
-  .search{height:28px;border:1px solid var(--line);border-radius:6px;background:#101416;color:var(--faint);font-size:12px;display:flex;align-items:center;padding:0 9px;gap:6px}
-  .list-body{flex:1;overflow:hidden}
-  .srow{min-height:56px;padding:7px 10px 7px 8px;border-left:2px solid transparent;display:flex;flex-direction:column;justify-content:center;gap:2px}
-  .srow.sel{background:var(--selected);border-left-color:var(--accent)}
-  .srow .l1{display:flex;align-items:center;gap:6px;width:100%}
-  .srow .name{flex:1;min-width:0;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .srow .time{font-size:10.5px;color:var(--faint);flex:none}
-  .srow .l2{display:flex;align-items:center;gap:6px;width:100%;min-width:0}
-  .srow .prev{flex:1;min-width:0;font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .srow .prev em{font-style:normal;color:var(--text-2)}
-  .pin{font-size:10px;color:#7fd0a3}
-  .nav{width:240px;border-right:1px solid var(--line);background:var(--panel-2);display:flex;flex-direction:column}
-  .nav-top{height:34px;display:flex;align-items:center;justify-content:space-between;padding:0 12px;border-bottom:1px solid var(--line);font-size:11px;color:var(--muted)}
-  .nav-body{flex:1;padding:6px 0;overflow:hidden}
-  .day{font-size:10.5px;color:var(--faint);padding:7px 12px 3px;letter-spacing:.4px}
-  .nrow{display:flex;align-items:center;gap:7px;padding:6px 10px 6px 10px;font-size:12.5px;color:var(--text-2)}
-  .nrow.on{background:var(--accent-soft);color:var(--text)}
-  .nrow .idx{width:17px;flex:none;font-size:10.5px;color:var(--faint);text-align:right}
-  .nrow.on .idx{color:var(--accent)}
-  .nrow .q{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .chat{flex:1;min-width:0;display:flex;flex-direction:column;background:#101315}
-  .chat-top{height:44px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:9px;padding:0 13px;font-size:12.5px}
-  .chat-top .brief{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:5px;padding:2px 6px}
-  .msgs{flex:1;padding:12px 12px;display:flex;flex-direction:column;gap:8px;overflow:hidden}
-  .b{max-width:88%;padding:8px 11px;border-radius:7px;font-size:12.5px;line-height:1.65}
-  .b.me{align-self:flex-end;background:var(--bubble-me)}
-  .b.other{align-self:flex-start;background:var(--bubble-other)}
-  .b.sys{align-self:center;background:transparent;color:var(--muted);font-size:11px;padding:3px 0}
-  .tool{align-self:flex-start;max-width:92%;border:1px solid var(--line);border-radius:7px;background:#14181b;overflow:hidden}
-  .tool .th{display:flex;align-items:center;gap:7px;padding:6px 9px;font-size:11.5px;color:var(--text-2);border-bottom:1px solid var(--line)}
-  .tool .tb{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:10.5px;color:var(--muted);padding:7px 9px;white-space:pre;line-height:1.5}
-  .divider{display:flex;align-items:center;gap:8px;margin:6px 0;color:var(--faint);font-size:10.5px}
-  .divider:before,.divider:after{content:"";height:1px;background:var(--line);flex:1}
-  .boundary{align-self:stretch;border:1px solid #2a3a30;background:#121a15;border-radius:7px;padding:7px 9px;font-size:11px;color:#9ec9ae;display:flex;gap:8px;align-items:center}
-  .boundary .k{font-size:10px;color:#6ea886;background:#16261c;border-radius:4px;padding:2px 5px}
-  /* chips / variants */
-  .chips{display:flex;gap:4px;flex-wrap:wrap;align-items:center}
-  .chip{font-size:10px;line-height:1;padding:3px 5px;border-radius:4px;background:var(--chip);color:var(--chip-fg)}
-  .chip.b{background:var(--accent-soft);color:#7fd0a3}
-  .chip.w{background:#2a2318;color:#c8a46a}
-  .cnt{font-size:10px;color:var(--faint);white-space:nowrap}
-  .marks{display:flex;align-items:center;gap:4px;flex:none}
-  .dot{width:5px;height:5px;border-radius:50%;background:var(--badge);flex:none}
-  /* unread options */
-  .badge{min-width:18px;height:18px;border-radius:9px;background:var(--badge);color:#fff;font-size:11px;display:inline-flex;align-items:center;justify-content:center;padding:0 5px}
-  .badge.ghost{background:transparent;color:var(--muted);border:1px solid var(--line);border-radius:6px;height:16px;font-size:10.5px;min-width:16px}
-  .badge.soft{background:var(--accent-soft);color:#7fd0a3}
-  .badge.dotbadge{min-width:8px;width:8px;height:8px;padding:0;border-radius:50%}
-  /* search variants */
-  .hit{background:#24402f;color:#d9f0e2;border-radius:2px}
-  .hit2{box-shadow:inset 0 -1px 0 #3e9e6b;color:var(--text)}
-  .legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--muted);font-size:11px;padding:11px 14px;border-top:1px solid var(--line)}
-  .legend b{color:var(--text-2);font-weight:560}
-  .switch{display:flex;gap:4px;margin-left:auto}
-  .switch button{background:#101416;color:var(--muted);border:1px solid var(--line);border-radius:5px;font:inherit;font-size:11px;padding:3px 8px;cursor:pointer}
-  .switch button.on{color:#c9f0da;border-color:#2f5a43;background:var(--accent-soft)}
-  .hidden{display:none!important}
-  .foot{margin-top:44px;border-top:1px solid var(--line);padding-top:16px;color:var(--faint);font-size:11.5px;line-height:1.8}
-  .foot b{color:var(--muted);font-weight:560}
-  .kbd{border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 4px;font-size:10.5px;color:var(--muted)}
+
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'Inter','Manrope','Noto Sans CJK SC','Source Han Sans SC','PingFang SC','Microsoft YaHei',sans-serif;
+  background:#e9e9e9;color:#1a1a1a;font-size:13px;line-height:1.5;padding:24px 24px 90px;-webkit-font-smoothing:antialiased}
+.page{width:1280px;margin:0 auto}
+h1{font-size:19px;font-weight:600;letter-spacing:-.01em}
+.lede{font-size:12.5px;color:#5f5f5f;margin-top:6px;line-height:1.72;max-width:1180px}
+.lede b{color:#1a1a1a;font-weight:600}
+.lede code{font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:11.5px;background:#dcdcdc;border-radius:3px;padding:1px 4px}
+.topbtns{display:flex;gap:8px;margin-top:12px;align-items:center;font-size:11.5px;color:#555;flex-wrap:wrap}
+.topbtns button{font:inherit;cursor:pointer;border:1px solid #cfcfcf;background:#fff;border-radius:8px;padding:5px 11px;color:#222}
+.topbtns button[aria-pressed="true"]{background:#1a1a1a;border-color:#1a1a1a;color:#fff}
+.topbtns .hint{color:#777;font-size:11px}
+
+.switcher{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:16px 0 6px}
+.switcher button{text-align:left;font:inherit;cursor:pointer;border:1px solid #d3d3d3;background:#fff;border-radius:9px;
+  padding:8px 10px 9px;display:flex;flex-direction:column;gap:3px;transition:border-color .12s,transform .12s}
+.switcher button:hover{border-color:#9a9a9a;transform:translateY(-1px)}
+.switcher button[aria-selected="true"]{background:#1a1a1a;border-color:#1a1a1a;color:#fff}
+.switcher button[aria-selected="true"] .intent{color:#b9b9b9}
+.switcher .no{font-size:10.5px;font-weight:600;letter-spacing:.06em;color:#8a8a8a;font-variant-numeric:tabular-nums}
+.switcher button[aria-selected="true"] .no{color:#7ddca4}
+.switcher .name{font-size:12.5px;font-weight:600}
+.switcher .intent{font-size:10.5px;color:#6d6d6d;line-height:1.45}
+
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin:12px 0 0;font-size:11px;color:#4a4a4a}
+.legend span{display:inline-flex;align-items:center;gap:5px}
+.legend i{width:9px;height:9px;border-radius:2px;display:inline-block}
+.lg-acc{background:#07c160}.lg-warn{background:#c77700}.lg-dan{background:#d32f2f}.lg-gray{background:#b2b2b2}
+
+.scene{display:none}
+.scene.on{display:block}
+.cap{margin:22px 0 4px;display:flex;flex-direction:column;gap:6px}
+.cap-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.cap-h .no{font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:.06em;background:#1a1a1a;color:#fff;border-radius:5px;padding:3px 7px}
+.cap-h h2{font-size:15px;font-weight:600;letter-spacing:-.01em}
+.cap-h .tag{font-size:10.5px;color:#5f5f5f;border:1px solid #c9c9c9;border-radius:99px;padding:2px 8px}
+.cap-p{font-size:12px;color:#444;line-height:1.72;max-width:1130px}
+.cap-p b{color:#1a1a1a;font-weight:600}
+.cap-where{font-size:11px;color:#6b6b6b;font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace}
+.chips{display:flex;flex-wrap:wrap;gap:5px;list-style:none}
+.chips li{font-size:10.5px;color:#3d3d3d;background:#fff;border:1px solid #d8d8d8;border-radius:99px;padding:2px 8px;white-space:nowrap}
+.chips li.hot{border-color:#e5b23a;background:#fffaf0}
+.stage{display:flex;justify-content:center;padding:12px 0 0}
+
+/* ══ 窗口：真实四栏 56 / 253 / 240 / 余下 ══ */
+.win{width:1280px;height:800px;flex:none;display:flex;flex-direction:column;overflow:hidden;background:var(--panel);
+  border:1px solid var(--win-border);border-radius:var(--win-r);box-shadow:var(--win-shadow);position:relative}
+.tb{height:34px;flex:none;display:flex;align-items:center;gap:9px;padding-left:11px;background:var(--tb);border-bottom:1px solid var(--line);font-size:11.5px;color:var(--text)}
+.tb .brand{font-weight:600;letter-spacing:.03em}
+.tb .sess{color:var(--muted);display:flex;align-items:center;gap:5px}
+.tb .grow{flex:1}
+.tb .wbtns{display:flex;height:34px}
+.tb .wbtns span{width:32px;display:grid;place-items:center;color:var(--muted);font-size:11px}
+.tb .wbtns span:hover{background:var(--hover);color:var(--text)}
+.tb .wbtns span.x:hover{background:#e81123;color:#fff}
+.body{flex:1;display:flex;min-height:0}
+
+.i{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.i.sm{width:13px;height:13px}
+.i.xs{width:11px;height:11px}
+
+/* 图标条 56 */
+.rail{width:56px;flex:none;background:var(--rail);display:flex;flex-direction:column;align-items:center;padding:8px 0;gap:2px}
+.rail .av{width:30px;height:30px;border-radius:7px;background:var(--rail-hover);color:#fff;display:grid;place-items:center;font-size:11px;font-weight:600;margin-bottom:6px}
+.rail .ic{width:34px;height:32px;display:grid;place-items:center;border-radius:7px;color:var(--rail-idle)}
+.rail .ic:hover{background:var(--rail-hover);color:#fff}
+.rail .ic[aria-current="true"]{background:var(--rail-hover);color:#fff}
+.rail .split{height:1px;width:20px;background:var(--rail-hover);margin:3px 0}
+.skin-mono .rail .av,.skin-mono .lrow .av,.skin-mono .row .av{color:#000}
+.skin-amber .lrow .av{color:var(--on-accent)}
+.skin-cyber .row .av{color:#fff}
+.skin-mono .nav-day-h .cv{color:#fff}
+
+/* 会话列表 253 */
+.list{width:253px;flex:0 0 253px;min-width:0;background:var(--list);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+.list-h{padding:10px 10px 7px;display:flex;align-items:center;gap:7px}
+.search{flex:1;height:28px;border-radius:6px;background:var(--surface);color:var(--faint);font-size:12px;display:flex;align-items:center;gap:6px;padding:0 8px}
+.list-h .plus{width:28px;height:28px;border-radius:6px;border:1px solid var(--line-strong);display:grid;place-items:center;color:var(--text2);background:var(--panel)}
+.lrows{padding:0 6px;overflow:hidden}
+.lrow{display:flex;gap:8px;align-items:center;padding:7px 7px;border-radius:7px}
+.lrow[aria-current="true"]{background:var(--selected)}
+.lrow .av{width:30px;height:30px;border-radius:6px;flex:none;display:grid;place-items:center;color:#fff;font-size:11px;font-weight:600;background:var(--avatar)}
+.lrow .txt{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.lrow .nm{font-size:12.5px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:4px}
+.lrow .nm .pin{color:var(--faint)}
+.lrow .pv{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lrow .mt{display:flex;flex-direction:column;align-items:flex-end;gap:3px;font-size:9.5px;color:var(--faint);flex:none}
+.badge{min-width:15px;height:15px;border-radius:8px;background:var(--badge);color:#fff;font-size:9.5px;font-weight:600;display:grid;place-items:center;padding:0 4px}
+.badge.dim{background:var(--disabled)}
+.list-f{margin-top:auto;border-top:1px solid var(--line-soft);padding:6px 12px;font-size:9.5px;color:var(--faint);display:flex;justify-content:space-between;font-family:ui-monospace,monospace}
+
+/* 你问过的 240 */
+.navcol{width:240px;flex:0 0 240px;min-width:0;background:var(--panel-alt);border-right:1px solid var(--line-soft);display:flex;flex-direction:column;min-height:0}
+.nav-head{display:flex;align-items:center;gap:6px;padding:9px 12px;border-bottom:1px solid var(--line-soft);overflow:hidden}
+.nav-head .t{font-size:11.5px;color:var(--text2);white-space:nowrap;flex:none}
+.nav-head .c{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.nav-head .live{margin-left:auto;font-size:9.5px;color:var(--accent-fg);display:flex;align-items:center;gap:3px;white-space:nowrap;flex:none}
+.nav-toggles{display:flex;flex-wrap:wrap;gap:4px;padding:5px 8px;border-bottom:1px solid var(--line-soft)}
+.nav-toggles span{font-size:10px;border:1px solid var(--line-soft);border-radius:10px;padding:1px 6px;color:var(--muted);background:var(--panel);white-space:nowrap}
+.nav-toggles span.on{background:var(--accent-soft);border-color:var(--accent-soft);color:var(--accent-fg)}
+.nav-body{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-width:none;padding:6px 6px 10px}
+.nav-body::-webkit-scrollbar{display:none}
+.nav-day{margin-bottom:3px}
+.nav-day-h{display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:4px;font-size:11.5px;color:var(--muted)}
+.nav-day-h .cv{font-size:8px;color:var(--faint)}
+.nav-day-h .cnt{margin-left:auto;font-size:10px;color:var(--faint);font-variant-numeric:tabular-nums}
+.nav-row{display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:4px;min-height:28px}
+.nav-row:hover{background:var(--hover)}
+.nav-row.on{background:var(--accent-soft)}
+.nav-row .no{width:17px;flex:none;font-size:10.5px;color:var(--faint);font-variant-numeric:tabular-nums}
+.nav-row.on .no{color:var(--accent)}
+.nav-row .tx{flex:1;min-width:0;font-size:12px;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nav-row.old .tx{color:var(--faint)}
+.nav-mark{flex:none;font-size:9.5px;line-height:1.3;background:var(--code);color:var(--muted);border-radius:3px;padding:1px 3px}
+.nav-dot{width:5px;height:5px;border-radius:50%;background:var(--badge);flex:none}
+
+/* 聊天区 */
+.chat{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--chat);position:relative}
+.chat-head{height:48px;flex:none;display:flex;align-items:center;gap:9px;padding:0 12px;background:var(--list);border-bottom:1px solid var(--line)}
+.chat-head .title{font-size:13px;color:var(--text);white-space:nowrap;font-weight:500}
+.chat-head .brief{font-size:11px;color:var(--muted);padding:2px 6px;border-radius:5px;white-space:nowrap}
+.chat-head .sub{font-size:11px;color:var(--muted);white-space:nowrap}
+.chat-head .grow{flex:1}
+.chat-head .stat{font-size:11px;color:var(--warn);white-space:nowrap}
+.hbtn{height:24px;flex:none;display:inline-flex;align-items:center;gap:5px;padding:0 9px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--text2);font-size:11.5px;white-space:nowrap}
+.hbtn .n{color:var(--warn)}
+.hbtn.open{background:var(--surface);border-color:var(--line-strong)}
+.navbtn{display:none}
+.navaway{display:none;font-size:10.5px;color:var(--warn);white-space:nowrap}
+
+.msgs{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-width:none;padding:8px 46px 2px 14px;display:flex;flex-direction:column;gap:6px;position:relative}
+.msgs::-webkit-scrollbar{display:none}
+.msgs::after{content:"";position:absolute;left:0;right:0;bottom:0;height:16px;background:linear-gradient(transparent,var(--chat));pointer-events:none}
+.morebar{flex:none;display:flex;align-items:center;gap:9px;padding:3px 10px;border-radius:5px;border:1px solid var(--accent-soft);background:var(--accent-soft);font-size:12px;color:var(--accent-fg)}
+.morebar .r{margin-left:auto;font-size:11px;color:var(--ok-fg)}
+.hintline{font-size:11px;color:var(--faint);margin:-3px 0 2px}
+.row{display:flex;gap:8px;max-width:78%;align-items:flex-start;flex:none}
+.row.me{align-self:flex-end;flex-direction:row-reverse}
+.row .av{width:28px;height:28px;border-radius:6px;flex:none;display:grid;place-items:center;font-size:10.5px;font-weight:600;color:#fff;background:var(--avatar)}
+.row .col{display:flex;flex-direction:column;gap:3px;min-width:0}
+.row .col>*{flex:none}
+.row.me .col{align-items:flex-end}
+.bub{background:var(--other);color:var(--text);border:1px solid var(--line-soft);border-radius:8px;padding:6px 9px;font-size:13px;line-height:1.5}
+.row.me .bub{background:var(--me);border-color:transparent}
+.meta-line{font-size:10px;color:var(--faint);font-variant-numeric:tabular-nums}
+.cursor{display:inline-block;width:2px;height:13px;background:var(--accent);vertical-align:-2px;margin-left:2px;animation:blink 1.05s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+
+/* 输入区（照 composer.rs：浅灰 well + 白卡 + 工具条） */
+.well{flex:none;padding:7px 10px 8px;background:var(--well)}
+.composer{background:var(--panel);border:1px solid var(--hairline);border-radius:12px;box-shadow:var(--card-shadow);padding:9px 11px 3px}
+.composer .input{font-size:13.5px;line-height:20px;min-height:28px;color:var(--text)}
+.composer .bar{display:flex;align-items:center;gap:2px;padding:1px 0 5px}
+.tools{display:flex;align-items:center;gap:1px;color:var(--tool)}
+.tools .ti{width:27px;height:27px;display:grid;place-items:center;border-radius:5px}
+.tools .ti.off{color:var(--disabled)}
+.send{height:26px;padding:0 13px;border-radius:4px;background:var(--accent);color:var(--on-accent);font-size:12.5px;display:grid;place-items:center;font-weight:500;white-space:nowrap}
+.stop{height:26px;padding:0 11px;border-radius:4px;background:var(--surface);color:var(--danger);font-size:12.5px;display:flex;align-items:center;gap:5px;border:1px solid var(--line);white-space:nowrap}
+.kbd{font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:10px;border:1px solid var(--line-strong);border-bottom-width:2px;border-radius:4px;padding:0 3px;color:var(--text2);background:var(--panel)}
+.busyline{display:flex;align-items:center;gap:4px;font-size:9.5px;color:var(--muted);padding:0 1px 3px;white-space:nowrap;overflow:hidden}
+.chip{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;border-radius:99px;padding:1px 7px;border:1px solid var(--line-strong);color:var(--text2);white-space:nowrap;background:var(--panel)}
+.chip.acc{background:var(--accent-soft);border-color:transparent;color:var(--accent-fg)}
+.chip.gray{background:var(--hover);border-color:transparent;color:var(--muted)}
+.chip.bad{background:var(--danger-soft);border-color:transparent;color:var(--danger-fg)}
+.chip.warn{background:var(--warn-soft);border-color:transparent;color:var(--warn)}
+.chip.dash{border-style:dashed;color:var(--disabled);border-color:var(--disabled);background:transparent}
+.mono{font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
+.mk{display:inline-grid;place-items:center;width:14px;height:14px;border-radius:50%;font-size:9.5px;font-style:normal;font-weight:600;background:var(--text);color:var(--panel);flex:none;line-height:1}
+.btn{font-size:11px;border-radius:5px;padding:2px 8px;border:1px solid var(--line-strong);background:var(--panel);color:var(--text2);display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.btn.pk{background:var(--accent);color:var(--on-accent);border-color:transparent}
+
+/* 目录里的系统条目（本票主题：pi.system / reset / compaction 的人话） */
+.sysline{flex:none;align-self:stretch;margin-left:36px;display:flex;align-items:center;gap:7px;font-size:11px;color:var(--muted);
+  border-left:2px solid var(--line-strong);background:var(--surface);border-radius:0 5px 5px 0;padding:3px 8px}
+.sysline b{color:var(--text2);font-weight:500}
+
+/* 历史抽屉暗示：聊天区右缘一枚竖标签 */
+.histab{position:absolute;right:0;top:56px;width:22px;height:74px;border:1px solid var(--line);border-right:0;border-radius:7px 0 0 7px;background:var(--panel);box-shadow:-2px 2px 10px var(--line-soft);z-index:3;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:var(--muted);font-size:9.5px;writing-mode:vertical-rl;letter-spacing:.1em}
+.histab .i{width:11px;height:11px;writing-mode:horizontal-tb}
+
+/* ══ 工具卡：#81 方案 12（折叠 05 聚合卡 ↔ 展开 11 时间轴） ══ */
+.toolcard{flex:none;margin:0 0 0 36px;max-width:660px;min-width:0}
+.toolcard .agg{background:var(--panel);border:1px solid var(--line-soft);border-radius:var(--toolcard-r);padding:10px 12px;box-shadow:var(--agg-shadow)}
+.agg-h{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.agg-h b{font-size:13px;color:var(--text)}
+.agg-h .sub{font-family:ui-monospace,monospace;font-size:9.5px;color:var(--faint);white-space:nowrap}
+.agg-h .xbtn{margin-left:auto;border:0;background:none;color:var(--accent-fg);font:inherit;font-size:10.5px;padding:2px 4px;border-radius:4px;cursor:pointer}
+.agg-h .xbtn:hover{background:var(--accent-soft)}
+.agg .bar{height:5px;border-radius:3px;background:var(--surface);display:flex;overflow:hidden;margin:9px 0 5px}
+.agg .bar i{display:block;height:100%}
+.agg .bar .d{background:var(--ok)} .agg .bar .r{background:var(--accent)}
+.agg .bar .p{background:#e0b062} .agg .bar .b{background:var(--danger)}
+.agg .legend{font-size:9.5px;color:var(--muted);display:flex;gap:11px;flex-wrap:wrap}
+.agg .legend span{display:inline-flex;align-items:center;gap:4px}
+.agg .legend i{width:5px;height:5px;border-radius:50%}
+.agg .chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+.agg .chip{font-size:10px;padding:1px 7px;gap:4px}
+.agg .chip i{width:5px;height:5px;border-radius:50%;background:var(--accent);flex:none}
+.agg .chip.done i{background:var(--ok)} .agg .chip.park i{background:var(--warn)} .agg .chip.bad i{background:var(--danger)}
+.agg .chip.bad{border-color:var(--danger-soft);background:var(--danger-soft);color:var(--danger-fg)}
+.agg .chip.sub{border-style:dashed;font-size:9.5px;color:var(--muted)}
+.agg .park-line{margin-top:8px;font-size:10px;color:var(--warn);display:flex;gap:12px;flex-wrap:wrap;line-height:1.5}
+.tlwrap{display:none}
+.toolcard.open .agg{display:none}
+.toolcard.open .tlwrap{display:block}
+.v12bar{display:flex;align-items:center;gap:7px;border:1px solid var(--line);background:var(--panel);padding:4px 8px;margin-bottom:7px;font-family:ui-monospace,monospace;font-size:8.5px;color:var(--muted);flex-wrap:wrap}
+.v12bar .sq{width:5px;height:5px;background:var(--text);flex:none}
+.v12bar b{font-size:9px;color:var(--text);letter-spacing:.06em;text-transform:uppercase}
+.v12bar .vbtn{margin-left:auto;border:1px solid var(--line);background:transparent;color:var(--text);font:inherit;font-size:8.5px;letter-spacing:.05em;padding:2px 6px;cursor:pointer;white-space:nowrap}
+.tl{position:relative;padding:0 0 0 1px;max-width:660px}
+.tl-line{position:absolute;left:65px;top:3px;bottom:8px;width:1px;background:var(--faint)}
+.tl-item{display:grid;grid-template-columns:50px 18px minmax(0,1fr);gap:0 6px;margin-bottom:6px;align-items:start;position:relative}
+.tl-time{grid-column:1;font-family:ui-monospace,monospace;font-size:8.5px;line-height:1.4;color:var(--muted);text-align:right;padding-top:7px;white-space:nowrap}
+.tl-dot{grid-column:2;width:7px;height:7px;margin:8px auto 0;background:var(--text);position:relative;z-index:1;box-shadow:0 0 0 2px var(--chat)}
+.tl-dot::after{content:"";position:absolute;left:7px;top:2.5px;width:12px;height:1px;background:var(--faint)}
+.tl-dot.done{background:var(--ok)} .tl-dot.park{background:var(--panel);border:1.5px solid var(--warn);width:6px;height:6px;margin-top:8.5px}
+.tl-dot.bad{background:var(--danger)} .tl-dot.run{background:var(--accent);animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.4}}
+.plate{display:grid;grid-template-columns:22px minmax(0,1fr) 112px;grid-template-areas:"strip main read" "strip kids kids";border:1px solid var(--line);background:var(--panel);border-radius:0;min-width:0}
+.plate .strip{grid-area:strip;border-right:1px solid var(--line);background:var(--text);color:var(--panel);writing-mode:vertical-rl;text-orientation:mixed;display:flex;align-items:center;justify-content:center;font-family:ui-monospace,monospace;font-weight:600;font-size:7.5px;letter-spacing:.14em;text-transform:uppercase;padding:4px 0}
+.plate.done .strip{background:var(--ok)} .plate.park .strip{background:var(--warn)} .plate.bad .strip{background:var(--danger)}
+.plate .p-main{grid-area:main;padding:5px 9px 6px;min-width:0}
+.p-h{display:flex;align-items:center;gap:6px;min-width:0}
+.p-h b{font-size:10.5px;letter-spacing:.04em;text-transform:uppercase;white-space:nowrap;color:var(--text)}
+.p-h .tt{font-family:ui-monospace,monospace;font-size:8px;letter-spacing:.08em;border:1px solid var(--line);padding:0 3px;color:var(--muted);white-space:nowrap}
+.p-h .ci{margin-left:auto;font-family:ui-monospace,monospace;font-size:8.5px;color:var(--faint);white-space:nowrap;flex:none}
+.p-args{font-family:ui-monospace,monospace;font-size:9.5px;color:var(--text2);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.p-note{font-size:9.5px;color:var(--muted);margin-top:1px;line-height:1.45;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.p-out{font-family:ui-monospace,monospace;font-size:9.5px;line-height:1.55;background:var(--code);border:1px solid var(--line-soft);padding:4px 7px;margin-top:4px;white-space:pre-wrap;max-height:52px;overflow:hidden;word-break:break-word}
+.p-read{grid-area:read;border-left:1px solid var(--line);display:flex;flex-direction:column;font-family:ui-monospace,monospace;font-size:8.5px;line-height:1.65;justify-content:center}
+.p-read div{display:flex;justify-content:space-between;gap:5px;padding:0 6px;border-bottom:1px solid var(--line-soft)}
+.p-read div:last-child{border-bottom:0}
+.p-read span{color:var(--muted);letter-spacing:.06em;font-size:7px;text-transform:uppercase}
+.p-read em{font-style:normal;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.plate .kids{grid-area:kids;padding:0 0 6px 14px;position:relative;border-top:1px solid var(--line-soft)}
+.plate .kids::before{content:"";position:absolute;left:6px;top:0;bottom:6px;width:1px;background:var(--line)}
+.skid{display:grid;grid-template-columns:42px 16px minmax(0,1fr);align-items:start;margin-top:5px;position:relative}
+.sk-time{grid-column:1;font-family:ui-monospace,monospace;font-size:8px;line-height:1.4;color:var(--faint);text-align:right;padding:10px 3px 0 0;white-space:nowrap}
+.sk-dot{grid-column:2;width:5px;height:5px;margin:12px auto 0;background:var(--text);position:relative;z-index:1;box-shadow:0 0 0 2px var(--chat)}
+.sk-dot::after{content:"";position:absolute;left:5px;top:2px;width:5px;height:1px;background:var(--faint)}
+.sk-dot.done{background:var(--ok)} .sk-dot.run{background:var(--accent)}
+.skid .kid{grid-column:3;border:1px solid var(--line-soft);background:var(--panel);display:grid;grid-template-columns:20px minmax(0,1fr) 96px;grid-template-areas:"strip main read";min-width:0}
+.skid .kid .strip{font-size:6.5px;letter-spacing:.1em}
+.skid .kid .p-main{padding:4px 8px 5px}
+.skid .kid .p-h b{font-size:10px}
+.skid .kid .p-read{font-size:8px}
+.narrowchat .plate{grid-template-columns:22px minmax(0,1fr);grid-template-areas:"strip main" "strip kids"}
+.narrowchat .p-read{display:none}
+.narrowchat .p-out{display:none}
+.narrowchat .skid{grid-template-columns:36px 14px minmax(0,1fr)}
+.narrowchat .tl-item{grid-template-columns:44px 16px minmax(0,1fr)}
+.narrowchat .tl-line{left:53px}
+.narrowchat .toolcard{max-width:100%}
+
+.skin-default{--rail:#2e2e2e;--rail-hover:#3a3a3a;--rail-idle:#9a9a9a;
+--list:#f7f7f7;--chat:#ededed;--panel:#fff;--panel-alt:#fafafa;--surface:#f6f6f6;--overlay:#fff;
+--me:#95ec69;--other:#fff;--text:#1a1a1a;--text2:#333;--muted:#999;--faint:#aaa;--on-accent:#fff;
+--line:#e6e6e6;--line-strong:#e2e2e2;--line-soft:#eee;--hairline:rgba(0,0,0,.05);
+--accent:#07c160;--accent-hover:#06ad56;--accent-soft:#e8f7ee;--accent-fg:#0a7a3f;--accent-tint:rgba(7,193,96,.13);
+--danger:#d32f2f;--danger-soft:#fff1f0;--danger-fg:#c0392b;--warn:#c77700;--warn-soft:#fff8ee;
+--ok:#079c50;--ok-fg:#2e7d32;--badge:#fa5151;--disabled:#b2b2b2;--avatar:#7ba7d7;
+--hover:#f2f2f2;--selected:#d9d9d9;--well:#f2f2f2;--tool:#4d5156;--code:#f4f4f4;
+--win-r:10px;--win-border:#dcdcdc;--win-shadow:0 18px 50px rgba(0,0,0,.16);--card-shadow:0 1px 3px rgba(0,0,0,.08);
+--tb:#f7f7f7;--r:8px;--toolcard-r:10px;--agg-shadow:0 1px 4px rgba(0,0,0,.04);}
+.skin-mono{--rail:#000;--rail-hover:#141414;--rail-idle:#6b6b6b;
+--list:#000;--chat:#000;--panel:#000;--panel-alt:#0a0a0a;--surface:#0a0a0a;--overlay:#0a0a0a;
+--me:#1a1a1a;--other:#0a0a0a;--text:#fff;--text2:#d2d2d2;--muted:#b0b0b0;--faint:#8a8a8a;--on-accent:#000;
+--line:#fff;--line-strong:#fff;--line-soft:#2a2a2a;--hairline:rgba(255,255,255,.22);
+--accent:#fff;--accent-hover:#e6e6e6;--accent-soft:#1a1a1a;--accent-fg:#fff;--accent-tint:rgba(255,255,255,.1);
+--danger:#ff4d4d;--danger-soft:#2a0f0f;--danger-fg:#ff4d4d;--warn:#fff;--warn-soft:#1a1a1a;
+--ok:#fff;--ok-fg:#fff;--badge:#ff4d4d;--disabled:#5f5f5f;--avatar:#fff;
+--hover:#141414;--selected:#1f1f1f;--well:#0d0d0d;--tool:#d2d2d2;--code:#141414;
+--win-r:0;--win-border:#000;--win-shadow:0 18px 50px rgba(0,0,0,.35);--card-shadow:none;
+--tb:#000;--r:0;--toolcard-r:0;--agg-shadow:none;}
+.skin-paper{--rail:#f0f0ee;--rail-hover:#e6e6e3;--rail-idle:#9298a0;
+--list:#fbfbfa;--chat:#fbfbfa;--panel:#fff;--panel-alt:#f5f5f3;--surface:#f5f5f3;--overlay:#fff;
+--me:#f0f0ee;--other:#fff;--text:#171a1c;--text2:#62686d;--muted:#9298a0;--faint:#b9bec3;--on-accent:#fff;
+--line:#e6e6e3;--line-strong:#d8d8d4;--line-soft:#efefec;--hairline:rgba(0,0,0,.06);
+--accent:#171a1c;--accent-hover:#2e3236;--accent-soft:#f5f5f3;--accent-fg:#171a1c;--accent-tint:rgba(23,26,28,.06);
+--danger:#c4362b;--danger-soft:#f8eae8;--danger-fg:#c4362b;--warn:#a9761d;--warn-soft:#f8f1e3;
+--ok:#2c8a5e;--ok-fg:#2c8a5e;--badge:#c4362b;--disabled:#b9bec3;--avatar:#171a1c;
+--hover:#f5f5f3;--selected:#ececea;--well:#f5f5f3;--tool:#4a4f53;--code:#f5f5f3;
+--win-r:3px;--win-border:#d8d8d4;--win-shadow:0 16px 44px rgba(0,0,0,.14);--card-shadow:0 1px 2px rgba(0,0,0,.06);
+--tb:#fff;--r:2px;--toolcard-r:2px;--agg-shadow:none;}
+.skin-industrial{--rail:#e9e6e0;--rail-hover:#dedad3;--rail-idle:#8d8a82;
+--list:#f4f2ee;--chat:#f4f2ee;--panel:#fff;--panel-alt:#efece7;--surface:#fff;--overlay:#fff;
+--me:#efece7;--other:#fff;--text:#14150f;--text2:#5f5d55;--muted:#8d8a82;--faint:#b9b6ad;--on-accent:#fff;
+--line:#14150f;--line-strong:#14150f;--line-soft:#d8d5cd;--hairline:#14150f;
+--accent:#14150f;--accent-hover:#2a2b22;--accent-soft:#efece7;--accent-fg:#14150f;--accent-tint:rgba(20,21,15,.1);
+--danger:#a8281c;--danger-soft:#f6e6e3;--danger-fg:#a8281c;--warn:#8a6113;--warn-soft:#f4ecdc;
+--ok:#1d6b46;--ok-fg:#1d6b46;--badge:#a8281c;--disabled:#b9b6ad;--avatar:#14150f;
+--hover:#efece7;--selected:#e6e2da;--well:#efece7;--tool:#14150f;--code:#efece7;
+--win-r:0;--win-border:#14150f;--win-shadow:0 16px 44px rgba(0,0,0,.16);--card-shadow:none;
+--tb:#fff;--r:0;--toolcard-r:0;--agg-shadow:none;}
+.skin-cyber{--rail:#2a2d30;--rail-hover:#34383b;--rail-idle:#8a9095;
+--list:#303336;--chat:#232628;--panel:#34373a;--panel-alt:#2d3033;--surface:#3b3e42;--overlay:#35383c;
+--me:#3d4145;--other:#34373a;--text:#e8eaec;--text2:#b0b4b8;--muted:#83888d;--faint:#5c6166;--on-accent:#1a0f06;
+--line:#454a4e;--line-strong:#575d62;--line-soft:#393d40;--hairline:rgba(255,255,255,.09);
+--accent:#ff6b1a;--accent-hover:#ff8038;--accent-soft:#3d2a1c;--accent-fg:#ff8a4d;--accent-tint:rgba(255,107,26,.16);
+--danger:#ff4d3d;--danger-soft:#3a1d1a;--danger-fg:#ff7a6a;--warn:#ffb020;--warn-soft:#3a2e14;
+--ok:#4dd08a;--ok-fg:#6ee0a0;--badge:#ff4d3d;--disabled:#5c6166;--avatar:#4a4f54;
+--hover:#383c3f;--selected:#40454a;--well:#1f2224;--tool:#b0b4b8;--code:#3b3e42;
+--win-r:0;--win-border:#575d62;--win-shadow:0 20px 50px rgba(0,0,0,.45);--card-shadow:0 1px 3px rgba(0,0,0,.3);
+--tb:#2d3033;--r:0;--toolcard-r:0;--agg-shadow:none;}
+.skin-amber{--rail:#090806;--rail-hover:#17150f;--rail-idle:#6f6656;
+--list:#0d0c0a;--chat:#0d0c0a;--panel:#12110e;--panel-alt:#17150f;--surface:#17150f;--overlay:#12110e;
+--me:#241f14;--other:#17150f;--text:#f0e9dc;--text2:#d6c9ae;--muted:#b4a88e;--faint:#968c78;--on-accent:#14110c;
+--line:#251f18;--line-strong:#322a1f;--line-soft:#1c1712;--hairline:rgba(232,163,61,.18);
+--accent:#e8a33d;--accent-hover:#f2b455;--accent-soft:#2a2113;--accent-fg:#e8a33d;--accent-tint:rgba(232,163,61,.15);
+--danger:#d8705f;--danger-soft:#2a1712;--danger-fg:#d8705f;--warn:#e8a33d;--warn-soft:#2a2113;
+--ok:#7fb489;--ok-fg:#7fb489;--badge:#d8705f;--disabled:#6b6354;--avatar:#e8a33d;
+--hover:#17150f;--selected:#211d15;--well:#0a0908;--tool:#d6c9ae;--code:#17150f;
+--win-r:0;--win-border:#322a1f;--win-shadow:0 20px 50px rgba(0,0,0,.5);--card-shadow:0 1px 3px rgba(0,0,0,.5);
+--tb:#0a0908;--r:0;--toolcard-r:0;--agg-shadow:none;}
+
+/* ══ 共用：目录标记 / 类型标 / 小件 ══ */
+.mk2{font-size:9.5px;line-height:1.35;border:1px solid var(--line);border-radius:3px;padding:0 3px;color:var(--muted);background:var(--panel);white-space:nowrap;display:inline-flex;align-items:center;gap:2px;flex:none}
+.mk2.b{border-color:transparent;background:var(--accent-soft);color:var(--accent-fg)}
+.mk2.w{border-color:transparent;background:var(--warn-soft);color:var(--warn)}
+.mk2.d{border-color:transparent;background:var(--danger-soft);color:var(--danger-fg)}
+.mk2.g{border-color:transparent;background:var(--hover);color:var(--text2)}
+.nv-marks{display:flex;align-items:center;gap:3px;flex:none}
+.nv-note{font-size:9.5px;color:var(--faint);font-family:ui-monospace,monospace;white-space:nowrap}
+.ptag{font-size:9.5px;line-height:1.45;border-radius:3px;padding:0 4px;margin-right:3px;background:var(--hover);color:var(--muted);white-space:nowrap;vertical-align:1px}
+.ptag.tool{background:var(--accent-soft);color:var(--accent-fg)}
+.ptag.compaction{background:var(--warn-soft);color:var(--warn)}
+.ptag.reset{background:var(--danger-soft);color:var(--danger-fg)}
+.ptag.system{background:var(--hover);color:var(--text2)}
+.ptag.none{opacity:.6}
+.dimgray{color:var(--faint)}
+
+/* 窄窗：目录整列让位（NAV_COLUMN_MIN_W = 960） */
+.narrowmode .win{width:940px}
+.narrowmode .navcol{display:none !important}
+.narrowmode .navbtn{display:inline-flex !important}
+.narrowmode .navaway{display:inline-block}
+.narrowmode .histab{display:none}
+.narrowmode .chat-head .sub{display:none}
+.narrowmode .msgs{padding-right:16px}
+.narrowmode .toolcard{max-width:100%}
+.narrownote{display:none;font-size:10.5px;color:var(--warn);background:#fff8ee;border:1px solid #e5c98a;border-radius:6px;padding:4px 8px;margin:6px 10px 0}
+.narrowmode .narrownote{display:block}
+
+/* ══════════════════════ 01 · 目录账本（两行行式 + 计数 chip） ══════════════════════ */
+#s01 .nav-row.two{flex-direction:column;align-items:stretch;gap:2px;padding:5px 8px 6px;min-height:0}
+#s01 .nav-row.two:hover{background:var(--hover)}
+#s01 .nav-row.two.on{background:var(--accent-soft)}
+#s01 .nav-row .l1{display:flex;align-items:center;gap:6px;min-width:0}
+#s01 .nav-row .l1 .tx{font-size:12px;color:var(--text2);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#s01 .nav-row.old .l1 .tx{color:var(--faint)}
+#s01 .nav-row .l2{display:flex;align-items:center;gap:3px;padding-left:23px}
+#s01 .nav-row .l2 .tm{font-size:9px;color:var(--faint);font-family:ui-monospace,monospace;margin-left:auto}
+#s01 .bndnote{font-size:9.5px;color:var(--muted);padding:2px 8px 3px 31px;font-family:ui-monospace,monospace}
+
+/* ══════════════════════ 02 · 时间轴（刻度 + 水位线） ══════════════════════ */
+#s02 .nav-body{padding:4px 6px 10px}
+#s02 .tl2{position:relative;padding-left:26px}
+#s02 .tl2-line{position:absolute;left:9px;top:6px;bottom:10px;width:1px;background:var(--line-strong)}
+#s02 .tday{position:sticky;top:0;z-index:2;background:var(--panel-alt);display:flex;align-items:center;gap:5px;font-size:9.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);padding:5px 0 4px 2px;border-bottom:1px solid var(--line-soft);margin:3px 0 4px}
+#s02 .tnode{position:relative;padding:2px 4px 4px 6px;border-radius:4px}
+#s02 .tnode:hover{background:var(--hover)}
+#s02 .tnode.on{background:var(--accent-soft)}
+#s02 .tnode::before{content:"";position:absolute;left:-19px;top:9px;width:6px;height:6px;border-radius:50%;background:var(--panel);border:1.5px solid var(--faint)}
+#s02 .tnode.un::before{background:var(--badge);border-color:var(--badge);box-shadow:0 0 0 3px var(--danger-soft)}
+#s02 .tnode.b-reset::before{border-radius:0;background:var(--accent);border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+#s02 .tnode.b-comp::before{border-radius:0;background:var(--warn);border-color:var(--warn);box-shadow:0 0 0 3px var(--warn-soft)}
+#s02 .tnode .th{display:flex;align-items:baseline;gap:5px}
+#s02 .tnode .tt{font-size:8.5px;font-family:ui-monospace,monospace;color:var(--faint);width:34px;flex:none}
+#s02 .tnode .q{font-size:11px;line-height:1.3;color:var(--text2);flex:1;min-width:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+#s02 .tnode.on .q{color:var(--accent-fg);font-weight:500}
+#s02 .tnode .mt2{display:flex;gap:3px;margin-top:2px;padding-left:39px;flex-wrap:wrap}
+#s02 .twater{position:relative;margin:8px 0 10px -20px;padding:3px 0 0 20px;border-top:1px dashed var(--badge);font-size:9px;font-family:ui-monospace,monospace;color:var(--danger-fg);display:flex;align-items:center;gap:5px}
+#s02 .twater::before{content:"";position:absolute;left:15px;top:-3px;width:6px;height:6px;border-radius:50%;background:var(--badge)}
+#s02 .tleg{display:flex;gap:10px;padding:5px 4px 0;font-size:9px;color:var(--faint)}
+#s02 .tleg span{display:inline-flex;align-items:center;gap:3px}
+#s02 .tleg i{width:7px;height:7px;display:inline-block;border:1.5px solid var(--faint);border-radius:50%}
+
+/* ══════════════════════ 03 · 轮次卡片流 ══════════════════════ */
+#s03 .nav-body{padding:0 7px 8px;overflow:hidden}
+#s03 .cday{position:sticky;top:0;z-index:2;background:var(--panel-alt);display:flex;align-items:center;gap:6px;font-size:10px;color:var(--muted);padding:4px 2px 2px}
+#s03 .cday .ln{flex:1;height:1px;background:var(--line-soft)}
+#s03 .rc{background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:5px 7px;margin-bottom:4px;position:relative}
+#s03 .rc.on{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
+#s03 .rc.un::after{content:"";position:absolute;right:5px;top:6px;width:5px;height:5px;border-radius:50%;background:var(--badge)}
+#s03 .rc .h{display:flex;gap:5px;align-items:flex-start}
+#s03 .rc .no{font-size:9.5px;color:var(--faint);font-variant-numeric:tabular-nums;padding-top:2px;width:14px;flex:none}
+#s03 .rc .q{font-size:11.5px;line-height:1.38;color:var(--text);flex:1;min-width:0}
+#s03 .rc .ap{font-size:9.5px;color:var(--muted);line-height:1.35;margin:2px 0 0 17px;padding-left:6px;border-left:2px solid var(--line-soft);overflow:hidden;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical}
+#s03 .rc .ft{display:flex;gap:3px;margin:3px 0 0 17px;flex-wrap:wrap;align-items:center}
+#s03 .rc.comp .ap{display:none}
+#s03 .rc .fold{position:absolute;right:-1px;top:-1px;font-size:7.5px;letter-spacing:.06em;background:var(--warn);color:#fff;border-radius:0 7px 0 5px;padding:1px 4px}
+#s03 .rc .fold.r{background:var(--accent)}
+
+/* ══════════════════════ 04 · 目录树（轮次 → 段 / 工具组 / 写入） ══════════════════════ */
+#s04 .nav-body{padding:4px 6px 10px}
+#s04 .tro{margin-bottom:1px}
+#s04 .tro .h{display:flex;gap:4px;align-items:flex-start;padding:4px 4px;border-radius:3px;cursor:pointer;min-width:0;overflow:hidden}
+#s04 .tro .h:hover{background:var(--hover)}
+#s04 .tro.on .h{background:var(--accent-soft)}
+#s04 .tro .cv{width:9px;flex:none;color:var(--faint);font-size:8px;line-height:1.8}
+#s04 .tro .q{font-size:11.5px;line-height:1.35;flex:1;min-width:0;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#s04 .tro .k{font-family:ui-monospace,monospace;font-size:8.5px;color:var(--faint);flex:none;padding-top:1px}
+#s04 .kids2{margin:0 0 5px 12px;padding-left:9px;border-left:1px solid var(--line-strong);min-width:0;overflow-wrap:anywhere}
+#s04 .kid2{display:flex;gap:5px;align-items:flex-start;font-size:10px;color:var(--muted);padding:1.5px 0;line-height:1.4;min-width:0}
+#s04 .kid2 .ic2{width:9px;text-align:center;color:var(--faint);flex:none;font-family:ui-monospace,monospace;font-size:9px}
+#s04 .kid2 b{color:var(--text2);font-weight:500}
+#s04 .kid2.tool b{color:var(--accent-fg)}
+#s04 .kid2.bnd b{color:var(--warn)}
+#s04 .dday{display:flex;align-items:center;gap:5px;padding:6px 4px 3px;font-size:10px;color:var(--muted)}
+#s04 .dday .ln{flex:1;height:1px;background:var(--line-soft)}
+
+/* ══════════════════════ 05 · 预览主角（列表说全文，目录只留大纲） ══════════════════════ */
+#s05 .lrow.tall{padding:6px 7px;align-items:flex-start;gap:7px;min-height:54px}
+#s05 .lrow.tall .av{margin-top:1px}
+#s05 .lrow.tall .pv{white-space:normal;line-height:1.42;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:10.5px}
+#s05 .lrow.tall .mt{gap:4px}
+#s05 .nav-body{padding:8px 9px}
+#s05 .o-h{font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--faint);padding:0 2px 6px}
+#s05 .o-day{display:flex;align-items:center;gap:5px;font-size:10.5px;color:var(--text2);padding:4px 2px 2px;border-bottom:1px solid var(--line-soft);margin-bottom:3px}
+#s05 .o-day .c{margin-left:auto;font-family:ui-monospace,monospace;font-size:9px;color:var(--faint)}
+#s05 .o-line{display:flex;align-items:center;gap:5px;font-size:10px;color:var(--muted);padding:3px 2px 3px 8px;border-left:1px solid var(--line-strong);margin-left:2px}
+#s05 .o-line.on{color:var(--accent-fg);border-left-color:var(--accent)}
+#s05 .o-line .w{margin-left:auto;font-family:ui-monospace,monospace;font-size:9px;color:var(--faint)}
+#s05 .o-note{font-size:9.5px;color:var(--faint);line-height:1.55;margin-top:8px;padding:5px 7px;border:1px dashed var(--line-strong);border-radius:5px;background:var(--panel)}
+#s05 .samecall{flex:none;align-self:flex-start;margin-left:8px;font-size:10.5px;color:var(--accent-fg);background:var(--accent-soft);border-radius:5px;padding:2px 7px;display:flex;align-items:center;gap:5px}
+#s05 .nav-toggles{display:none}
+
+/* ══════════════════════ 06 · 搜索覆盖（按需，零常驻） ══════════════════════ */
+#s06 .navcol{background:#2b2e31}
+#s06 .nav-head{background:#2b2e31;border-bottom-color:#3a3d40}
+#s06 .sf{padding:7px 8px 6px;border-bottom:1px solid #3a3d40;background:#2b2e31}
+#s06 .sfbox{height:28px;border:1px solid var(--accent);border-radius:4px;display:flex;align-items:center;gap:6px;padding:0 7px;font-size:12px;color:var(--text);background:#26292c;font-family:ui-monospace,monospace}
+#s06 .sfbox .cur{width:1px;height:13px;background:var(--accent);animation:blink 1.05s steps(1) infinite}
+#s06 .sfmeta{display:flex;align-items:center;gap:4px;margin-top:6px;flex-wrap:wrap}
+#s06 .sfmeta .x{margin-left:auto;font-size:9px;color:var(--faint);cursor:pointer}
+#s06 .nav-body{padding:2px 6px 8px;background:#2b2e31}
+#s06 .rgrp{display:flex;align-items:center;gap:6px;font-size:9px;letter-spacing:.08em;text-transform:uppercase;color:var(--faint);padding:7px 4px 3px;border-bottom:1px solid #3a3d40;margin-bottom:3px}
+#s06 .rgrp .c{margin-left:auto;font-family:ui-monospace,monospace;color:var(--accent-fg)}
+#s06 .res{display:flex;flex-direction:column;gap:2px;padding:5px 5px 6px;border-radius:4px}
+#s06 .res:hover{background:#383c3f}
+#s06 .res .nm{display:flex;align-items:center;gap:5px;font-size:11.5px;color:var(--text2)}
+#s06 .res .where{font-size:8px;letter-spacing:.04em;border:1px solid #575d62;border-radius:2px;padding:0 3px;color:var(--faint);flex:none}
+#s06 .res .hitline{font-size:10.5px;line-height:1.4;color:var(--muted)}
+#s06 .res .hitline em{font-style:normal;color:var(--faint);font-size:9.5px}
+#s06 .hit{background:var(--accent-tint);color:var(--accent-fg);border-radius:2px;padding:0 1px}
+#s06 .same{display:flex;gap:5px;align-items:flex-start;font-size:9px;line-height:1.5;color:var(--accent-fg);background:#33261c;border:1px solid #4a3524;border-radius:4px;padding:5px 6px;margin:7px 2px 0;font-family:ui-monospace,monospace}
+#s06 .idx{display:flex;gap:4px;padding:5px 4px 0;flex-wrap:wrap}
+#s06 .nav-toggles{border-bottom-color:#3a3d40}
+#s06 .nav-toggles span{background:#26292c;border-color:#3a3d40;color:var(--faint)}
+#s06 .nav-toggles span.on{background:var(--accent-soft);color:var(--accent-fg);border-color:transparent}
+#s06 .navbtn{color:var(--accent-fg)}
+#s06 .idx .mk2{white-space:normal;line-height:1.45;align-items:flex-start}
+#s06 .nol06{display:flex;gap:5px;align-items:flex-start;font-size:10px;line-height:1.5;color:var(--muted);background:#26292c;border:1px dashed #454a4e;border-radius:4px;padding:6px 7px;margin:6px 2px 0}
+
+/* ══════════════════════ 07 · 导出工作台 ══════════════════════ */
+#s07 .exrow{display:flex;gap:6px;align-items:flex-start;padding:5px 7px;border-radius:4px;cursor:pointer}
+#s07 .exrow:hover{background:var(--hover)}
+#s07 .ck{width:12px;height:12px;border:1px solid var(--line-strong);border-radius:3px;flex:none;margin-top:2px;background:var(--panel);display:grid;place-items:center;color:transparent;font-size:9px;line-height:1}
+#s07 .exrow.on .ck{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+#s07 .exrow.on .ck::after{content:"✓"}
+#s07 .exrow .q{font-size:11.5px;line-height:1.35;color:var(--text2);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#s07 .exrow.off .q{color:var(--faint)}
+#s07 .exrow .n{font-family:ui-monospace,monospace;font-size:9px;color:var(--faint);flex:none;padding-top:1px}
+#s07 .exrow .sub{display:block;font-size:9px;color:var(--faint);padding-left:18px}
+#s07 .exsum{flex:none;border-top:1px solid var(--line-strong);background:var(--panel);padding:7px 9px 9px;display:flex;flex-direction:column;gap:4px}
+#s07 .exsum .r1{display:flex;align-items:baseline;gap:5px;font-size:10px;color:var(--muted)}
+#s07 .exsum .r1 b{font-size:15px;color:var(--text);font-family:ui-monospace,monospace}
+#s07 .exsum .r2{display:flex;justify-content:space-between;font-size:9.5px;color:var(--faint);font-family:ui-monospace,monospace}
+#s07 .exsum .go{margin-top:3px;height:26px;border-radius:5px;background:var(--accent);color:var(--on-accent);display:flex;align-items:center;justify-content:center;gap:5px;font-size:12px;font-weight:500}
+#s07 .expv{width:264px;flex:none;background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+#s07 .expv .ph{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid var(--line);font-size:11px;color:var(--text2)}
+#s07 .expv .ph .f{margin-left:auto;font-family:ui-monospace,monospace;font-size:8.5px;color:var(--faint)}
+#s07 .expv .pmd{flex:1;overflow:hidden;padding:8px 10px;font-family:ui-monospace,monospace;font-size:9.5px;line-height:1.75;color:var(--text2);white-space:pre-wrap}
+#s07 .expv .pmd .k{color:var(--accent-fg)}
+#s07 .expv .pmd .q{color:var(--faint)}
+#s07 .expv .pmd .b{color:var(--warn)}
+#s07 .expv .pmd .d{color:var(--muted)}
+#s07 .expv .pf{border-top:1px solid var(--line-soft);padding:5px 10px;font-size:9px;color:var(--faint);font-family:ui-monospace,monospace}
+
+/* ══════════════════════ 08 · 对账表 ══════════════════════ */
+#s08 .tblwrap{flex:1;min-height:0;overflow:hidden}
+#s08 table.tbl{width:100%;border-collapse:collapse;font-size:10.5px;table-layout:fixed}
+#s08 .tbl th{position:sticky;top:0;background:var(--panel-alt);border-bottom:1px solid var(--line-strong);border-top:1px solid var(--line-strong);text-align:left;font-weight:500;font-size:9px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);padding:4px 4px}
+#s08 .tbl td{border-bottom:1px solid var(--line-soft);padding:4px 4px;color:var(--text2);vertical-align:top}
+#s08 .tbl tr.on td{background:var(--accent-soft)}
+#s08 .tbl tr.un td{background:var(--danger-soft)}
+#s08 .tbl .c1{width:20px;color:var(--faint);font-family:ui-monospace,monospace;font-size:9.5px}
+#s08 .tbl .c3{width:52px;font-family:ui-monospace,monospace;font-size:9px;color:var(--muted)}
+#s08 .tbl .c4{width:26px;text-align:center;font-family:ui-monospace,monospace;font-size:9px}
+#s08 .tbl .qt{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.35}
+#s08 .tbl .bd{color:var(--warn);font-size:8.5px;letter-spacing:.04em}
+#s08 .audit{flex:none;border-top:1px solid var(--line-strong);background:var(--panel);padding:6px 8px 8px}
+#s08 .audit .ah{display:flex;align-items:center;gap:5px;font-size:9px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);padding-bottom:3px}
+#s08 .audit .ah .g{margin-left:auto;font-family:ui-monospace,monospace;color:var(--ok-fg);font-weight:600}
+#s08 .aud{display:flex;gap:5px;align-items:flex-start;font-size:9.5px;line-height:1.45;color:var(--muted);padding:2px 0}
+#s08 .aud .ok{color:var(--ok-fg);font-weight:700;flex:none;font-family:ui-monospace,monospace}
+#s08 .aud b{color:var(--text2);font-weight:500}
+#s08 .aud .m{font-family:ui-monospace,monospace;font-size:9px}
+
+/* ══════════════════════ 09 · 主视图 ↔ 抽屉双窗格 ══════════════════════ */
+#s09 .split9{flex:1;min-height:0;display:flex}
+#s09 .main9{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--chat);position:relative}
+#s09 .seam{width:16px;flex:none;background:var(--panel-alt);border-left:1px solid var(--line);border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;color:var(--muted);cursor:col-resize}
+#s09 .seam:hover{background:var(--hover)}
+#s09 .seam .bar{width:2px;height:44px;background:var(--line-strong);border-radius:2px}
+#s09 .seam .lb{writing-mode:vertical-rl;font-size:8.5px;letter-spacing:.16em;text-transform:uppercase}
+#s09 .seam .cnt{writing-mode:horizontal-tb;font-family:ui-monospace,monospace;font-size:9px;color:var(--accent-fg)}
+#s09 .draw9{width:298px;flex:none;background:var(--panel-alt);display:flex;flex-direction:column;min-height:0}
+#s09 .draw9 .dh{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid var(--line);font-size:11.5px;color:var(--text2);background:var(--panel)}
+#s09 .draw9 .dh .n{font-family:ui-monospace,monospace;font-size:9px;color:var(--faint);margin-left:auto}
+#s09 .draw9 .dbody{flex:1;min-height:0;overflow:hidden;padding:7px 8px 4px;display:flex;flex-direction:column;gap:6px}
+#s09 .dold{background:var(--panel);border:1px solid var(--line-soft);border-radius:5px;padding:5px 7px;font-size:10.5px;line-height:1.45;color:var(--text2)}
+#s09 .dold.q{background:transparent;border:0;border-left:2px solid var(--line-strong);border-radius:0;padding:3px 6px;color:var(--text);font-size:11px}
+#s09 .dold.tool{font-family:ui-monospace,monospace;font-size:9.5px;color:var(--muted);background:var(--code);border-color:transparent}
+#s09 .dold.sys{font-family:inherit;color:var(--muted);font-size:10px;border-left:2px solid var(--line-strong);border-radius:0;background:var(--surface)}
+#s09 .dbnd{display:flex;align-items:center;gap:6px;font-size:9px;letter-spacing:.06em;color:var(--warn);font-family:ui-monospace,monospace;margin:3px 0}
+#s09 .dbnd .ln{flex:1;height:1px;background:var(--line-strong);border-top:1px dashed var(--line-strong)}
+#s09 .dbnd.r{color:var(--accent-fg)}
+#s09 .nav-row .go9{margin-left:1px;font-size:9px;color:var(--faint);flex:none}
+#s09 .nav-row.on .go9{color:var(--accent)}
+#s09 .hint9{flex:none;font-size:10px;color:var(--faint);text-align:center;padding:3px 0 6px;font-family:ui-monospace,monospace}
+#s09 .msgs{padding:8px 12px 4px 12px}
+#s09 .toolcard{margin-left:30px;max-width:100%}
+#s09 .agg{padding:8px 9px}
+#s09 .agg .legend{display:none}
+#s09 .agg .bar{margin:7px 0 4px}
+#s09 .agg .chip{font-size:9px;padding:0 5px;gap:3px}
+#s09 .agg .park-line{font-size:9px;gap:4px 8px;margin-top:5px}
+#s09 .sysline{margin-left:28px;font-size:10px}
+#s09 .sysline .nv-note{display:none}
+#s09 .agg-h .sub{font-size:8.5px}
+
+/* ══════════════════════ 10 · 夜驾（ModelS 黑底 · 单数字 · 工具树默认展开） ══════════════════════ */
+#s10 .nav-body{padding:6px 6px 8px}
+#s10 .nav-row{padding:5px 6px;gap:7px;border-radius:0;min-height:0;align-items:stretch}
+#s10 .nav-row:hover{background:#141414}
+#s10 .nav-row.on{background:#1a1a1a}
+#s10 .u10{width:2px;flex:none;background:#262626;align-self:stretch;margin:1px 0}
+#s10 .u10.un{background:#fff}
+#s10 .u10.bd{background:#fff;opacity:.5}
+#s10 .nav-row .l1{display:flex;flex-direction:column;gap:1px;flex:1;min-width:0}
+#s10 .nav-row .tx{font-size:11.5px;line-height:1.35;color:#d2d2d2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#s10 .nav-row .sm{font-family:ui-monospace,monospace;font-size:8.5px;color:#8a8a8a;letter-spacing:.03em}
+#s10 .nav-row .no{width:14px;font-size:9px;color:#6b6b6b;flex:none;font-family:ui-monospace,monospace;padding-top:1px}
+#s10 .bd10{display:flex;align-items:center;gap:6px;margin:5px 0 4px;font-family:ui-monospace,monospace;font-size:8px;letter-spacing:.14em;text-transform:uppercase;color:#8a8a8a}
+#s10 .bd10 .ln{flex:1;height:1px;background:#2a2a2a}
+#s10 .bd10.r{color:#fff}
+#s10 .d10{display:flex;align-items:center;gap:6px;font-family:ui-monospace,monospace;font-size:8.5px;letter-spacing:.14em;text-transform:uppercase;color:#8a8a8a;padding:7px 6px 3px}
+#s10 .d10 .ln{flex:1;height:1px;background:#1f1f1f}
+#s10 .num10{display:flex;align-items:center;gap:7px;padding:7px 10px;border-bottom:1px solid #1f1f1f;background:#000}
+#s10 .num10 b{font-size:22px;line-height:1;color:#fff;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+#s10 .num10 .lb{font-size:9px;line-height:1.4;color:#8a8a8a;letter-spacing:.04em}
+#s10 .num10 .same{margin-left:auto;font-family:ui-monospace,monospace;font-size:8.5px;color:#6b6b6b;text-align:right;line-height:1.5}
+#s10 .nav-foot10{margin-top:auto;border-top:1px solid #1f1f1f;padding:6px 8px;display:flex;align-items:center;gap:5px;font-size:9.5px;color:#8a8a8a;font-family:ui-monospace,monospace}
+#s10 .nav-foot10 .b{margin-left:auto;border:1px solid #fff;color:#000;background:#fff;border-radius:2px;padding:2px 6px;font-size:9px;font-family:inherit}
+#s10 .chat-head{background:#000;border-bottom:1px solid #1f1f1f}
+#s10 .chat-head .title{color:#fff}
+#s10 .hbtn{background:#000;border-color:#333;color:#d2d2d2}
+#s10 .toolcard .agg,.s10 .plate{border-color:#333}
+#s10 .tl-dot{box-shadow:0 0 0 2px #000}
+#s10 .sk-dot{box-shadow:0 0 0 2px #000}
+#s10 .tl-line{background:#333}
+#s10 .msgs::after{background:linear-gradient(transparent,#000)}
+#s10 .sysline{background:#141414;border-left-color:#fff}
+#s10 .mx10{display:none}
+#s10 .plate .p-note{display:none}
+#s10 .toolcard .agg .park-line{margin-top:5px}
+#s10 .msgs{padding:6px 12px 2px 10px}
+
 </style>
 </head>
 <body>
-<div class="wrap">
-  <h1>Desk-A10 · 历史 / 目录 / 未读 / 搜索的外观候选</h1>
-  <p class="sub">
-    数据层已经把新 entry 类型归好账（多段 assistant、工具、<code>pi.reset</code>、<code>pi.compaction</code>、
-    <code>pi.system</code>、未知公开 kind；内部 record 不进聊天）。这一页只挑<strong>长相</strong>：
-    目录轮次怎么标、上下文边界怎么分、未读角标什么形态、搜索结果怎么显示新类型。
-    三栏骨架照微信，字号 / 间距 / 颜色照 Tesla；下面每套都按真栏宽（目录 240 / 列表 253）画的。
+<svg style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true"><defs>
+<symbol id="i-chat" viewBox="0 0 20 20"><path d="M3 4.2h14v9.2H8.4L5 16.5v-3.1H3z"/></symbol>
+<symbol id="i-grid" viewBox="0 0 20 20"><path d="M3 3h6v6H3zM11 3h6v6h-6zM3 11h6v6H3zM11 11h6v6h-6z"/></symbol>
+<symbol id="i-bolt" viewBox="0 0 20 20"><path d="M11 2 4 11h6l-1 7 7-9.5h-5z"/></symbol>
+<symbol id="i-folder" viewBox="0 0 20 20"><path d="M2 5h6l2 2h8v9H2z"/></symbol>
+<symbol id="i-cube" viewBox="0 0 20 20"><path d="M10 2 2 6.5v7L10 18l8-4.5v-7zM2 6.5 10 11l8-4.5M10 11v7"/></symbol>
+<symbol id="i-db" viewBox="0 0 20 20"><ellipse cx="10" cy="4.5" rx="6.5" ry="2.6"/><path d="M3.5 4.5v11c0 1.4 2.9 2.6 6.5 2.6s6.5-1.2 6.5-2.6v-11"/></symbol>
+<symbol id="i-gear" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3"/><path d="M10 2v2.4M10 15.6V18M2 10h2.4M15.6 10H18M4.4 4.4l1.7 1.7M13.9 13.9l1.7 1.7M15.6 4.4l-1.7 1.7M6.1 13.9l-1.7 1.7"/></symbol>
+<symbol id="i-info" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M10 9.2v5M10 6.2v.1"/></symbol>
+<symbol id="i-smile" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M6.9 8.1v.1M13.1 8.1v.1M6.7 11.8c.9 1.5 2.1 2.2 3.3 2.2s2.4-.7 3.3-2.2"/></symbol>
+<symbol id="i-hex" viewBox="0 0 20 20"><path d="M10 2.6 16.4 6.3v7.4L10 17.4 3.6 13.7V6.3z"/><path d="M10 7.2v5.6"/></symbol>
+<symbol id="i-clip" viewBox="0 0 20 20"><path d="M14.4 6 8.2 12.2a2.4 2.4 0 0 0 3.4 3.4L17.5 9.6a4.3 4.3 0 0 0-6-6L5 10"/></symbol>
+<symbol id="i-scissors" viewBox="0 0 20 20"><circle cx="5.6" cy="14.4" r="2.1"/><circle cx="14.4" cy="14.4" r="2.1"/><path d="M7.1 12.9 15 3.2M12.9 12.9 5 3.2"/></symbol>
+<symbol id="i-mic" viewBox="0 0 20 20"><rect x="8" y="2.6" width="4" height="9" rx="2"/><path d="M5.4 10.2a4.6 4.6 0 0 0 9.2 0M10 14.8v2.6"/></symbol>
+<symbol id="i-pin" viewBox="0 0 20 20"><path d="M10 2v9.5M6.2 6h7.6M8.2 11.5h3.6L10 17z"/></symbol>
+<symbol id="i-undo" viewBox="0 0 20 20"><path d="M3.5 8h8.2a4.2 4.2 0 0 1 0 8.4H7"/><path d="M6.8 4.2 3 8l3.8 3.8"/></symbol>
+<symbol id="i-clock" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M10 6v4.4l3 1.9"/></symbol>
+<symbol id="i-check" viewBox="0 0 20 20"><path d="M4 10.6 8.1 14.6 16 5.4"/></symbol>
+<symbol id="i-x" viewBox="0 0 20 20"><path d="M5 5l10 10M15 5 5 15"/></symbol>
+<symbol id="i-chev" viewBox="0 0 20 20"><path d="M5.2 7.6 10 12.4l4.8-4.8"/></symbol>
+<symbol id="i-turn" viewBox="0 0 20 20"><path d="M6 3v7.4a3.2 3.2 0 0 0 3.2 3.2H15"/><path d="M11.4 10.4 15 13.6l-3.6 3.2"/></symbol>
+<symbol id="i-queue" viewBox="0 0 20 20"><path d="M3 5h14M3 10h10M3 15h5"/></symbol>
+<symbol id="i-pencil" viewBox="0 0 20 20"><path d="M3 17l.9-3.6 9-9 3.6 3.6-9 9zM11.6 5.5l2.9 2.9"/></symbol>
+<symbol id="i-refresh" viewBox="0 0 20 20"><path d="M16.2 6.2A6.6 6.6 0 1 0 17 11"/><path d="M16.6 2.6v4h-4"/></symbol>
+<symbol id="i-ban" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M5 5l10 10"/></symbol>
+<symbol id="i-warn" viewBox="0 0 20 20"><path d="M10 3 2.6 16.4h14.8z"/><path d="M10 8.2v3.6M10 14.2v.1"/></symbol>
+<symbol id="i-stack" viewBox="0 0 20 20"><path d="M10 2.8 17 6.4 10 10 3 6.4z"/><path d="M3 10.6 10 14.2l7-3.6M3 14.2 10 17.8l7-3.6"/></symbol>
+<symbol id="i-trash" viewBox="0 0 20 20"><path d="M3.6 6h12.8M8 6V3.8h4V6M5.6 6l.9 11h7l.9-11"/></symbol>
+<symbol id="i-arrow" viewBox="0 0 20 20"><path d="M3 10h13M11 5l5 5-5 5"/></symbol>
+<symbol id="i-history" viewBox="0 0 20 20"><path d="M3 10a7 7 0 1 1 2 5"/><path d="M3 4.5V8h3.5M10 6.5V10l2.6 1.6"/></symbol>
+<symbol id="i-search" viewBox="0 0 20 20"><circle cx="8.8" cy="8.8" r="5.3"/><path d="M12.8 12.8 17 17"/></symbol>
+<symbol id="i-plus" viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></symbol>
+<symbol id="i-bell" viewBox="0 0 20 20"><path d="M5.6 13.6h8.8l-1-1.7V8.6a3.4 3.4 0 0 0-6.8 0v3.3zM8.3 15.6h3.4"/></symbol>
+<symbol id="i-down" viewBox="0 0 20 20"><path d="M10 3v9.6M5.8 8.6 10 12.8l4.2-4.2M4 16.4h12"/></symbol>
+<symbol id="i-table" viewBox="0 0 20 20"><path d="M3 4.4h14v11.2H3zM3 8.2h14M3 12h14M8.2 8.2v7.4"/></symbol>
+<symbol id="i-tree" viewBox="0 0 20 20"><path d="M6 3.6v12.8M6 6.4h4M6 11.6h4M6 16h4"/><rect x="10.4" y="5" width="6" height="3"/><rect x="10.4" y="10.2" width="6" height="3"/></symbol>
+<symbol id="i-doc" viewBox="0 0 20 20"><path d="M4.4 2.8h7.2l4 4v10.4H4.4z"/><path d="M11.4 2.8v4.2h4.2M7 11h6M7 14h4"/></symbol>
+<symbol id="i-dot" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3"/></symbol>
+<symbol id="i-eye" viewBox="0 0 20 20"><path d="M2 10s3-5.2 8-5.2S18 10 18 10s-3 5.2-8 5.2S2 10 2 10z"/><circle cx="10" cy="10" r="2.4"/></symbol>
+</defs></svg>
+
+<div class="page">
+  <h1>Desk-A10（#89）· 历史 / 目录 / 搜索 / 导出 / 未读一致性 · 十方案 2.0</h1>
+  <p class="lede">
+    骨架是现在这版 Desk 的<b>真实四栏</b>：图标条 <code>56</code> →「会话列表 <code>253</code>」→「你问过的 <code>240</code>」→ 聊天区 <code>余下 731</code>（1280×800 默认窗）。
+    聊天区永远只画<b>最近 12 条</b>的短主视图（<code>session_nav::KEEP = 12</code>）：顶上一条「更早的 46 条 · 打开历史」，右缘一枚「历史」竖标签 —— 旧的全在抽屉里。
+    工具卡用已敲定的 <b>#81 方案 12</b>：折叠是聚合卡（摘要 / 状态 / 耗时），点「展开全部调用」变成左侧时间刻度的完整工具树。
+    <br>十套<b>只改本票这一层</b>：一轮怎么分组（多 assistant / write 无回答 / continue 续跑 / afterRun）、上下文边界（reset 与 compaction 语义不同）、列表第二行的人话预览（工具 / 压缩 / reset / 系统条目）、搜索结果与预览<b>同源</b>、导出含边界与工具结果、未读角标与桌面通知<b>同一个数</b>。
+    四栏、工具卡形态、场景数据十套一致；目录列与列表预览是本票主战场。
   </p>
-
-  <h2><span class="n">A</span>目录轮次：一轮可以有多段回答 / 多个工具 / 一次写入 / 续跑</h2>
-  <p class="why">数据：同一轮 2 段 assistant + 3 个工具 + afterRun 续写；两轮之间夹一次 compaction 边界与一次写入。选一套，<code>nav_ui::marks/meta_line</code> 一处落地。</p>
-  <div class="row">
-    <div class="card" style="width:100%">
-      <div class="card-head">
-        <b>目录轮次</b><span>切换 A1 / A2 / A3 看同一份数据的三种表达</span>
-        <div class="switch" data-group="nav">
-          <button class="on" data-opt="a1">A1 · 小 chip</button>
-          <button data-opt="a2">A2 · 点 + 右侧计数</button>
-          <button data-opt="a3">A3 · 边界成行</button>
-        </div>
-      </div>
-      <div class="mock" style="height:360px">
-        <div class="rail"><i class="on"></i><i></i><i></i><i></i><i></i></div>
-        <div class="list"><div class="list-top"><div class="search">⌕ 搜索会话</div></div>
-          <div class="list-body">
-            <div class="srow sel"><div class="l1"><span class="name">重构导出链路</span><span class="time">2m</span></div><div class="l2"><span class="prev">上下文已压缩 · 旧上下文摘要</span><span class="badge">3</span></div></div>
-            <div class="srow"><div class="l1"><span class="pin">📌</span><span class="name">周报整理</span><span class="time">1h</span></div><div class="l2"><span class="prev">工具输出 · <em>cargo test 全绿</em></span><span class="badge soft">1</span></div></div>
-            <div class="srow"><div class="l1"><span class="name">只看一眼</span><span class="time">3h</span></div><div class="l2"><span class="prev">系统提示已更新</span></div></div>
-            <div class="srow"><div class="l1"><span class="name">发布预演</span><span class="time">昨天</span></div><div class="l2"><span class="prev">上下文已重置 · handoff: 继续 Phase 2</span></div></div>
-            <div class="srow"><div class="l1"><span class="name">空会话</span><span class="time"></span></div><div class="l2"><span class="prev">#1552 · deepseek-v4 · …/map/qrd3wh</span></div></div>
-          </div>
-        </div>
-        <div class="nav">
-          <div class="nav-top"><span>目录 · 不是清单</span><span>⛶</span></div>
-          <div class="nav-body" id="nav-body"></div>
-        </div>
-        <div class="chat">
-          <div class="chat-top"><span>重构导出链路</span><span class="brief">deepseek-v4 · 3 技能</span><span style="margin-left:auto;color:var(--faint);font-size:10.5px">主视图最近 12 条</span></div>
-          <div class="msgs">
-            <div class="b me">把导出链路的上下文边界和历史顺序理一遍</div>
-            <div class="divider">上下文已压缩</div>
-            <div class="b other">两段回答都保留：第一段是梳理，第二段是改动清单。</div>
-            <div class="tool"><div class="th">🔧 bash · <span style="color:var(--muted)">3 个工具</span></div><div class="tb">$ cargo test --workspace
-test result: ok. 1171 passed</div></div>
-            <div class="b other">afterRun 续写也挂在同一轮，不新开用户轮。</div>
-          </div>
-        </div>
-      </div>
-      <div class="legend">
-        <span><b>A1</b> 保留 A6 的「新上下文」chip 语言，新增「已压缩 / 续跑 / 2 段 / 写入」同款小 chip。</span>
-        <span><b>A2</b> 少用 chip：轮次右端只放计数（2 答 · 3 工具），边界用左侧小点。</span>
-        <span><b>A3</b> 边界单独成行（Divider），轮次行只留问题与计数 —— 上下文切换最一眼。</span>
-      </div>
-    </div>
+  <div class="topbtns">
+    <button id="narrowbtn" aria-pressed="false">窄窗 &lt;960 预览</button>
+    <span class="hint">窄到 960 以下时「你问过的」整列让位，聊天区顶栏长出「目录」按钮（<code>NAV_COLUMN_MIN_W</code>）—— 每套都能点开看看它把什么让掉了。</span>
   </div>
 
-  <h2><span class="n">B</span>未读角标：引擎 EntryId 水位，一次上涨只提示一次</h2>
-  <p class="why">角标只画引擎 <code>/v1/unread</code> 的数（客户端不数条数）。三种形态对「0 / 1 / 3 / 99+」和选中行都要成立。</p>
-  <div class="row">
-    <div class="card" style="flex:1;min-width:330px">
-      <div class="card-head"><b>B1 · 绿色数字 pill</b><span>现状；对比度最高</span></div>
-      <div style="padding:14px;display:flex;flex-direction:column;gap:9px">
-        <div class="srow" style="min-height:48px"><div class="l1"><span class="name">今天要回的那条</span><span class="time">2m</span></div><div class="l2"><span class="prev">看完这一段就回</span><span class="badge">3</span></div></div>
-        <div class="srow" style="min-height:48px"><div class="l1"><span class="name">只有一条</span><span class="time">9m</span></div><div class="l2"><span class="prev">嗯</span><span class="badge">1</span></div></div>
-        <div class="srow" style="min-height:48px"><div class="l1"><span class="name">爆了</span><span class="time">1h</span></div><div class="l2"><span class="prev">99 条以上</span><span class="badge">99+</span></div></div>
-      </div>
-    </div>
-    <div class="card" style="flex:1;min-width:330px">
-      <div class="card-head"><b>B2 · 软底 + 细描边</b><span>更 Tesla：不抢标题</span></div>
-      <div style="padding:14px;display:flex;flex-direction:column;gap:9px">
-        <div class="srow" style="min-height:48px"><div class="l1"><span class="name">今天要回的那条</span><span class="time">2m</span></div><div class="l2"><span class="prev">看完这一段就回</span><span class="badge soft">3</span></div></div>
-        <div class="srow" style="min-height:48px"><div class="l1"><span class="name">只有一条</span><span class="time">9m</span></div><div class="l2"><span class="prev">嗯</span><span class="badge soft">1</span></div></div>
-        <div class="srow" style="min-height:48px"><div class="l1"><span class="name">爆了</span><span class="time">1h</span></div><div class="l2"><span class="prev">99 条以上</span><span class="badge soft">99+</span></div></div>
-      </div>
-    </div>
-    <div class="card" style="flex:1;min-width:330px">
-      <div class="card-head"><b>B3 · 圆点 + 幽灵数字</b><span>数字不喊话，行尾轻标</span></div>
-      <div style="padding:14px;display:flex;flex-direction:column;gap:9px">
-        <div class="srow" style="min-height:48px"><div class="l1"><span class="name">今天要回的那条</span><span class="time">2m</span></div><div class="l2"><span class="prev">看完这一段就回</span><span class="badge dotbadge"></span><span class="badge ghost">3</span></div></div>
-        <div class="srow" style="min-height:48px"><div class="l1"><span class="name">只有一条</span><span class="time">9m</span></div><div class="l2"><span class="prev">嗯</span><span class="badge dotbadge"></span></div></div>
-        <div class="srow" style="min-height:48px"><div class="l1"><span class="name">爆了</span><span class="time">1h</span></div><div class="l2"><span class="prev">99 条以上</span><span class="badge dotbadge"></span><span class="badge ghost">99+</span></div></div>
-      </div>
-    </div>
+  <div class="switcher" id="switcher" role="tablist" aria-label="方案"></div>
+
+  <div class="legend">
+    <span><i class="lg-acc"></i>应用上下文边界（reset）/ 本端已读之后</span>
+    <span><i class="lg-warn"></i>compaction（旧 entry 仍在库里）</span>
+    <span><i class="lg-dan"></i>未读水位 / 红点（引擎 EntryId，不数条）</span>
+    <span><i class="lg-gray"></i>无时间戳 → 「更早」，不编日期</span>
+    <span style="color:#777">同一份场景：会话「Desk-A10 一致性核对」· 今天 14:28–14:32 活跃 · 昨天 2 轮 · 12-08 3 轮 · 未读 3 条 entry</span>
   </div>
 
-  <h2><span class="n">C</span>搜索 / 列表预览：新类型各说各的话</h2>
-  <p class="why">预览与搜索用同一个来源（<code>history::list_preview</code>）：工具 / 压缩 / reset / 系统提示都搜得到「展示出来的那句话」，内部 record 的载荷搜不到。</p>
-  <div class="row">
-    <div class="card" style="flex:1;min-width:420px">
-      <div class="card-head"><b>C1 · 前缀式（现状语言）</b><span>「工具输出 · …」「上下文已压缩 · …」</span></div>
-      <div style="padding:14px">
-        <div class="search" style="margin-bottom:10px">⌕ 上下文</div>
-        <div class="srow" style="min-height:52px"><div class="l1"><span class="name">重构导出链路</span><span class="time">2m</span></div><div class="l2"><span class="prev">上下文已<span class="hit">压缩</span> · 旧上下文摘要</span></div></div>
-        <div class="srow" style="min-height:52px"><div class="l1"><span class="name">发布预演</span><span class="time">昨天</span></div><div class="l2"><span class="prev">上下文已<span class="hit">重置</span> · handoff: 继续 Phase 2</span></div></div>
-        <div class="srow" style="min-height:52px"><div class="l1"><span class="name">周报整理</span><span class="time">1h</span></div><div class="l2"><span class="prev">工具输出 · <span class="hit">上下文</span> 行数 214</span></div></div>
-      </div>
-    </div>
-    <div class="card" style="flex:1;min-width:420px">
-      <div class="card-head"><b>C2 · 类型标签 + 正文</b><span>左侧小标签，正文是原文摘要</span><span class="tag">更少拼接</span></div>
-      <div style="padding:14px">
-        <div class="search" style="margin-bottom:10px">⌕ 上下文</div>
-        <div class="srow" style="min-height:52px"><div class="l1"><span class="name">重构导出链路</span><span class="time">2m</span></div><div class="l2"><span class="chip b">已压缩</span><span class="prev">旧<span class="hit2">上下文</span>摘要</span></div></div>
-        <div class="srow" style="min-height:52px"><div class="l1"><span class="name">发布预演</span><span class="time">昨天</span></div><div class="l2"><span class="chip b">已重置</span><span class="prev">handoff: 继续 Phase 2</span></div></div>
-        <div class="srow" style="min-height:52px"><div class="l1"><span class="name">周报整理</span><span class="time">1h</span></div><div class="l2"><span class="chip">工具</span><span class="prev"><span class="hit2">上下文</span> 行数 214</span></div></div>
-      </div>
-    </div>
-  </div>
+  <div id="scenes"></div>
 
-  <div class="foot">
-    <b>说明</b>：这一页是单文件、零依赖，双击就开。<b>挑法</b>：直接回「A2 + B2 + C1」这种三组编号即可；
-    没提的那组按现状。选完写进 <code>decisions.md</code> 再动 Rust —— 本票的数据层（历史对账 / 目录计数 / 导出 /
-    搜索 / 未读 / 通知去重）已经落地并有单测，不等外观。
-  </div>
+  <p style="margin:26px 0 0;font-size:11.5px;color:#6b6b6b;line-height:1.8">
+    <b style="color:#444">说明</b>：单文件、零依赖、双击即开；工具卡可点「展开全部调用 / 折叠成聚合卡」（展开后聊天区可滚），07 的勾选、06 的搜词可点，地址栏 <code>#s07</code> 可直达某一套。
+    目录列的行、计数、边界都是 <code>session_nav::build_nav</code> 的输出形状（<code>NavRound { assistants, tools, writes, codes, boundary, synthetic, after_read }</code>）；
+    列表第二行与搜索命中共用 <code>history::list_preview</code>，内部 record（<code>pi.live</code> / <code>pi.memo</code> / <code>pi.ext</code>）一律空串。
+  </p>
 </div>
 <script>
-  // A 组三套目录渲染：同一份数据，只换 marks / 计数 / 边界成行。
-  const rounds = [
-    {n:1, q:"把导出链路的上下文边界和历史顺序理一遍", at:"今天", as:2, tools:3, writes:0, boundary:null, cont:false},
-    {n:2, q:"再跑一次，顺便把周报也整理出来", at:"今天", as:1, tools:1, writes:0, boundary:"compaction", cont:false},
-    {n:3, q:"（续跑）", at:"今天", as:1, tools:0, writes:0, boundary:null, cont:true},
-    {n:4, q:"等 afterRun 跑完再叫我", at:"昨天", as:1, tools:2, writes:1, boundary:"reset", cont:false},
-  ];
-  const body = document.getElementById('nav-body');
-  function esc(s){return s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
-  function renderNav(mode){
-    let html = '';
-    let day = '';
-    rounds.forEach((r,i)=>{
-      if(r.at!==day){ day=r.at; html += `<div class="day">${day}</div>`; }
-      if(mode==='a3' && r.boundary){
-        html += `<div class="divider">${r.boundary==='reset'?'新上下文':'上下文已压缩'}</div>`;
-      }
-      let marks = '';
-      if(mode==='a1'){
-        if(r.boundary) marks += `<span class="chip b">${r.boundary==='reset'?'新上下文':'已压缩'}</span>`;
-        if(r.cont) marks += `<span class="chip w">续跑</span>`;
-        if(r.as>1) marks += `<span class="chip">${r.as} 段</span>`;
-        if(r.tools) marks += `<span class="chip">${r.tools} 工具</span>`;
-        if(r.writes) marks += `<span class="chip">写入 ${r.writes}</span>`;
-      } else if(mode==='a2'){
-        if(r.boundary) marks += `<span class="dot" style="background:${r.boundary==='reset'?'#3e9e6b':'#c58a3d'}"></span>`;
-        if(r.cont) marks += `<span class="cnt">续</span>`;
-        const bits=[]; if(r.as>1) bits.push(`${r.as} 答`); if(r.tools) bits.push(`${r.tools} 工具`); if(r.writes) bits.push(`写 ${r.writes}`);
-        if(bits.length) marks += `<span class="cnt">${bits.join(' · ')}</span>`;
-      } else {
-        if(r.cont) marks += `<span class="chip w">续跑</span>`;
-        const bits=[]; if(r.as>1) bits.push(`${r.as} 答`); if(r.tools) bits.push(`${r.tools} 工具`); if(r.writes) bits.push(`写 ${r.writes}`);
-        if(bits.length) marks += `<span class="cnt">${bits.join(' · ')}</span>`;
-      }
-      html += `<div class="nrow ${i===0?'on':''}"><span class="idx">${r.n}</span><span class="q">${esc(r.q)}</span><span class="marks">${marks}</span></div>`;
-    });
-    body.innerHTML = html;
+/* ════════════════════════════════════════════════════════════════════
+   Desk-A10（#89）demo 2.0 · 十方案
+   数据 = #89 判据里的真实事件（多段 assistant / write 无回答 / continue
+   续跑 / reset 与 compaction 两个边界 / 工具 callId 去重 / 水位与通知同源）。
+   十套共用：rail + list + nav + chat 四栏、#81-12 工具卡、这份场景。
+   ════════════════════════════════════════════════════════════════════ */
+
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function ico(id,cls){return `<svg class="${cls||'i'}"><use href="#${id}"/></svg>`}
+
+/* ── 轮次：session_nav::NavRound 的真实输出形状 ── */
+const ROUNDS = [
+  {day:'今天', no:1, t:'14:28', q:'目录里「一轮」到底按什么切？一条 user 到下一个 user 吗',
+   as:2, tools:3, writes:0, boundary:null, syn:false, unread:false, w:6,
+   ap:'不是：reset / compaction 是上下文边界，continue 起的一轮没有 user entry，标成「（续跑）」。'},
+  {day:'今天', no:2, t:'14:30', q:'（续跑）', as:1, tools:2, writes:0, boundary:null, syn:true, unread:false, w:3,
+   ap:'afterRun 续写挂在同一轮，目录不新开一行。'},
+  {day:'今天', no:3, t:'14:31', q:'同一轮两段回答、三个工具，目录数几个？',
+   as:2, tools:3, writes:1, boundary:null, syn:false, unread:true, w:7,
+   ap:'工具按 durable callId 去重，call-a 重放不涨；写入（pi.system）挂当前轮算「写 1」。'},
+  {day:'今天', no:4, t:'14:32', q:'把导出也跑一遍，顺手对一下通知和角标',
+   as:1, tools:7, writes:0, boundary:null, syn:false, unread:true, active:true, w:9,
+   ap:'7 次调用：read / bash / script / wait / join / write / gate。'},
+  {day:'昨天', no:5, t:'20:10', q:'压缩之后旧 entry 还在库里吗',
+   as:1, tools:1, writes:0, boundary:'compaction', syn:false, unread:false, w:3,
+   ap:'compaction 只压上下文，旧 entry 仍在库里；边界标在重新进场那条用户消息上。'},
+  {day:'昨天', no:6, t:'21:04', q:'reset 之后未读会归零吗',
+   as:1, tools:0, writes:0, boundary:'reset', syn:false, unread:false, w:2,
+   ap:'未读只跟引擎 EntryId 水位；reset 不改水位，桌面端也不数条。'},
+  {day:'12-08', no:7, t:'16:20', q:'搜索结果和左栏第二行为什么不一样',
+   as:1, tools:1, writes:0, boundary:null, syn:false, unread:false, w:3,
+   ap:'同一个来源 history::list_preview：内部 record 空串、压缩摘要剥 <summary> 壳。'},
+  {day:'12-08', no:8, t:'17:02', q:'1000 条分页 prepend 之后目录会错位吗',
+   as:1, tools:2, writes:0, boundary:null, syn:false, unread:false, w:4,
+   ap:'活跃轮下限优先，KEEP=12 不截正在跑的那轮；目录仍按真实 entry_index 跳。'},
+  {day:'12-08', no:9, t:'18:40', q:'通知和角标差 1 的老账',
+   as:1, tools:0, writes:0, boundary:null, syn:false, unread:false, w:2,
+   ap:'完成音按 submission/run 触发，重复帧不重复响；通知数 = 引擎水位，不本地累加。'}
+];
+
+/* ── 会话列表：第二行 = history::list_preview（prefix 是现状语言） ── */
+const TAGES = {tool:'工具', compaction:'压缩', reset:'重置', system:'系统', user:'我', none:'—'};
+const SESSIONS = [
+  {name:'Desk-A10 一致性核对', av:'A', tone:'#7ba7d7', time:'14:32', badge:3, pin:true, sel:true,
+   type:'tool', body:'cargo test --workspace 全绿 214 passed',
+   prefix:'工具输出 · cargo test --workspace 全绿 214 passed'},
+  {name:'j1900 部署清单', av:'J', tone:'#c9a227', time:'14:12', badge:0,
+   type:'user', body:'我：先把 outbox v2 的迁移跑了', prefix:'我：先把 outbox v2 的迁移跑了'},
+  {name:'导出链路重构', av:'E', tone:'#6b8e6f', time:'昨天',
+   type:'compaction', body:'旧上下文摘要（46 条压成 9 条）',
+   prefix:'上下文已压缩 · 旧上下文摘要（46 条压成 9 条）'},
+  {name:'发布预演 0.3.0', av:'R', tone:'#9a7fb0', time:'昨天', badge:1,
+   type:'reset', body:'handoff: 继续 Phase 2', prefix:'上下文已重置 · handoff: 继续 Phase 2'},
+  {name:'写作 · 周报', av:'W', tone:'#5e93c9', time:'周一',
+   type:'system', body:'系统提示已更新', prefix:'系统提示已更新'},
+  {name:'上下文边界', av:'C', tone:'#7f8fb0', time:'周一',
+   type:'user', body:'reset 之后未读会归零吗', prefix:'我：reset 之后未读会归零吗'},
+  {name:'zz-探针（可删）', av:'Z', tone:'#b08a7f', time:'12-08',
+   type:'none', body:'#710 · deepseek-v4 · 目录 9 轮', prefix:'#710 · deepseek-v4 · 目录 9 轮'}
+];
+
+/* ══════════════ 共用骨架 ══════════════ */
+function rail(){
+  return `<div class="rail"><div class="av">J</div>
+    <div class="ic" aria-current="true">${ico('i-chat')}</div>
+    <div class="ic">${ico('i-grid')}</div>
+    <div class="ic">${ico('i-bolt')}</div>
+    <div class="ic">${ico('i-folder')}</div>
+    <div class="ic">${ico('i-cube')}</div>
+    <div class="ic">${ico('i-db')}</div>
+    <div class="split"></div>
+    <div class="ic">${ico('i-gear')}</div>
+    <div class="ic">${ico('i-info')}</div></div>`;
+}
+
+function tb(o){
+  o = o || {};
+  return `<div class="tb"><span class="brand">NousDesk</span>
+    <span class="sess">${ico('i-chat','i sm')}Desk-A10 一致性核对</span>
+    <span class="grow"></span>
+    ${o.tbExtra || `<span class="hbtn" style="height:22px;font-size:10.5px">contract 1 · engine 0.9.4</span>`}
+    <span class="wbtns"><span>—</span><span>□</span><span class="x">×</span></span></div>`;
+}
+
+function winShell(o){
+  return `<div class="win skin-${o.skin||'default'}">
+    ${tb(o)}
+    <div class="body">${rail()}${o.list}${o.nav}${o.chat}</div>
+  </div>`;
+}
+
+function rowHtml(s, mode, tall){
+  let pv;
+  if (s.pvHtml) pv = s.pvHtml;
+  else if (mode === 'tag') pv = `<span class="ptag ${s.type}">${TAGES[s.type]||'—'}</span>${esc(s.body)}`;
+  else if (mode === 'plain') pv = esc(s.body);
+  else pv = esc(s.prefix);
+  const badge = s.badge ? `<span class="badge">${s.badge}</span>` : '';
+  return `<div class="lrow ${tall?'tall':''}" ${s.sel?'aria-current="true"':''}>
+    <div class="av" style="background:${s.tone}">${s.av}</div>
+    <div class="txt"><div class="nm">${s.pin?`<span class="pin">${ico('i-pin','i xs')}</span>`:''}${esc(s.name)}</div>
+      <div class="pv">${pv}</div></div>
+    <div class="mt"><span>${s.time}</span>${badge}</div></div>`;
+}
+
+function listPanel(o){
+  o = o || {};
+  const mode = o.mode || 'prefix';
+  const rows = (o.rows || SESSIONS).map(s=>rowHtml(s, mode, o.tall)).join('');
+  return `<div class="list">
+    <div class="list-h"><div class="search"${o.searchId?` id="${o.searchId}"`:''}>${ico('i-search','i sm')}${o.search||'搜索会话'}</div>
+      <div class="plus">${ico('i-plus','i sm')}</div></div>
+    <div class="lrows">${rows}${o.extraHtml||''}</div>
+    <div class="list-f"><span>${o.foot||'7 个会话'}</span><span>${o.foot2||'置顶 1 · 未读 3'}</span></div>
+  </div>`;
+}
+
+function chatHead(o){
+  o = o || {};
+  return `<div class="chat-head">
+    <span class="title">Desk-A10 一致性核对</span>
+    <span class="brief">配置 ›</span>
+    <span class="sub">${o.sub||'主视图最近 12 条'}</span>
+    <span class="grow"></span>
+    <span class="navaway">目录已让位 &lt;960</span>
+    ${o.stat===false?'':`<span class="stat">${o.stat||'未读 3 · 通知 3（同源）'}</span>`}
+    ${o.head||''}
+    <span class="hbtn navbtn">${ico('i-queue','i sm')}目录</span>
+    <span class="hbtn">${ico('i-history','i sm')}历史与目录</span>
+  </div>`;
+}
+
+function narrownote(){
+  return `<div class="narrownote">窄窗 &lt;960：目录列整列让位（NAV_COLUMN_MIN_W），顶栏「目录」按钮打开同名目录抽屉；本票的边界 chip / 红点跟着抽屉走。</div>`;
+}
+
+function composer(o){
+  o = o || {};
+  return `<div class="well"><div class="composer">
+    <div class="busyline"><span>运行中</span><span class="kbd">Enter</span><span>followUp</span>
+      <span style="color:var(--faint)">·</span><span class="kbd">Esc</span><span>停止</span>
+      <span style="color:var(--faint)">·</span><span>KEEP=12 · 活跃轮下限优先</span></div>
+    <div class="input">${o.draft||'导出只保留最近 12 条，会不会把边界漏掉？'}</div>
+    <div class="bar">
+      <span class="tools"><span class="ti">${ico('i-smile')}</span><span class="ti">${ico('i-hex')}</span>
+        <span class="ti">${ico('i-clip')}</span><span class="ti off">${ico('i-scissors')}</span>
+        <span class="ti off">${ico('i-mic')}</span></span>
+      <span class="grow" style="flex:1"></span>
+      <span class="stop">${ico('i-ban','i sm')}停止</span><span class="send" style="margin-left:5px">追问</span>
+    </div></div></div>`;
+}
+
+/* ── 未读角标 / 通知 / 水位：同一处数字（引擎 EntryId 水位，客户端不数条） ── */
+function unreadChip(){
+  return `<span class="chip acc">${ico('i-dot','i sm')}未读 3 · 通知 3 · 水位 14:30</span>`;
+}
+
+/* ── #81 方案 12：折叠聚合卡 ↔ 展开时间轴（形态照 desk-a2-tools 方案 12） ── */
+function toolCard(open){
+  return `<div class="toolcard ${open?'open':''}" data-tool>
+  <section class="agg">
+    <div class="agg-h"><b>本轮执行</b><span class="sub">run 14:32 · 7 次调用 · 2 嵌套</span>
+      <button class="xbtn" data-tool-open>展开全部调用 ›</button></div>
+    <div class="bar"><i class="d" style="width:42.8%"></i><i class="r" style="width:14.2%"></i>
+      <i class="p" style="width:28.6%"></i><i class="b" style="width:14.2%"></i></div>
+    <div class="legend"><span><i style="background:var(--ok)"></i>✓ 3 完成</span>
+      <span><i style="background:var(--accent)"></i>▸ 1 运行</span>
+      <span><i style="background:#e0b062"></i>等待：2 等待</span>
+      <span><i style="background:var(--danger)"></i>✕ 1 需处理</span></div>
+    <div class="chips">
+      <span class="chip done"><i></i>read <em style="font-style:normal;color:var(--faint)">0.4 s</em></span>
+      <span class="chip done"><i></i>bash <em style="font-style:normal;color:var(--faint)">1:02</em></span>
+      <span class="chip run"><i></i>script <em style="font-style:normal;color:var(--faint)">3:28</em></span>
+      <span class="chip run sub"><i></i>└ search <em style="font-style:normal;color:var(--faint)">3.0 s</em></span>
+      <span class="chip run sub"><i></i>└ read <em style="font-style:normal;color:var(--faint)">8 s</em></span>
+      <span class="chip park"><i></i>wait <em style="font-style:normal;color:var(--faint)">到 14:35</em></span>
+      <span class="chip park"><i></i>join <em style="font-style:normal;color:var(--faint)">1 子</em></span>
+      <span class="chip done"><i></i>write <em style="font-style:normal;color:var(--faint)">0.2 s</em></span>
+      <span class="chip bad"><i></i>gate <em style="font-style:normal;opacity:.8">blocked</em></span>
+    </div>
+    <div class="park-line"><span>等待：wait 睡到 14:35:00 · 等 ci.done=ci-1</span>
+      <span>等待：join 等 1 个子任务（any）</span></div>
+  </section>
+  <div class="tlwrap"><div class="v12bar"><span class="sq"></span><b>12 · 聚合卡 ↔ 时间轴</b>
+      <span>左侧时间刻度 · 完整工具树</span><button class="vbtn" data-tool-close>▾ 折叠成聚合卡</button></div>
+    <div class="tl"><div class="tl-line"></div>
+      <div class="tl-item"><div class="tl-time">14:31:58</div><div class="tl-dot done"></div>
+        <div class="plate done"><div class="strip">DONE</div>
+          <div class="p-main"><div class="p-h"><b>read</b><span class="tt">fs</span><span class="ci">call-1</span></div>
+            <div class="p-args">{path:'crates/nousdesk/src/export.rs'}</div>
+            <div class="p-note">dedupe(entries) 已在；边界先判再跳空正文</div>
+            <pre class="p-out">pub fn export_markdown(session: &amp;Session, entries: &amp;[Entry], opts: Opts) -&gt; String</pre></div>
+          <div class="p-read"><div><span>ENTRY</span><em>#912</em></div><div><span>CALL</span><em>c1</em></div>
+            <div><span>DUR</span><em>0.4 s</em></div><div><span>BYTES</span><em>12 KB</em></div></div></div></div>
+      <div class="tl-item"><div class="tl-time">14:32:05</div><div class="tl-dot done"></div>
+        <div class="plate done"><div class="strip">DONE</div>
+          <div class="p-main"><div class="p-h"><b>bash</b><span class="tt">bash</span><span class="ci">call-2</span></div>
+            <div class="p-args">{cmd:'cargo test --workspace'}</div>
+            <div class="p-note">整仓绿 · 262 KB 输出封顶</div>
+            <pre class="p-out">test result: ok. 214 passed; 0 failed</pre></div>
+          <div class="p-read"><div><span>ENTRY</span><em>#913</em></div><div><span>CALL</span><em>c2</em></div>
+            <div><span>DUR</span><em>1:02</em></div><div><span>BYTES</span><em>262 KB</em></div></div></div></div>
+      <div class="tl-item"><div class="tl-time">14:32:10</div><div class="tl-dot run"></div>
+        <div class="plate"><div class="strip">RUN</div>
+          <div class="p-main"><div class="p-h"><b>script</b><span class="tt">bash</span><span class="ci">call-3</span></div>
+            <div class="p-args">{cmd:'scripts/check-desk.sh'}</div>
+            <div class="p-note">输出增长中 · 3.5 min · 负向哨兵还没跑到</div>
+            <pre class="p-out">$ env -u CARGO_TARGET_DIR scripts/check-desk.sh
+faux engine up · 3 帧 SSE · 会话 1 条</pre></div>
+          <div class="p-read"><div><span>ENTRY</span><em>#914</em></div><div><span>CALL</span><em>c3</em></div>
+            <div><span>DUR</span><em>3:28</em></div><div><span>BYTES</span><em>217 B</em></div></div>
+          <div class="kids">
+            <div class="skid"><span class="sk-time">14:32:24</span><span class="sk-dot done"></span>
+              <div class="kid"><div class="strip">DONE</div><div class="p-main">
+                <div class="p-h"><b>search</b><span class="tt">glob</span><span class="ci">call-3/a</span></div>
+                <div class="p-args">{q:'*.bundle', limit:5}</div>
+                <div class="p-note">嵌套结果没有独立 entry：目录不伪造一条消息</div>
+                <pre class="p-out">/tmp/desk-a10.bundle</pre></div>
+                <div class="p-read"><div><span>CALL</span><em>c3/a</em></div><div><span>DUR</span><em>3.0 s</em></div>
+                  <div><span>BYTES</span><em>42 B</em></div><div><span>ENTRY</span><em>—</em></div></div></div></div>
+            <div class="skid"><span class="sk-time">14:32:31</span><span class="sk-dot run"></span>
+              <div class="kid"><div class="strip">RUN</div><div class="p-main">
+                <div class="p-h"><b>read</b><span class="tt">fs</span><span class="ci">call-3/b</span></div>
+                <div class="p-args">{path:'crates/nousdesk/src/history.rs'}</div>
+                <div class="p-note">输出增长中</div>
+                <pre class="p-out">pub fn list_preview(last: Option&lt;&amp;SessionLast&gt;) -&gt; String</pre></div>
+                <div class="p-read"><div><span>CALL</span><em>c3/b</em></div><div><span>DUR</span><em>8 s</em></div>
+                  <div><span>BYTES</span><em>180 B</em></div><div><span>ENTRY</span><em>—</em></div></div></div></div>
+          </div></div></div>
+      <div class="tl-item"><div class="tl-time">14:32:40</div><div class="tl-dot park"></div>
+        <div class="plate park"><div class="strip">PARK</div>
+          <div class="p-main"><div class="p-h"><b>wait</b><span class="ci">call-4</span></div>
+            <div class="p-args">睡到 14:35:00</div>
+            <div class="p-note">等 ci.done=ci-1 · checkpoint phase=call</div></div>
+          <div class="p-read"><div><span>ENTRY</span><em>#915</em></div><div><span>CALL</span><em>c4</em></div>
+            <div><span>DUR</span><em>2:40</em></div><div><span>BYTES</span><em>—</em></div></div></div></div>
+      <div class="tl-item"><div class="tl-time">14:32:41</div><div class="tl-dot park"></div>
+        <div class="plate park"><div class="strip">PARK</div>
+          <div class="p-main"><div class="p-h"><b>join</b><span class="ci">call-5</span></div>
+            <div class="p-args">等 1 个子任务（any）</div>
+            <div class="p-note">checkpoint phase=call</div></div>
+          <div class="p-read"><div><span>ENTRY</span><em>#916</em></div><div><span>CALL</span><em>c5</em></div>
+            <div><span>DUR</span><em>2:39</em></div><div><span>BYTES</span><em>—</em></div></div></div></div>
+      <div class="tl-item"><div class="tl-time">14:32:46</div><div class="tl-dot done"></div>
+        <div class="plate done"><div class="strip">DONE</div>
+          <div class="p-main"><div class="p-h"><b>write</b><span class="tt">fs</span><span class="ci">call-6</span></div>
+            <div class="p-args">{path:'AGENTS.md', append:'坑 · 第 104 条'}</div>
+            <div class="p-note">写一次落一条 pi.system：目录只算「写 1」，不冒充回答</div>
+            <pre class="p-out">✓ 追加 1 条 · pi.system entry #917</pre></div>
+          <div class="p-read"><div><span>ENTRY</span><em>#917</em></div><div><span>CALL</span><em>c6</em></div>
+            <div><span>DUR</span><em>0.2 s</em></div><div><span>BYTES</span><em>640 B</em></div></div></div></div>
+      <div class="tl-item"><div class="tl-time">14:32:52</div><div class="tl-dot bad"></div>
+        <div class="plate bad"><div class="strip">BLOCK</div>
+          <div class="p-main"><div class="p-h"><b>bash</b><span class="tt">bash</span><span class="ci">call-gate</span></div>
+            <div class="p-args">{cmd:'git push origin main'}</div>
+            <div class="p-note">[gate_unavailable] 审批扩展不可用（fail-closed）：demo 不推 main</div>
+            <pre class="p-out">[error] 该工具本次未执行</pre></div>
+          <div class="p-read"><div><span>ENTRY</span><em>#918</em></div><div><span>CALL</span><em>c7</em></div>
+            <div><span>DUR</span><em>0 ms</em></div><div><span>BYTES</span><em>—</em></div></div></div></div>
+    </div></div></div>`;
+}
+
+/* ── 聊天主视图：KEEP=12 的短窗 + 系统条目 + 工具卡 ── */
+function toolMini(){
+  return `<div class="sysline">${ico('i-stack','i sm')}<b>第 3 轮 · 3 个工具</b>
+    call-a / call-b / 无 callId 老形状 · 0.9 s<span class="grow" style="flex:1"></span>
+    <span class="nv-note">同一条 callId 重放不涨</span></div>`;
+}
+
+function messageSeq(o){
+  o = o || {};
+  if(o.lean){
+    return `
+    <div class="morebar">${ico('i-history','i sm')}更早的 46 条 · 打开历史
+      <span class="r">KEEP=12 →</span></div>
+    <div class="row me"><div class="av">我</div><div class="col">
+      <div class="bub">把导出也跑一遍，顺手对一下通知和角标</div>
+      <div class="meta-line">14:32 · 第 4 轮 · 活跃</div></div></div>
+    <div class="row"><div class="av">AI</div><div class="col">
+      <div class="bub">好，先读 export.rs 再跑 check-desk.sh；unread 只读一次，不本地累加。</div>
+      <div class="meta-line">14:32</div></div></div>
+    ${toolCard(false)}
+    <div class="row"><div class="av">AI</div><div class="col">
+      <div class="bub">边界块已写进 md，工具输出折在 details 里。<span class="cursor"></span></div>
+      <div class="meta-line">14:32 · 运行中</div></div></div>`;
   }
-  renderNav('a1');
-  document.querySelectorAll('[data-group="nav"] button').forEach(btn=>{
-    btn.addEventListener('click',()=>{
-      document.querySelectorAll('[data-group="nav"] button').forEach(b=>b.classList.toggle('on',b===btn));
-      renderNav(btn.dataset.opt);
-    });
+  return `
+  <div class="morebar">${ico('i-history','i sm')}更早的 46 条 · 打开历史
+    <span class="r">主视图只留最近 12 条 →</span></div>
+  <div class="row me"><div class="av">我</div><div class="col">
+    <div class="bub">同一轮两段回答、三个工具，目录数几个？</div>
+    <div class="meta-line">14:31 · 第 3 轮</div></div></div>
+  <div class="row"><div class="av">AI</div><div class="col">
+    <div class="bub">按 durable callId 去重数，重放不涨；一轮从第一段回答到第二段结尾。</div>
+    <div class="meta-line">14:31 · 第 1 段 / 共 2 段</div></div></div>
+  ${toolMini()}
+  <div class="row"><div class="av">AI</div><div class="col">
+    <div class="bub">第二段（afterRun 续写）：写入也挂这一轮，pi.system 不冒充回答。</div>
+    <div class="meta-line">14:31 · 第 2 段</div></div></div>
+  <div class="sysline">${ico('i-pencil','i sm')}<b>写入 · AGENTS.md</b> 系统提示已更新
+    <span class="grow" style="flex:1"></span><span class="nv-note">pi.system · #917</span></div>
+  <div class="row me"><div class="av">我</div><div class="col">
+    <div class="bub">把导出也跑一遍，顺手对一下通知和角标</div>
+    <div class="meta-line">14:32 · 第 4 轮 · 活跃</div></div></div>
+  <div class="row"><div class="av">AI</div><div class="col">
+    <div class="bub">好，先读 export.rs 再跑 check-desk.sh。</div>
+    <div class="meta-line">14:32</div></div></div>
+  ${toolCard(o.openTool)}
+  <div class="row"><div class="av">AI</div><div class="col">
+    <div class="bub">边界块已写进 md，工具输出折在 details 里。<span class="cursor"></span></div>
+    <div class="meta-line">14:32 · 运行中</div></div></div>`;
+}
+
+function chatArea(o){
+  o = o || {};
+  return `<div class="chat ${o.cls||''}">
+    ${chatHead(o)}
+    ${narrownote()}
+    <div class="msgs">${o.msgs||messageSeq(o)}</div>
+    <div class="histab">${ico('i-history','i xs')}历史</div>
+    ${composer(o)}
+  </div>`;
+}
+
+/* ── 目录共用小件 ── */
+function dayGroups(rows){
+  const out = [];
+  rows.forEach(r=>{
+    let g = out[out.length-1];
+    if(!g || g.day !== r.day){ g = {day:r.day, rows:[]}; out.push(g); }
+    g.rows.push(r);
   });
+  return out;
+}
+function navHead(o){
+  o = o || {};
+  return `<div class="nav-head"><span class="t">${o.title||'你问过的'}</span>
+    <span class="c">${o.count||'按天 · 9 轮'}</span>
+    ${o.live?`<span class="live">${ico('i-dot','i xs')}${o.live}</span>`:''}</div>`;
+}
+function toggles(items){
+  return `<div class="nav-toggles">${items.map(x=>`<span class="${x.on?'on':''}">${x.t}</span>`).join('')}</div>`;
+}
+function roundMarks(r){
+  let h = '';
+  if(r.boundary === 'reset') h += `<span class="mk2 b">新上下文</span>`;
+  if(r.boundary === 'compaction') h += `<span class="mk2 w">已压缩</span>`;
+  if(r.syn) h += `<span class="mk2">续跑</span>`;
+  if(r.as > 1) h += `<span class="mk2 g">${r.as} 段</span>`;
+  if(r.tools) h += `<span class="mk2">${r.tools} 工具</span>`;
+  if(r.writes) h += `<span class="mk2">写 ${r.writes}</span>`;
+  return h;
+}
+
+/* ══════════════ 01 · 目录账本 ══════════════ */
+function navS01(){
+  return `<div class="navcol">${navHead({count:'按天 · 9 轮'})}
+    ${toggles([{t:'折叠旧组'},{t:'自动展开',on:true},{t:'悬停预览',on:true}])}
+    <div class="nav-body">${dayGroups(ROUNDS).map(g=>`
+      <div class="nav-day"><div class="nav-day-h"><span class="cv">▾</span>${g.day}
+        <span class="cnt">${g.rows.length}</span></div>
+        ${g.rows.map(r=>`<div class="nav-row two ${r.active?'on':''}">
+          <div class="l1"><span class="no">${r.no}</span>
+            <span class="tx ${r.day==='今天'?'':'dimgray'}">${esc(r.q)}</span>
+            ${r.unread?'<span class="nav-dot"></span>':''}</div>
+          <div class="l2">${roundMarks(r)}<span class="tm">${r.t}</span></div></div>`).join('')}
+      </div>`).join('')}
+      <div class="bndnote">reset / compaction 不占一轮，标在重新进场那条上</div>
+    </div></div>`;
+}
+
+/* ══════════════ 02 · 时间轴 ══════════════ */
+function navS02(){
+  return `<div class="navcol">${navHead({count:'时间轴 · 9 轮', live:'水位 14:30'})}
+    <div class="tleg" style="padding:4px 10px 3px;border-bottom:1px solid var(--line-soft)">
+      <span><i style="border-color:var(--accent);background:var(--accent)"></i>reset</span>
+      <span><i style="border-color:var(--warn);background:var(--warn);border-radius:0"></i>compaction</span>
+      <span><i style="border-color:var(--badge);background:var(--badge)"></i>水位之后</span></div>
+    <div class="nav-body"><div class="tl2"><div class="tl2-line"></div>
+      ${dayGroups(ROUNDS).map(g=>`
+        <div class="tday">${g.day}<span class="ln" style="flex:1;height:1px;background:var(--line-soft)"></span>
+          <span class="nv-note">${g.rows.length} 轮</span></div>
+        ${g.rows.map(r=>`
+          ${r.no===3?`<div class="twater">read_at 14:30 · 之后 3 条 entry 未读</div>`:''}
+          <div class="tnode ${r.active?'on':''} ${r.unread?'un':''} ${r.boundary==='reset'?'b-reset':''} ${r.boundary==='compaction'?'b-comp':''}">
+            <div class="th"><span class="tt">${r.t}</span><span class="q">${esc(r.q)}</span></div>
+            <div class="mt2">${roundMarks(r)}</div></div>`).join('')}
+      `).join('')}
+    </div></div></div>`;
+}
+
+/* ══════════════ 03 · 卡片流 ══════════════ */
+function navS03(){
+  return `<div class="navcol">${navHead({count:'卡片 · 9 轮'})}
+    ${toggles([{t:'只看未读'},{t:'边界折叠',on:true},{t:'回答摘要',on:true}])}
+    <div class="nav-body">${dayGroups(ROUNDS).map(g=>`
+      <div class="cday">${g.day}<span class="ln"></span><span class="nv-note">${g.rows.length} 轮</span></div>
+      ${g.rows.map(r=>`<div class="rc ${r.day==='今天'?'':'comp'} ${r.active?'on':''} ${r.unread?'un':''}">
+        ${r.boundary?`<span class="fold ${r.boundary==='reset'?'r':''}">${r.boundary==='reset'?'新上下文':'已压缩'}</span>`:''}
+        <div class="h"><span class="no">${r.no}</span><span class="q">${esc(r.q)}</span></div>
+        <div class="ap">${esc(r.ap)}</div>
+        <div class="ft">${roundMarks(r)}<span class="nv-note" style="margin-left:auto">${r.t}</span></div>
+      </div>`).join('')}`).join('')}
+    </div></div>`;
+}
+
+/* ══════════════ 04 · 目录树 ══════════════ */
+function navS04(){
+  const kids = (r)=>{
+    if(r.no === 4){
+      return `<div class="kids2">
+        <div class="kid2"><span class="ic2">1</span><b>回答</b>&nbsp;第 1 段 · assistant</div>
+        <div class="kid2 tool"><span class="ic2">▸</span><b>工具 7 次</b>&nbsp;call-1 read · call-2 bash · call-3 script</div>
+        <div class="kid2 tool"><span class="ic2">└</span>嵌套 2 · call-3/a search · call-3/b read（无独立 entry）</div>
+        <div class="kid2 tool"><span class="ic2">▸</span>call-4 wait · call-5 join（PARK）</div>
+        <div class="kid2 tool"><span class="ic2">▸</span><b>call-6 write</b>&nbsp;→ pi.system #917「写 1」</div>
+        <div class="kid2"><span class="ic2">✕</span><b>call-7 gate</b>&nbsp;blocked · 需处理</div>
+        <div class="kid2 bnd"><span class="ic2">▮</span>边界：无（同一上下文）</div>
+      </div>`;
+    }
+    if(r.no === 3){
+      return `<div class="kids2">
+        <div class="kid2"><span class="ic2">1</span><b>回答</b>&nbsp;第 1 段</div>
+        <div class="kid2"><span class="ic2">2</span><b>回答</b>&nbsp;第 2 段 · afterRun</div>
+        <div class="kid2 tool"><span class="ic2">▸</span><b>工具 3 次</b>&nbsp;call-a / call-b / 无 callId</div>
+        <div class="kid2 bnd"><span class="ic2">✎</span><b>写入 1</b>&nbsp;pi.system · 系统提示已更新</div>
+      </div>`;
+    }
+    if(r.boundary){
+      return `<div class="kids2"><div class="kid2 bnd"><span class="ic2">▮</span>
+        ${r.boundary==='reset'?'边界 = reset（批上下文换新，旧 entry 不删）':'边界 = compaction（只压上下文，旧 entry 仍在库里）'}</div></div>`;
+    }
+    return '';
+  };
+  return `<div class="navcol">${navHead({count:'树 · 9 轮 / 22 节点'})}
+    ${toggles([{t:'展开工具',on:true},{t:'只显示边界'},{t:'全部折叠'}])}
+    <div class="nav-body">${dayGroups(ROUNDS).map(g=>`
+      <div class="dday">${g.day}<span class="ln"></span><span class="nv-note">${g.rows.length}</span></div>
+      ${g.rows.map(r=>`<div class="tro ${r.active?'on':''}">
+        <div class="h"><span class="cv">${(r.no===3||r.no===4||r.boundary)?'▾':'▸'}</span>
+          <span class="q">${r.no}. ${esc(r.q)}</span>
+          <span class="k">${r.as}a·${r.tools}t${r.writes?'·w'+r.writes:''}</span></div>
+        ${kids(r)}</div>`).join('')}`).join('')}
+    </div></div>`;
+}
+
+/* ══════════════ 05 · 预览主角（列表说全文，目录只留大纲） ══════════════ */
+function navS05(){
+  return `<div class="navcol">
+    <div class="nav-head"><span class="t">你问过的</span><span class="c">大纲 · 9 轮</span>
+      <span class="live">${ico('i-arrow','i xs')}列表第二行</span></div>
+    <div class="nav-body">
+      <div class="o-h">天 / 边界 / 活跃轮</div>
+      <div class="o-day">今天<span class="c">4 轮</span></div>
+      <div class="o-line on">${ico('i-dot','i xs')}14:28–14:32 活跃轮<span class="w">KEEP 下限</span></div>
+      <div class="o-line dimgray">边界 · 无</div>
+      <div class="o-day">昨天<span class="c">2 轮</span></div>
+      <div class="o-line">${ico('i-warn','i xs')}20:10 之后 · 已压缩</div>
+      <div class="o-line">${ico('i-arrow','i xs')}21:04 起 · 新上下文</div>
+      <div class="o-day">12-08<span class="c">3 轮</span></div>
+      <div class="o-line dimgray">边界 · 无</div>
+      <div class="o-note">问题不在这里重复 —— 左栏第二行已经说了「最后一条是什么」。
+        目录只负责：哪一天、有没有被边界切开、哪一轮是活的。
+        <br>预览与搜索同源：<span class="mono">list_preview</span></div>
+    </div></div>`;
+}
+function listS05(){
+  return listPanel({mode:'tag', tall:true, foot:'7 个会话 · 行高 54', foot2:'第二行两行正文'});
+}
+
+/* ══════════════ 06 · 搜索覆盖 ══════════════ */
+function navS06(){
+  return `<div class="navcol">
+    <div class="nav-head"><span class="t">你问过的</span><span class="c">搜索 · 7 条</span>
+      <span class="live">⌘K</span></div>
+    <div class="sf"><div class="sfbox">${ico('i-search','i sm')}<span class="q">上下文</span><span class="cur"></span></div>
+      <div class="sfmeta"><span class="chip acc" data-s06="ctx">搜「上下文」</span>
+        <span class="chip" data-s06="ck">搜「checkpoint」</span>
+        <span class="x">Esc 关掉</span></div></div>
+    <div class="nav-body">
+      <div class="s06set" data-set="ctx">
+        <div class="rgrp">名称命中<span class="c">1</span></div>
+        <div class="res"><div class="nm"><span class="where">名称+内容</span>上<span class="hit">下文</span>边界</div>
+          <div class="hitline">我：reset 之后未读会归零吗</div></div>
+        <div class="rgrp">内容命中<span class="c">2</span></div>
+        <div class="res"><div class="nm"><span class="where">内容</span>导出链路重构</div>
+          <div class="hitline">上<span class="hit">下文</span>已压缩 · 旧上<span class="hit">下文</span>摘要（46 条压成 9 条）</div></div>
+        <div class="res"><div class="nm"><span class="where">内容</span>发布预演 0.3.0</div>
+          <div class="hitline">上<span class="hit">下文</span>已重置 · handoff: 继续 Phase 2</div></div>
+        <div class="same">${ico('i-check','i xs')}这三行与左栏第二行是同一串（list_preview）</div>
+        <div class="idx"><span class="mk2">今天 4 轮</span><span class="mk2 g">未读 3</span>
+          <span class="mk2 w">边界 2</span><span class="mk2">排除内部 record 4</span></div>
+      </div>
+      <div class="s06set" data-set="ck" hidden>
+        <div class="rgrp">命中<span class="c">0</span></div>
+        <div class="same" style="color:var(--text2);background:#26292c;border-color:#3a3d40">
+          ${ico('i-ban','i xs')}pi.live / pi.memo / pi.ext 是内部 record，
+          载荷不参与搜索 —— 搜「checkpoint」命不中，因为它不是聊天内容。</div>
+        <div class="idx"><span class="mk2">按展示口径搜：工具输出 / 已压缩 / 已重置 / 系统提示已更新</span></div>
+      </div>
+    </div></div>`;
+}
+function listS06(){
+  const hits = [
+    {name:'上下文边界', av:'C', tone:'#7f8fb0', time:'周一', sel:true,
+     pvHtml:'我：reset 之后未读会归零吗'},
+    {name:'导出链路重构', av:'E', tone:'#6b8e6f', time:'昨天',
+     pvHtml:'上下文已压缩 · 旧上下<span class="hit">文</span>摘要（46 条压成 9 条）'},
+    {name:'发布预演 0.3.0', av:'R', tone:'#9a7fb0', time:'昨天', badge:1,
+     pvHtml:'上下<span class="hit">文</span>已重置 · handoff: 继续 Phase 2'}
+  ].map(s=>rowHtml(s,'plain')).join('');
+  return listPanel({rows:[], search:'上下文', searchId:'s06lq', foot:'左栏第二行 = 搜索命中', foot2:'同源',
+    extraHtml:`<div class="s06l" data-set="ctx">${hits}</div>
+      <div class="s06l" data-set="ck" hidden>
+        <div class="nol06">${ico('i-ban','i sm')}「checkpoint」0 条匹配 ——
+          pi.live 的载荷不是聊天内容，预览与搜索都不认它。</div>
+        <div class="nol06" style="color:var(--faint)">试试搜「压缩」「重置」「工具输出」。</div>
+      </div>`});
+}
+
+/* ══════════════ 07 · 导出工作台 ══════════════ */
+function navS07(){
+  const sel = new Set([1,2,3,4,5,6]);
+  return `<div class="navcol">
+    <div class="nav-head"><span class="t">你问过的</span><span class="c">导出范围 · 9 轮</span>
+      <span class="live">${ico('i-down','i xs')}md</span></div>
+    <div class="nav-body" style="overflow:hidden">
+      ${dayGroups(ROUNDS).map(g=>`
+        <div class="nav-day-h" style="padding-left:2px"><span class="cv">▾</span>${g.day}
+          <span class="cnt">${g.rows.length}</span></div>
+        ${g.rows.map(r=>`<div class="exrow ${sel.has(r.no)?'on':'off'}" data-n="${r.w}" data-bnd="${r.boundary?1:0}">
+          <span class="ck"></span>
+          <span class="q">${r.no}. ${esc(r.q)}</span>
+          <span class="n">${r.t}</span></div>
+        <div class="sub" style="padding-left:25px">${r.boundary?(r.boundary==='reset'?'▮ reset 边界块':'▮ compaction 边界块')+' · ':''}${r.as} 答 · ${r.tools} 工具${r.writes?' · 写 1':''}</div>`).join('')}
+      `).join('')}
+    </div>
+    <div class="exsum">
+      <div class="r1">将导出 <b>30</b> 条消息<span>·</span><span class="cntn">6</span> 轮</div>
+      <div class="r2"><span>边界 <span class="bndn">2</span> 处</span><span>工具 16 条 · &lt;details&gt;</span></div>
+      <div class="r2"><span>排除内部 record 4 条</span><span>未知公开 kind 原样</span></div>
+      <div class="go">${ico('i-down','i sm')}导出 Markdown</div>
+    </div>
+  </div>`;
+}
+function exportPreview(){
+  return `<div class="expv">
+    <div class="ph">${ico('i-doc','i sm')}导出预览<span class="f">#710-2026-11-18.md</span></div>
+    <div class="pmd"><span class="k"># Desk-A10 一致性核对</span>
+
+<span class="q">&gt; 由 NousDesk 导出于 2026-11-18 14:40 · 30 条消息
+&gt; 会话 #710 · 模型 deepseek-v4</span>
+
+<span class="k">**你：**</span> 把导出也跑一遍，顺手对一下通知和角标
+
+<span class="k">**AI：**</span> 好，先读 export.rs 再跑 check-desk.sh
+
+<span class="d">&lt;details&gt;🔧 bash · cargo test --workspace · 全绿</span>
+  test result: ok. 214 passed; 0 failed
+<span class="d">&lt;/details&gt;</span>
+
+<span class="b">▮ 上下文已压缩</span> · 旧上下文摘要（46 条 → 9 条）
+
+<span class="k">**你：**</span> reset 之后未读会归零吗
+
+<span class="k">**AI：**</span> 未读只跟引擎 EntryId 水位；reset 不改水位。
+
+<span class="b">▮ 新上下文</span> · handoff: 继续 Phase 2
+
+<span class="d">（pi.live checkpoint / pi.memo 不在这里 —— 内部 record 不导出）</span></div>
+    <div class="pf">共 30 条 · 2 边界 · 工具 16 条 · 0 条内部 record</div>
+  </div>`;
+}
+
+/* ══════════════ 08 · 对账表 ══════════════ */
+function navS08(){
+  const rows = ROUNDS.map(r=>`<tr class="${r.active?'on':''} ${r.unread?'un':''}">
+    <td class="c1">${r.no}</td>
+    <td><span class="qt">${esc(r.q)}</span>
+      ${r.boundary?`<span class="bd">${r.boundary==='reset'?'▮RESET':'▮COMPACT'}</span>`:''}</td>
+    <td class="c3">${r.as}a·${r.tools}t${r.writes?'·w1':''}</td>
+    <td class="c4">${r.unread?'●':'·'}</td></tr>`).join('');
+  return `<div class="navcol">
+    <div class="nav-head"><span class="t">你问过的</span><span class="c">对账 · 9 行</span>
+      <span class="live">${ico('i-table','i xs')}表</span></div>
+    <div class="tblwrap"><table class="tbl">
+      <thead><tr><th class="c1">#</th><th>轮次</th><th class="c3">答·工</th><th class="c4">读</th></tr></thead>
+      <tbody>${rows}</tbody></table></div>
+    <div class="audit">
+      <div class="ah">${ico('i-check','i xs')}一致性<span class="g">3 / 3 ✓</span></div>
+      <div class="aud"><span class="ok">✓</span><span>目录 <b>9 轮</b> = 导出 <b>9 块</b> + 边界 <b>2</b>（边界不占轮）</span></div>
+      <div class="aud"><span class="ok">✓</span><span>搜索命中 = 左栏第二行（<span class="m">list_preview</span> 同一函数）</span></div>
+      <div class="aud"><span class="ok">✓</span><span>角标 <b>3</b> = 通知 <b>3</b> = 引擎水位 <b>3</b> 条 entry；
+        红点 <b>2</b> 轮（其中一轮 2 条：回答 + pi.system）</span></div>
+    </div>
+  </div>`;
+}
+
+/* ══════════════ 09 · 主视图 ↔ 抽屉双窗格 ══════════════ */
+function navS09(){
+  return `<div class="navcol">${navHead({count:'索引 · 9 轮', live:'指向抽屉'})}
+    ${toggles([{t:'跟随抽屉',on:true},{t:'裁掉的 46 条'},{t:'边界 2'}])}
+    <div class="nav-body">${dayGroups(ROUNDS).map(g=>`
+      <div class="nav-day"><div class="nav-day-h"><span class="cv">▾</span>${g.day}
+        <span class="cnt">${g.rows.length}</span></div>
+        ${g.rows.map(r=>`<div class="nav-row ${r.active?'on':''}">
+          <span class="no">${r.no}</span>
+          <span class="tx ${r.day==='今天'?'':'dimgray'}">${esc(r.q)}</span>
+          ${r.unread?'<span class="nav-dot"></span>':''}
+          <span class="go9">${r.day==='今天'?'▸':'▸'}</span></div>`).join('')}
+      </div>`).join('')}
+      <div class="bndnote">▸ = 在右侧抽屉里的位置（抽屉常开，不是模态）</div>
+    </div></div>`;
+}
+function chatS09(){
+  return `<div class="chat narrowchat">
+    ${chatHead({sub:'左 12 条 · 右 46 条', stat:false,
+      head:`<span class="hbtn open">${ico('i-down','i sm')}导出</span>`})}
+    ${narrownote()}
+    <div class="split9">
+      <div class="main9">
+        <div class="msgs" style="padding:8px 10px 4px 10px">
+          <div class="morebar" style="font-size:11px">${ico('i-history','i sm')}更早的 46 条在右边
+            <span class="r">拖缝合条 →</span></div>
+          <div class="row me"><div class="av">我</div><div class="col">
+            <div class="bub">同一轮两段回答、三个工具，目录数几个？</div>
+            <div class="meta-line">14:31 · 第 3 轮</div></div></div>
+          <div class="row"><div class="av">AI</div><div class="col">
+            <div class="bub">按 callId 去重数，重放不涨；一轮从第一段回答到第二段结尾。</div>
+            <div class="meta-line">14:31 · 第 1 段</div></div></div>
+          ${toolMini()}
+          <div class="sysline">${ico('i-pencil','i sm')}<b>写入</b> 系统提示已更新
+            <span class="grow" style="flex:1"></span><span class="nv-note">pi.system</span></div>
+          <div class="row me"><div class="av">我</div><div class="col">
+            <div class="bub">把导出也跑一遍，顺手对一下通知和角标</div>
+            <div class="meta-line">14:32 · 活跃</div></div></div>
+          <div class="row"><div class="av">AI</div><div class="col">
+            <div class="bub">好，先读 export.rs 再跑 check-desk.sh。<span class="cursor"></span></div>
+            <div class="meta-line">14:32 · 运行中</div></div></div>
+          ${toolCard(false)}
+        </div>
+        <div class="hint9">活跃轮下限优先 · 主视图 12 条不会被 KEEP 截掉</div>
+        ${composer({draft:'抽屉里那段压缩摘要要不要一起进导出？'})}
+      </div>
+      <div class="seam" title="拖动改宽（示意）">
+        <span class="lb">更早</span><span class="cnt">46</span><span class="bar"></span><span class="lb">拖</span>
+      </div>
+      <div class="draw9">
+        <div class="dh">${ico('i-history','i sm')}历史抽屉 · 全量正文<span class="n">46 条 · 12 组</span></div>
+        <div class="dbody">
+          <div class="dold q">搜索结果和左栏第二行为什么不一样</div>
+          <div class="dold">同一个来源：history::list_preview。内部 record 空串、压缩摘要剥壳。</div>
+          <div class="dold tool">🔧 read · history.rs · 214 行 · 0.4 s</div>
+          <div class="dbnd">上下文已压缩 · 旧 entry 仍在库里</div>
+          <div class="dold">旧上下文摘要：目录按 entry 切轮、导出先判边界再跳空正文…</div>
+          <div class="dold q">压缩之后旧 entry 还在库里吗</div>
+          <div class="dold">在。compaction 只压上下文，不删 entry；目录不把摘要算成一问。</div>
+          <div class="dold q">reset 之后未读会归零吗</div>
+          <div class="dbnd r">新上下文 · handoff: 继续 Phase 2</div>
+          <div class="dold sys">未读只跟引擎 EntryId 水位；reset 不改水位，客户端不数条。</div>
+          <div class="dold tool">🔧 bash · cargo test --workspace · 214 passed</div>
+        </div>
+        <div class="pf" style="border-top:1px solid var(--line-soft);padding:4px 10px;font-size:9px;color:var(--faint);font-family:ui-monospace,monospace">
+          抽屉只盖聊天区，不盖目录列
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+/* ══════════════ 10 · 夜驾 ══════════════ */
+function navS10(){
+  return `<div class="navcol">
+    <div class="nav-head"><span class="t">你问过的</span><span class="c">9 轮 · 3 未读</span></div>
+    <div class="num10"><b>3</b><span class="lb">未读<br>角标 = 通知</span>
+      <span class="same">entryId 水位 14:30<br>notify = unread</span></div>
+    <div class="nav-body">
+      ${dayGroups(ROUNDS).map(g=>`
+        <div class="d10">${g.day}<span class="ln"></span>${g.rows.length}</div>
+        ${g.rows.map(r=>`
+          ${r.boundary?`<div class="bd10 ${r.boundary==='reset'?'r':''}">▮ ${r.boundary==='reset'?'RESET':'COMPACTION'}<span class="ln"></span></div>`:''}
+          <div class="nav-row ${r.active?'on':''}">
+            <span class="u10 ${r.unread?'un':''} ${r.boundary?'bd':''}"></span>
+            <span class="no">${String(r.no).padStart(2,'0')}</span>
+            <span class="l1"><span class="tx">${esc(r.q)}</span>
+              <span class="sm">${r.t} · ${r.as}a ${r.tools}t${r.writes?' w'+r.writes:''}${r.syn?' · cont':''}</span></span>
+          </div>`).join('')}`).join('')}
+    </div>
+    <div class="nav-foot10">${ico('i-down','i xs')}导出 md · 30 条 · 2 边界<span class="b">导出</span></div>
+  </div>`;
+}
+
+/* ══════════════ 十套定义 ══════════════ */
+const SCENES = [
+  {id:'s01', no:'01', name:'目录账本', intent:'两行行式：问题 / 计数 chip，边界成标', skin:'default',
+   tag:'集中 · 列表 · 行内计数',
+   p:'每一轮占两行：第一行只有问题（截断）与未读红点，第二行是机器能读的计数（2 段 / 3 工具 / 写 1）与时刻；reset 与 compaction 是行首两枚不同色的方块标。这是最小改动版 —— build_nav 的输出原样摆开，不新增容器、不改骨架，代价是 240px 里问题只看到 18 个字。',
+   where:'「你问过的」列（240px）行式；骨架 / 工具卡 / 聊天区不动。皮：默认（#f7f7f7 / #ededed / #07c160）。',
+   chips:['① 2 段回答同轮','② afterRun 续跑','③ write 无回答 = 写 1','④ reset / compaction 两种边界','⑤ 未读红点跟水位'],
+   win:()=>winShell({nav:navS01(), list:listPanel({}), chat:chatArea({})})},
+
+  {id:'s02', no:'02', name:'时间轴', intent:'目录=竖向刻度，水位是一条红线', skin:'paper',
+   tag:'时间地理 · 空间化未读',
+   p:'目录整列变成一条竖向时间轴：天是粘性刻度，轮次是节点，时刻在左、问题在右。引擎水位画成一条红色虚线横在那里（read_at），线下的节点才是未读 —— 未读不再是一个角标，而是一段地理位置。reset 与 compaction 用方形节点（不是圆点），一眼分清「开新上下文」和「压旧上下文」。代价：每个节点最多两行问题，长问题要悬停看全文。',
+   where:'目录列整列时间轴（240px）；聊天区 / 工具卡不动。皮：纸（暖白 + 黑线 + 直角）。',
+   chips:['① 天=刻度','② 方点=边界（两种）','③ 红虚线=read_at','④ 线下=未读（3 条 entry / 2 轮）','⑤ 无时间戳归「更早」'],
+   win:()=>winShell({skin:'paper', nav:navS02(), list:listPanel({}), chat:chatArea({})})},
+
+  {id:'s03', no:'03', name:'轮次卡片流', intent:'一轮一张卡：问题 / 回答摘要 / chip 底栏', skin:'default',
+   tag:'卡片 · 摘要外显',
+   p:'每轮一张卡：问题在卡头，第一条回答压成两行灰字（与列表第二行同源），底栏一排 chip 说清 2 段回答 / 3 工具 / 写 1；边界做成卡片右上角的折角标（绿 = 新上下文，黄 = 已压缩）。卡片比行多花 12px 高度，但「这一轮得到过什么」不用点开就看得见。代价：240px 里一屏只看得到 5 轮，滚动比列表多。',
+   where:'目录列卡片流（240px）；聊天区 / 工具卡不动。皮：默认。',
+   chips:['① 卡头=问题','② 卡身=回答首行','③ 底栏=计数','④ 折角=边界','⑤ 未读=右上红点'],
+   win:()=>winShell({nav:navS03(), list:listPanel({}), chat:chatArea({})})},
+
+  {id:'s04', no:'04', name:'目录树', intent:'轮次可折叠，展开看见段 / 工具组 / 写入', skin:'industrial',
+   tag:'层级 · 按需展开',
+   p:'轮次是可折叠的树节点，展开后能看到这一轮的构成：回答第 1 段 / 工具组（call-1…call-3，嵌套单列、不伪造 entry）/ 回答第 2 段（afterRun）/ 写入 1（pi.system）。树比列表多吃 8px 缩进，但「一轮里到底有什么」第一次是看得见的，不用去数 chip。折叠起来就是普通列表，展开占满 240px。',
+   where:'目录列树（240px，缩进 8px）；钢灰直角皮（industrial）说明层级靠线与缩进，不靠圆角。',
+   chips:['① 节点=轮','② 子节点=段/工具/写入','③ 嵌套单列不造 entry','④ 边界是子节点','⑤ 折叠回列表'],
+   win:()=>winShell({skin:'industrial', nav:navS04(), list:listPanel({}), chat:chatArea({})})},
+
+  {id:'s05', no:'05', name:'预览主角', intent:'列表说全文，目录退成天+边界大纲', skin:'default',
+   tag:'重分配 · 列表主战场',
+   p:'把主战场从目录搬到列表：会话行变高，第二行用两行正文说清最后一条是什么（工具输出 / 压缩摘要 / reset handoff / 系统提示，全走 list_preview），目录列退成只有「天 + 边界 + 哪一轮是活的」的大纲 —— 问题不再重复第二遍。240px 省下来，给边界与活跃轮一眼可见的位置。代价：目录点不到具体某一轮，跳转要靠大纲里的范围。',
+   where:'左边会话列表（253px）变高到 54px；目录列退成大纲（240px）。皮：默认。',
+   chips:['① 预览两行','② 类型小标（工具/压缩/重置/系统）','③ 目录只留天+边界','④ 无预览 → 元信息行','⑤ 搜索=第二行同源'],
+   win:()=>winShell({nav:navS05(), list:listS05(), chat:chatArea({})})},
+
+  {id:'s06', no:'06', name:'搜索覆盖', intent:'不搜只留索引，一搜整列变结果栈', skin:'cyber',
+   tag:'按需 · 零常驻 · 同源证据',
+   p:'不搜时目录只留一个索引（今天 4 轮 / 未读 3 / 边界 2 / 排除内部 record 4）；一搜，整列变成搜索结果栈：名称命中一组、内容命中一组，每条右侧标「名称 / 内容 / 名称+内容」，命中的字与左栏第二行是同一串（同一函数）。试试点「搜 checkpoint」—— 0 命中，因为 pi.live / pi.memo / pi.ext 的载荷不是聊天内容，不进预览也不进搜索。代价：结果里看不到轮次结构，要回目录再点。',
+   where:'目录列被搜索覆盖（240px，暗皮 cyber 强调「这是另一层状态」）；列表同步过滤。',
+   chips:['① 空态=索引','② 名称 / 内容分组','③ 命中=预览同一串','④ 内部 record 搜不到','⑤ Esc 回到目录'],
+   win:()=>winShell({skin:'cyber', nav:navS06(), list:listS06(), chat:chatArea({})})},
+
+  {id:'s07', no:'07', name:'导出工作台', intent:'目录=勾选范围，聊天右侧=md 预览', skin:'default',
+   tag:'任务式 · 选择→产物',
+   p:'目录列变成导出范围选择器：每轮一个勾选框（默认勾上今天与昨天，12-08 留给你决定），底部一条结算条 —— 30 条消息 / 2 处边界 / 工具 16 条折进 details / 排除内部 record 4 条；聊天区右侧常驻一窄条 markdown 预览，边界块、工具 &lt;details&gt;、内部 record 不出现，都在产物里看得见。代价：导出从一次右键变成两步，但「导出会漏什么」第一次是可核对的。',
+   where:'目录列 = 勾选表（240px）；聊天区右侧 264px md 预览。皮：默认。',
+   chips:['① 每轮可勾','② 边界计入结算','③ 工具折叠进 details','④ 内部 record 不导出','⑤ 未知公开 kind 原样'],
+   win:()=>winShell({nav:navS07(), list:listPanel({}), chat:(()=>`<div class="chat" style="flex-direction:row">${
+      `<div style="flex:1;min-width:0;display:flex;flex-direction:column;background:var(--chat);position:relative">${chatHead({sub:'主视图最近 12 条',stat:'未读 3 · 通知 3'})}${narrownote()}<div class="msgs">${messageSeq({lean:true})}</div>${composer({})}</div>`
+    }${exportPreview()}</div>`)()})},
+
+  {id:'s08', no:'08', name:'对账表', intent:'目录=三列表 + 底部一致性对账', skin:'industrial',
+   tag:'表格 · 可核对',
+   p:'目录是三列表格（轮 / 答·工 / 读），表头吸顶；底部一块「一致性」面板把本票的三条等式摆出来：目录 9 轮 = 导出 9 块 + 2 边界；搜索命中 = 左栏第二行（同源）；角标 3 = 通知 3 = 引擎水位 3 —— 而红点只有 2 轮，因为其中一轮是 2 条 entry（回答 + pi.system）。用表把「一致」变成可核对的数字，代价是这是最不像聊天软件的一栏。',
+   where:'目录列 = 表格（240px）；聊天区 / 工具卡不动。皮：钢灰直角（industrial）。',
+   chips:['① 行=轮','② 列=答·工 / 读','③ 边界标在行内','④ 三条等式 ✓','⑤ 红点 ≠ 角标（说明）'],
+   win:()=>winShell({skin:'industrial', nav:navS08(), list:listPanel({}), chat:chatArea({})})},
+
+  {id:'s09', no:'09', name:'双窗格', intent:'主视图｜缝合条｜全量抽屉常开并置', skin:'paper',
+   tag:'非模态 · 并置',
+   p:'不弹抽屉，抽屉常开：主视图（12 条）| 缝合条 | 全量抽屉（46 条）三块并排，缝合条上写着被裁掉的条数，目录行右侧一个小箭头指向抽屉里的位置。边界在抽屉里是一条满宽的分隔块（reset 绿 / compaction 黄）。代价：聊天区只剩 361px，工具树必须用 narrowchat 形态（右侧读数列与输出折叠）。',
+   where:'聊天区三分：主视图 / 16px 缝合条 / 298px 抽屉；目录列做抽屉索引。皮：纸。',
+   chips:['① 抽屉常开','② 缝合条=裁掉 46 条','③ 目录 ▸ 指向抽屉','④ 边界=满宽块','⑤ narrowchat 工具树'],
+   win:()=>winShell({skin:'paper', nav:navS09(), list:listPanel({}), chat:chatS09()})},
+
+  {id:'s10', no:'10', name:'夜驾', intent:'黑底单数字未读，工具树默认展开', skin:'mono',
+   tag:'暗皮 · 默认展开 · 极简',
+   p:'整套换成 ModelS 的黑底白字：目录行只有编号 + 问题 + 一根竖条（白 = 水位之后、半亮 = 边界、暗 = 已读），未读在顶栏只出现一个数字 3，旁边一行小字写明「角标 = 桌面通知 = 引擎 EntryId 水位」。工具卡默认就是展开的完整时间轴（不再先看聚合卡），导出收在目录列底一行。代价：颜色只剩黑白，状态只能靠亮度与位置分辨。',
+   where:'四栏不动，皮换 mono（黑底白字、直角）；工具卡默认 open（时间轴）。',
+   chips:['① 竖条=读/未读/边界','② 一个数字=角标=通知','③ 工具树默认展开','④ 导出收底行','⑤ 边界=满宽 TICK'],
+   win:()=>winShell({skin:'mono', nav:navS10(), list:listPanel({}), chat:chatArea({openTool:true, cls:'narrowchat', msgs:`
+      <div class="morebar">${ico('i-history','i sm')}更早的 46 条 · 打开历史<span class="r">KEEP=12</span></div>
+      <div class="row me" style="max-width:88%"><div class="av">我</div><div class="col">
+        <div class="bub">把导出也跑一遍，顺手对一下通知和角标</div>
+        <div class="meta-line">14:32 · 第 4 轮 · 活跃</div></div></div>
+      ${toolCard(true)}`})})}
+];
+
+/* ══════════════ 渲染 ══════════════ */
+function capHtml(s){
+  return `<div class="cap">
+    <div class="cap-h"><span class="no">${s.no}</span><h2>${s.name}</h2><span class="tag">${s.tag}</span></div>
+    <p class="cap-p"><b>想干什么：</b>${s.p}</p>
+    <p class="cap-where">位置：${s.where}</p>
+    <ul class="chips">${s.chips.map(c=>`<li>${c}</li>`).join('')}</ul>
+  </div>`;
+}
+
+const sw = document.getElementById('switcher');
+sw.innerHTML = SCENES.map((s,i)=>`<button role="tab" data-go="${s.id}" aria-selected="${i===0}">
+  <span class="no">${s.no}</span><span class="name">${s.name}</span>
+  <span class="intent">${s.intent}</span></button>`).join('');
+
+document.getElementById('scenes').innerHTML = SCENES.map((s,i)=>`
+  <section class="scene ${i===0?'on':''}" id="${s.id}">
+    ${capHtml(s)}
+    <div class="stage">${s.win()}</div>
+  </section>`).join('');
+
+/* ══════════════ 交互 ══════════════ */
+sw.addEventListener('click', e=>{
+  const b = e.target.closest('button[data-go]');
+  if(!b) return;
+  document.querySelectorAll('.scene').forEach(sc=>sc.classList.toggle('on', sc.id === b.dataset.go));
+  sw.querySelectorAll('button').forEach(x=>x.setAttribute('aria-selected', String(x === b)));
+  document.getElementById(b.dataset.go).scrollIntoView({behavior:'smooth', block:'start'});
+});
+
+/* 深链：#s07 直接看第 7 套 */
+function showScene(id){
+  const target = document.getElementById(id);
+  if(!target) return;
+  document.querySelectorAll('.scene').forEach(sc=>sc.classList.toggle('on', sc.id === id));
+  sw.querySelectorAll('button').forEach(x=>x.setAttribute('aria-selected', String(x.dataset.go === id)));
+}
+if(location.hash && document.getElementById(location.hash.slice(1))) showScene(location.hash.slice(1));
+window.addEventListener('hashchange', ()=>showScene(location.hash.slice(1)));
+
+const nb = document.getElementById('narrowbtn');
+nb.addEventListener('click', ()=>{
+  const on = document.documentElement.classList.toggle('narrowmode');
+  nb.setAttribute('aria-pressed', String(on));
+  nb.textContent = on ? '回到 1280 全宽（含目录列）' : '窄窗 <960 预览';
+  if(on) document.getElementById('s01').scrollIntoView({behavior:'smooth', block:'start'});
+});
+
+if(location.search.indexOf('narrow') >= 0){
+  document.documentElement.classList.add('narrowmode');
+  nb.setAttribute('aria-pressed','true');
+  nb.textContent = '回到 1280 全宽（含目录列）';
+}
+
+document.addEventListener('click', e=>{
+  const op = e.target.closest('[data-tool-open]');
+  if(op){ op.closest('.toolcard').classList.add('open'); return; }
+  const cl = e.target.closest('[data-tool-close]');
+  if(cl){ cl.closest('.toolcard').classList.remove('open'); return; }
+  const s6 = e.target.closest('[data-s06]');
+  if(s6){
+    const mode = s6.dataset.s06;
+    document.querySelectorAll('#s06 .s06set, #s06 .s06l').forEach(d=>{ d.hidden = d.dataset.set !== mode; });
+    document.querySelectorAll('#s06 [data-s06]').forEach(b=>b.classList.toggle('acc', b.dataset.s06 === mode));
+    const q = document.querySelector('#s06 .sfbox .q');
+    if(q) q.textContent = mode === 'ctx' ? '上下文' : 'checkpoint';
+    const lq = document.getElementById('s06lq');
+    if(lq) lq.innerHTML = ico('i-search','i sm') + (mode === 'ctx' ? '上下文' : 'checkpoint');
+    return;
+  }
+  const ck = e.target.closest('#s07 .exrow');
+  if(ck){
+    ck.classList.toggle('on'); ck.classList.toggle('off');
+    const rows = [...document.querySelectorAll('#s07 .exrow')];
+    const onRows = rows.filter(r=>r.classList.contains('on'));
+    const msgs = onRows.reduce((n,r)=>n+Number(r.dataset.n||0),0);
+    const bnd = onRows.filter(r=>r.dataset.bnd === '1').length;
+    const b = document.querySelector('#s07 .exsum b');
+    const cnt = document.querySelector('#s07 .exsum .cntn');
+    const bn = document.querySelector('#s07 .exsum .bndn');
+    if(b) b.textContent = msgs;
+    if(cnt) cnt.textContent = onRows.length;
+    if(bn) bn.textContent = bnd;
+  }
+});
+
 </script>
 </body>
 </html>

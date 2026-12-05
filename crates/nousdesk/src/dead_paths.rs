@@ -139,6 +139,10 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("POST", "v1/sessions/{id}/pin"),
     // #77：配置写 `POST /v1/sessions/:id/config` 早已落活，从死路径账本移回活路由表。
     ("POST", "v1/sessions/{id}/config"),
+    // Desk-A6R1（#93）：上下文**条目级排除**（exclude / restore）随内核 Nous#167 落活
+    // （`_routes` 与 `agent.features.contextExclusions=true` 在 0.1.50 build bb04cfac 上
+    // 同时为真，夹具已整份重抓）。从等票台账搬到这里 —— 不改成第四种状态。
+    ("POST", "v1/sessions/{id}/context/exclusions"),
     ("GET", "v1/device"),
     // #77：目录页读面 `GET /v1/fs/dirs` 早已落活（Nous#68 的老账误记灰），从死路径账本移回活路由表。
     ("GET", "v1/fs/dirs"),
@@ -398,6 +402,40 @@ mod tests {
         );
     }
 
+    /// Desk-A6R1（#93）：上下文条目级排除的**已随内核 Nous#167 落活**。
+    ///
+    /// 三条一起钉（票面判据「死路径不计通过」）：
+    /// 1. 不再是等票：台账里不许再挂它；
+    /// 2. **必须**登记进 `ENGINE_ROUTES` 且与真产物夹具对得上 —— 夹具是 0.1.50
+    ///    build bb04cfac 现抓的 192 条，里面确实有这条；
+    /// 3. 路径归属仍然认得出来（`feature_for_path` 靠的就是这两张表），门是
+    ///    `Feature::ContextExclusions`（能力级），不是 Sessions 模块门。
+    #[test]
+    fn context_exclusions_is_a_live_route_after_the_kernel_ticket() {
+        assert!(
+            !DEAD_PATHS
+                .iter()
+                .any(|e| e.method == "POST" && e.path == "v1/sessions/{id}/context/exclusions"),
+            "内核 Nous#167 已落活，不许还挂在死路径台账里"
+        );
+        assert!(
+            ENGINE_ROUTES
+                .iter()
+                .any(|(m, p)| *m == "POST" && *p == "v1/sessions/{id}/context/exclusions"),
+            "落活后必须登记进活路由表，否则「夹具对表」会把它当成漏账"
+        );
+        for path in [
+            "/v1/sessions/7/context/exclusions",
+            "/v1/sessions/{id}/context/exclusions",
+        ] {
+            assert_eq!(
+                crate::capability::feature_for_path("POST", path),
+                Some(crate::capability::Feature::ContextExclusions),
+                "{path} 的归属必须是能力级那条门"
+            );
+        }
+    }
+
     #[test]
     fn wait_ticket_always_has_a_number() {
         for entry in DEAD_PATHS {
@@ -539,18 +577,16 @@ mod tests {
         assert!(!captured.is_empty(), "夹具缺 _captured_at");
         assert!(!version.is_empty(), "夹具缺 _engine_version");
         // 数字改一次就要问一次「为什么」：这条断言是防「夹具被悄悄裁掉一半」的。
-        // 2026-12-03：**整份按 0.1.50 真产物重抓**（Desk#79 / Nous#156 落地之后），
-        // 187 → 191。此前 18 条是手加的（每一条都带「等真产物复核」的欠账），这一次
-        // 全部由真产物取代，欠账结清。
+        // 2026-12-09：**整份按 0.1.50 build bb04cfac 真产物重抓**（Nous #163 全五票
+        // 合入之后），191 → 192，新增 `POST /v1/sessions/:id/context/exclusions`
+        // （Nous#167 的 entry 级上下文排除 / 恢复）。此前 18 条手加的欠账早在
+        // 2026-12-03 那次整份重抓里结清了。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            191,
-            "0.1.50（build f555d43a）现抓整份 191 条：\
-             187（上一版，含 18 条手加）→ 191，新增 \
-             `POST /v1/tasks/:id/signal`（Nous#139 B2，Desk#79 接的第一条 signal 端点）、\
-             `GET /v1/models/elements`、`GET /v1/resources/:id/content`、\
-             `PUT /v1/providers/:id/secret`。\
-             路径参数统一成 `:id` 形态（旧夹具里手加的那几条是 `{{id}}`）"
+            192,
+            "0.1.50（build bb04cfac）现抓整份 192 条：\
+             191（上一版）→ 192，新增 `POST /v1/sessions/:id/context/exclusions`\
+             （Nous#167 entry 级上下文排除 / 恢复，Desk-A6R1 #93）"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }
@@ -653,7 +689,8 @@ mod tests {
             15,
             "17 条减 Desk#73 落活的转附件 1 条、减 #77 抽走的 fs/dirs 与 sessions/config 两条\
              （都早已落活）；更早还减过触发器工程面 11 条（Nous#95，移进 ENGINE_ROUTES）；\
-             Desk-A6（#85）加回 reset 等票 1 条（引擎只有库面）"
+             Desk-A6（#85）加回 reset 等票 1 条（引擎只有库面）；\
+             Desk-A6R1（#93）的 context/exclusions 已随内核 Nous#167 落活，移进 ENGINE_ROUTES"
         );
         // 转附件（Desk#73）已落活：`POST /v1/resources` 与 `GET /v1/resources/:id`
         // 在 `ENGINE_ROUTES` 与夹具里都不许再挂灰账。
@@ -661,6 +698,7 @@ mod tests {
             DEAD_PATHS.iter().filter(|e| e.disposition == Disposition::WaitTicket).count(),
             3,
             "剩 presets 2 条等票 + Desk-A6 的 reset 1 条（引擎只有库面，等 Nous#137 的 HTTP 接线）；\
+             Desk-A6R1 的 context/exclusions 已落活；\
              Desk#43 probe 是夹具手加的活路由，不进死路径台账"
         );
         assert_eq!(

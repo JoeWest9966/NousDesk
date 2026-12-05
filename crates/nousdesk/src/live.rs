@@ -541,8 +541,15 @@ impl Live {
     pub fn ingest_frame(&self, frame: &nous_engine::Frame) {
         let mut state = self.0.lock().unwrap();
         // 切会话之后旧会话的回包（重连竞态 / 重放帧）：身份对不上就整条丢弃。
+        //
+        // **「没有信封」不是「别的会话」**：老引擎（0.1.45 一类，contract 1）一帧都不带
+        // `sessionId` —— 那是「这条流没有身份」，按 `wire.md` 的新旧矩阵退回按到达顺序
+        // 处理。写成 `frame.session_id() != Some(bound)` 会把 `None` 判成不相等，
+        // 于是旧引擎的**每一帧**（连首帧快照）都被丢掉：新 Desk 连旧引擎时正文、
+        // 历史、收尾一个字都不动（2026-12-12 抓到的假「能跑」）。
+        // 判据：`没有信封的帧不算别的会话` + 真产物 `compat_tests.rs`。
         if let Some(bound) = state.session
-            && frame.session_id() != Some(bound)
+            && frame.session_id().is_some_and(|session| session != bound)
         {
             log::debug!(
                 "不属于当前会话的帧（session {:?} != {bound}，type={}）：丢弃",
@@ -765,6 +772,12 @@ impl Live {
     /// **只读一次状态机**，不另存一份。
     pub fn placed_inputs(&self) -> Vec<i64> {
         self.0.lock().unwrap().state.placed_inputs()
+    }
+
+    /// 当前上下文起点（`snapshot.context.startEntryId`，Desk-A6 / #85）。
+    /// Desk-A6R2（#94）：目录拿它画「起点之前」的灰段 —— **不另存一份边界**。
+    pub fn context_start_entry_id(&self) -> Option<i64> {
+        self.0.lock().unwrap().state.context_start_entry_id()
     }
 
     /// 引擎队列（Desk-A4 / #83）：`pi.inbox` 数组序 + 按 id 关联的 submission。
@@ -2597,6 +2610,66 @@ mod tests {
         assert_eq!(live.stats().frames, 0, "快照不进帧计数");
     }
 
+    /// 信封语义（#91 矩阵 19 抓到的 bug）：**没有 `sessionId`** 不等于「不是这条会话」。
+    ///
+    /// 老引擎（contract 1）一帧都不带信封；写成 `!= Some(bound)` 时 `None` 恒不等，
+    /// 于是绑了会话之后旧引擎的每一帧都被当「别的会话」丢掉。这里把两半钉在一起：
+    /// 无信封 → 进；带了**别的**会话 id → 仍然整条丢（隔离不能因为这次修复放宽）。
+    #[test]
+    fn 没有信封的帧不算别的会话() {
+        let live = Live::new();
+        live.bind_session(1);
+        live.ingest_frame(&nous_engine::Frame::new(assistant_start()));
+        live.ingest(&text_delta(0, "旧引擎的字"));
+        let d = live.drain().expect("没有信封的帧必须进");
+        assert_eq!(d.state.messages[0].text(), "旧引擎的字");
+
+        let before = live.stats().frames;
+        live.ingest_frame(&nous_engine::Frame::with_envelope(
+            assistant_start(),
+            nous_engine::Envelope {
+                session_id: Some(2),
+                seq: Some(9),
+                seq_from: None,
+            },
+        ));
+        assert_eq!(live.stats().frames, before, "信封说是别的会话 → 照旧丢");
+        assert!(live.drain().is_none(), "丢掉之后没有新变化");
+    }
+
+    /// 矩阵 16（#91）：group commit 合帧可以**跨提交**（`seqFrom` = 第一条，`seq` = 最后一条）。
+    /// Desk 只按身份去重，**不拿 seq 判连续性**：5 → 7 之间那两条提交没产帧，不是丢帧；
+    /// 同一条合帧重放只归账一次；它之后的 9（跳号）也照吃。
+    #[test]
+    fn 合帧跨提交的_seqFrom_不参与连续性判断() {
+        let live = Live::new();
+        live.ingest_frame(&nous_engine::Frame::new(assistant_start()));
+        let merged = |text: &str| {
+            nous_engine::Frame::with_envelope(
+                text_delta(0, text),
+                nous_engine::Envelope {
+                    session_id: None,
+                    seq: Some(7),
+                    seq_from: Some(5),
+                },
+            )
+        };
+        live.ingest_frame(&merged("合帧"));
+        live.ingest_frame(&merged("合帧")); // 同一份提交重放 = 逐字节相同的帧
+        live.ingest_frame(&nous_engine::Frame::with_envelope(
+            text_delta(0, "之后"),
+            nous_engine::Envelope {
+                session_id: None,
+                seq: Some(9),
+                seq_from: None,
+            },
+        ));
+        let d = live.drain().expect("合帧照常归账");
+        assert_eq!(d.state.messages[0].text(), "合帧之后", "重放不多字、跳号不丢字");
+        assert_eq!(live.stats().dupes_dropped, 1, "同一条合帧只吃一次");
+        assert!(live.take_resync().is_none(), "cross-submission 合帧不许触发重拉");
+    }
+
     /// 判据 2：`seq` 跳号不是丢帧（一条提交可以产 0 帧）。不许因为 1 → 5
     /// 就当 gap 重同步，也不许丢字。
     #[test]
@@ -2895,6 +2968,210 @@ mod tests {
         assert!(live.drain().is_none(), "取走之后不重复给");
     }
 
+    /// Desk-A6R2（#94）判据 1：上下文编辑的 `entry_appended` 帧原样交给历史 ——
+    /// `edits` 一个字节不丢（灰态由 `history::project_context_edit` 按它落地），
+    /// 而且**不需要**第二次 HTTP。
+    #[test]
+    fn 上下文编辑帧的_edits_原样交给历史() {
+        let live = Live::new();
+        live.bind_session(1);
+        feed(
+            &live,
+            SseEvent::EntryAppended {
+                entry: Some(nous_engine::sse::KindEntry {
+                    kind: "pi.context-edit".into(),
+                    extra: std::collections::HashMap::from([
+                        ("id".into(), serde_json::json!(12)),
+                        ("text".into(), serde_json::json!("")),
+                        (
+                            "edits".into(),
+                            serde_json::json!([{ "action": "omit", "target": 11 }]),
+                        ),
+                    ]),
+                }),
+            },
+            5,
+        );
+        let d = live.drain().expect("有增量");
+        let history = d.history.expect("编辑帧要进 history");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].kind, "pi.context-edit");
+        assert_eq!(
+            history[0].extra.get("edits"),
+            Some(&serde_json::json!([{ "action": "omit", "target": 11 }])),
+            "edits 是完整数组，别在这里解码"
+        );
+        assert!(
+            !history[0].extra.contains_key("contextExcluded"),
+            "原始 record 不带投影字段 —— 灰态由目标条目自己落"
+        );
+    }
+
+    /// 判据 2（#94 评审 SP-4 的哨兵）：重连快照覆盖**同一个 durable id** 的目标时，
+    /// 本地从 `edits` 推的灰态必须让位给引擎投影。
+    ///
+    /// 这条走的是 `app.rs:5498` 的真实路径 —— SSE 快照 → `live` → `history::merge`
+    /// （不是首帧/切会话的 `replace`）。同 id 的内容一旦被换掉，`contextExcluded`
+    /// 回 `false`、本机水位（`history::AUDITED_BY`）一起消失：快照是权威面。
+    #[test]
+    fn 重连快照按_durable_id_覆盖同一目标的灰态() {
+        let live = Live::new();
+        live.bind_session(1);
+        let mut entries: Vec<nous_engine::types::Entry> = Vec::new();
+
+        // 1) 目标是本机先收到的（`entry_appended` 的原始 record：正文在 model 里）。
+        feed(
+            &live,
+            SseEvent::EntryAppended {
+                entry: Some(nous_engine::sse::KindEntry {
+                    kind: "pi.assistant".into(),
+                    extra: std::collections::HashMap::from([
+                        ("id".into(), serde_json::json!(11)),
+                        (
+                            "model".into(),
+                            serde_json::json!([{
+                                "role": "assistant",
+                                "content": [{ "type": "text", "text": "two" }]
+                            }]),
+                        ),
+                    ]),
+                }),
+            },
+            5,
+        );
+        crate::history::merge(&mut entries, &live.drain().expect("目标进历史").history.unwrap());
+        assert!(entries.iter().all(|e| !e.context_excluded()));
+
+        // 2) omit 帧：目标当场灰（本地按 `edits` 推，因为原始 record 没有投影键）。
+        feed(
+            &live,
+            SseEvent::EntryAppended {
+                entry: Some(nous_engine::sse::KindEntry {
+                    kind: "pi.context-edit".into(),
+                    extra: std::collections::HashMap::from([
+                        ("id".into(), serde_json::json!(12)),
+                        (
+                            "edits".into(),
+                            serde_json::json!([{ "action": "omit", "target": 11 }]),
+                        ),
+                    ]),
+                }),
+            },
+            7,
+        );
+        crate::history::merge(&mut entries, &live.drain().expect("审计帧进历史").history.unwrap());
+        let target = entries.iter().find(|e| e.id == serde_json::json!(11)).unwrap();
+        assert!(target.context_excluded(), "omit 之后目标灰");
+        assert_eq!(target.context_excluded_by(), Some(12));
+        assert_eq!(
+            target.extra.get(crate::history::AUDITED_BY).and_then(|v| v.as_i64()),
+            Some(12),
+            "本机水位记着这条审计"
+        );
+
+        // 3) 重连：同一 id 的目标在快照里带着引擎投影 `false/null`（别人 restore 过）。
+        feed(
+            &live,
+            SseEvent::Snapshot(Box::new(nous_engine::Snapshot {
+                entries: vec![
+                    nous_engine::sse::SnapshotEntry {
+                        id: serde_json::json!(12),
+                        kind: "pi.context-edit".into(),
+                        model: Vec::new(),
+                        extra: std::collections::HashMap::from([
+                            ("text".into(), serde_json::json!("")),
+                            ("contextExcluded".into(), serde_json::json!(false)),
+                            ("contextExcludedBy".into(), serde_json::Value::Null),
+                        ]),
+                    },
+                    nous_engine::sse::SnapshotEntry {
+                        id: serde_json::json!(11),
+                        kind: "pi.assistant".into(),
+                        model: Vec::new(),
+                        extra: std::collections::HashMap::from([
+                            ("text".into(), serde_json::json!("two")),
+                            ("contextExcluded".into(), serde_json::json!(false)),
+                            ("contextExcludedBy".into(), serde_json::Value::Null),
+                        ]),
+                    },
+                ],
+                ..Default::default()
+            })),
+            40,
+        );
+        let snapshot = live.drain().expect("快照带历史").history.expect("快照历史");
+        crate::history::merge(&mut entries, &snapshot);
+        let target = entries.iter().find(|e| e.id == serde_json::json!(11)).unwrap();
+        assert!(
+            !target.context_excluded(),
+            "快照投影说没排除 → 合并后目标不许还灰着（SP-4）"
+        );
+        assert_eq!(target.context_excluded_by(), None);
+        assert!(
+            !target.extra.contains_key(crate::history::AUDITED_BY),
+            "快照盖掉本机水位，不留第二份记忆"
+        );
+    }
+
+    /// 判据「fork 后不跨会话泄漏」：子会话的快照**整份替换**上一轮的增量 ——
+    /// 父会话那些审计 / 灰态不会跟着流进来，只认子会话引擎给的投影。
+    #[test]
+    fn 新会话的快照整份替换上一轮的增量() {
+        let live = Live::new();
+        live.bind_session(1);
+        feed(
+            &live,
+            SseEvent::EntryAppended {
+                entry: Some(nous_engine::sse::KindEntry {
+                    kind: "pi.context-edit".into(),
+                    extra: std::collections::HashMap::from([
+                        ("id".into(), serde_json::json!(12)),
+                        (
+                            "edits".into(),
+                            serde_json::json!([{ "action": "omit", "target": 11 }]),
+                        ),
+                    ]),
+                }),
+            },
+            5,
+        );
+        let first = live.drain().expect("父会话的增量").history.unwrap();
+        assert_eq!(first.len(), 1);
+
+        // 换会话：订阅改绑到子会话（`app.rs` 直接换一份 `Live`，这里等价地重绑）；
+        // 新连接第一帧是子会话的快照（fork 点之后的 edit 子会话读不到）。
+        live.bind_session(2);
+        live.ingest_frame(&nous_engine::Frame::with_envelope(
+            SseEvent::Snapshot(Box::new(nous_engine::Snapshot {
+                entries: vec![nous_engine::sse::SnapshotEntry {
+                    id: serde_json::json!(10),
+                    kind: "pi.user".into(),
+                    model: Vec::new(),
+                    extra: std::collections::HashMap::from([
+                        ("text".into(), serde_json::json!("子会话的问题")),
+                        ("contextExcluded".into(), serde_json::json!(false)),
+                        ("contextExcludedBy".into(), serde_json::Value::Null),
+                    ]),
+                }],
+                ..Default::default()
+            })),
+            nous_engine::Envelope {
+                session_id: Some(2),
+                seq: Some(40),
+                seq_from: None,
+            },
+        ));
+        let d = live.drain().expect("快照有变化");
+        let history = d.history.expect("快照带历史");
+        assert_eq!(history.len(), 1, "上一轮的增量被整份替换掉");
+        assert_eq!(history[0].id, serde_json::json!(10));
+        assert!(
+            !history.iter().any(|e| e.kind == "pi.context-edit"),
+            "父会话的排除不跨会话泄漏"
+        );
+        assert!(!history[0].context_excluded());
+    }
+
     /// `entry_appended` 发的是**库里的原始 record**：正文在 `model` 里、父指针叫
     /// `head`（不是 `/v1/entries` 投影的 `text` / `parent`）。转换必须按这个形状取。
     #[test]
@@ -2963,5 +3240,67 @@ mod tests {
         let ids: Vec<i64> = history.iter().filter_map(|e| e.id.as_i64()).collect();
         assert_eq!(ids, vec![41, 42], "旧的在前（UI 侧按 id 幂等合并）");
         assert_eq!(history[1].text.as_deref(), Some("新答案"));
+    }
+
+    /// 秒回收场（#80 补丁）的前置事实：desk 的 SSE 连接建立晚于「一轮秒回」时，
+    /// reset_round 之后的**首帧快照已 idle**（run / generation 都不在）——
+    /// `apply_snapshot` 因 `had_run = false` 不会发 `run_settled`（旧逻辑只能等
+    /// 8 秒看门狗报「没跑起来」）；但快照 entries 里的 assistant 照样进 history，
+    /// 所以 app 层「idle + 本地有回复 → 立即收场重拉」能接住，回复不会丢。
+    #[test]
+    fn 秒回_首帧快照即_idle_不触发_run_settled_但_history_带回复() {
+        let live = Live::new();
+        // 用户刚发一条 → 新一轮（run 从 None 起）。
+        live.reset_round();
+        // 连接建立时这一轮已经答完：快照 run=None，entries 带 user + assistant。
+        feed(
+            &live,
+            SseEvent::Snapshot(Box::new(nous_engine::Snapshot {
+                entries: vec![
+                    nous_engine::sse::SnapshotEntry {
+                        id: serde_json::json!(139247),
+                        kind: "pi.assistant".into(),
+                        model: vec![serde_json::json!({
+                            "role": "assistant",
+                            "timestamp": 1_700_000_000_001i64,
+                            "content": "你好！我是混元",
+                        })],
+                        extra: std::collections::HashMap::from([(
+                            "text".into(),
+                            serde_json::json!("你好！我是混元"),
+                        )]),
+                    },
+                    nous_engine::sse::SnapshotEntry {
+                        id: serde_json::json!(139243),
+                        kind: "pi.user".into(),
+                        model: vec![serde_json::json!({
+                            "role": "user",
+                            "timestamp": 1_700_000_000_000i64,
+                            "content": "你好",
+                        })],
+                        extra: std::collections::HashMap::from([(
+                            "text".into(),
+                            serde_json::json!("你好"),
+                        )]),
+                    },
+                ],
+                ..Default::default()
+            })),
+            2,
+        );
+        let d = live.drain().expect("快照有变化");
+        // ① 首帧快照即 idle（run / generation 都不在）——
+        assert!(d.state.idle_snapshot, "快照里没 run，就是 idle");
+        // ② 旧逻辑的发条：run_settled **不发**（had_run=false）——这是要修的那条缝。
+        assert!(
+            !d.notices.run_settled,
+            "reset 后首帧 idle 快照不会发 run_settled（旧看门狗因此误报）"
+        );
+        // ③ 但 history 仍带 assistant —— app 合并后末条就是它，
+        //    「idle + 本地有回复」判据成立，能立即收场重拉，回复不丢。
+        let history = d.history.expect("快照历史要交给 UI");
+        let last = history.last().expect("有历史");
+        assert_eq!(last.kind, "pi.assistant");
+        assert_eq!(last.text.as_deref(), Some("你好！我是混元"));
     }
 }

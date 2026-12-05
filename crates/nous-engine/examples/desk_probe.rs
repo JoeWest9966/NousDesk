@@ -280,6 +280,44 @@ async fn plugin_surface_checks(
     }
 }
 
+/// Desk-A6R1（#93）：上下文条目级排除的**对表**（协议层 + 等票台账）。
+///
+/// 票面判据「真 `_routes` 与 capabilities 夹具对表，死路径不计通过」在这里落成两条：
+///
+/// 1. 引擎的两个自报面必须一致 —— `capabilities.agent.features.contextExclusions`
+///    声明 `true` ⟺ `/v1/_routes` 里真的挂着 `POST /v1/sessions/:id/context/exclusions`
+///    （声明了却没挂 = 按钮亮着点下去 404；挂了却没声明 = 入口永远灰）；
+/// 2. 这条端点**当前产物上还不存在**时，Desk 的等票台账（`dead_paths.rs` 的
+///    `DeadPath::wait(…, "Nous#167")`）才算诚实。它一上线这条断言就红 —— 提醒把那条
+///    从 `DEAD_PATHS` 搬进 `ENGINE_ROUTES`、重抓 `routes.json` 与
+///    `fixtures/agent/capabilities-agent.json`（**不改成第四种状态**）。
+async fn context_exclusions_checks(client: &EngineClient) {
+    /// `_routes` 报的是路由模板（路径参数统一 `:id`），客户端常量也写成同形。
+    const WANTED: (&str, &str) = ("POST", "/v1/sessions/:id/context/exclusions");
+    let caps = client.capabilities().await.expect("capabilities 可读");
+    let declared = caps
+        .agent()
+        .and_then(|agent| agent.features.context_exclusions);
+    let routes = client.routes().await.expect("/v1/_routes 可读");
+    let live = routes.routes.iter().any(|route| {
+        route.method == WANTED.0
+            && route.path.trim_end_matches('/').replace("{id}", ":id") == WANTED.1
+    });
+    assert_line(
+        declared.unwrap_or(false) == live,
+        "context.capability.matches-routes",
+        format!(
+            "contextExclusions={declared:?} / 路由 {WANTED:?}={live}（引擎两个自报面必须一致）"
+        ),
+    );
+    assert_line(
+        live,
+        "context.dead-path.not-live",
+        "内核 Nous#167 已落活：这条端点必须真在 _routes 里（不在 = 等票台账该保持，\
+         在 = dead_paths.rs 该把它搬进 ENGINE_ROUTES）",
+    );
+}
+
 /// `GET /v1/modules/updates`（Nous#94 / Desk#22）：**要么 404，要么自洽**。
 ///
 /// 这里**不判「谁新」**（那是 `nousdesk::version` 的纯函数，`version.rs` 里穷举过）；
@@ -421,7 +459,7 @@ async fn fs_dirs_checks(client: &EngineClient) {
 
 fn usage() -> ! {
     eprintln!(
-        "用法: desk_probe <host> <token> [--negative] [--reset] [--resync] [--tools] [--approval] [--history] [--elements <私库根>] [--docs]"
+        "用法: desk_probe <host> <token> [--negative] [--reset] [--resync] [--tools] [--approval] [--history] [--context] [--chaos-seed] [--chaos-check <会话> <最少条数>] [--elements <私库根>] [--docs]"
     );
     std::process::exit(2);
 }
@@ -597,6 +635,35 @@ async fn reset_scenario_checks(client: &EngineClient) {
         "reset.run.continues",
         "handoff 落地不停 run（不能因 reset entry 出现就停止 streaming）"
     );
+    // 判据（#99）：reset 之后历史保留（旧 entry 10 + reset entry 12 都在），
+    // 并且会话列表说人话 —— `last.kind` 是 `pi.reset`，不是内部 record `pi.live`。
+    let kept = client.entries(1).await.expect("entries 可读");
+    let sessions = client.sessions().await.expect("sessions 可读");
+    let row = sessions.items.iter().find(|s| s.id == 1).expect("会话 1");
+    let kept_ids: Vec<String> = kept.items.iter().map(|e| e.id.to_string()).collect();
+    let last_kind = row.last.as_ref().map(|last| last.kind.as_str());
+    assert_line(
+        kept.items.iter().any(|e| e.id == serde_json::json!(10))
+            && kept
+                .items
+                .iter()
+                .any(|e| e.id == serde_json::json!(12) && e.kind == "pi.reset")
+            && last_kind == Some("pi.reset")
+            // 票面原话是「不是 `pi.live`」：上面那句已经更强（必须是 pi.reset），
+            // 这一句留着把**负向**也写明白 —— 会话列表不许拿内部 record 当摘要。
+            && last_kind != Some("pi.live"),
+        "reset.sessions.last-not-live",
+        format!("entries={kept_ids:?}, last={:?}", row.last),
+    );
+    // 判据（#99）续：历史列表新的在前 —— reset 之后**最上面那条就是 reset 自己**，
+    // 不是内部 record（`pi.live` 的 checkpoint 之类不许混到 `entries` 顶上）。
+    assert_line(
+        kept.items
+            .first()
+            .is_some_and(|e| e.id == serde_json::json!(12) && e.kind == "pi.reset"),
+        "reset.entries.newest-is-reset",
+        format!("entries={kept_ids:?}"),
+    );
     // 能力门（判据：入口灰不灰按引擎声明）：今天部署引擎 reset = false
     // （只有库面，没有 /v1 入口）—— 入口灰，引擎接线翻 true 才亮。
     let caps = client.capabilities().await.expect("capabilities 可读");
@@ -613,17 +680,20 @@ async fn reset_scenario_checks(client: &EngineClient) {
 /// 场景引擎由 `check-desk.sh` 用 `NOUS_FAUX_SCENARIO=compaction` 起：上下文边界是
 /// `pi.compaction`（摘要 entry id=20，`parent`/`head` = 第一条保留的 entry 10），
 /// 压缩后还有一条 `pi.user`（21）。这里钉三件 Desk 侧一致性依赖的引擎事实：
-/// 1. `entries[]` 只有六种公开 entry kind（内部 record 不混进来）；
+/// 1. `entries[]` 只有七种公开 entry kind（含 `pi.context-edit`；内部 record 不混进来）；
 /// 2. compaction entry 带摘要正文 + `head` 边界（不是用户消息 / assistant 回答）；
 /// 3. 未读水位由引擎算：`POST /v1/read` 回 0，重复标记不倒退。
 async fn history_scenario_checks(client: &EngineClient) {
-    const PUBLIC: [&str; 6] = [
+    // Desk-A6R1（#93）：`pi.context-edit` 是第七种公开 entry（审计记录，不是边界）。
+    // 白名单跟着 `wire.md` 的「七种」走 —— 引擎哪天多一种，这里先红。
+    const PUBLIC: [&str; 7] = [
         "pi.user",
         "pi.assistant",
         "pi.system",
         "pi.tool-result",
         "pi.reset",
         "pi.compaction",
+        "pi.context-edit",
     ];
     let mut stream = client.events(1).await.expect("SSE 200").boxed_local();
     let first: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
@@ -710,6 +780,111 @@ async fn history_scenario_checks(client: &EngineClient) {
         "history.last.public-kind",
         format!("{:?}", row.last),
     );
+    // 判据（#99）：重复帧幂等 —— 同一份快照重放（另开一条 SSE 重连）不长第二条
+    // 历史、**不重复回答**。Desk 侧按 durable entry id 合并（`history::merge`），
+    // 这里钉引擎侧的前提，而且钉的是**整张表**：重放回来与重放后的
+    // `GET /v1/entries` 都得是同一份 id 序列（不是「条数碰巧一样」），
+    // assistant 条数也不许多出来一条回答。
+    let first_ids: Vec<String> = snapshot.entries.iter().map(|e| e.key()).collect();
+    let assistants_before = snapshot
+        .entries
+        .iter()
+        .filter(|e| e.kind == "pi.assistant")
+        .count();
+    let mut replayed = client.events(1).await.expect("重连 SSE 200").boxed_local();
+    let second: Frame = tokio::time::timeout(Duration::from_secs(5), replayed.next())
+        .await
+        .expect("重连首帧及时")
+        .expect("重连有首帧")
+        .expect("重连首帧可解析");
+    let SseEvent::Snapshot(replay) = &second.event else {
+        panic!("重连首帧不是 snapshot");
+    };
+    let replay_ids: Vec<String> = replay.entries.iter().map(|e| e.key()).collect();
+    let assistants_replayed = replay
+        .entries
+        .iter()
+        .filter(|e| e.kind == "pi.assistant")
+        .count();
+    let after_replay = client.entries(1).await.expect("重放后 entries 可读");
+    let after_ids: Vec<String> = after_replay
+        .items
+        .iter()
+        .map(|e| e.id.to_string())
+        .collect();
+    let assistants_after = after_replay
+        .items
+        .iter()
+        .filter(|e| e.kind == "pi.assistant")
+        .count();
+    let ids_text: Vec<String> = entries.items.iter().map(|e| e.id.to_string()).collect();
+    let unique_after: std::collections::HashSet<&String> = after_ids.iter().collect();
+    assert_line(
+        replay_ids == first_ids
+            && after_ids == ids_text
+            && unique_after.len() == after_ids.len()
+            && assistants_before == assistants_replayed
+            && assistants_after == assistants_before,
+        "history.frame.replay.idempotent",
+        format!(
+            "快照 {first_ids:?}（assistant {assistants_before}）→ 重放 {replay_ids:?}\
+             （assistant {assistants_replayed}）→ GET {after_ids:?}（assistant {assistants_after}）"
+        ),
+    );
+    // 判据（#99）：导出负向哨兵 —— 内部 state / checkpoint 只在 `tasks` / `documents`
+    // 里，不进 `entries`。Desk 的导出只吃 entries（`history::is_internal` 再兜一层），
+    // 这里钉「导出源里根本没有它们」，而且**哨兵得真存在**（`tasks` 里确实有
+    // checkpoint、`documents` 里确实有 `pi.live`）—— 否则这条负向检查就是空的。
+    let task_sentinels: Vec<&serde_json::Value> = snapshot
+        .tasks
+        .iter()
+        .filter_map(|task| task.state.as_ref()?.checkpoint.as_ref())
+        .collect();
+    let live_document = snapshot.documents.iter().find(|doc| doc.kind == "pi.live");
+    // 内部 record 的 kind 单子（`history::is_internal` 那份的线上版）：entries 里
+    // 一条都不许出现。上一条 `history.entry.kinds.public` 已经按**白名单**查了快照，
+    // 这里再按**黑名单**查 `GET /v1/entries`，两边都错才会漏。
+    const INTERNAL: [&str; 8] = [
+        "pi.live",
+        "pi.memo",
+        "pi.signal",
+        "pi.usage",
+        "pi.ext",
+        "pi.inbox",
+        "pi.agent",
+        "pi.checkpoint",
+    ];
+    let struct_leak = entries.items.iter().find_map(|entry| {
+        // 结构面：内部 kind，或 `extra` 里挂着 checkpoint / state 载荷。
+        (INTERNAL.contains(&entry.kind.as_str())
+            || entry.extra.contains_key("checkpoint")
+            || entry.extra.contains_key("state"))
+        .then_some((entry.kind.clone(), entry.extra.clone()))
+    });
+    // 正文面：把每条 entry 的「导出会读到的字」（正文 + 透传字段）摊成一份，
+    // 内部 record 的名字 / checkpoint 都不许出现。
+    let exported_source: String = entries
+        .items
+        .iter()
+        .map(|entry| format!("{}{:?}", entry.text.as_deref().unwrap_or(""), entry.extra))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text_leak = ["checkpoint", "pi.live"]
+        .into_iter()
+        .find(|needle| exported_source.contains(*needle));
+    assert_line(
+        !task_sentinels.is_empty()
+            && live_document.is_some()
+            && struct_leak.is_none()
+            && text_leak.is_none(),
+        "history.export.no-internal-state",
+        format!(
+            "tasks.checkpoint={} pi.live={} entries={} 条, struct_leak={struct_leak:?} text_leak={text_leak:?}",
+            task_sentinels.len(),
+            live_document.is_some(),
+            entries.items.len()
+        ),
+    );
     // 未读水位（判据 7）：引擎算，客户端不数；重复标记不倒退。
     let read = client.mark_read(1).await.expect("mark_read 可读");
     assert_line(
@@ -728,6 +903,137 @@ async fn history_scenario_checks(client: &EngineClient) {
         unread.count(1) == 0,
         "history.unread.waterline",
         format!("{:?}", unread.of(1)),
+    );
+
+    // ── Desk#100：分页（`?limit=&cursor=`）────────────────────────────────
+    //
+    // faux 场景 seed 不出 1000 条 entry（这条会话一共 3 条：21 / 20 / 10），所以走
+    // 「小 limit 多页」的等价证明：一页 2 条 → 2 页（最后一页不满），逐页翻到
+    // `next == null`，拼起来必须与「一次性拉全」**同一份列表**。Desk 侧翻正之后
+    // `history::merge` 按 id 幂等前插 —— 拼起来等同全量，就是「目录的
+    // `entry_index` 不错位」在协议层能拿到的那份证据。1000 条那档由
+    // `crates/nousdesk/src/paging.rs` 的单测覆盖（100 条一页 × 7 页）。
+    let full: Vec<serde_json::Value> = entries.items.iter().map(|e| e.id.clone()).collect();
+    let total = full.len();
+    const PAGE: usize = 2;
+    let mut pages = 0usize;
+    let mut paged: Vec<serde_json::Value> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut first_next: Option<serde_json::Value> = None;
+    let mut per_page_desc = true;
+    let mut page_lens: Vec<usize> = Vec::new();
+    loop {
+        let page = client
+            .entries_page(1, Some(PAGE), cursor.as_deref())
+            .await
+            .expect("分页读得到");
+        pages += 1;
+        if pages > 100 {
+            // 游标不推进就会在这儿打转：宁可红，别把探针挂死。
+            assert_line(false, "history.page.converges", format!("翻了 {pages} 页"));
+        }
+        page_lens.push(page.items.len());
+        let ids: Vec<serde_json::Value> = page.items.iter().map(|e| e.id.clone()).collect();
+        per_page_desc &= ids.windows(2).all(|pair| {
+            matches!((pair[0].as_i64(), pair[1].as_i64()), (Some(a), Some(b)) if a > b)
+        });
+        paged.extend(ids);
+        let next = page.next.clone();
+        if pages == 1 {
+            first_next = next.clone();
+        }
+        match next.as_ref() {
+            // 游标不透明：**原样**回传（客户端不解码，见 `wire.md`）。
+            Some(serde_json::Value::String(text)) if !text.is_empty() => {
+                cursor = Some(text.clone());
+            }
+            None => break,
+            other => {
+                assert_line(false, "history.page.cursor-shape", format!("{other:?}"));
+                break;
+            }
+        }
+    }
+    assert_line(
+        pages == total.div_ceil(PAGE) && pages >= 2,
+        "history.page.pages",
+        format!("{pages} 页（total={total} limit={PAGE}）"),
+    );
+    assert_line(
+        first_next.is_some(),
+        "history.page.first-has-next",
+        format!("total={total} limit={PAGE} next={first_next:?}"),
+    );
+    assert_line(
+        per_page_desc,
+        "history.page.desc-per-page",
+        format!("{pages} 页，每页内新的在前"),
+    );
+    assert_line(
+        paged.len() == total,
+        "history.page.count",
+        format!("逐页 {} 条 / 一次性 {total} 条", paged.len()),
+    );
+    let unique: std::collections::HashSet<String> =
+        paged.iter().map(|id| id.to_string()).collect();
+    assert_line(
+        unique.len() == paged.len(),
+        "history.page.no-duplicate",
+        format!("{} 条不重 / 共 {}", unique.len(), paged.len()),
+    );
+    // 逐页拼起来 == 一次性拉全：Desk 翻正之后按 id 前插，顺序唯一 ⇒ 目录不错位。
+    assert_line(
+        paged == full,
+        "history.page.concat-equals-full",
+        format!("第 1 条 {:?} / 最后 1 条 {:?}", paged.first(), paged.last()),
+    );
+    let last_len = page_lens.last().copied().unwrap_or(0);
+    assert_line(
+        last_len < PAGE,
+        "history.page.last-short",
+        format!("最后一页 {last_len} 条（不满一页 = next == null 才停）"),
+    );
+    // 最旧那条是**公开** kind：分页不把内部 record 带进来（A10 判据 11 的时间轴）。
+    let oldest_kind = entries
+        .items
+        .last()
+        .map(|e| e.kind.clone())
+        .unwrap_or_default();
+    assert_line(
+        PUBLIC.contains(&oldest_kind.as_str()),
+        "history.page.oldest-public-kind",
+        oldest_kind.clone(),
+    );
+    // 上限：超 1000 截断**不报错**（客户端不该自己算上限）。
+    let capped = client
+        .entries_page(1, Some(100_000), None)
+        .await
+        .expect("limit 超上限不该报错");
+    assert_line(
+        capped.items.len() == total,
+        "history.page.limit-cap",
+        format!("limit=100000 → {} 条 / 共 {total}", capped.items.len()),
+    );
+    // 负向：伪造的游标 / limit=0 是 400 —— 客户端不许当成功（`wire.md`）。
+    let forged = client.entries_page(1, None, Some("d-not-a-cursor")).await;
+    let forged_status = match &forged {
+        Err(EngineError::Engine { status, .. }) => Some(*status),
+        _ => None,
+    };
+    assert_line(
+        forged_status == Some(400),
+        "history.page.bad-cursor-400",
+        format!("{forged:?}"),
+    );
+    let zero = client.entries_page(1, Some(0), None).await;
+    let zero_status = match &zero {
+        Err(EngineError::Engine { status, .. }) => Some(*status),
+        _ => None,
+    };
+    assert_line(
+        zero_status == Some(400),
+        "history.page.zero-limit-400",
+        format!("{zero:?}"),
     );
 }
 
@@ -1121,6 +1427,105 @@ async fn resync_scenario_checks(client: &EngineClient) {
     let _ = expected;
 }
 
+/// Desk-A12（#91）：chaos 验收的**引擎侧存活判据**。
+///
+/// 票面第 1/4 条要的是「kill -9 之后重开，snapshot / 历史 / 工具 / inbox 一致」。
+/// 这里只钉**能机器判的那一半**：
+///
+/// - `--chaos-seed`：建一条会话 + 两句话（真准入、真提交），把 id 打到 stdout
+///   （`SEEDED session=<id> entries=<n>`），给 `check-desk.sh` 记下来；
+/// - `--chaos-check <session>`：重开之后读同一条会话，断言会话还在、`entries`
+///   条数只增不减（不回退成空）、公开 entry 的 kind 仍在那七种里、且
+///   `GET /v1/sessions` 的 `last` 不变成 `pi.live`。
+///
+/// **不判**：「kill 那一瞬间正在跑的那一轮是否续跑」—— 那要引擎侧的任务矩阵
+/// （Nous 仓 `fixspec_e2e` / `g160_worker_kill` 已在测），Desk 这边没有独立真相，
+/// 记成待验，不写成绿。
+async fn chaos_seed(client: &EngineClient) {
+    let created = client
+        .create(&CreateSession { name: Some("desk-chaos".into()), ..Default::default() })
+        .await
+        .expect("建会话 201");
+    let id = created.id;
+    for (n, text) in ["chaos 第一句", "chaos 第二句"].iter().enumerate() {
+        client
+            .send_message(id, text, &format!("desk-chaos-{n}"), None, None)
+            .await
+            .expect("发消息 202");
+    }
+    // 等准入落盘（placed → 至少一条 user entry 在历史里）。
+    let mut entries = 0usize;
+    for _ in 0..200 {
+        entries = client
+            .entries(id)
+            .await
+            .map(|page| page.items.len())
+            .unwrap_or(0);
+        if entries >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    println!("SEEDED session={id} entries={entries}");
+}
+
+async fn chaos_check(client: &EngineClient, session: i64, expected_min: usize) {
+    const PUBLIC: [&str; 7] = [
+        "pi.user",
+        "pi.assistant",
+        "pi.system",
+        "pi.tool-result",
+        "pi.reset",
+        "pi.compaction",
+        "pi.context-edit",
+    ];
+    let page = client.entries(session).await.expect("重开后 entries 仍可读");
+    assert_line(
+        page.items.len() >= expected_min,
+        "chaos.entries-survived",
+        format!("kill 前 {expected_min} 条 → 重开 {} 条（只增不减）", page.items.len()),
+    );
+    let kinds: Vec<&str> = page.items.iter().map(|e| e.kind.as_str()).collect();
+    assert_line(
+        kinds.iter().all(|kind| PUBLIC.contains(kind)),
+        "chaos.entries-public-kinds",
+        format!("{kinds:?}"),
+    );
+    let sessions = client.sessions().await.expect("重开后 sessions 仍可读");
+    let row = sessions
+        .items
+        .iter()
+        .find(|s| s.id == session)
+        .expect("会话在重开后还在");
+    assert_line(
+        row.last.as_ref().is_none_or(|last| last.kind != "pi.live"),
+        "chaos.last-not-live",
+        format!("{:?}", row.last),
+    );
+    // 重开之后的 SSE 首帧仍是 snapshot（断线重连的权威恢复面还在）。
+    let mut stream = client.events(session).await.expect("重开后 SSE 200").boxed_local();
+    let first: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("重开后 SSE 首帧及时")
+        .expect("重开后 SSE 有首帧")
+        .expect("首帧可解析");
+    assert_line(
+        first.is_snapshot(),
+        "chaos.reconnect.snapshot",
+        first.event.type_name(),
+    );
+    let SseEvent::Snapshot(snapshot) = &first.event else {
+        unreachable!()
+    };
+    let ids: Vec<String> = snapshot.entries.iter().map(|e| e.key()).collect();
+    let unique: std::collections::HashSet<&String> = ids.iter().collect();
+    assert_line(
+        unique.len() == ids.len(),
+        "chaos.snapshot-no-duplicate",
+        format!("快照 {} 条 entry，去重后 {} 条", ids.len(), unique.len()),
+    );
+}
+
 /// assistant message 的正文（`content` 里 text 块的拼接）。
 fn message_text(message: &serde_json::Value) -> Option<String> {
     let content = message.get("content")?.as_array()?;
@@ -1161,6 +1566,12 @@ async fn main() {
     // Desk-A10（#89）：`--history` 打的是另一个引擎实例（check-desk.sh 用
     // NOUS_FAUX_SCENARIO=compaction 起的），验历史 / 边界 / 摘要 / 未读水位。
     let mut history_mode = false;
+    // Desk-A6R1（#93）：`--context` 只跑上下文排除那两条对表（声明 / 路由 / 等票台账）。
+    // 单独成一个模式是为了能对着**任何版本**的引擎单跑：两条断言与版本无关。
+    let mut context_mode = false;
+    // Desk-A12（#91）：chaos 的两半 —— 种一条会话 / kill -9 之后核同一份状态。
+    let mut chaos_seed_mode = false;
+    let mut chaos_check_args: Option<(i64, usize)> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--negative" => negative = true,
@@ -1169,6 +1580,19 @@ async fn main() {
             "--tools" => tools_mode = true,
             "--approval" => approval_mode = true,
             "--history" => history_mode = true,
+            "--context" => context_mode = true,
+            "--chaos-seed" => chaos_seed_mode = true,
+            "--chaos-check" => {
+                let session: i64 = args
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or_else(|| usage());
+                let min: usize = args
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or_else(|| usage());
+                chaos_check_args = Some((session, min));
+            }
             "--elements" => elements_repo = args.next(),
             "--docs" => docs_ready = true,
             _ => usage(),
@@ -1267,6 +1691,25 @@ async fn main() {
     // ── Desk-A10（#89）：历史 / 边界 / 摘要 / 未读水位（`--history`） ──
     if history_mode {
         history_scenario_checks(&good).await;
+        println!("DONE");
+        return;
+    }
+
+    // ── Desk-A6R1（#93）：上下文排除的声明 / 路由 / 等票台账对表（`--context`） ──
+    if context_mode {
+        context_exclusions_checks(&good).await;
+        println!("DONE");
+        return;
+    }
+
+    // ── Desk-A12（#91）：chaos 的两半（`--chaos-seed` / `--chaos-check`） ──
+    if chaos_seed_mode {
+        chaos_seed(&good).await;
+        println!("DONE");
+        return;
+    }
+    if let Some((session, min)) = chaos_check_args {
+        chaos_check(&good, session, min).await;
         println!("DONE");
         return;
     }

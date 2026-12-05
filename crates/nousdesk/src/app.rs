@@ -437,6 +437,15 @@ pub struct Desktop {
     entries: Vec<Entry>,
     entries_loading: bool,
     entries_error: Option<String>,
+    /// Desk#100：`GET /v1/entries` 的分页（游标在 `paging::Paging` 里，**没有页码**）。
+    /// 首屏一页，主视图滚到顶附近再往回翻；游标是引擎给的不透明串，原样回传。
+    paging: crate::paging::Paging,
+    /// Desk#100：内容前插之后要把视口钉回哪一条（按 durable id，不按下标）。
+    anchor: Option<crate::paging::Anchor>,
+    /// 挂锚时的帧号：`flush_anchor` 要等布局刷一帧才拿得到新坐标。
+    anchor_frame: u64,
+    /// 自增帧号（只在 `render` 里涨）。挂锚 / 补像素靠它判断「布局刷了没有」。
+    frame: u64,
     pub(crate) error: Option<String>,
     /// **这一轮生成失败**（模型 400、task_failed、没答上来）：画在聊天区底部，
     /// 带「重试」。跟 `error`（连引擎失败、带「改哪个配置文件」提示）不是一条通道 ——
@@ -848,6 +857,9 @@ pub struct Desktop {
     pub(crate) newchat: crate::board::NewChat,
     /// 会话内跳转：按天分组的目录 + 9 号方案的历史抽屉。纯内存的「我眼下看到哪」。
     pub(crate) nav: SessionNav,
+    /// Desk-A6R3（#95）：上下文条目级管理的本地态（勾选 / 幂等锚 / 上一次回执）。
+    /// **不存灰态** —— 那是 #94 的投影，这里只存「我眼下勾了谁」。
+    pub(crate) ctxedit: crate::context_edit::ContextEdit,
     /// 触发器工作台（清单 / 详情 / 代码 / 向导）。数据来自 n8qkkj，不是 qrd3wh。
     pub(crate) triggers: crate::triggers::State,
 }
@@ -1692,6 +1704,22 @@ impl Desktop {
                     app.stop_propagation();
                     return;
                 }
+                // Desk-A6R3（#95）：勾选模式开着时 Esc 先退它（清空选择，不发请求）。
+                // 排在发件箱之后、抽屉之前：勾选是目录列的事，比历史抽屉小一圈。
+                // `Act::Clear` 不走能力门 —— Esc 永远能退出。
+                let closed = weak
+                    .update(app, |this, cx| {
+                        if !this.ctxedit.picking.on {
+                            return false;
+                        }
+                        this.context_act(crate::context_edit::Act::Clear, cx);
+                        true
+                    })
+                    .unwrap_or(false);
+                if closed {
+                    app.stop_propagation();
+                    return;
+                }
                 // 全量历史抽屉：Esc 收起。它比 `/` 面板大一圈，但排在这条链的
                 // **最后面** —— 抽屉里也能打字（`/`），正在敲的命令该先被 Esc 撤掉。
                 // 抽屉本身没有焦点域（正文只是滚动容器），所以只能挂在窗口这一层。
@@ -1718,6 +1746,10 @@ impl Desktop {
             entries: vec![],
             entries_loading: false,
             entries_error: None,
+            paging: crate::paging::Paging::default(),
+            anchor: None,
+            anchor_frame: 0,
+            frame: 0,
             error: None,
             turn_error: None,
             loading: true,
@@ -1924,6 +1956,7 @@ impl Desktop {
             archive_view: false,
             newchat: crate::board::NewChat::new(window, cx),
             nav: SessionNav::new(),
+            ctxedit: crate::context_edit::ContextEdit::default(),
             _subs: subs,
         };
         // 02-C：重开之后把「最近编辑过的那条草稿」放回输入框。验收就是
@@ -2033,6 +2066,8 @@ impl Desktop {
                             this.selected = None;
                             this.entries.clear();
                             this.entries_error = None;
+                            this.paging.clear();
+                            this.anchor = None;
                         }
                         // 引擎连上之前如果点过 Template 页，「还没连上引擎」那句得自己消掉。
                         this.load_all_sections(false, cx);
@@ -2644,6 +2679,9 @@ impl Desktop {
         self.nav.reset();
         self.entries.clear();
         self.entries_error = None;
+        // Desk#100：换会话 = 上一会话的分页游标 / 滚动锚一律作废（迟到的页也不认）。
+        self.paging.clear();
+        self.anchor = None;
         self.turn_error = None;
         // Desk-A7（#86）：压缩观察与设置跟着会话走 —— 视图等这一条的快照回来再填；
         // 设置缓存清空（没有读端点，宁可显示「引擎默认」，也不把上一条会话的值
@@ -2681,13 +2719,26 @@ impl Desktop {
             let handle = crate::TOKIO.get().cloned();
             let result: Option<Result<nous_engine::types::Entries, nous_engine::EngineError>> =
                 match (engine, handle) {
-                    (Some(e), Some(h)) => h.spawn(async move { e.entries(id).await }).await.ok(),
+                    (Some(e), Some(h)) => {
+                        h.spawn(async move {
+                            e.entries_page(id, Some(crate::paging::PAGE), None).await
+                        })
+                        .await
+                        .ok()
+                    }
                     _ => None,
                 };
             let _ = this.update(cx, |this, cx| {
+                // 换过会话了：这一页是上一条会话的，不许写进新会话。
+                if this.selected != Some(id) {
+                    return;
+                }
                 this.entries_loading = false;
                 match result {
                     Some(Ok(entries)) => {
+                        // Desk#100：首屏这一页的 `next` 是往后翻的**唯一**入口
+                        // （不透明游标，原样回传；没有就永远不翻）。
+                        let next = entries.next.clone();
                         // 引擎给的新的在前，聊天区要旧的在上。
                         let incoming: Vec<Entry> = entries.items.into_iter().rev().collect();
                         // Desk-A10（#89）判据 1：历史整份替换时按 durable id 去重、
@@ -2713,6 +2764,7 @@ impl Desktop {
                             }
                         }
                         this.entries = crate::history::replace(&incoming, &optimistic, &placed);
+                        this.paging.reset(&next);
                         this.sync_nav_floor();
                         // D4：气泡卡片的 bytes/mime 真相在 `GET /v1/resources/:id`。
                         // entries 到手后再按正文里的引用补元数据（缓存命中不重复拉）。
@@ -2729,9 +2781,13 @@ impl Desktop {
                     }
                     Some(Err(e)) => {
                         this.entries = vec![];
+                        this.paging.clear();
                         this.entries_error = Some(e.to_string());
                     }
-                    None => this.entries_error = Some("任务没跑完".to_string()),
+                    None => {
+                        this.paging.clear();
+                        this.entries_error = Some("任务没跑完".to_string());
+                    }
                 }
                 cx.notify();
             });
@@ -2841,6 +2897,11 @@ impl Desktop {
                 return Some("还没连上引擎".to_string());
             };
             match action {
+                // Desk-A6R3（#95）：`/context` 的能力门。没声明就是整条灰（Enter
+                // 会被 Blocked 接住，不会发请求）；键盘与鼠标共用这条结论。
+                Action::Context => {
+                    self.disabled_reason(crate::capability::Feature::ContextExclusions)
+                }
                 // 手动压缩 / 重试都是「发起一次压缩」，同一件声明（`manual`）。
                 Action::Compact | Action::Retry => {
                     crate::capability::compaction_manual_reason(caps)
@@ -3282,10 +3343,22 @@ impl Desktop {
                 self.cfg.open = false;
             }
             Action::Help => self.notify(
-                "命令：/compact · /compact status · /compact config · /compact retry · /compact help",
+                "命令：/context · /compact · /compact status · /compact config · /compact retry · /compact help",
                 NoticeKind::Info,
                 cx,
             ),
+            // Desk-A6R3（#95）：`/context` = 进 / 出目录勾选模式。能力门在
+            // `command_gate`（Enter 之前就拦）；能走到这里说明门是开的。
+            Action::Context => {
+                self.context_act(crate::context_edit::Act::Picking, cx);
+                if self.ctxedit.picking.on {
+                    self.notify(
+                        "勾选模式：目录里点选轮次，底部批量条里排除 / 恢复；Esc 退出",
+                        NoticeKind::Info,
+                        cx,
+                    );
+                }
+            }
         }
         // 命令执行完：面板收掉、输入框清空（`/compact` 不是一条要发出去的消息）。
         self.cmdpal.dismissed = true;
@@ -5354,6 +5427,9 @@ impl Desktop {
             // 收到过「此刻没在生成」的快照。上游报错时失败事件可能早于我们订阅，
             // 之后这条流只剩一个空 snapshot —— 不设上限就会永远停在「停止」。
             let mut idle_snapshot = false;
+            // 这轮**有没有见过 run**：秒回场景订阅时 run 已收场，从没见过；
+            // 见过 run 之后又变 idle 才是真·卡死，那时该报错而不是静默重拉。
+            let mut ever_saw_run = false;
             // Desk-A11（#90）判据：60 秒工具持续输出下记录帧数 / 内存（可解释的测量）。
             let mut last_perf_log = std::time::Instant::now();
             loop {
@@ -5393,14 +5469,30 @@ impl Desktop {
                             // 没有新事件：「这一轮没起来」是唯一还剩的看门狗。
                             // 流断着的时候不判：没输出是因为连接没了，不是模型卡住
                             // （Desk#62：那种时候该出现的是状态条上的倒计时）。
+                            // 看门狗：没动静 + 快照明说没有 run。
+                            // 秒回场景（从没见过 run = 订阅时已答完）：按「本轮已收场」重拉历史，
+                            // 引擎若已落库回复，历史版会把它画出来；没有回复历史也是干净的。
+                            // 真·卡死（见过 run 之后又没了）：保持报错 + 红条。
+                            // 阈值：秒回只需短短确认（2s），真卡死给模型充分时间（8s）。
+                            let watchdog_after = if ever_saw_run {
+                                Duration::from_secs(8)
+                            } else {
+                                Duration::from_secs(2)
+                            };
                             if this.streaming && this.link.is_online() && idle_snapshot
-                                && last_change.elapsed() > Duration::from_secs(8)
+                                && last_change.elapsed() > watchdog_after
                             {
                                 this.live_messages.clear();
                                 this.streaming = false;
-                                if !this.user_stopped {
+                                this.optimistic.clear();
+                                this.live_tools.clear();
+                                this.sync_nav_floor();
+                                if !ever_saw_run {
+                                    this.flush_outbox(cx);
+                                    reload = true;
+                                    log::info!("看门狗：从没见过 run（秒回场景），按「本轮已收场」重拉历史");
+                                } else if !this.user_stopped {
                                     log::warn!("这一轮没有跑起来（引擎那边没有正在生成的消息）");
-                                    // 你看着屏幕时，红条自己会跳出来；不看着才需要声音。
                                     crate::sound::chime(
                                         this.sound,
                                         crate::sound::Cue::Error,
@@ -5408,12 +5500,14 @@ impl Desktop {
                                     );
                                     this.turn_error = Some(TurnError::Message("这一轮没有跑起来，可以重试".to_string()));
                                 }
-                                cx.notify();
                             }
                             return true;
                         };
                         last_change = std::time::Instant::now();
                         idle_snapshot = drained.state.idle_snapshot;
+                        if drained.state.run.is_some() {
+                            ever_saw_run = true;
+                        }
                         // Desk-A7（#86）：压缩观察面（进行中 / 失败 / 边界）整份跟着
                         // 快照走 —— 这里只抄，不判（三触发器与失败保留归状态机）。
                         let compaction_now = drained.state.compaction().clone();
@@ -5495,8 +5589,73 @@ impl Desktop {
                                     this.live_state.observe_compaction_summary(summary);
                                 }
                             }
-                            crate::history::merge(&mut this.entries, history);
+                            // Desk#100：快照 / 别的客户端的写入也可能**前插**旧账
+                            // （重连基线比手上这份长）。前插只干两件事：把视口钉在
+                            // 原来那条 entry 上（`paging::Anchor`）、把窗口向上扩到
+                            // 第 0 条让旧账能往上读；追加（最常见）一律走原路，
+                            // 不给每帧加活。
+                            let prepends = this.entries.first().is_some_and(|first| {
+                                history
+                                    .iter()
+                                    .any(|entry| crate::history::entry_order(entry, first).is_lt())
+                            });
+                            let current = prepends.then(|| this.current_round_id()).flatten();
+                            let anchor = if prepends && !follow {
+                                this.capture_anchor()
+                            } else {
+                                None
+                            };
+                            let report = crate::history::merge(&mut this.entries, history);
                             this.sync_nav_floor();
+                            if prepends {
+                                // #100 修订：前插 → 窗口向上扩到第 0 条（旧账能往上读），
+                                // 不再把 `main_from` 跟着前插往后挪。
+                                this.nav.main_from = crate::paging::main_from_after_prepend(
+                                    this.nav.main_from,
+                                    report.added,
+                                );
+                                if let Some(id) = current.as_deref() {
+                                    this.rebind_nav_current(id);
+                                }
+                                if let Some(anchor) = anchor {
+                                    this.arm_anchor(anchor);
+                                }
+                            }
+                        }
+                        // ── 秒回收场（#80 补丁）──
+                        // desk 的 SSE 连接建立**晚于**「一轮秒回」时（固定问候 / 缓存命中），
+                        // 首帧快照里 run 已经收场，desk 从没见过 `had_run`，`run_settled` 永不发；
+                        // 旧逻辑会等 8 秒看门狗报「这一轮没跑起来」并清空消息区，回复闪一下就没。
+                        // 判据：还在等这一轮 + 快照已 idle（run / generation 都不在）+ 从没见过 run
+                        // + 本地已经有回复内容（live 定稿气泡或历史里末条 assistant）→
+                        // 立即按「本轮收场」结算并重拉历史（引擎已落库，历史版会画出来）。
+                        if this.streaming
+                            && idle_snapshot
+                            && !ever_saw_run
+                            && !this.user_stopped
+                            && (this.live_messages.iter().any(|m| !m.text().trim().is_empty())
+                                || this.entries.last().is_some_and(|e| {
+                                    e.kind == "pi.assistant"
+                                        && e.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+                                }))
+                        {
+                            this.streaming = false;
+                            this.optimistic.clear();
+                            this.live_messages.clear();
+                            this.live_tools.clear();
+                            this.sync_nav_floor();
+                            if !matches!(this.stop, crate::stop_state::StopState::Stopped) {
+                                this.stop = crate::stop_state::StopState::default();
+                                this.stop_began = None;
+                            }
+                            this.flush_outbox(cx);
+                            crate::sound::chime(
+                                this.sound,
+                                crate::sound::Cue::Done,
+                                !this.focused,
+                            );
+                            reload = true;
+                            log::info!("秒回收场：快照已 idle 且本地有回复，按「本轮收场」重拉历史");
                         }
                         // Desk-A5（#84）：run 在场与否 + 任务带 `abortRequested` ——
                         // 停止状态机的 durable 证据（重连 / Desk 重启 / 引擎重启后
@@ -6123,6 +6282,8 @@ impl Desktop {
         self.entries.clear();
         self.entries_loading = false;
         self.entries_error = None;
+        self.paging.clear();
+        self.anchor = None;
         self.turn_error = None;
         self.retry.idle();
         self.live_messages.clear();
@@ -7565,7 +7726,8 @@ impl Desktop {
         // 四张卡看起来只是建会话时的一次性表单。
         let brief = session.map(brief_of).unwrap_or_default();
 
-        // 9 号方案：主视图只留最近 KEEP 条。`nav.main_from` 被抽屉的桥往前推时才会变长，
+        // 9 号方案：主视图只留最近 KEEP 条。`nav.main_from` 被抽屉的桥往前推、
+        // 或被分页前插向上扩到 0 时才会变长（#100 修订：旧页拉回来要能往上读），
         // 顶栏给一颗「收起」把它还原。
         let from = self.nav.from_of(self.entries.len());
         let older = from;
@@ -7774,9 +7936,12 @@ impl Desktop {
                             .id("chat-scroll")
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
-                            .on_scroll(
-                                cx.listener(|this, _e: &ScrollEvent, _, cx| this.nav_spy(cx)),
-                            )
+                            .on_scroll(cx.listener(|this, _e: &ScrollEvent, _, cx| {
+                                // Desk#100：先看要不要拉更早的一页（它可能前插 / 挪下标），
+                                // 再让目录对一次「我正在读哪一轮」。
+                                this.paging_scroll(cx);
+                                this.nav_spy(cx);
+                            }))
                             .py(t().d(8.))
                             .children(main_rows)
                             // Desk-A5（#84）：排队输入（demo 的 `.p11-q`）——
@@ -9515,7 +9680,239 @@ impl Desktop {
             .and_then(|id| self.unread.of(id))
             .map(|s| (s.read_at, s.unread > 0))
             .unwrap_or((None, false));
-        self.nav.groups(&self.entries, read_at, has_unread)
+        // #94：灰态的两个来源都在引擎的投影面里 —— 上下文起点（reset / compaction
+        // 下界）与每条 entry 的 `contextExcluded`。Desk 不存第二份。
+        self.nav.groups(
+            &self.entries,
+            read_at,
+            has_unread,
+            self.live_state.context_start_entry_id(),
+        )
+    }
+
+    // ── Desk-A6R3（#95）：上下文条目级管理（方案 01「目录勾选」） ────────────
+    //
+    // 灰态一律来自 #94 的投影（`contextExcluded` / `contextExcludedBy` +
+    // `context.startEntryId`）；这里只把「轮 → 正文条目 / 灰带 / 计数」现算一份给
+    // 目录与点击用，**不存第二份排除表**。写成功之后也不在本机改灰态 —— 引擎的
+    // `entry_appended` 一帧就到，`history::project_context_edit` 落账。
+
+    /// 目录的派生面：每轮的正文条目 + 灰带 + 可排除 / 可恢复集合。
+    pub(crate) fn context_map(&self) -> crate::context_edit::Map {
+        crate::context_edit::build(
+            &self.entries,
+            &self.nav_groups(),
+            self.live_state.context_start_entry_id(),
+        )
+    }
+
+    /// 目录底栏那行计数（只数正文）。
+    fn context_stats(&self) -> crate::context_edit::Stats {
+        crate::context_edit::stats(&self.entries, self.live_state.context_start_entry_id())
+    }
+
+    /// 一次上下文管理的动作（鼠标与键盘共用）。判定全在
+    /// [`crate::context_edit::ContextEdit::step`] —— 这里只负责把结论落地。
+    pub(crate) fn context_act(&mut self, act: crate::context_edit::Act, cx: &mut Context<Self>) {
+        use crate::context_edit::Step;
+        let gate = self.disabled_reason(crate::capability::Feature::ContextExclusions);
+        let map = self.context_map();
+        match self.ctxedit.step(act, &map, gate.as_deref()) {
+            Step::Local => cx.notify(),
+            Step::Stop(text) => {
+                // 能力灰的那一句是「这个入口现在不能用」（红）；其余是「这一步不该发」
+                // （说明性）。同一个出口，两种性质。
+                let kind = if gate.is_some() {
+                    log::info!("上下文管理被能力门拦下：{text}");
+                    NoticeKind::Error
+                } else {
+                    NoticeKind::Info
+                };
+                self.notify(text, kind, cx);
+            }
+            Step::Post(plan) => self.context_post(plan, cx),
+        }
+    }
+
+    /// 勾选一轮（目录行的勾选框）。**只是本地选择态**，不发请求。
+    pub(crate) fn context_pick(&mut self, ids: &[i64], cx: &mut Context<Self>) {
+        if !self.ctxedit.picking.on {
+            return;
+        }
+        self.ctxedit.picking.toggle_all(ids);
+        cx.notify();
+    }
+
+    /// 真发一次 `POST /v1/sessions/:id/context/exclusions`。
+    ///
+    /// 一次调用 = 一次提交（批量全成或全不成）；幂等锚复用规则在
+    /// [`crate::context_edit::ContextEdit::begin`] 里（同一批重试不落第二条审计）。
+    fn context_post(&mut self, plan: crate::context_edit::Plan, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else {
+            return;
+        };
+        let Some(engine) = self.engine.clone() else {
+            self.notify(
+                "还没连上引擎 —— 去「≡ 更多」里重新连接",
+                NoticeKind::Error,
+                cx,
+            );
+            return;
+        };
+        if crate::TOKIO.get().is_none() {
+            return;
+        }
+        let Some(anchor) = self.ctxedit.begin(plan, new_context_anchor()) else {
+            self.notify("上一个请求还在路上 —— 一次只发一个", NoticeKind::Info, cx);
+            return;
+        };
+        log::info!(
+            "上下文 {}：会话 {id} 目标 {:?} · requestId={}（幂等锚）",
+            match anchor.action {
+                nous_engine::ContextAction::Exclude => "排除",
+                nous_engine::ContextAction::Restore => "恢复",
+            },
+            anchor.entry_ids,
+            anchor.request_id
+        );
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else {
+                return;
+            };
+            let action = anchor.action;
+            let ids = anchor.entry_ids.clone();
+            let request_id = anchor.request_id.clone();
+            let got = handle
+                .spawn(async move {
+                    engine
+                        .set_context_exclusions(id, action, &ids, &request_id)
+                        .await
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let got = match got {
+                    Ok(got) => got,
+                    Err(e) => {
+                        // 任务自己挂了（不是引擎拒绝）：不发一句「已成功」，也不留
+                        // 「一直在飞」的残局；锚留着，人再点一次就是同一个锚。
+                        log::warn!("上下文排除任务挂了：{e}");
+                        this.ctxedit.abandon();
+                        this.notify(format!("任务挂了：{e}"), NoticeKind::Error, cx);
+                        cx.notify();
+                        return;
+                    }
+                };
+                let reply = this.ctxedit.settle(&anchor, got);
+                let kind = match reply.tone() {
+                    crate::context_edit::Tone::Ok | crate::context_edit::Tone::Warn => {
+                        NoticeKind::Info
+                    }
+                    crate::context_edit::Tone::Danger => NoticeKind::Error,
+                };
+                log::info!("上下文管理回执：{}", reply.text());
+                this.notify(reply.text(), kind, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 这一轮在跑吗（`pi.live.run` 非 null 或正在收流）。排除会 **409 不排队** ——
+    /// 先在这儿说一句，别让人点下去才知道。
+    fn context_busy(&self) -> bool {
+        self.streaming || self.run_live
+    }
+
+    /// 聊天区顶栏那颗「运行中 · 排除会 409」—— 忙时为什么点不动/会失败，先说。
+    fn context_busy_pill(&self) -> Option<AnyElement> {
+        self.context_busy().then(|| {
+            div()
+                .id("context-busy")
+                .flex_none()
+                .px(t().d(6.))
+                .py(t().d(2.))
+                .rounded(t().r(5.))
+                .bg(rgb(t().p.warn_soft))
+                .text_size(t().fs(11.))
+                .text_color(rgb(t().p.warn))
+                .child("● 运行中 · 排除会 409")
+                .into_any_element()
+        })
+    }
+
+    /// 气泡下面那行灰标：**为什么模型看不见这条**，以及能不能恢复。
+    /// 不是删除、不是归档 —— 文案不许让人读成「没了」。
+    fn gray_flag(
+        &self,
+        e: &Entry,
+        cause: crate::session_nav::GrayCause,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::session_nav::GrayCause;
+        let id = e.id.as_i64();
+        let (text, by, restore) = match cause {
+            GrayCause::Excluded => (
+                "⊘ 模型不可见",
+                e.context_excluded_by(),
+                true,
+            ),
+            GrayCause::Reset => ("◫ 在 reset 边界之前 · 模型不看 · 不可 restore", None, false),
+        };
+        let gate = self
+            .disabled_reason(crate::capability::Feature::ContextExclusions);
+        let label = match by {
+            Some(by) => format!("{text} · 审计 #{by}"),
+            None => text.to_string(),
+        };
+        let restore_button = restore.then(|| {
+            let on_click = (gate.is_none() && id.is_some()).then(|| {
+                let id = id.unwrap_or_default();
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.context_act(crate::context_edit::Act::Restore(vec![id]), cx);
+                })
+            });
+            let clickable = on_click.is_some();
+            div()
+                .id(ElementId::Name(format!("ctx-restore-bubble-{id:?}").into()))
+                .flex_none()
+                .px(t().d(5.))
+                .py(t().d(1.))
+                .rounded(t().r(3.))
+                .border_1()
+                .border_color(rgb(if clickable {
+                    t().p.accent_soft
+                } else {
+                    t().p.line_soft
+                }))
+                .bg(rgb(if clickable {
+                    t().p.accent_soft
+                } else {
+                    t().p.disabled
+                }))
+                .text_size(t().fs(10.5))
+                .text_color(rgb(if clickable {
+                    t().p.accent_fg
+                } else {
+                    t().p.faint
+                }))
+                .when(clickable, |el| el.cursor_pointer())
+                .when_some(on_click, |el, on_click| el.on_click(on_click))
+                .child("恢复")
+                .into_any_element()
+        });
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(t().d(6.))
+            .px(t().d(4.))
+            .pt(t().d(2.))
+            .text_size(t().fs(10.5))
+            .text_color(rgb(t().p.muted))
+            .child(label)
+            .children(restore_button)
+            .into_any_element()
     }
 
     /// 滚动容器里，第 `entry_index` 条历史是第几个孩子。
@@ -9523,10 +9920,13 @@ impl Desktop {
     /// **不能拿 entry 下标直接当孩子下标**：空正文的气泡被跳过（坑.md 7），
     /// 主视图前面还挂着「更早 N 条」和一行说明，抽屉前面挂着一条提示。
     /// 不对齐的话跳转会偏到别的轮次 —— 这是「目录点一下跳歪」的根因。
+    ///
+    /// `entry_index` 本身不画（空消息 / 内部 record）时先往后找最近的可见 entry
+    /// （[`nearest_visible`]），找不到才 `None`。
     fn nav_child_of(&self, entry_index: usize, drawer: bool) -> Option<usize> {
-        if entry_index >= self.entries.len() || !entry_visible(&self.entries[entry_index]) {
-            return None;
-        }
+        // 判据 3（#99）：目标不可见（空消息 / 内部 record）就往后找最近的可见 entry，
+        // 找不到才放弃。`nav_child_index` 的语义不动 —— 这里只决定「换成哪一条」。
+        let entry_index = nearest_visible(&self.entries, entry_index)?;
         nav_child_index(
             &self.entries,
             entry_index,
@@ -9538,6 +9938,205 @@ impl Desktop {
             drawer,
             self.entries_loading || self.entries_error.is_some(),
         )
+    }
+
+    // ── Desk#100：历史分页（自动拉旧页 + 滚动锚）────────────────────────
+
+    /// 主视图滚到顶附近 → 自动拉更早的一页。
+    ///
+    /// 三条前置：没开抽屉（抽屉里是另一套滚动句柄）、首屏已经到手、引擎还给了
+    /// `next`。游标是引擎给的不透明串，原样回传（`paging::Paging` 里没有页码）。
+    ///
+    /// **#100 修订：拉到的旧页要真的能看见** —— 前插之后主视图窗口向上扩到第 0 条
+    /// （`paging::main_from_after_prepend`），视口顶上那条 entry 由
+    /// [`Self::arm_anchor`] 钉回原位；想还原来回最近 12 条就用顶栏的「收起」。
+    pub(crate) fn paging_scroll(&mut self, cx: &mut Context<Self>) {
+        if self.nav.drawer_open || self.entries_loading || self.selected.is_none() {
+            return;
+        }
+        if !self.paging.has_more() {
+            return;
+        }
+        if !crate::paging::at_top(self.scroll.offset().y.as_f32()) {
+            return;
+        }
+        // 上一个锚还没落到像素级：那一帧的孩子坐标还是旧的，现在抓锚会抓错行。
+        if self.anchor.is_some() {
+            return;
+        }
+        self.load_older_page(cx);
+    }
+
+    /// 拉更早的一页：`GET /v1/entries?limit=PAGE&cursor=…`，翻正后按 id 并进历史。
+    fn load_older_page(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else {
+            return;
+        };
+        let Some(cursor) = self.paging.begin() else {
+            return;
+        };
+        let (Some(engine), Some(handle)) = (self.engine.clone(), crate::TOKIO.get().cloned()) else {
+            self.paging.fail();
+            return;
+        };
+        // 锚 / 下标都在**请求之前**抓：这一刻的布局还是用户看到的那一屏。
+        let anchor = self.capture_anchor();
+        let current = self.current_round_id();
+        cx.spawn(async move |this, cx| {
+            let result = handle
+                .spawn(async move {
+                    engine
+                        .entries_page(id, Some(crate::paging::PAGE), Some(cursor.as_str()))
+                        .await
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // 换过会话了：这一页是上一条会话的，不许并到新会话身上。
+                if this.selected != Some(id) {
+                    this.paging.fail();
+                    return;
+                }
+                let page = match result {
+                    Ok(Ok(page)) => page,
+                    Ok(Err(e)) => {
+                        log::warn!("拉更早的一页失败（已经看到的不动）：{e}");
+                        this.paging.fail();
+                        return;
+                    }
+                    Err(e) => {
+                        log::warn!("拉更早的一页的任务挂了：{e}");
+                        this.paging.fail();
+                        return;
+                    }
+                };
+                // 引擎新的在前，聊天区旧的在上：翻正再并（`history::merge` 按 id 幂等）。
+                let next = page.next.clone();
+                let older: Vec<Entry> = page.items.into_iter().rev().collect();
+                let report = crate::history::merge(&mut this.entries, &older);
+                this.sync_nav_floor();
+                // #100 修订：窗口**向上扩**到第 0 条，刚拉到的旧页真的进主视图；
+                // 顶栏那颗「收起」再把它还原成最近 12 条。
+                this.nav.main_from =
+                    crate::paging::main_from_after_prepend(this.nav.main_from, report.added);
+                if let Some(current) = current.as_deref() {
+                    this.rebind_nav_current(current);
+                }
+                if let Some(anchor) = anchor {
+                    this.arm_anchor(anchor);
+                }
+                let outcome = this.paging.finish(&next, report.added);
+                log::info!(
+                    "更早的一页：+{} 条（第 {} 页，{outcome:?}）",
+                    report.added,
+                    this.paging.pages()
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 记下「视口顶上那一条 entry」：前插之后凭 **durable id** 找回来（不按下标）。
+    ///
+    /// 顶上是「更早 N 条」/ 状态行（不是 entry）时返回 `None` —— 那种情况前插
+    /// 不改变这一屏，什么都不用做。
+    fn capture_anchor(&self) -> Option<crate::paging::Anchor> {
+        if self.nav.drawer_open || self.entries.is_empty() {
+            return None;
+        }
+        let (child, px) = self.scroll.logical_scroll_top();
+        let from = self.nav.from_of(self.entries.len());
+        let index = entry_at_child(
+            &self.entries,
+            child,
+            from,
+            self.entries_loading || self.entries_error.is_some(),
+        )?;
+        Some(crate::paging::Anchor {
+            entry: crate::history::key(self.entries.get(index)?)?,
+            child,
+            px: px.as_f32(),
+        })
+    }
+
+    /// 内容前插了：把锚定那行重新放回视口顶。
+    ///
+    /// 真正的落点在下一帧 prepaint（GPUI 拿到新布局之后才按 `scroll_to_top_of_item`
+    /// 算偏移）；锚被挤出视窗（窗口滑到最新 12 条）就什么都不做 —— 宁可不动，
+    /// 也不要把人甩到别处。
+    fn arm_anchor(&mut self, anchor: crate::paging::Anchor) {
+        let Some(index) = crate::paging::index_of(&self.entries, &anchor.entry) else {
+            return;
+        };
+        let Some(child) = self.nav_child_of(index, false) else {
+            return;
+        };
+        // 孩子下标变了才动视口：没变说明这一行没挪过，别碰用户的偏移（#100 的
+        // 死代码 bug 就死在这条判据上，判据本身收在 `paging::rearmed_child`）。
+        let Some(child) = crate::paging::rearmed_child(anchor.child, Some(child)) else {
+            return;
+        };
+        self.scroll.scroll_to_top_of_item(child);
+        self.anchor_frame = self.frame;
+        self.anchor = Some(crate::paging::Anchor { child, ..anchor });
+    }
+
+    /// 把锚落到像素级：`scroll_to_top_of_item` 只保证「锚定那行在视口顶」，
+    /// 用户当时在这一行里还滚掉了 `px` 像素。挂锚那一帧的孩子坐标还是旧布局的，
+    /// 所以**等一帧**（`frame` 涨 2）再按新坐标落手；这中间用户自己滚了就把位置
+    /// 还给他（不抢）。
+    fn flush_anchor(&mut self) {
+        let Some(anchor) = self.anchor.clone() else {
+            return;
+        };
+        if self.frame < self.anchor_frame + 2 {
+            return;
+        }
+        let Some(bounds) = self.scroll.bounds_for_item(anchor.child) else {
+            self.anchor = None;
+            return;
+        };
+        let top = self.scroll.bounds().top().as_f32();
+        let child_top = bounds.top().as_f32();
+        let offset = self.scroll.offset().y.as_f32();
+        self.anchor = None;
+        if (offset - (top - child_top)).abs() > 1.5 {
+            // 这一行不在视口顶了 = 用户自己又滚过：他的位置优先。
+            return;
+        }
+        let y = crate::paging::restore_offset(top, child_top, anchor.px);
+        self.scroll.set_offset(point(px(0.), px(y)));
+    }
+
+    /// 目录当前高亮那一轮的起点 entry（durable id）。前插之后按它重绑下标。
+    fn current_round_id(&self) -> Option<String> {
+        let groups = self.nav_groups();
+        let round = groups
+            .iter()
+            .flat_map(|g| g.rounds.iter())
+            .find(|r| r.index == self.nav.current)?;
+        crate::history::key(self.entries.get(round.entry_index)?)
+    }
+
+    /// 历史前插之后把目录高亮按 durable id 找回来 —— 轮次序号整段前移了，
+    /// 高亮不重绑就会指到别的轮次上（#100 判据 3）。
+    fn rebind_nav_current(&mut self, entry: &str) {
+        let Some(at) = crate::paging::index_of(&self.entries, entry) else {
+            return;
+        };
+        let groups = self.nav_groups();
+        // 「最后一个起点不晚于它的轮次」：轮次按 `entry_index` 升序，走到头就停
+        // （`filter(..).last()` 要白扫一遍整列，目录几百行时没必要）。
+        let mut current = None;
+        for round in groups.iter().flat_map(|g| g.rounds.iter()) {
+            if round.entry_index > at {
+                break;
+            }
+            current = Some(round.index);
+        }
+        if let Some(index) = current {
+            self.nav.current = index;
+        }
     }
 
     /// 当前高亮该跟着谁：抽屉开着就跟抽屉，否则跟主视图。
@@ -11232,46 +11831,69 @@ impl Desktop {
 
     fn bubble(&self, e: &Entry, cx: &mut Context<Self>) -> AnyElement {
         let text = e.text.clone().unwrap_or_default();
+        // Desk-A6R3（#95）：正文气泡挂灰标（为什么模型看不见它 + 恢复入口）。
+        // 灰态来自 #94 的投影，不在这几算。
+        let gray_flag = {
+            let cause = crate::session_nav::gray_cause(
+                e,
+                self.live_state.context_start_entry_id(),
+            );
+            cause.map(|cause| self.gray_flag(e, cause, cx))
+        };
         match e.kind.as_str() {
             "pi.user" => {
                 // D3：引用仍是正文，卡片是渲染层认出来的（内核不认附件类型）。
                 let (body, refs) = crate::attachments::split_references(&text);
                 div()
                     .flex()
-                    .justify_end()
+                    .flex_col()
+                    .items_end()
                     .px(t().d(12.))
                     .py(t().d(4.))
                     .child(
                         div()
-                            .max_w(t().d(480.))
-                            .min_w(t().d(0.))
-                            .px(t().d(12.))
-                            .py(t().d(8.))
-                            .rounded(t().r(6.))
-                            .bg(rgb(t().p.bubble_me))
-                            .child(selectable(&format!("u-{}", e.id), &body, t().p.text))
-                            .children(refs.iter().map(|r| {
-                                let meta = self.resource_meta.get(&r.id);
-                                resource_card_element(&r.id, &r.name, meta)
-                            })),
+                            .flex()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .max_w(t().d(480.))
+                                    .min_w(t().d(0.))
+                                    .px(t().d(12.))
+                                    .py(t().d(8.))
+                                    .rounded(t().r(6.))
+                                    .bg(rgb(t().p.bubble_me))
+                                    .child(selectable(&format!("u-{}", e.id), &body, t().p.text))
+                                    .children(refs.iter().map(|r| {
+                                        let meta = self.resource_meta.get(&r.id);
+                                        resource_card_element(&r.id, &r.name, meta)
+                                    })),
+                            ),
                     )
+                    .children(gray_flag)
                     .into_any_element()
             }
             "pi.assistant" => div()
                 .flex()
-                .justify_start()
+                .flex_col()
+                .items_start()
                 .px(t().d(12.))
                 .py(t().d(4.))
                 .child(
                     div()
-                        .max_w(t().d(480.))
-                        .min_w(t().d(0.))
-                        .px(t().d(12.))
-                        .py(t().d(8.))
-                        .rounded(t().r(6.))
-                        .bg(rgb(t().p.bubble_other))
-                        .child(selectable(&format!("a-{}", e.id), &text, t().p.text)),
+                        .flex()
+                        .justify_start()
+                        .child(
+                            div()
+                                .max_w(t().d(480.))
+                                .min_w(t().d(0.))
+                                .px(t().d(12.))
+                                .py(t().d(8.))
+                                .rounded(t().r(6.))
+                                .bg(rgb(t().p.bubble_other))
+                                .child(selectable(&format!("a-{}", e.id), &text, t().p.text)),
+                        ),
                 )
+                .children(gray_flag)
                 .into_any_element(),
             "pi.tool-result" => self.tool_card(&e.id.to_string(), None, &text, cx),
             // Desk-A7（#86）判据 8：`pi.compaction` 持摘要 + firstKept，是**上下文事件**，
@@ -11306,7 +11928,7 @@ impl Desktop {
                     .into_any_element()
             }
             // Desk-A10（#89）判据 11：系统提示条不是聊天正文（原文留在导出 / 历史里）。
-            "pi.system" => div()
+            "pi.system" | "pi.reset" => div()
                 .flex()
                 .justify_center()
                 .px(t().d(12.))
@@ -11315,7 +11937,7 @@ impl Desktop {
                     div()
                         .text_size(t().fs(11.))
                         .text_color(rgb(t().p.muted))
-                        .child(crate::history::entry_preview(&e.kind, &text)),
+                        .child(boundary_notice(&e.kind, &text).unwrap_or_default()),
                 )
                 .into_any_element(),
             _ => div()
@@ -11650,6 +12272,20 @@ pub(crate) fn error_notice(err: &EngineError) -> String {
     }
 }
 
+/// Desk-A6R3（#95）：上下文排除写请求的幂等锚。
+///
+/// **不是**「每次点击一个新锚」：同一批目标的重试要靠同一个锚（忙时 409 之后重发
+/// 不落第二条审计）。这里只负责铸一个新锚，复用规则在
+/// [`crate::context_edit::ContextEdit::begin`]。
+fn new_context_anchor() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let n = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("desk-ctx-{n}-{}", std::process::id())
+}
+
 /// 会话排序。**聊过的一律在上面，只有壳子的在下面** —— 两堆分开排。
 ///
 /// 以前是一个比较器把两套刻度混着比：`last.id`（全局单调的 entry 序号，真聊过的会话是
@@ -11842,6 +12478,9 @@ impl Render for Desktop {
         // theme_thumb…）拿不到 cx，统一 `crate::theme::cur()` 取。
         // GPUI 的 text_style_stack 也是这个套路；快照不是第二个真相，每帧重取。
         crate::theme::begin_frame(cx);
+        // Desk#100：帧号 + 把分页/合并时挂上的滚动锚落到像素级（要等布局刷一帧）。
+        self.frame = self.frame.wrapping_add(1);
+        self.flush_anchor();
         // selection 轮询要知道「人是不是正在打字」；render 是唯一每帧都有 `&Window` 的地方。
         self.input_focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         // 02-C：切会话要填回去的草稿（`set_value` 要 `&mut Window`，而切会话那条路
@@ -12003,6 +12642,12 @@ impl Render for Desktop {
                             return div().into_any_element();
                         }
                         let from = self.nav.from_of(self.entries.len());
+                        // Desk-A6R3（#95）：目录列带上勾选模式 / 能力门 / 忙提示 / 灰带。
+                        // 全部现算现传 —— 目录不自己另算一份灰态。
+                        let ctx_map = self.context_map();
+                        let gate = self
+                            .disabled_reason(crate::capability::Feature::ContextExclusions);
+                        let busy_pill = self.context_busy_pill();
                         crate::nav_ui::nav_column(
                             &self.entries,
                             &groups,
@@ -12010,6 +12655,10 @@ impl Render for Desktop {
                             from,
                             self.nav.drawer_open,
                             self.bar(Bar::Nav),
+                            &self.ctxedit,
+                            &ctx_map,
+                            gate,
+                            busy_pill,
                             cx,
                         )
                     }),
@@ -12191,12 +12840,37 @@ impl Render for Desktop {
     }
 }
 
+/// 聊天里画成「居中人话」的条目：context 边界（reset / compaction）与系统提示。
+///
+/// **唯一的摘要口径是 `history::entry_preview`** —— 这几种 kind 全走它，
+/// 不各自拼字符串（reset 以前落 `_` 兜底，空正文就只剩一行空白）。
+/// 不是这几种就返回 `None`，交给普通气泡 / 工具卡。
+fn boundary_notice(kind: &str, text: &str) -> Option<String> {
+    matches!(kind, "pi.compaction" | "pi.system" | "pi.reset")
+        .then(|| crate::history::entry_preview(kind, text))
+}
+
 /// 空正文的气泡不画 —— 引擎对「有 entry 没内容」会给空串/null，
 /// 画出来就是一个白方块（坑.md 第 7 条）。
 /// `nav_spy` 和 `render_chat` 共用这一条，保证「滚动容器里的第几个孩子」算得对。
 fn entry_visible(e: &Entry) -> bool {
     // Desk-A10（#89）：空正文不画（坑.md 7），内部文档 / 任务 record 也不画。
     crate::history::chat_visible(e)
+}
+
+/// 目标 entry 在滚动容器里不可见时，向后（索引增大 = 同一轮更晚的条目）找最近
+/// 一个可见 entry。
+///
+/// 为什么是向后：目录的一轮起点可能是「（空消息）」用户 entry（空正文不画，
+/// 坑.md 7）或内部 record；用户点这一轮想看的是**接下来的回答**，往前跳会跳到
+/// 上一轮去（坑.md 41）。找不到就放弃 —— 宁可不动，不要跳错。
+fn nearest_visible(entries: &[Entry], entry_index: usize) -> Option<usize> {
+    entries
+        .iter()
+        .enumerate()
+        .skip(entry_index)
+        .find(|(_, entry)| entry_visible(entry))
+        .map(|(index, _)| index)
 }
 
 /// 第 `entry_index` 条历史在滚动容器里是第几个孩子。
@@ -12234,14 +12908,45 @@ fn nav_child_index(
     Some(n)
 }
 
+/// [`nav_child_index`] 的反函数：滚动容器里第 `child` 个孩子是哪一条 entry。
+///
+/// Desk#100 的滚动锚要它：GPUI 只告诉「视口顶上是第几个孩子」
+/// （`ScrollHandle::logical_scroll_top`），前插之后得知道那孩子原来是哪条消息。
+/// 两处必须是同一张表（装饰行 + 空气泡跳过），所以并排放、一起测。
+fn entry_at_child(entries: &[Entry], child: usize, from: usize, loading: bool) -> Option<usize> {
+    let head = if from > 0 && !loading && !entries.is_empty() {
+        2 // 「更早」条 + 说明
+    } else if loading || entries.is_empty() {
+        1 // 状态行
+    } else {
+        0
+    };
+    if child < head {
+        // 顶上那行是装饰（「更早 N 条」/ 「拉历史中…」），不是一条 entry。
+        return None;
+    }
+    let mut n = head;
+    for (i, entry) in entries.iter().enumerate().skip(from) {
+        if !entry_visible(entry) {
+            continue;
+        }
+        if n == child {
+            return Some(i);
+        }
+        n += 1;
+    }
+    None
+}
+
 // 排序写错一次能烦一星期，所以拿数字直接钉住。
 #[cfg(test)]
 #[allow(non_snake_case)]
 mod tests {
     use super::{
         Bar, ListIndex, NoticeKind, NoticeState, Recent, VerifyHook, apply_default_receipt,
-        brief_of, bumped_sessions, error_notice, nav_child_index, next_selection_after_archive,
-        order_ids, short_cwd, short_model, sort_sessions, when_text,
+        boundary_notice, brief_of, bumped_sessions, entry_at_child, error_notice,
+        nav_child_index, nearest_visible, next_selection_after_archive, order_ids, short_cwd,
+        short_model, sort_sessions, when_text,
     };
     use nous_engine::EngineError;
     use nous_engine::types::{Entry, Session, Unread, UnreadState};
@@ -12496,6 +13201,83 @@ mod tests {
             None,
             "不在主视图里"
         );
+    }
+
+    /// Desk#100：滚动锚的换算必须跟跳转用**同一张表** ——
+    /// `nav_child_index` 正向、`entry_at_child` 反着来，两边得对得上，
+    /// 顶上那几行装饰（「更早 N 条」/ 状态行）不算 entry。
+    #[test]
+    fn 孩子下标和_entry_下标互为反函数() {
+        let es = vec![
+            e(1, "pi.user", Some("第一句")),
+            e(2, "pi.assistant", None), // 空正文：不画
+            e(3, "pi.user", Some("第二句")),
+            e(4, "pi.assistant", Some("回答")),
+            e(5, "pi.user", Some("第三句")),
+        ];
+        for from in [0usize, 3] {
+            for loading in [false, true] {
+                for i in 0..es.len() {
+                    let Some(child) = nav_child_index(&es, i, from, false, loading) else {
+                        continue;
+                    };
+                    assert_eq!(
+                        entry_at_child(&es, child, from, loading),
+                        Some(i),
+                        "from={from} loading={loading} entry={i} child={child}"
+                    );
+                }
+            }
+        }
+        // 主视图 from=3：顶上两行是「更早」+ 说明，不是 entry。
+        assert_eq!(entry_at_child(&es, 0, 3, false), None);
+        assert_eq!(entry_at_child(&es, 1, 3, false), None);
+        assert_eq!(entry_at_child(&es, 2, 3, false), Some(3));
+        // 拉历史中：只有一行状态。
+        assert_eq!(entry_at_child(&es, 0, 0, true), None);
+        assert_eq!(entry_at_child(&es, 1, 0, true), Some(0));
+        // 越界不 panic。
+        assert_eq!(entry_at_child(&es, 99, 0, false), None);
+    }
+
+    /// Desk#100 修订：前插 100 条旧账之后，锚定那行在滚动容器里的孩子下标**必须变**。
+    ///
+    /// 旧实现（`shift_main_from` 把 `main_from` 跟着前插往后挪）孩子下标永远不变，
+    /// `arm_anchor` 每次都提前 return —— 滚动锚 / `flush_anchor` 是死代码。
+    /// 现在窗口向上扩到 0：锚那行前面多了「原来在窗口上面、已加载」的那些 entry
+    /// 和刚前插的一整页，孩子下标自然往后挪，钉回原位才有意义。
+    #[test]
+    fn 前插之后锚行孩子下标往后挪_不再提前_返回() {
+        let all: Vec<Entry> = (1..=200)
+            .map(|i| e(i, "pi.assistant", Some("…")))
+            .collect();
+        // 手上只有最近 100 条（ids 101..=200）。
+        let mut entries: Vec<Entry> = all[100..].to_vec();
+        let from = crate::session_nav::main_from(entries.len());
+        assert_eq!(from, 88, "KEEP=12");
+        let anchor_index = 90;
+        let old = nav_child_index(&entries, anchor_index, from, false, false).expect("锚行可见");
+        assert_eq!(old, 4, "「更早」+ 说明两行 + 88..90 的两条");
+        assert_eq!(entry_at_child(&entries, old, from, false), Some(anchor_index));
+
+        // 前插 100 条更旧的（`history::merge` 的 prepend 语义：更早、排在前面）。
+        crate::history::merge(&mut entries, &all[..100]);
+        assert_eq!(entries.len(), 200);
+        let window = crate::paging::main_from_after_prepend(Some(from), 100);
+        assert_eq!(window, Some(0), "拉到的旧页真的进主视图");
+        let new_from = window.unwrap_or(from);
+        let new_index = anchor_index + 100;
+        assert_eq!(entries[new_index].id, json!(191), "还是原来那条 entry");
+
+        let new = nav_child_index(&entries, new_index, new_from, false, false).expect("还在窗口里");
+        // 补偿是诚实的：装饰那两行没了（-2），前面多了旧的 88 条 + 前插的 100 条。
+        assert_eq!(new, old - 2 + 88 + 100, "孩子下标往后挪了");
+        assert!(
+            crate::paging::rearmed_child(old, Some(new)).is_some(),
+            "`arm_anchor` 不许在孩子下标没变时提前 return"
+        );
+        // 钉回去的落点还是同一条 entry —— 「眼睛看到的画面不动」的判据。
+        assert_eq!(entry_at_child(&entries, new, new_from, false), Some(new_index));
     }
 
     /// 时间列的三档：今天给钟点、昨天给「昨天」、今年更早给月日。
@@ -12801,6 +13583,146 @@ b
         assert_eq!(pop_narrow(NarrowCol::Items), NarrowCol::Tree, "③ 退回 ②");
         assert_eq!(pop_narrow(NarrowCol::Tree), NarrowCol::List, "② 退回 ①");
         assert_eq!(pop_narrow(NarrowCol::List), NarrowCol::List, "① 到头就停");
+    }
+
+    /// Desk-A10（#99）判据 2：reset / compaction / system 都走 `entry_preview`
+    /// 那条居中人话；reset **不再**落 `_` 通用兜底（正文照抄）。空正文的 reset
+    /// 也有可读边界（坑.md「空正文跳过把 reset 边界一起吞掉」）。
+    #[test]
+    fn reset_边界走_entry_preview_兜底() {
+        assert_eq!(
+            boundary_notice("pi.reset", ""),
+            Some("上下文已重置".into())
+        );
+        assert_eq!(
+            boundary_notice("pi.reset", "handoff: 继续做 Phase 2"),
+            Some("上下文已重置 · handoff: 继续做 Phase 2".into())
+        );
+        assert_eq!(
+            boundary_notice("pi.compaction", "<summary>旧上下文摘要</summary>"),
+            Some("上下文已压缩 · 旧上下文摘要".into())
+        );
+        assert_eq!(
+            boundary_notice("pi.system", "你是助手"),
+            Some("系统提示已更新".into())
+        );
+        // 普通正文不在这条路上：它画气泡，不是居中人话。
+        assert_eq!(boundary_notice("pi.assistant", "普通回答"), None);
+        assert_eq!(boundary_notice("pi.user", "问"), None);
+    }
+
+    /// Desk-A10（#99）判据 3：目标 entry 不可见（空消息 / 内部 record）时，
+    /// 向后（索引增大 = 同一轮更晚）找最近一个可见 entry；找不到才放弃。
+    /// `nav_child_index` 的语义不动，只给它一个「换到哪个 entry」的纯函数。
+    #[test]
+    fn 空消息轮次向后找最近可见_entry() {
+        let es = vec![
+            e(1, "pi.user", Some("问")),
+            e(2, "pi.user", None),
+            e(3, "pi.assistant", Some("答")),
+        ];
+        // 空正文的用户 entry（目录里显示「（空消息）」）本身不画，往后找到回答。
+        assert_eq!(nearest_visible(&es, 1), Some(2));
+        // 本来就可见：原样返回，不多跳。
+        assert_eq!(nearest_visible(&es, 0), Some(0));
+        // 最后一条也不可见（空回复）：没有更晚的可见 entry，放弃（不往前跳）。
+        let tail = vec![e(1, "pi.user", Some("问")), e(2, "pi.assistant", None)];
+        assert_eq!(nearest_visible(&tail, 1), None);
+        // 换到的 entry 照样算孩子下标：from=0 时前面没有「更早」行，
+        // 只有第 0 条可见 entry 排在它前面 → 孩子下标 1。
+        assert_eq!(nav_child_index(&es, 2, 0, false, false), Some(1));
+    }
+
+    /// Desk-A10（#99）判据 1 的**接线层**：`nav_ui_tests` 用**手搓的** `NavRound`
+    /// 钉住「`boundary` 有就画 chip」，但「compaction / reset 那条 entry 真的把
+    /// `boundary` 写进了轮次」是 `build_nav` 的事 —— 两半分开测过，接起来没测过。
+    /// 这里从历史 entries 一路走到目录第二行的 chip，钉住那条线。
+    #[test]
+    fn 边界从历史到目录_chip_compaction_与_reset_都画() {
+        use crate::history::BoundaryKind;
+        use crate::nav_ui::{Mark, row_chips};
+        use crate::session_nav::build_nav;
+
+        let es = vec![
+            e(1, "pi.user", Some("旧问题")),
+            e(2, "pi.assistant", Some("旧回答")),
+            e(3, "pi.compaction", Some("<summary>旧的压掉了</summary>")),
+            e(4, "pi.user", Some("压缩后的问题")),
+            e(5, "pi.assistant", Some("压缩后的回答")),
+            e(6, "pi.reset", Some("handoff: 接着做")),
+            e(7, "pi.user", Some("reset 后的问题")),
+            e(8, "pi.assistant", Some("reset 后的回答")),
+        ];
+        let days = build_nav(&es, &HashMap::new(), None, false, None);
+        let rounds: Vec<_> = days.iter().flat_map(|day| day.rounds.iter()).collect();
+        assert_eq!(rounds.len(), 3, "边界条目不占一轮：{rounds:?}");
+
+        // 压缩后的第一问：chip 画的是 compaction 边界（不是 reset）。
+        assert_eq!(rounds[1].boundary, Some(BoundaryKind::Compaction));
+        assert_eq!(
+            row_chips(rounds[1]),
+            vec![Mark::Boundary("上下文已压缩")],
+            "目录第二行要画出 compaction 边界 chip"
+        );
+        // reset 后的第一问：同一形态、文案不同。
+        assert_eq!(rounds[2].boundary, Some(BoundaryKind::Reset));
+        assert_eq!(
+            row_chips(rounds[2]),
+            vec![Mark::Boundary("新上下文")],
+            "reset 与 compaction 同形不同字"
+        );
+    }
+
+    /// Desk-A10（#99）判据 3 的**接线层**：`build_nav` 给空正文用户消息的轮次
+    /// `entry_index` 指向那条**不画**的 entry；`nav_jump` 实际走的是
+    /// `nearest_visible` + `nav_child_index` 这两步。分开测过（`build_nav` 的
+    /// 「（空消息）」与 `nearest_visible` 的换行），这里把它们接起来 —— 目录里点
+    /// 这一轮，落点是**下一段回答**的孩子下标，不是没反应。
+    #[test]
+    fn 空消息轮次从历史到跳转落点是下一段回答() {
+        use crate::session_nav::build_nav;
+
+        let es = vec![
+            e(1, "pi.user", Some("第一问")),
+            e(2, "pi.assistant", Some("第一答")),
+            e(3, "pi.user", None),
+            e(4, "pi.assistant", Some("第二答")),
+        ];
+        let days = build_nav(&es, &HashMap::new(), None, false, None);
+        let rounds: Vec<_> = days.iter().flat_map(|day| day.rounds.iter()).collect();
+        let empty = rounds.last().expect("空正文的用户消息也要占一轮");
+        assert_eq!(empty.text, "（空消息）", "目录里不能凭空消失");
+        assert_eq!(empty.entry_index, 2, "起点是那条不画的用户 entry");
+
+        // `nav_jump`（主视图分支）的算法：先换到可见 entry，再算孩子下标。
+        let target = nearest_visible(&es, empty.entry_index).expect("往后有回答可跳");
+        assert_eq!(target, 3);
+        // from=0：第 0 / 1 条可见 entry 排在它前面，空消息那条跳过 → 孩子下标 2。
+        assert_eq!(nav_child_index(&es, target, 0, false, false), Some(2));
+    }
+
+    /// 判据 3 的另一半（票面「（空消息）/（续跑）」）：`continue` 起的轮次没有用户
+    /// 消息，起点也可能是一条**空正文**的 assistant（中断 / 被过滤的回答）——
+    /// 「（续跑）」轮照样要能往后落到第一段可见输出。
+    #[test]
+    fn 续跑轮起点不可见也能落到下一段输出() {
+        use crate::session_nav::build_nav;
+
+        let es = vec![
+            e(1, "pi.assistant", None),
+            e(2, "pi.assistant", Some("续跑后的输出")),
+        ];
+        let days = build_nav(&es, &HashMap::new(), None, false, None);
+        let rounds: Vec<_> = days.iter().flat_map(|day| day.rounds.iter()).collect();
+        assert_eq!(rounds.len(), 1, "续跑的 assistant 不按段切轮：{rounds:?}");
+        assert!(rounds[0].synthetic);
+        assert_eq!(rounds[0].text, "（续跑）");
+        assert_eq!(rounds[0].entry_index, 0, "起点是第一条公开 entry（不可见）");
+
+        let target = nearest_visible(&es, rounds[0].entry_index).expect("下一段输出可跳");
+        assert_eq!(target, 1);
+        // from=0：排在它前面的只有那条空正文 entry（不画）→ 孩子下标 0。
+        assert_eq!(nav_child_index(&es, target, 0, false, false), Some(0));
     }
 }
 

@@ -5,6 +5,16 @@
 //! 出字符串 / 文件名），不碰 HTTP、不碰 GPUI、不碰系统时钟 —— 单测直接钉字符串。
 //! 取数与落盘在 `app.rs` 的 `export_markdown`。
 //!
+//! ## 两个视图（Desk-A6R2 / #94）
+//!
+//! [`Opts::view`] 是显式选择，**不可混称**：`View::Full`（默认，审计面）一条不丢，
+//! 被 `contextExcluded` 的条目上标「已从模型上下文排除（审计 #N）」；`View::Active`
+//! （未排除面）只导出没被条目级排除的条目，不写标注、不写审计行。文件头带视图名。
+//! `Active` 的口径**只按条目级排除** —— reset / compaction 的上下文起点归目录灰段，
+//! 不把第二个边界概念塞进导出（#94「不新增第二边界概念」）。所以它的名字是
+//! 「仅未排除条目」，不叫「仅有效上下文」：reset 之前的整段原文**仍会**出现在这份
+//! 导出里（评审 SP-2，`decisions.md` 记了为什么先这样）。
+//!
 //! ## 已知限制：思考块（先看这段再动这里）
 //!
 //! 客户端**今天手里没有 thinking 数据**：SSE 的 `ThinkingStart/ThinkingDelta` 在
@@ -29,6 +39,37 @@ use crate::preview::plain;
 use crate::session_nav::one_line;
 use crate::templates::{export_dir, sanitize_file_name};
 
+/// 导出视图（Desk-A6R2 / #94 判据 4）。**两种不可混称**：
+///
+/// 它们在文件头、内容、计数上都不同 —— 「完整历史」是审计面（一条不丢、
+/// 被排除的标出来），「仅未排除条目」只留没被条目级排除的条目。
+/// 不许偷偷过滤，也不许把前者当后者卖。
+///
+/// 名字按**实际口径**取：`Active` 不裁 reset / compaction 起点（那是目录灰段的事），
+/// 所以它不能叫「仅有效上下文」（评审 SP-2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    /// 完整历史：所有公开 entry 都在，被排除的条目上标注「已从模型上下文排除」。
+    Full,
+    /// 仅未排除条目：`contextExcluded: true` 的条目不导出（它们还在库里，不是删了）。
+    ///
+    /// 口径只按**条目级排除**（`contextExcluded`）；reset / compaction 的上下文
+    /// 起点是另一个边界概念，由目录的灰段表达（`session_nav::GrayCause`），
+    /// 不在这里再编一套（#94 判据「不新增第二边界概念」）。因此 reset 之前的原文
+    /// **仍会**导出 —— 名字说「未排除」，不说「模型真正看的全部」。
+    Active,
+}
+
+impl View {
+    /// 文件头里的那一句（视图之间**不许同名**）。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Full => "完整历史（标注排除）",
+            Self::Active => "仅未排除条目",
+        }
+    }
+}
+
 /// 导出选项。**只放真有数据的开关**：时间戳客户端拿不到（`Entry` 没有时间字段，
 /// 时刻只从 SSE snapshot 来），思考块也一样 —— 这两个不在这里画，见模块头。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +78,8 @@ pub struct Opts {
     pub tools: bool,
     /// 系统提示条（`pi.system`）保留成一行引用。
     pub system: bool,
+    /// 哪个视图（#94 判据 4）。默认完整历史（审计面），`Active` 要显式要。
+    pub view: View,
     /// 导出时刻，`YYYY-MM-DD HH:MM`。**由调用方给** —— 纯函数不许自己读系统时钟，
     /// 否则单测钉不住整份文件（[`Opts::now`] 是唯一读时钟的地方）。
     pub stamp: String,
@@ -49,12 +92,27 @@ impl Opts {
         Self::all(stamp)
     }
 
-    /// 全开。测试用它钉字符串（时刻自己给）。
+    /// 全开。测试用它钉字符串（时刻自己给）。视图 = 完整历史。
     pub fn all(stamp: impl Into<String>) -> Self {
         Self {
             tools: true,
             system: true,
+            view: View::Full,
             stamp: stamp.into(),
+        }
+    }
+
+    /// 「仅未排除条目」视图（工具 / 系统提示开关照旧全开）。
+    ///
+    /// 右键菜单的「导出范围」由 #92 / #95 定案后接入；数据层先把它做对。
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "导出菜单的「仅未排除条目」入口由 #92/#95 接入")
+    )]
+    pub fn active_only(stamp: impl Into<String>) -> Self {
+        Self {
+            view: View::Active,
+            ..Self::all(stamp)
         }
     }
 }
@@ -68,8 +126,9 @@ impl Opts {
 /// （协议是哑的，将来多一种条目不该让导出悄悄少东西）。
 pub fn export_markdown(session: &Session, entries: &[Entry], opts: Opts) -> String {
     let mut blocks: Vec<String> = Vec::new();
-    // 边界不算「消息」（判据 9：reset / compaction 不是用户气泡 —— 头部那条计数只数真消息）。
-    let mut boundaries = 0usize;
+    // 头部那条计数只数**真消息**：边界（判据 9）、审计记录、被排除的标注
+    // 都不是消息，别让它们把「N 条消息」吹大。
+    let mut messages = 0usize;
 
     // Desk-A10（#89）判据 10：分页 / SSE 重放重叠时同一个 durable entry 只导出一次，
     // 顺序照传进来的历史顺序（旧的在前），不按 kind 重排、不按到达顺序重排。
@@ -80,28 +139,51 @@ pub fn export_markdown(session: &Session, entries: &[Entry], opts: Opts) -> Stri
             // 文档 / 任务 record，不是 entry —— 不许因为「未知 kind 全导出」漏成正文。
             continue;
         }
+        // 判据 4：「仅未排除条目」只留没被条目级排除的条目。
+        // 排除 = 不画，但**不是删除**（条目还在库里，restore 就回来）。
+        if opts.view == View::Active && entry.context_excluded() {
+            continue;
+        }
         // 壳是给模型看的，文件里不要。
         let text = md::strip_harness(entry.text.as_deref().unwrap_or(""));
         // 上下文边界**先判**（空正文跳过那条不能把边界一起吞掉 ——
         // 无交接说明的 reset / 空摘要的 compaction 正文就是空的）。
         if kind == Kind::Reset {
-            boundaries += 1;
             blocks.push(reset_boundary(&text));
             continue;
         }
         if kind == Kind::Compaction {
-            boundaries += 1;
             blocks.push(compaction_boundary(&text));
+            continue;
+        }
+        // 审计记录：完整历史里留一行（它是条目为什么灰的出处）；仅未排除条目里
+        // 它不是模型取材的一部分，不写。
+        if kind == Kind::ContextEdit {
+            if opts.view == View::Full {
+                blocks.push(context_edit_note(entry));
+            }
             continue;
         }
         if text.trim().is_empty() {
             // 空正文（空回复、被过滤的条目）没有导出价值。
             continue;
         }
+        // #94 判据 4：完整历史里给被排除的条目一条标注（在正文块之前），
+        // 读的人能分清「不在上下文里」与「被删了」。
+        let note = entry
+            .context_excluded()
+            .then(|| excluded_note(entry));
+        let mut push = |block: String| {
+            if let Some(note) = &note {
+                blocks.push(note.clone());
+            }
+            blocks.push(block);
+            messages += 1;
+        };
         match kind {
             // 思考：今天基本不会出现。出现了就折叠，不占版面。
             Kind::Unknown if entry.kind == "pi.thinking" => {
-                blocks.push(details("💭 思考", &text))
+                push(details("💭 思考", &text))
             }
             Kind::Tool => {
                 if opts.tools {
@@ -121,26 +203,29 @@ pub fn export_markdown(session: &Session, entries: &[Entry], opts: Opts) -> Stri
                         (None, _, false) => "🔧 工具输出".into(),
                     };
                     let summary = short(&plain(&text), 60);
-                    blocks.push(details(&format!("{head} · {summary}"), &fenced_code(&text)));
+                    push(details(&format!("{head} · {summary}"), &fenced_code(&text)));
                 }
             }
             Kind::System => {
                 if opts.system {
-                    blocks.push(format!("> 系统：{}", short(&one_line(&plain(&text)), 160)));
+                    push(format!("> 系统：{}", short(&one_line(&plain(&text)), 160)));
                 }
             }
             Kind::User | Kind::Assistant | Kind::Unknown => {
-                blocks.push(format!("**{}：** {}", who(&entry.kind), text))
+                push(format!("**{}：** {}", who(&entry.kind), text))
             }
-            Kind::Reset | Kind::Compaction | Kind::Internal => unreachable!(),
+            Kind::Reset | Kind::Compaction | Kind::Internal | Kind::ContextEdit => {
+                unreachable!()
+            }
         }
     }
 
     let mut head = format!(
-        "# {}\n\n> 由 NousDesk 导出于 {} · {} 条消息\n> 会话 #{}",
+        "# {}\n\n> 由 NousDesk 导出于 {} · {} 条消息 · {}\n> 会话 #{}",
         title(session),
         opts.stamp.trim(),
-        blocks.len() - boundaries,
+        messages,
+        opts.view.label(),
         session.id
     );
     if let Some(model) = session
@@ -183,6 +268,25 @@ fn title(session: &Session) -> String {
         format!("会话 #{}", session.id)
     } else {
         name.to_string()
+    }
+}
+
+/// 被排除条目的标注（完整历史视图）。**说三件事**：不在模型上下文里、审计出处、
+/// 条目还在（能恢复）—— 别让人读成「被删了」。
+fn excluded_note(entry: &Entry) -> String {
+    match entry.context_excluded_by() {
+        Some(by) => format!("> ⚠ 已从模型上下文排除（审计 #{by}）—— 条目仍在历史里，可恢复。"),
+        None => "> ⚠ 已从模型上下文排除 —— 条目仍在历史里，可恢复。".into(),
+    }
+}
+
+/// `pi.context-edit` 在完整历史里的一行。`edits` 不在这条投影里（`/v1/entries` 的
+/// `items[]` 不带），所以**不编它做了什么**：只给出审计 entry id，让读者对上
+/// 目标条目上的 `审计 #N`。
+fn context_edit_note(entry: &Entry) -> String {
+    match entry.id.as_i64() {
+        Some(id) => format!("> 上下文编辑 #{id}（审计记录，不是消息）"),
+        None => "> 上下文编辑（审计记录，不是消息）".into(),
     }
 }
 
@@ -330,7 +434,7 @@ mod tests {
             export_markdown(&s, &entries, opts()),
             "# 周报整理
 
-> 由 NousDesk 导出于 2026-11-30 14:02 · 2 条消息
+> 由 NousDesk 导出于 2026-11-30 14:02 · 2 条消息 · 完整历史（标注排除）
 > 会话 #302 · 模型 volc-ark/deepseek-v3
 
 **我：** 把这三天的 git log 整理成周报
@@ -349,7 +453,7 @@ mod tests {
             doc,
             "# 无模型
 
-> 由 NousDesk 导出于 2026-11-30 14:02 · 1 条消息
+> 由 NousDesk 导出于 2026-11-30 14:02 · 1 条消息 · 完整历史（标注排除）
 > 会话 #302
 
 **我：** 嗨
@@ -411,7 +515,7 @@ mod tests {
             export_markdown(&s, &[], opts()),
             "# 空的
 
-> 由 NousDesk 导出于 2026-11-30 14:02 · 0 条消息
+> 由 NousDesk 导出于 2026-11-30 14:02 · 0 条消息 · 完整历史（标注排除）
 > 会话 #302
 
 （这条会话还没有可导出的消息）
@@ -484,7 +588,7 @@ mod tests {
             on,
             "# 系统
 
-> 由 NousDesk 导出于 2026-11-30 14:02 · 1 条消息
+> 由 NousDesk 导出于 2026-11-30 14:02 · 1 条消息 · 完整历史（标注排除）
 > 会话 #302
 
 > 系统：你是一个助手 少说话
@@ -637,6 +741,109 @@ mod tests {
         let doc = export_markdown(&s, &entries, opts());
         assert_eq!(doc.matches("同一句").count(), 1, "{doc}");
         assert!(doc.contains("· 1 条消息"), "{doc}");
+    }
+
+    /// 一条被排除的目标（引擎投影形状：`contextExcluded` + 谁排除的）。
+    fn excluded(id: i64, kind: &str, text: &str, by: i64) -> Entry {
+        let mut entry = entry_with_id(id, kind, text);
+        entry
+            .extra
+            .insert("contextExcluded".into(), serde_json::Value::Bool(true));
+        entry
+            .extra
+            .insert("contextExcludedBy".into(), serde_json::json!(by));
+        entry
+    }
+
+    /// `pi.context-edit` 的投影：正文空、没有 `edits`（`/v1/entries` 的 items 形状）。
+    fn audit(id: i64) -> Entry {
+        entry_with_id(id, "pi.context-edit", "")
+    }
+
+    /// Desk-A6R2（#94）判据 4：完整历史是**审计面** —— 被排除的条目照常导出（原文
+    /// 还在），但标清「已从模型上下文排除」与审计出处，读的人不会以为被删了。
+    #[test]
+    fn 完整历史保留排除条目并标注() {
+        let s = sess("排除", None);
+        let entries = vec![
+            entry_with_id(10, "pi.user", "问"),
+            excluded(11, "pi.assistant", "这条被排除了", 12),
+            audit(12),
+        ];
+        let doc = export_markdown(&s, &entries, opts());
+        assert!(doc.contains("完整历史（标注排除）"), "{doc}");
+        assert!(doc.contains("**assistant：** 这条被排除了"), "原文不许丢：{doc}");
+        assert!(
+            doc.contains("⚠ 已从模型上下文排除（审计 #12）"),
+            "标注要带审计出处：{doc}"
+        );
+        assert!(
+            doc.contains("上下文编辑 #12（审计记录，不是消息）"),
+            "审计记录在完整历史里留一行：{doc}"
+        );
+        assert!(doc.contains("· 2 条消息"), "审计记录不算消息：{doc}");
+    }
+
+    /// 判据 4：「仅未排除条目」只留没被条目级排除的条目；排除的正文与审计记录都不写。
+    #[test]
+    fn 仅未排除条目剔除排除条目() {
+        let s = sess("有效", None);
+        let entries = vec![
+            entry_with_id(10, "pi.user", "问"),
+            excluded(11, "pi.assistant", "这条被排除了", 12),
+            audit(12),
+        ];
+        let doc = export_markdown(&s, &entries, Opts::active_only("2026-11-30 14:02"));
+        assert!(doc.contains("仅未排除条目"), "{doc}");
+        assert!(doc.contains("**我：** 问"), "上下文里的照常导出：{doc}");
+        assert!(!doc.contains("这条被排除了"), "排除的条目不许混进来：{doc}");
+        assert!(!doc.contains("⚠"), "仅未排除条目里没有「标注排除」这回事：{doc}");
+        assert!(!doc.contains("上下文编辑"), "审计记录不是取材：{doc}");
+        assert!(doc.contains("· 1 条消息"), "{doc}");
+    }
+
+    /// 判据 4：两种视图**不可混称** —— 同一份历史，文件头的视图名互斥，
+    /// 内容也各自说自己的话。
+    #[test]
+    fn 两种视图标题不混称() {
+        let s = sess("两视图", None);
+        let entries = vec![
+            entry_with_id(10, "pi.user", "问"),
+            excluded(11, "pi.assistant", "被排除的答", 12),
+            audit(12),
+        ];
+        let full = export_markdown(&s, &entries, opts());
+        let active = export_markdown(&s, &entries, Opts::active_only("2026-11-30 14:02"));
+        assert!(full.contains("完整历史（标注排除）"));
+        assert!(!full.contains("仅未排除条目"), "完整历史不许自称仅未排除条目");
+        assert!(active.contains("仅未排除条目"));
+        assert!(!active.contains("完整历史"), "仅未排除条目不许自称完整历史");
+        assert_ne!(full, active);
+    }
+
+    /// 判据：restore 之后（`contextExcluded: false`）两种视图回到同一份内容 ——
+    /// 灰态是投影，不是客户端记的账。
+    #[test]
+    fn restore_后两种视图内容一致() {
+        let s = sess("恢复", None);
+        let mut restored = entry_with_id(11, "pi.assistant", "答");
+        restored
+            .extra
+            .insert("contextExcluded".into(), serde_json::Value::Bool(false));
+        restored
+            .extra
+            .insert("contextExcludedBy".into(), serde_json::Value::Null);
+        let entries = vec![entry_with_id(10, "pi.user", "问"), restored];
+        let full = export_markdown(&s, &entries, opts());
+        let active = export_markdown(&s, &entries, Opts::active_only("2026-11-30 14:02"));
+        assert!(!full.contains("⚠"), "没排除就别标：{full}");
+        assert!(full.contains("**assistant：** 答"));
+        assert!(active.contains("**assistant：** 答"));
+        // 两份只差文件头那一行视图名（其余逐字相同）。
+        assert_eq!(
+            full.replace("完整历史（标注排除）", "仅未排除条目"),
+            active
+        );
     }
 
     /// 围栏跟着内容变长（从 app.rs 搬过来：工具输出正文里本身有 ``` 也不能被切断）。

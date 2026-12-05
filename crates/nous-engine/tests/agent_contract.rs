@@ -109,6 +109,10 @@ fn parsed_agent_capabilities_match_the_captured_declaration() {
     assert!(agent.follow_up());
     assert!(!agent.reset());
     assert!(!agent.handoff());
+    // Desk-A6R1（#93）：`contextExclusions` 是加法键。2026-12-09 重抓夹具时
+    // 内核 Nous#167 已落活，声明翻成 true（上一版 0.1.50 f555d43a 时还没有）。
+    // 夹具永远是引擎抓的 —— 不许为了让判据变绿去手改它。
+    assert!(agent.context_exclusions(), "0.1.50 build bb04cfac 已声明 contextExclusions");
     let compaction = agent.compaction();
     assert!(compaction.configure, "配置面可用（`POST …/config`）");
     assert!(!compaction.manual && !compaction.auto);

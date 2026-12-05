@@ -19,8 +19,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use nous_engine::types::Entry;
 
+use crate::history::BoundaryKind;
 use crate::session_nav::{
-    NavDay, NavRound, answer_preview, build_nav, main_from, main_from_floor, one_line,
+    GrayCause, NavDay, NavRound, answer_preview, build_nav, main_from, main_from_floor, one_line,
 };
 
 pub(crate) const NAV_W: f32 = 240.;
@@ -110,8 +111,17 @@ impl SessionNav {
         self.from_of(len) == main_from(len)
     }
 
-    pub fn groups(&self, entries: &[Entry], read_at: Option<i64>, has_unread: bool) -> Vec<NavDay> {
-        let all = build_nav(entries, &self.times, read_at, has_unread);
+    /// `context_start` = 引擎 `snapshot.context.startEntryId`（`None` = 没 reset /
+    /// compaction 过）。目录用它标「起点之前」的灰段；条目级排除从每条 entry 的
+    /// `contextExcluded` 读 —— 两件事分开（#94）。
+    pub fn groups(
+        &self,
+        entries: &[Entry],
+        read_at: Option<i64>,
+        has_unread: bool,
+        context_start: Option<i64>,
+    ) -> Vec<NavDay> {
+        let all = build_nav(entries, &self.times, read_at, has_unread, context_start);
         if self.scope_all {
             return all;
         }
@@ -146,6 +156,10 @@ pub fn fold_targets(groups: &[NavDay], current_label: Option<&str>) -> Vec<Strin
 }
 
 /// 目录整列。`entries` 用来算每行的浮窗摘要（回答首行）。
+///
+/// Desk-A6R3（#95）：`ctxedit` / `ctx_map` / `gate` / `busy_pill` 是勾选模式那一层 ——
+/// 全由调用方现算现传，这里不自己另算灰态（不存第二份排除表）。
+#[allow(clippy::too_many_arguments)]
 pub fn nav_column(
     entries: &[Entry],
     groups: &[NavDay],
@@ -153,6 +167,10 @@ pub fn nav_column(
     main_from: usize,
     _drawer_open: bool,
     bar: (bool, bool),
+    ctxedit: &crate::context_edit::ContextEdit,
+    ctx_map: &crate::context_edit::Map,
+    gate: Option<String>,
+    busy_pill: Option<AnyElement>,
     cx: &mut Context<crate::app::Desktop>,
 ) -> AnyElement {
     let total: usize = groups.iter().map(|g| g.rounds.len()).sum();
@@ -173,7 +191,18 @@ pub fn nav_column(
             .px(t().d(6.))
             .py(t().d(8.))
             .children(groups.iter().enumerate().map(|(gi, g)| {
-                day_group(gi, g, groups, &previews, nav, main_from, cx)
+                day_group(
+                    gi,
+                    g,
+                    groups,
+                    &previews,
+                    nav,
+                    main_from,
+                    ctxedit,
+                    ctx_map,
+                    gate.as_deref(),
+                    cx,
+                )
             }));
 
     div()
@@ -207,7 +236,7 @@ pub fn nav_column(
                         .child(format!("按天 · {total} 条")),
                 ),
         )
-        .child(nav_toggles(nav, cx))
+        .child(nav_toggles(nav, ctxedit, gate.as_deref(), cx))
         .child(
             div()
                 // `on_hover` 挂在 `Stateful` 上：先给 id。
@@ -228,11 +257,21 @@ pub fn nav_column(
                     bar.1,
                 )),
         )
+        // Desk-A6R3（#95）：勾选模式底部批量条（方案 01 的那一行）。
+        .when(ctxedit.picking.on, |el| {
+            el.child(batch_bar(ctxedit, gate.as_deref(), busy_pill, cx))
+        })
         .into_any_element()
 }
 
-/// 目录顶上三个状态开关。
-fn nav_toggles(nav: &SessionNav, cx: &mut Context<crate::app::Desktop>) -> AnyElement {
+/// 目录顶上的状态开关。Desk-A6R3（#95）：第四颗「选择」进勾选模式 —— 能力门
+/// 关着时不挂点击（`gate` 有理由就是灰的，理由由 `disabled_reason` 出）。
+fn nav_toggles(
+    nav: &SessionNav,
+    ctxedit: &crate::context_edit::ContextEdit,
+    gate: Option<&str>,
+    cx: &mut Context<crate::app::Desktop>,
+) -> AnyElement {
     let fold_on = !nav.closed.is_empty();
     div()
         .flex()
@@ -265,6 +304,132 @@ fn nav_toggles(nav: &SessionNav, cx: &mut Context<crate::app::Desktop>) -> AnyEl
                 cx.notify();
             }),
         ))
+        // 勾选模式：能力门关着时这颗不挂点击（点击也进不了 `context_act`，
+        // 但 UI 层先不骗人去点）。
+        .child(match gate {
+            Some(_) => dim_toggle("选择", ctxedit.picking.on),
+            None => toggle(
+                "选择",
+                ctxedit.picking.on,
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.context_act(crate::context_edit::Act::Picking, cx);
+                }),
+            ),
+        })
+        .into_any_element()
+}
+
+/// 能力门关着的那颗：不挂点击、灰着；理由不印在这里（点不动的入口没话说，
+/// 理由由 `/context` 命令面板与尝试发请求时那句提示出）。
+fn dim_toggle(label: &str, on: bool) -> AnyElement {
+    div()
+        .id(ElementId::Name(format!("nav-toggle-dim-{label}").into()))
+        .flex_none()
+        .px(t().d(6.))
+        .py(t().d(2.))
+        .rounded(t().r(10.))
+        .border_1()
+        .border_color(rgb(t().p.line_soft))
+        .bg(rgb(t().p.disabled))
+        .text_size(t().fs(10.5))
+        .text_color(rgb(t().p.faint))
+        .child(if on { format!("{label} · ⏸") } else { label.to_string() })
+        .into_any_element()
+}
+
+/// Desk-A6R3（#95）：勾选模式底部批量条（方案 01）。
+///
+/// 忙提示 / 能力门理由都印在这里 —— 点下去之前先说清后果；`inflight` 时
+/// 按钮灰着（一次只发一个）。
+fn batch_bar(
+    ctxedit: &crate::context_edit::ContextEdit,
+    gate: Option<&str>,
+    busy_pill: Option<AnyElement>,
+    cx: &mut Context<crate::app::Desktop>,
+) -> AnyElement {
+    let n = ctxedit.picking.len();
+    let blocked = gate.is_some() || ctxedit.inflight;
+    let act_exclude =
+        cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.context_act(crate::context_edit::Act::ExcludeSelected, cx)
+        });
+    let act_restore =
+        cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.context_act(crate::context_edit::Act::RestoreSelected, cx)
+        });
+    let act_clear =
+        cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.context_act(crate::context_edit::Act::Clear, cx)
+        });
+    div()
+        .flex()
+        .flex_col()
+        .gap(t().d(4.))
+        .px(t().d(8.))
+        .py(t().d(6.))
+        .border_t_1()
+        .border_color(rgb(t().p.line_soft))
+        .bg(rgb(t().p.panel))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(t().d(6.))
+                .text_size(t().fs(10.5))
+                .text_color(rgb(t().p.muted))
+                .child(format!("已勾 {n} 条"))
+                .children(busy_pill)
+                .when_some(gate, |el, reason| {
+                    el.child(
+                        div()
+                            .flex_1()
+                            .min_w(t().d(0.))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_color(rgb(t().p.faint))
+                            .child(reason.to_string()),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(t().d(5.))
+                .child(batch_btn("⊘ 排除所选", blocked, act_exclude))
+                .child(batch_btn("↺ 恢复所选", blocked, act_restore))
+                .child(batch_btn("退出", false, act_clear)),
+        )
+        .into_any_element()
+}
+
+fn batch_btn(
+    label: &str,
+    blocked: bool,
+    action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    div()
+        .id(ElementId::Name(format!("ctx-batch-{label}").into()))
+        .flex_1()
+        .flex()
+        .justify_center()
+        .px(t().d(6.))
+        .py(t().d(3.))
+        .rounded(t().r(4.))
+        .border_1()
+        .border_color(rgb(if blocked {
+            t().p.line_soft
+        } else {
+            t().p.accent_soft
+        }))
+        .bg(rgb(if blocked { t().p.disabled } else { t().p.panel }))
+        .text_size(t().fs(10.5))
+        .text_color(rgb(if blocked { t().p.faint } else { t().p.accent_fg }))
+        .when(!blocked, |el| {
+            el.cursor_pointer().hover(|el| el.bg(rgb(t().p.hover)))
+        })
+        .when(!blocked, |el| el.on_click(action))
+        .child(label.to_string())
         .into_any_element()
 }
 
@@ -309,6 +474,9 @@ fn day_group(
     previews: &HashMap<usize, String>,
     nav: &SessionNav,
     main_from: usize,
+    ctxedit: &crate::context_edit::ContextEdit,
+    ctx_map: &crate::context_edit::Map,
+    gate: Option<&str>,
     cx: &mut Context<crate::app::Desktop>,
 ) -> AnyElement {
     let closed = nav.closed.contains(&g.label);
@@ -355,13 +523,31 @@ fn day_group(
         )
         .when(!closed, |el| {
             el.children(g.rounds.iter().map(|r| {
-                nav_row(r, g, groups, previews, nav, main_from, cx)
+                nav_row(
+                    r,
+                    g,
+                    groups,
+                    &previews,
+                    nav,
+                    main_from,
+                    ctxedit,
+                    ctx_map,
+                    gate,
+                    cx,
+                )
             }))
         })
         .into_any_element()
 }
 
-/// 目录一行：序号 + 两行截断的问题 + 轮次小标记 + 悬停浮窗。
+
+/// 目录一行：**两行账本**（Desk-A10 / #101「目录账本」）＋ 挑选式上下文管理
+/// （Desk-A6R3 / #95）。
+///
+/// 第一行 = 序号（勾选模式下换勾选框）＋ 问题（截断）＋ 未读红点；
+/// 第二行 = 边界 / 续跑 / 段数 / 工具 / 写 计数 chip ＋ 灰因 ＋ ⊘/↺ 行内动作 ＋ 时刻。
+/// 点行：勾选模式 = 勾 / 取消这一轮，否则 = 跳转。悬停浮窗照旧挂在整行上。
+#[allow(clippy::too_many_arguments)]
 fn nav_row(
     r: &NavRound,
     g: &NavDay,
@@ -369,6 +555,9 @@ fn nav_row(
     previews: &HashMap<usize, String>,
     nav: &SessionNav,
     main_from: usize,
+    ctxedit: &crate::context_edit::ContextEdit,
+    ctx_map: &crate::context_edit::Map,
+    gate: Option<&str>,
     cx: &mut Context<crate::app::Desktop>,
 ) -> AnyElement {
     let current = nav.current;
@@ -378,7 +567,50 @@ fn nav_row(
     let old = r.entry_index < main_from && !drawer_open;
     let idx = r.index;
     let label = g.label.clone();
-    let marks = marks(r);
+
+    let unread = marks(r);
+    let chips = chips(r);
+    let at = at_hhmm(r.at);
+
+    // 勾选模式：序号位换成勾选框，点行 = 勾 / 取消这一轮（不再跳转）。
+    let picking = ctxedit.picking.on;
+    let checked = ctx_map
+        .rounds
+        .get(&idx)
+        .map(|ids| ids.all.iter().any(|id| ctxedit.picking.selected.contains(id)))
+        .unwrap_or(false);
+
+    // 常态（没勾选）的行内动作：⊘ 单删这一轮；整轮被排除时给 ↺。
+    // 能力门关着时不挂点击（`gate` 有理由就是灰点，点不动）。
+    let blocked = gate.is_some();
+    let ids = ctx_map.rounds.get(&idx);
+    let open = ids.map(|i| !i.open.is_empty()).unwrap_or(false);
+    let restoreable = ids.map(|i| !i.restoreable.is_empty()).unwrap_or(false);
+    let mut acts: Vec<AnyElement> = Vec::new();
+    if !picking {
+        if open {
+            acts.push(row_act(
+                "⊘",
+                blocked,
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.context_act(crate::context_edit::Act::ExcludeRound(idx), cx);
+                }),
+            ));
+        }
+        if restoreable {
+            let restore_ids = ids.map(|i| i.restoreable.clone()).unwrap_or_default();
+            acts.push(row_act(
+                "↺",
+                blocked,
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.context_act(crate::context_edit::Act::Restore(restore_ids.clone()), cx);
+                }),
+            ));
+        }
+    }
+
+    let has_l2 = !chips.is_empty() || at.is_some() || !acts.is_empty();
+
     let where_to = if drawer_open {
         "抽屉里定位"
     } else if !old {
@@ -394,11 +626,11 @@ fn nav_row(
     let trigger = div()
         .id(ElementId::Name(format!("nav-round-{idx}").into()))
         .flex()
-        .items_center()
-        .gap(t().d(7.))
+        .flex_col()
+        .gap(t().d(2.))
         .w_full()
         .px(t().d(8.))
-        .py(t().d(6.))
+        .py(t().d(5.))
         .rounded(t().r(4.))
         // 透明**必须**用 rgba：`rgb(0x00000000)` 会被当成不透明白->黑
         // （gpui 的 rgb 只吃 24 位），真踩过：目录里半数列变成黑块。
@@ -412,32 +644,89 @@ fn nav_row(
             }))
         })
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.nav_jump(idx, label.clone(), cx);
+            // 勾选模式里点行 = 勾 / 取消这一轮；否则照旧跳转。
+            if picking {
+                let ids = this
+                    .context_map()
+                    .rounds
+                    .get(&idx)
+                    .map(|ids| ids.all.clone())
+                    .unwrap_or_default();
+                this.context_pick(&ids, cx);
+            } else {
+                this.nav_jump(idx, label.clone(), cx);
+            }
         }))
+        // 第一行：序号 / 勾选框 + 问题 + 未读红点。
         .child(
             div()
-                .flex_none()
-                .w(t().d(18.))
-                .text_size(t().fs(11.))
-                .text_color(rgb(if on { t().p.accent } else { t().p.faint }))
-                .child(format!("{}", idx + 1)),
-        )
-        .child(
-            div()
-                .flex_1()
+                .flex()
+                .items_center()
+                .gap(t().d(6.))
+                .w_full()
                 .min_w(t().d(0.))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(t().fs(12.5))
-                .text_color(rgb(if on || !old {
-                    t().p.text_2
+                .child(if picking {
+                    div()
+                        .flex_none()
+                        .w(t().d(17.))
+                        .text_size(t().fs(11.))
+                        .text_color(rgb(if checked {
+                            t().p.accent
+                        } else {
+                            t().p.faint
+                        }))
+                        .child(if checked { "☑" } else { "☐" })
+                        .into_any_element()
                 } else {
-                    t().p.faint
-                }))
-                .child(one_line(&r.text)),
+                    div()
+                        .flex_none()
+                        .w(t().d(17.))
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(if on { t().p.accent } else { t().p.faint }))
+                        .child(format!("{}", idx + 1))
+                        .into_any_element()
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(t().d(0.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(t().fs(12.))
+                        .text_color(rgb(if on || !old {
+                            t().p.text_2
+                        } else {
+                            t().p.faint
+                        }))
+                        .child(one_line(&r.text)),
+                )
+                .children(unread),
         )
-        .children(marks);
+        // 第二行：计数 chip + 行内动作 + 时刻。都没有就整行不画（不留空档）。
+        .when(has_l2, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t().d(3.))
+                    .w_full()
+                    .pl(t().d(23.))
+                    .children(chips)
+                    .children(acts)
+                    .when_some(at, |el, tm| {
+                        el.child(
+                            div()
+                                .ml_auto()
+                                .flex_none()
+                                .font_family(crate::board_art::mono())
+                                .text_size(t().fs(9.))
+                                .text_color(rgb(t().p.faint))
+                                .child(tm),
+                        )
+                    }),
+            )
+        });
 
     if !hover_preview {
         return trigger.into_any_element();
@@ -524,41 +813,159 @@ fn meta_line(r: &NavRound, day: &str) -> String {
     bits.join(" · ")
 }
 
-fn marks(r: &NavRound) -> Vec<AnyElement> {
+/// 目录一行上的小标记。**纯数据**：`marks()` / `chips()` 只按这个顺序画，
+/// 标签口径不在这里。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mark {
+    /// 上下文边界（reset / compaction 同一形态，文案来自 [`BoundaryKind::label`]）。
+    Boundary(&'static str),
+    /// 这一轮不是用户发起的（`continue` / 后台续写）。
+    Synthetic,
+    /// 这一轮里 assistant 段数。**> 1 才画**（一段是常态）。
+    Assistants(usize),
+    /// 这一轮的工具调用数（按 durable callId 去重）。
+    Tools(usize),
+    /// 这一轮里写入型 entry（`pi.system`）的条数。
+    Writes(usize),
+    /// Desk-A6R2（#94）整轮灰的成因（⊘ 已排除 / ◫ 边界前）。
+    Gray(GrayCause),
+    /// Desk-A6R3（#95）部分排除：这一轮里被条目级排除的正文条数。
+    Excluded(usize),
+    /// 未读从这里开始。
+    Unread,
+}
+
+/// `NavRound` → 目录**第一行**的标记序列（纯函数，单测在 `nav_ui_tests.rs`）。
+///
+/// 票 #101 拍板 B 组圆点形态：未读只有一个 5px 红点，贴在问题后面；
+/// 计数一律去第二行（[`row_chips`]），两种形态不混。
+/// 未读只认引擎水位（`NavRound::after_read`），不按本地条数数。
+pub(crate) fn row_marks(r: &NavRound) -> Vec<Mark> {
     let mut out = Vec::new();
-    if r.reset {
-        // Desk-A6（#85）：这一轮是新上下文的第一问 —— 目录里画边界标记，
+    if r.after_read {
+        out.push(Mark::Unread);
+    }
+    out
+}
+
+/// `NavRound` → 目录**第二行**的计数 chip 序列，口径照 demo 01 `roundMarks()`：
+/// 边界 → 续跑 → N 段 → N 工具 → 写 N；再补灰因（整轮灰给成因，部分排除报条数）。
+///
+/// Desk-A10（#99）：reset 与 compaction 都是上下文边界，走**同一个** chip
+/// （A6 已落地的小 chip 形态）；A6 那条 `reset` 布尔已删 —— 边界只剩
+/// [`NavRound::boundary`] 一个判据，不会两条分支漂。
+/// Desk-A6R2/3（#94/#95）：灰因两种分开说，不让人读成「删了」。
+pub(crate) fn row_chips(r: &NavRound) -> Vec<Mark> {
+    let mut out = Vec::new();
+    if let Some(label) = boundary_chip(r) {
+        out.push(Mark::Boundary(label));
+    }
+    if r.synthetic {
+        out.push(Mark::Synthetic);
+    }
+    if r.assistants > 1 {
+        out.push(Mark::Assistants(r.assistants));
+    }
+    if r.tools > 0 {
+        out.push(Mark::Tools(r.tools));
+    }
+    if r.writes > 0 {
+        out.push(Mark::Writes(r.writes));
+    }
+    if let Some(cause) = r.gray {
+        out.push(Mark::Gray(cause));
+    } else if r.excluded > 0 {
+        out.push(Mark::Excluded(r.excluded));
+    }
+    out
+}
+
+/// `NavRound::at`（epoch ms）→ 当地 `%H:%M`。
+///
+/// **没有就是没有**：引擎没给时刻，目录就不画时刻，别编一个。
+pub(crate) fn at_hhmm(at: Option<i64>) -> Option<String> {
+    let ts = at?;
+    let utc = chrono::DateTime::from_timestamp_millis(ts)?;
+    Some(
+        utc.with_timezone(&chrono::Local)
+            .format("%H:%M")
+            .to_string(),
+    )
+}
+
+/// 这一轮的边界 chip 文案。**口径只有 [`BoundaryKind::label`] 一处**：
+/// `pi.reset` → 新上下文，`pi.compaction` → 上下文已压缩。
+pub(crate) fn boundary_chip(r: &NavRound) -> Option<&'static str> {
+    r.boundary.map(BoundaryKind::label)
+}
+
+/// 第一行的未读红点（票 #101 B 组圆点形态，5px `badge` 色）。
+fn unread_dot() -> AnyElement {
+    div()
+        .flex_none()
+        .size(t().d(5.))
+        .rounded(t().r(3.))
+        .bg(rgb(t().p.badge))
+        .into_any_element()
+}
+
+/// 第一行的标记。
+///
+/// `row_marks` 只产 `Mark::Unread`（计数一律在第二行，[`row_chips`]），所以这里
+/// **只认未读**，不再留一条「其余变体画成普通 chip」的兜底 arm —— 那条永远走不到，
+/// 摆在那里只会让人以为第一行还会出别的东西。
+fn marks(r: &NavRound) -> Vec<AnyElement> {
+    row_marks(r)
+        .into_iter()
+        .filter(|chip| matches!(chip, Mark::Unread))
+        .map(|_| unread_dot())
+        .collect()
+}
+
+/// 第二行的计数 chip。
+fn chips(r: &NavRound) -> Vec<AnyElement> {
+    row_chips(r).into_iter().map(chip_element).collect()
+}
+
+fn chip_element(chip: Mark) -> AnyElement {
+    match chip {
+        // Desk-A6（#85）+ Desk-A10（#99）：边界标记沿用同一形态（小 chip），
         // 「旧轮与新一轮怎么分」在目录里也说清楚。
-        out.push(
+        Mark::Boundary(label) => div()
+            .flex_none()
+            .px(t().d(3.))
+            .py(t().d(1.))
+            .rounded(t().r(3.))
+            .bg(rgb(t().p.code_bg))
+            .text_size(t().fs(9.5))
+            .text_color(rgb(t().p.accent))
+            .child(label.to_string())
+            .into_any_element(),
+        Mark::Synthetic => mark("续跑".to_string()),
+        Mark::Assistants(n) => mark(format!("{n} 段")),
+        Mark::Tools(count) => mark(format!("{count} 工具")),
+        Mark::Writes(n) => mark(format!("写 {n}")),
+        // Desk-A6R2/3（#94/#95）：灰因两种分开说 —— ⊘ 已排除（可 restore）/
+        // ◫ 边界前（reset 之前的旧轮，恢复方式是从旧上下文 fork，不是 restore）。
+        Mark::Gray(cause) => {
+            let (text, color) = match cause {
+                GrayCause::Excluded => ("⊘ 已排除", t().p.warn),
+                GrayCause::Reset => ("◫ 边界前", t().p.faint),
+            };
             div()
                 .flex_none()
                 .px(t().d(3.))
                 .py(t().d(1.))
                 .rounded(t().r(3.))
                 .bg(rgb(t().p.code_bg))
-                .text_size(t().fs(10.))
-                .text_color(rgb(t().p.accent))
-                .child("新上下文".to_string())
-                .into_any_element(),
-        );
+                .text_size(t().fs(9.5))
+                .text_color(rgb(color))
+                .child(text)
+                .into_any_element()
+        }
+        Mark::Excluded(n) => mark(format!("⊘ {n}")),
+        Mark::Unread => unread_dot(),
     }
-    if r.tools > 0 {
-        out.push(mark(r.tools.to_string()));
-    }
-    if r.codes > 0 {
-        out.push(mark("{}".into()));
-    }
-    if r.after_read {
-        out.push(
-            div()
-                .flex_none()
-                .size(t().d(5.))
-                .rounded(t().r(3.))
-                .bg(rgb(t().p.badge))
-                .into_any_element(),
-        );
-    }
-    out
 }
 
 fn mark(text: String) -> AnyElement {
@@ -568,9 +975,32 @@ fn mark(text: String) -> AnyElement {
         .py(t().d(1.))
         .rounded(t().r(3.))
         .bg(rgb(t().p.code_bg))
-        .text_size(t().fs(10.))
+        .text_size(t().fs(9.5))
         .text_color(rgb(t().p.muted))
         .child(text)
+        .into_any_element()
+}
+
+/// 行内小动作钮（⊘ / ↺）。能力门关着（`blocked`）不挂点击、灰着。
+fn row_act(
+    glyph: &str,
+    blocked: bool,
+    action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    div()
+        .id(ElementId::Name(format!("ctx-row-{glyph}").into()))
+        .flex_none()
+        .px(t().d(3.))
+        .py(t().d(1.))
+        .rounded(t().r(3.))
+        .text_size(t().fs(10.))
+        .text_color(rgb(if blocked { t().p.faint } else { t().p.muted }))
+        .when(!blocked, |el| {
+            el.cursor_pointer()
+                .hover(|el| el.bg(rgb(t().p.hover)).text_color(rgb(t().p.accent)))
+                .on_click(action)
+        })
+        .child(glyph.to_string())
         .into_any_element()
 }
 

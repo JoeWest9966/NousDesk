@@ -249,6 +249,21 @@ for assert_name in sse.snapshot sse.snapshot.envelope.session sse.snapshot.envel
          exit 1; }
 done
 
+# Desk-A6R1（#93）：上下文条目级排除的**对表**（同一个引擎实例，独立断言集）。
+# 两条一起钉，少一条就是「引擎声明了却没挂路由（按钮亮着点下去 404）」或
+# 「等票台账早该搬走却没人搬」这类静默回归又能滑过去。两条与引擎版本无关：
+# 老引擎两条都缺席 = 对得上（入口灰），新引擎两条都在 = 也对得上。
+# 端点上线后 `context.dead-path.not-live` 会红 —— 那不是回归，是提醒：
+# 把 dead_paths.rs 那条从 DEAD_PATHS 搬进 ENGINE_ROUTES，重抓 routes.json /
+# fixtures/agent/capabilities-agent.json，再把这条断言换成「真能写进去」。
+run_probe context --context
+grep -E '^ASSERT OK' "$WORK/context.log"
+grep -q '^DONE$' "$WORK/context.log" || { echo "FAIL: context 没有 DONE"; exit 1; }
+for assert_name in context.capability.matches-routes context.dead-path.not-live; do
+  grep -q "^ASSERT OK $assert_name" "$WORK/context.log" \
+    || { echo "FAIL: 上下文排除对表少了一条断言：$assert_name"; exit 1; }
+done
+
 # 负向哨兵：错 token 必须 401，且会话 / entries 条数不变。
 # 若这里居然全绿，说明 401 闸门失效 —— 把 sentinel 反过来验一次：
 # 探针自己会把「没被挡住」报 FAIL，脚本跟着红。
@@ -294,6 +309,7 @@ NOUS_DESKTOP_CONFIG="$RESET_WORK/desktop.toml" HOME="$RESET_WORK/home" \
   "http://$RESET_ADDR" "$TOKEN" --reset 2>&1 | tee "$WORK/reset.log"
 for assert_name in reset.context.start reset.context.kind reset.context.head.self \
                   reset.entry.in.history reset.old-entry.kept reset.run.continues \
+                  reset.sessions.last-not-live reset.entries.newest-is-reset \
                   reset.capability.declared; do
   grep -q "^ASSERT OK $assert_name" "$WORK/reset.log" \
     || { echo "FAIL: reset / handoff 场景少了一条断言：$assert_name"; exit 1; }
@@ -437,7 +453,7 @@ for assert_name in approval.pending.task approval.pending.checkpoint approval.pe
 done
 # Desk-A10（#89）：历史一致性场景 —— 独立引擎实例（NOUS_FAUX_SCENARIO=compaction），
 # 钉「context 边界是 pi.compaction（不是 reset）、摘要 entry 带 head、entries 只有
-# 六种公开 kind、未读水位由引擎算且重复标记不倒退」。
+# 七种公开 kind（含 pi.context-edit）、未读水位由引擎算且重复标记不倒退」。
 HISTORY_WORK="$(mktemp -d /tmp/desk-history.XXXXXX)"
 HISTORY_SERVER_PID=""
 cleanup_history() {
@@ -471,12 +487,97 @@ NOUS_DESKTOP_CONFIG="$HISTORY_WORK/desktop.toml" HOME="$HISTORY_WORK/home" \
   RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
   cargo run --quiet --manifest-path "$ROOT/Cargo.toml" -p nous-engine --example desk_probe -- \
   "http://$HISTORY_ADDR" "$TOKEN" --history 2>&1 | tee "$WORK/history.log"
+# Desk#100：分页（`?limit=&cursor=`）—— 小 limit 逐页拉全 = 一次性拉全（顺序唯一，
+# 所以 Desk 前插之后目录 `entry_index` 不会错位）；伪造游标 / limit=0 必须 400。
 for assert_name in history.context.start history.context.boundary-entry history.context.kind history.context.head.first-kept \
                   history.entry.kinds.public history.compaction.entry history.compaction.summary \
                   history.compaction.head history.entries.desc history.last.public-kind \
-                  history.unread.read-zero history.unread.monotonic history.unread.waterline; do
+                  history.frame.replay.idempotent history.export.no-internal-state \
+                  history.unread.read-zero history.unread.monotonic history.unread.waterline \
+                  history.page.pages history.page.first-has-next history.page.desc-per-page \
+                  history.page.count history.page.no-duplicate history.page.concat-equals-full \
+                  history.page.last-short history.page.oldest-public-kind history.page.limit-cap \
+                  history.page.bad-cursor-400 history.page.zero-limit-400; do
   grep -q "^ASSERT OK $assert_name" "$WORK/history.log" \
     || { echo "FAIL: 历史一致性场景少了一条断言：$assert_name"; exit 1; }
+done
+
+# ── Desk-A12（#91）：chaos 段 —— 真 `kill -9`，不模拟 ────────────────────────
+#
+# 票面第 1/4 条：「generation 各相位 kill -9 引擎再恢复」+「杀 Desk / 杀整个引擎；
+# 重开后 snapshot / 历史 / 工具 / inbox 一致」。机器能判的那一半在这里：
+# 真进程、真 SIGKILL、真重启（同一个 NOUS_DB），然后核同一份状态。
+#
+# **不判**：「kill 那一瞬间正在跑的那一轮是否续跑」—— 那要引擎侧的任务矩阵
+# （Nous 仓 `fixspec_e2e` / `g160_worker_kill` 已经在测），Desk 这边没有独立真相，
+# 记进 `验证.md` 的待验清单，不写成绿。
+CHAOS_WORK="$(mktemp -d /tmp/desk-chaos.XXXXXX)"
+CHAOS_SERVER_PID=""
+cleanup_chaos() {
+  if [[ -n "$CHAOS_SERVER_PID" ]]; then kill -9 "$CHAOS_SERVER_PID" 2>/dev/null || true; wait "$CHAOS_SERVER_PID" 2>/dev/null || true; fi
+  rm -rf "$CHAOS_WORK"
+}
+trap 'cleanup; cleanup_reset; cleanup_resync; cleanup_chaos' EXIT
+mkdir -p "$CHAOS_WORK/home/.config/nous"
+printf '%s\n' "$TOKEN" > "$CHAOS_WORK/home/.config/nous/token"
+chmod 600 "$CHAOS_WORK/home/.config/nous/token"
+
+start_chaos_engine() {
+  HOME="$CHAOS_WORK/home" NOUS_PROVIDER=faux NOUS_LISTEN=127.0.0.1:0 \
+    NOUS_PRESETS="$WORK/presets" NOUS_DB="$CHAOS_WORK/nous.db" NOUS_PLUGINS_DB="$CHAOS_WORK/nous-plugins.db" \
+    NOUS_EXTEND="$WORK/extend" NOUS_ELEMENTS="$WORK/elements" \
+    "$NOUS_BIN" > "$CHAOS_WORK/server.out" 2> "$CHAOS_WORK/server.err" &
+  CHAOS_SERVER_PID=$!
+  CHAOS_ADDR=""
+  for _ in $(seq 1 200); do
+    CHAOS_ADDR="$(sed -n 's/^listening on //p' "$CHAOS_WORK/server.out" | head -1)"
+    [[ -n "$CHAOS_ADDR" ]] && break
+    if ! kill -0 "$CHAOS_SERVER_PID" 2>/dev/null; then
+      echo "FAIL: chaos 段的 nous-app 没起来"; cat "$CHAOS_WORK/server.err"; exit 1
+    fi
+    sleep 0.05
+  done
+  if [[ -z "$CHAOS_ADDR" ]]; then echo "FAIL: 没等到 chaos 段的 listening on"; cat "$CHAOS_WORK/server.err"; exit 1; fi
+}
+
+chaos_probe() {
+  NOUS_DESKTOP_CONFIG="$CHAOS_WORK/desktop.toml" HOME="$CHAOS_WORK/home" \
+    RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+    cargo run --quiet --manifest-path "$ROOT/Cargo.toml" -p nous-engine --example desk_probe -- \
+    "http://$CHAOS_ADDR" "$TOKEN" "$@" 2>&1
+}
+
+start_chaos_engine
+printf 'host = "http://%s"\ntoken = "%s"\n' "$CHAOS_ADDR" "$TOKEN" > "$CHAOS_WORK/desktop.toml"
+
+# 1) 种现场：真建会话 + 真发两句（真准入、真提交），记下 id 与 entry 条数。
+SEED_LOG="$CHAOS_WORK/seed.log"
+chaos_probe --chaos-seed > "$SEED_LOG" 2>&1 || true
+SEED_LINE="$(grep -E '^SEEDED ' "$SEED_LOG" | head -1)"
+if [[ -z "$SEED_LINE" ]]; then
+  echo "FAIL: chaos 种现场没打出 SEEDED"; cat "$SEED_LOG"; exit 1
+fi
+CHAOS_SESSION="$(sed -n 's/^SEEDED session=\([0-9]*\).*/\1/p' <<<"$SEED_LINE")"
+CHAOS_ENTRIES="$(sed -n 's/.*entries=\([0-9]*\).*/\1/p' <<<"$SEED_LINE")"
+echo "── chaos：种下会话 $CHAOS_SESSION（$CHAOS_ENTRIES 条 entry）"
+
+# 2) 真 kill -9（不是 kill、不是 TERM）→ 同一个库重开。
+kill -9 "$CHAOS_SERVER_PID" 2>/dev/null || true
+wait "$CHAOS_SERVER_PID" 2>/dev/null || true
+CHAOS_SERVER_PID=""
+echo "── chaos：kill -9 已发，同一个 NOUS_DB 重开"
+start_chaos_engine
+printf 'host = "http://%s"\ntoken = "%s"\n' "$CHAOS_ADDR" "$TOKEN" > "$CHAOS_WORK/desktop.toml"
+
+# 3) 重开后核同一份状态：会话还在、entries 只增不减、kind 仍公开、last 不是 pi.live、
+#    重连首帧仍是 snapshot 且无重复 id。
+chaos_probe --chaos-check "$CHAOS_SESSION" "$CHAOS_ENTRIES" > "$WORK/chaos.log" 2>&1 || true
+grep -E '^ASSERT OK' "$WORK/chaos.log"
+grep -q '^DONE$' "$WORK/chaos.log" || { echo "FAIL: chaos 段没有 DONE"; cat "$WORK/chaos.log"; exit 1; }
+for assert_name in chaos.entries-survived chaos.entries-public-kinds chaos.last-not-live \
+                  chaos.reconnect.snapshot chaos.snapshot-no-duplicate; do
+  grep -q "^ASSERT OK $assert_name" "$WORK/chaos.log" \
+    || { echo "FAIL: chaos 段少了一条断言：$assert_name"; cat "$WORK/chaos.log"; exit 1; }
 done
 
 echo "DONE"

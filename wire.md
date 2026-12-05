@@ -82,17 +82,38 @@ Nous 已重写成 Rust（一个进程 `nous-app`，`board` / `block` / `resolve`
 
 ### GET /v1/sessions/:id/entries
 
-历史。返回 `{ items: [{id, kind, text, parent}], next }`，**新的在前**，客户端要翻正。
+历史。返回 `{ items: [{id, kind, text, parent, contextExcluded?, contextExcludedBy?}], next }`，
+**新的在前**，客户端要翻正。
 
-- `kind` 有 `pi.user` / `pi.assistant` / `pi.system` / `pi.tool-result` 等。桌面端至少处理
-  `pi.user`（右气泡）和 `pi.assistant`（左气泡），其余降级显示，别崩。
+- `kind` 有 `pi.user` / `pi.assistant` / `pi.system` / `pi.tool-result` / `pi.context-edit` 等。
+  桌面端至少处理 `pi.user`（右气泡）和 `pi.assistant`（左气泡），其余降级显示，别崩。
 - `parent` 是 entry 的父指针，和会话树的 `parent` 不是一回事。
 - `next` 是分页游标，`?limit=` 上限 1000。
+- `contextExcluded` / `contextExcludedBy`（Desk-A6R1 / #93，内核 Nous#167 加法键）：
+  这条 entry 现在是不是被排除在模型上下文之外，以及**让这次排除生效的**
+  `pi.context-edit` entry id。`restore` 之后回到 `false` / `null`；老引擎两个键都缺席
+  = 没排除（读法是**缺省即否**，`nous_engine::types::Entry::context_excluded`）。
+  这是引擎算完的投影**结论**。重连 / resync / fork 后**只信这里** —— 桌面端的落点是
+  `history::merge`：快照是**按 durable id 覆盖**（同一 id 的内容换掉），不是把本地历史
+  整份丢弃，所以投影键跟着同 id 的替换一起被盖掉。唯一的本地写入是 `entry_appended` 的 `pi.context-edit`
+  帧（Desk-A6R2 / #94）：那帧没有投影键，Desk 把 `edits` 落到**目标条目自己的**
+  这对字段上（latest-wins 按审计 entry id），**不另存一张排除表**。
+  `items[]` **不带** `edits` —— 审计原文只能从 `entry_appended` 那帧或投影字段看。
+- `next` 是分页游标，`?limit=` 上限 1000。**不带 `limit` = 引擎的默认页，就是上限
+  1000 条**（`ENTRIES_MAX_LIMIT`）—— 一屏只要几十条，所以客户端自己显式要小页。
+- 游标是**不透明串**（`d<base36>`）：客户端只许原样回传，不解码、不换算页码；
+  伪造的游标与 `limit=0` 都是 400（不当成功、不重试）。
+- **客户端怎么翻**（Desk#100，`crates/nousdesk/src/paging.rs`）：首屏要 100 条；
+  主视图滚到顶附近（160px）且 `next` 非空时自动拉更早的一页，翻正后按 `entry.id`
+  幂等 prepend（`history::merge`）。前插之后视口钉在原来那条 entry 上
+  （`paging::Anchor`，按 durable id 找回来，不按下标），`nav.main_from` /
+  目录高亮这些**下标型的指针**跟着 entries 一起挪。
 
-#### entry 边界：六种公开 entry vs 文档 / 任务 record（Desk-A10 / #89）
+#### entry 边界：七种公开 entry vs 文档 / 任务 record（Desk-A10 / #89，Desk-A6R1 / #93）
 
-上游 `crates/Pi/Durable/src/session/entries.rs` 的 `ALL` 只有六种公开 entry：
-`pi.user` / `pi.assistant` / `pi.system` / `pi.tool-result` / `pi.reset` / `pi.compaction`。
+上游 `crates/Pi/Durable/src/session/entries.rs` 的 `ALL` 是七种公开 entry：
+`pi.user` / `pi.assistant` / `pi.system` / `pi.tool-result` / `pi.reset` / `pi.compaction` /
+**`pi.context-edit`**（#93 承接的那一种）。
 其余（`pi.live` 的 checkpoint、`pi.memo`、`pi.signal`、`pi.usage`、`pi.ext`、`pi.inbox`、
 `pi.agent`）是**文档 / 任务 record**，不是 entry —— 客户端在历史 / 目录 / 导出 / 搜索里
 一律不当聊天正文（`crates/nousdesk/src/history.rs` 的 `is_internal` 是唯一名单）。
@@ -107,6 +128,11 @@ Nous 已重写成 Rust（一个进程 `nous-app`，`board` / `block` / `resolve`
   列表摘要只说「系统提示已更新」，导出只留一行引用（不把整段系统提示倒进聊天）。
 - `pi.reset` / `pi.compaction` 都是边界：reset 开新上下文，compaction 只压缩旧上下文；
   旧 entry 都仍在库里（可查看 / fork / 导出）。
+- `pi.context-edit`（#93）：**不是边界**，是一条审计记录 —— `edits` 里是
+  `omit`（排除）/ `replace`（恢复，带 `messages` 原文）的完整数组，谁被改了看
+  `entryIds` / 目标的投影字段。它的 `text` 是空串（没有 `model` 正文），
+  所以按「有没有正文」过滤的列表天然不画它；要不要给一行「已排除 N 条」的折叠行是
+  Desk#94 的决定，协议层只保证这条 entry 读得到。
 
 ⚠ **`entry_appended.entry` 是库里的原始 record**（`Nous/Sessions/src/project.rs` 的
 `entry_events` 直接 `serde_json::to_value(entry)`）：正文在 `model[].content` 里、父指针叫
@@ -133,6 +159,75 @@ body `{ content, requestId?, waitMs?, whenBusy?, onAbort? }`。
   `SubmitBody` 还没这个字段（未知字段被忽略），引擎接线后自然生效。
   **旧值迁移**（`queue` / `interrupt` → 新值域）由 Nous #156 决定，Desk 不自造映射：
   能力门说收哪个就发哪个。
+
+### POST /v1/sessions/:id/context/exclusions（Desk-A6R1 / #93，内核 Nous#167）
+
+让模型**看不见**若干条 entry，或把看见的权利还回去。只写一条审计 entry
+（`pi.context-edit`），不改老 entry 一个字节 —— 所以它能撤销、能审计、不影响导出。
+
+请求：
+
+```json
+{ "action": "exclude", "entryIds": [42, 43], "requestId": "ctx-8f21" }
+```
+
+- `action` 封闭两值：`exclude` / `restore`（别的值 400）。
+- `entryIds` 必填、非空；乱序 / 重复都收，引擎去重后按**升序**（规范顺序）落库与回执。
+  Desk 侧**不排序、不去重**（`ContextExclusionsRequest` 原样发）—— 规范顺序是引擎答的。
+- `requestId` 必填，是**会话级**幂等锚（与 `POST /messages` 共用同一个名字空间）：同锚
+  重放回第一次的回执、不新增 entry。重试必须带同一个锚（键名写成 `request_id` 会被引擎
+  静默丢掉，幂等分支根本不进）。
+- 未知键引擎一律忽略（协议哑，服务端不加 `deny_unknown_fields`）。
+
+成功 200：
+
+```json
+{ "requestId": "ctx-8f21", "status": "done", "entryId": 57, "entryIds": [42, 43] }
+```
+
+- `entryId` 是这次追加的 `pi.context-edit` entry；**`0` = 这一批没有任何状态变化**
+  （例如重复 exclude 一个已经排除的目标），于是没铸 entry，只有幂等锚更新。`0` 不是
+  「第一条 entry」，也不是错误。
+- `entryIds` 是**请求**去重后的规范顺序；真正改变的子集藏在审计 entry 的 `edits` 里
+  （`/v1/entries` 的 `items[]` 不带 `edits`）。
+
+| 码 | 什么时候 | Desk 这边怎么处理 |
+|---|---|---|
+| 200 | 写成 / 幂等重放 | 收下回执；条目的排除状态**不自己改**，等投影字段（`/v1/entries` 或重连快照） |
+| 400 | body 不合法 / 目标不在活动窗口 / 工具组只选了一半 | `refusal_of` 拆成 `Invalid`：改请求。工具组那条另带机器可读的 `gaps`（`[{callId, selectedEntryId, missingEntryId}]`），**别解析 `error` 字符串里的 id** |
+| 404 | 会话不存在 | `MissingSession`：不许当成功 |
+| 409 | **会话正忙**（`pi.live.run` 非 null）：**不排队** | `Busy`：等这一轮跑完再发（`requestId` 可复用）。`EngineError::retryable()` 对 409 是 **false** —— 不许自动退避重发 |
+
+为什么忙时 409 而不是排队（`decisions.md` 那条）：排除改变的是**下一轮**的取材，轮到一半
+改它只会让人看不懂这一轮的答案；这一轮结束之后重发很简单。
+
+语义边界（Desk 只依赖这几条）：
+
+- **SSE 不新增事件族**：这次写就是一次普通提交 → `entry_appended`，`entry` 是库里的原始
+  record（`kind: "pi.context-edit"`，`edits` 是**完整数组**，`replace` 带 `messages`）。
+  这一帧**没有**投影字段（`text` / `parent` / `contextExcluded`）—— 重连拿 `snapshot`
+  才是权威面。
+- **Desk 侧消费（#94，一帧到位）**：`history::project_context_edit` 按 `edits` 写目标条目
+  —— `omit` → `contextExcluded: true` + `contextExcludedBy: <审计 entry id>`；
+  `replace` → `false` / `null`（正文由引擎从库里读回，Desk 不回传）。写完之后
+  **不再发** `GET /v1/entries` 补灰态。这一帧走既有通道、**不参与 16ms 合帧**
+  （只合 `message_update`），所以一次 POST 一帧、不攒不合并。带投影键的帧（快照）
+  以投影为准，Desk 不再按 `edits` 推一遍。**不存第二份排除表**：灰态就是每条 entry
+  上的那两个字段。迟到的旧审计不许盖掉更新的决定（按 `contextExcludedBy` 比 id）。
+- **fork**：不复制 entry，只写 `parent.at`。排在 fork 点之后的 context edit 子会话读不到；
+  排在 fork 点之前（含 fork 点本身）的照旧生效。
+- **compaction**：摘要取材与 `active_messages` 用**同一份** omit / replace，被排除的内容
+  不会进下一次摘要；`restore` 之后原文重新进上下文。`pi.context-edit` **不是**上下文边界
+  （边界只有 `pi.reset` / `pi.compaction`）。
+- **usage**：不记账（排除 / 恢复不产生 token）。把当前活动窗口**全部**排除，下一轮可能
+  收敛成 `unanswered`（`reason: "nothing_to_answer"`）—— 那是调用方自己的选择，不是引擎坏了。
+
+✅ **这条端点已落活**（2026-12-09 核对）：`nous-app 0.1.50 build bb04cfac` 的
+`/v1/_routes`（192 条）里有它，`agent.features.contextExclusions` 声明为 `true`。
+Desk 侧入口的门仍是 `capability.rs` 的 `Feature::ContextExclusions`（**只读声明，不靠
+404 猜**）：老引擎没声明 / 声明 false 时入口与键盘 Action 一起灰掉。`dead_paths.rs`
+那条等票已整条搬进 `ENGINE_ROUTES`，`routes.json` 与 `capabilities-agent.json`
+两份夹具同场按真产物重抓（191 → 192、features 多一格 `contextExclusions`）。
 
 ### GET /v1/sessions/:id/events —— SSE
 
@@ -230,13 +325,13 @@ body `{ content, requestId?, waitMs?, whenBusy?, onAbort? }`。
 |---|---|---|
 | `session` | `GET /v1/sessions` 里那一条 | 同前 |
 | `generation.message` | 正在生成的半截消息（= `live.generation.message`） | 同前 |
-| `entries` | entry 历史，**新的在前**；唯一的时间源 | 同前 |
+| `entries` | entry 历史，**新的在前**；唯一的时间源。每条带 `contextExcluded` / `contextExcludedBy` 投影（#93，加法键；老引擎缺席 = 没排除）。**#94：这份投影是权威面** —— 重连 / resync / fork 后按 durable id 覆盖本地灰态（`history::merge`，逐 id 替换而不是丢掉整份历史） | 同前 |
 | `live` | **完整 `pi.live`**：`run`（`taskId` / `inputs` / `turns` / `first` / `afterRun` / `yield`）、`generation`（`attempt` / `startedAt` / `message` / `retry` / `deferred`）、`tools`、`nestedTools`、`compactions`、`compactionFailure`、`runFailure`。**这一项缺席 = 这条会话没有 `pi.live` 文档**（空会话 / run 从没跑过），不是 `{}` —— 判据是「`pi.live` 文档在不在」，不是「声明了就必须有」（真机踩过，见 `坑.md`） | 加法键 |
 | `tasks` | 活的 `tasks` 记录（`status != "terminal"`），id 升序 | 加法键 |
 | `submissions` | 还没收场的提交（`queued` / `placed` / `unanswered`），**id 升序 = 队列顺序** | 加法键 |
 | `documents` | 会话作用域文档的当前值 `[{documentId, kind, key, value}]`：`pi.inbox`（队列）/ `pi.agent`（设置）/ `pi.live` / **`pi.usage`（用量账本）** …。`value` 是**引擎原文**，客户端不解释它的业务含义；`/v1/stats/*` 才是用量投影，Desk 不从 `pi.usage` 自己算账单 | 加法键 |
 | `signals` | 还没消费 / 没过期的等待键：`{taskId, signal, version?, key, deadline?, arrived}`。`arrived:true` = 值已到、任务还没消费（early signal） | 加法键 |
-| `context` | 当前上下文起点：`{startEntryId, boundary:{entryId, kind, head}}`。`pi.reset` 的 `head` 是自己；`pi.compaction` 的 `head` 是第一条保留的 entry（库里渲染成 `parent`）；两者都没有 = `startEntryId:null`（从第一条起） | 加法键 |
+| `context` | 当前上下文起点：`{startEntryId, boundary:{entryId, kind, head}}`。`pi.reset` 的 `head` 是自己；`pi.compaction` 的 `head` 是第一条保留的 entry（库里渲染成 `parent`）；两者都没有 = `startEntryId:null`（从第一条起）。**它只说边界，不是排除集合** —— 条目级排除看 `entries[].contextExcluded`，别拿这个对象推（#93）。Desk 用它画目录「起点之前」的灰段（`GrayCause::Reset`），与条目级排除（`GrayCause::Excluded`）分开标记（#94） | 加法键 |
 
 **慢消费者：`broadcast::Lagged` 后关流，不 `continue`。** 服务端不替客户端重放补丁流
 （`docs/streaming.md` §2.2：补丁流不是可独立应用的快照）。落后超过通道容量、或未发送
@@ -457,6 +552,8 @@ run 的任务也不在活任务表里 → 整条丢，不许多一条后台失�
 
 **16ms 合帧**：只合允许合的文本/输出增量；状态转换（`tool_execution_start` 等）在
 ingest 时就归账，不等文本窗口。一个 token 一次 `cx.notify()` 仍是这一层最容易犯的错。
+`entry_appended`（含 `pi.context-edit`，Desk-A6R2 / #94）也不进合帧窗口：一帧一次归账
+（一次 POST = 一帧，不攒不合并）。
 
 **性能账**（判据：60 秒工具持续输出下记录帧数/内存，没有每次全量重建）：
 `Live::stats()` 记帧数 / 去重命中 / 工具卡内存，`app.rs` 每 60 秒打一行 `PERF` 日志；
@@ -1085,6 +1182,7 @@ GET  …/upstream/diff?name=&from=&to=  两个版本之间的文件级增删改�
     "reset": false,
     "handoff": false,
     "compaction": { "configure": true, "manual": false, "auto": false, "triggers": [] },
+    "contextExclusions": true,
     "nestedTools": { "snapshot": true, "events": false },
     "backgroundTasks": { "observe": true, "signal": true, "abort": false }
   },
@@ -1121,7 +1219,7 @@ GET  …/upstream/diff?name=&from=&to=  两个版本之间的文件级增删改�
 逐字节）。判据 `crates/nous-engine/tests/fixtures/agent/*.json` 与 `sse.rs` 的单测
 逐条钉住；`crates/nousdesk/src/capability.rs` 的 `agent_gate` 是唯一的消费口。
 
-### Desk 侧的九项门（`Feature::AGENT`）
+### Desk 侧的十项门（`Feature::AGENT`）
 
 | Feature | 读的声明 | 探针路径 |
 |---|---|---|
@@ -1134,11 +1232,12 @@ GET  …/upstream/diff?name=&from=&to=  两个版本之间的文件级增删改�
 | `Compaction` | `compaction` 的**任意一件**为 true | `POST /v1/sessions/{id}/config` |
 | `NestedTools` | `nestedTools.snapshot` | `GET /v1/sessions/{id}/events` |
 | `BackgroundTasks` | `backgroundTasks` 的**任意一件**为 true | 同 events |
+| `ContextExclusions`（#93） | `features.contextExclusions` | `POST /v1/sessions/{id}/context/exclusions` |
 
 三条规矩：
 
 1. **没有 `agent` 块 = 全部不可用**（老引擎）。不许把「没声明」猜成「大概能用」。
-2. **`Sessions` 模块关着时，九项一项都不亮**：它们的端点全在 `Sessions` 行。
+2. **`Sessions` 模块关着时，十项一项都不亮**：它们的端点全在 `Sessions` 行。
 3. **理由是引擎给的**：模块关着 → 取 `capabilities.reason.message` 原文；模块开着但能力
    没声明 → 统一那句「服务端未声明这个功能」。客户端**不编**「这个功能还没做」。
 4. **灰态同时拦点击与键盘 Action**：`feature_enabled` 与 `disabled_reason` 是同一个
@@ -1150,14 +1249,22 @@ GET  …/upstream/diff?name=&from=&to=  两个版本之间的文件级增删改�
 
 | | 旧 Desk（contract 1，不认识 `agent`） | 新 Desk（contract 2，读 `agent`） |
 |---|---|---|
-| **旧引擎**（0.1.21 一类：contract 1，无 `agent`，快照只有 `generation` + `entries`） | 正常：`whenBusy` 只发 `queue` / `interrupt`；快照少几个加法键没人读 | **横幅报「版本不匹配」**；`agent_gate` 九项全 `Unknown`（灰 + 「服务端未声明」）；SSE 帧没有信封 → `ingest_frame` 退回 `ingest` 的语义（`Envelope::default()`），正文/工具/收尾一字不变；`snapshot.live` 是 `None`，`SnapshotState` 是空基线（`run_active() == false`） |
-| **新引擎**（0.1.50：contract 2，有 `agent`，快照九件，帧带信封） | 能跑：多出来的加法键被忽略；`whenBusy` 只发 `queue` / `interrupt`（都是新引擎 `accepted` 里的值）；信封字段被旧的 `serde(other)` 忽略 | 正常：九项按声明亮 / 灰；快照整份换基线；`seq` 跳号不报错；未知关键帧触发 `Refetch` |
+| **旧引擎**（0.1.21 一类：contract 1，无 `agent`，快照只有 `generation` + `entries`） | 正常：`whenBusy` 只发 `queue` / `interrupt`；快照少几个加法键没人读 | **横幅报「版本不匹配」**；`agent_gate` 十项全 `Unknown`（灰 + 「服务端未声明」）；SSE 帧没有信封 → `ingest_frame` 退回 `ingest` 的语义（`Envelope::default()`），正文/工具/收尾一字不变；`snapshot.live` 是 `None`，`SnapshotState` 是空基线（`run_active() == false`） |
+| **新引擎**（0.1.50：contract 2，有 `agent`，快照九件，帧带信封） | 能跑：多出来的加法键被忽略；`whenBusy` 只发 `queue` / `interrupt`（都是新引擎 `accepted` 里的值）；信封字段被旧的 `serde(other)` 忽略 | 正常：十项按声明亮 / 灰；快照整份换基线；`seq` 跳号不报错；未知关键帧触发 `Refetch` |
 | **新引擎 + 只删掉一条声明**（例如把 `signals` 删了） | 行为不变（它本来就不读） | `Feature::Signals` 变灰、点击与键盘都拦住，理由「服务端未声明这个功能」——**删声明必须等于关入口** |
 | **新引擎 + 把 `approvals` 翻成 `true`** | 行为不变（不认识审批） | 门自动亮（`agent_gate` 只读声明），但审批**交互**仍归 Desk-A3 #82 —— 那之前只有门没有面板，入口不出现 |
 
 反过来那一格（旧 Desk × 新引擎）有一条要注意：**旧 Desk 的 `CLIENT_CONTRACT` 是 1，新引擎报
 2，所以旧 Desk 会出横幅**。这是有意的：`#156` 明确说 `contract` 升到 2，旧客户端不该假装
 兼容。真要长期共存，只能在引擎侧给旧客户端一个 contract 1 的投影 —— 那不在本票边界里。
+
+**「旧引擎 × 新 Desk」那一格已由真产物验过**（2026-12-12，#91）：`nous-app 0.1.45`
+（build `07a93784`，contract 1）现抓的 `capabilities` 与四帧真流当夹具
+（`crates/nous-engine/tests/fixtures/old-engine-0.1.45/`，sha256 与重抓步骤在那边 `README.md`），
+`crates/nousdesk/src/compat_tests.rs` 逐格钉住。抓的时候发现那一格**以前是坏的**：
+`ingest_frame` 把「没有 `sessionId`」当成「不是这条会话」整条丢 —— 旧引擎连首帧快照都进不来
+（正文 / 历史 / 收尾全不动），不是上面写的「一字不变」。修法与回归见 `坑.md` 2026-12-12。
+另两格（旧 Desk × 新引擎 / 旧 Desk × 旧引擎）仍要跑旧客户端 GUI，**未验**。
 
 ### #79「契约承接」的依据（版本 / contract / 票据）
 
@@ -1203,6 +1310,12 @@ GET  …/upstream/diff?name=&from=&to=  两个版本之间的文件级增删改�
 | `compaction.json` | `compaction` | `live.compactions` / `compactionFailure` / `pi.compaction` 的 `firstKept` 边界 |
 | `recovered.json` | `recovered` | kill -9 之后**收尾的**现场：历史里只有一个 assistant 气泡，`generation` 已清 |
 | `slow-stream.json` | `slow-stream` | 空会话的首帧（40 token/s 的多帧序列另有一条断言） |
+
+**旧引擎那一格的真产物**（不是新引擎的加法键）：
+
+| 目录 | 产物 | 能画什么 |
+|---|---|---|
+| `old-engine-0.1.45/` | `nous-app 0.1.45`（build `07a93784`，contract **1**，**无 `agent` 块**） | `capabilities.json` 原样（16 个模块全 enabled、`resources` 缺键）+ `frames.ndjson` 四帧真流（snapshot 只有 `session` + `entries`，**每帧都没有 `sessionId` / `seq`**）。读它的是 `crates/nousdesk/src/compat_tests.rs`：横幅、十项全灰、页面门表、端点灰理由、**无信封帧照进**（#91 抓到的真 bug） |
 
 复现（远程开发机，`nous-app` 0.1.50）：
 

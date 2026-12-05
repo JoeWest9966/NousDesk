@@ -49,6 +49,8 @@ mod export;
 mod fonts;
 // Desk-A10（#89）：历史 / 目录 / 导出 / 搜索对新增 entry 类型的一致口径。
 mod history;
+// Desk-A6R3（#95）：上下文条目级管理（挑选态 · 请求装配 · 回执口径）。
+mod context_edit;
 mod link_bar;
 mod live;
 mod list_action_icons;
@@ -57,10 +59,14 @@ mod md;
 mod nav_ui;
 #[cfg(test)]
 mod nav_toggle_tests;
+#[cfg(test)]
+mod nav_ui_tests;
 mod new_entry;
 // 发布结果桌面通知（Desk#71）。
 mod notifier;
 mod outbox;
+// Desk#100：`/v1/entries` 的分页（自动拉旧页 + 滚动锚）。纯逻辑，不碰 HTTP / GPUI。
+mod paging;
 mod perf;
 mod plugin_chain;
 mod plugin_doc;
@@ -94,6 +100,9 @@ mod session_state;
 mod compaction_state;
 mod compaction_ui;
 mod commands;
+// #91 矩阵 19：三向兼容矩阵的 Desk 侧真产物（旧引擎 0.1.45 现抓的 caps + SSE 帧）。
+#[cfg(test)]
+mod compat_tests;
 mod settings;
 mod sound;
 mod slash;

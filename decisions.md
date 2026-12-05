@@ -93,6 +93,29 @@
 
 ---
 
+## 2026-12-05 · 开源合规整改：字体许可证 / 删运行期库 / 默认地址回本机
+
+**决定**：
+1. 随包字体换成**真字重**（Inter 300–700 / Manrope 400–700 / Archivo 400–700 / JetBrains Mono 400–500），
+   从 Google Fonts 的可变字体用 fontTools 实例化 + 拉丁子集化得到；OFL 原文进 `assets/fonts/OFL-*.txt`，
+   `scripts/package-linux.sh` 与 `windows.yml` 把它随产物发。
+2. **删掉 IBM Plex Sans**（4 个文件）：上游声明 `Reserved Font Name "Plex"`，子集化后沿用原名不合规，
+   而没有任何皮肤引用它（`theme.rs` 的 `font` 只用到 Inter / Manrope / Archivo）。
+3. **删掉根目录的 `nous.db` / `nous.db-wal` / `nous.db-shm` / `nous-plugins.db`** 并补进 `.gitignore`：
+   那是跑一次二进制留下的运行期产物（内容只有 `nous.dispatcher.tick` 与空表），不该在公开仓根目录。
+4. `DEFAULT_HOST` 从 `http://192.168.1.7:4789` 改回 `http://127.0.0.1:4789`，README / AGENTS / 打包脚本 /
+   `windows.yml` 的样例同步改。
+
+**为什么**：① 原来 19 个 ttf 其实是 4 个文件复制成 5 份（md5 相同），设 `font_weight(700)` 不会变粗；
+② OFL 1.1 要求随字体分发许可副本，而字体是 `include_bytes!` 进二进制的，仓里与安装包里都没有；
+③ 公开仓的默认值不该指向某个人的内网机器（2026-11-08 那条自己写过「公库的默认值对别人没意义」，
+   后来 `103f0a0` 又改回去了）。
+
+**反悔点**：字体若哪天真需要更全的字形（不只是拉丁子集），改回用 `google/fonts` 的完整可变字体、
+别再做子集化 —— 代价是二进制 +1 MB 左右；`DEFAULT_HOST` 若哪天要做「开箱连官方云」，改的是
+`desktop.toml.example`，不是这个常量。
+
+---
 ## 2026-12-04 · Desk-A5（#84）停止与后台任务控制 —— 逻辑层落地 + UI 待 demo 定案
 
 **选了什么**（已落，不涉外观）：
@@ -3825,3 +3848,253 @@ terminate 轮 run.last）未由产物覆盖，如实记。
 3. `ext_history::kind_has_history` 从「只认启用中」放宽到「在私库里发布过」
    （启用中 / 已停止 / 需重编）：回滚是 git 动作，跟进程起没起来无关；否则新拆出的
    两档会被写成「这条不在私库里（…加载失败），没有历史可回」。
+
+---
+
+## Desk-A6R1（#93）：上下文条目级排除 · 只有哑协议层与能力门（2026-12-09）
+
+- **选了什么**：
+  1. **只做协议层与能力门**。`nous-engine` 加 `POST /v1/sessions/{id}/context/exclusions`
+     的请求 / 回执 / 失败拆包（`nous_engine::context`）+ `AgentFeatures::context_exclusions`
+     + `Entry::context_excluded` / `context_excluded_by`；`nousdesk` 加唯一
+     `Feature::ContextExclusions`（进 `Feature::AGENT`、`feature_for_path` 认这条路径）。
+     **不存本地 excluded ids、不做数据层呈现、不做 UI 外观**（那是 #94 / #92 / #95）。
+  2. **忙时 409、不排队**（内核 Nous#167 的语义，Desk 只是不跟它抢生意）：排除改变的是
+     **下一轮**的取材，轮到一半改它只会让人看不懂这一轮的答案。协议层把三档拒绝拆成
+     `ContextRefusalKind::{Invalid, MissingSession, Busy}`：`Invalid` 改请求、
+     `MissingSession` 不许当成功、`Busy` 等这一轮跑完再发（`requestId` 可复用）。
+     `EngineError::retryable()` 对 409 本来就是 false —— **不许**在调用方无条件退避重发。
+  3. **引擎未上线期间登记等票**：`dead_paths.rs` 的 `DeadPath::wait(…, "Nous#167")`，
+     **不**同时进 `ENGINE_ROUTES`。这条与 reset（`Nous#137`）同一个处置：等票期不进
+     `CLIENT_PATHS`（那张表是活路径清单），只进等票台账 —— 源码字面量审计照样把它算进账。
+- **为什么**：
+  - 协议层哑：排除状态是引擎算完的投影（latest-wins 的 `omit` / `replace` 在审计 entry
+    里），客户端再存一份就是第三个真相；重放 / 崩溃恢复都会让它和引擎打架。
+  - 能力门单点：`agent_gate` 的 `match` 有 `other =>` catch-all，**漏一格编译不会红**，
+    只会永远判 `Unknown`；所以这条能力同时钉了「声明 true 亮 / false 与没声明都灰」和
+    「按路径判的入口也走这条门」两组判据（`context_exclusions_gate_follows_the_declaration`）。
+  - 等票不改进活路由表：`/v1/_routes` 与 `routes.json` 夹具里都还没有这条，登记成活路由会
+    让「夹具对表」放过它 —— 那正是这张票要防的假绿。
+- **反悔点**：
+  - 引擎把「排队」做成可声明（`whenBusy` 那样的封闭清单）→ 409 的「不排队」要跟着改，
+    这条决策作废（届时 `ContextRefusal::wait_for_idle` 的语义也要重写）。
+  - 引擎上线这条端点 → `dead_paths.rs` 那条**整条搬进 `ENGINE_ROUTES`**，同时重抓
+    `routes.json` 与 `fixtures/agent/capabilities-agent.json`（不手改夹具）；
+    `scripts/check-desk.sh` 的 `context.dead-path.not-live` 会在同一刻变红提醒。
+  - 若产品要求「排除即时生效于正在跑的这一轮」→ 那是引擎语义的大改（现状明确不做），
+    客户端一侧不要偷偷实现。
+
+## Desk-A6R2（#94）：上下文条目级排除 · 投影消费、目录灰段与导出双视图（2026-12-11）
+
+- **选了什么**：
+  1. **灰态就是每条 entry 上的引擎投影字段**，不另存一张排除表：
+     `contextExcluded` / `contextExcludedBy` 是唯一真相（快照 / `GET …/entries` 给）。
+     `entry_appended` 的 `pi.context-edit` 帧带**完整 `edits`**，落点放在
+     `history::project_context_edit`：`omit` → `true` + `contextExcludedBy:<审计 id>`，
+     `replace` → `false` / `null`。一帧到位，**不再为灰态发第二次 `GET /v1/entries`**；
+     帧走既有通道、不进 16ms 合帧（只合 `message_update`，一次 POST 一帧）。
+  2. **快照 / `GET …/entries` 是权威面**：带投影键的审计条目**不**按 `edits` 本地推
+     （`project_context_edit` 直接跳过）—— 重连 / resync / fork 后整份盖掉本地灰态。
+     latest-wins 按审计 entry id：目标已被更新的审计决定（`contextExcludedBy` 更大）就不回头。
+  3. `Kind::ContextEdit`：`pi.context-edit` 是公开 entry，但不是聊天正文 —— 不出气泡、
+     不占目录轮、导出只在「完整历史」里留一行审计（`edits` 不在 `/v1/entries` 的投影里，
+     不编它做了什么）。左栏摘要给「上下文条目有调整」。
+  4. 目录 `build_nav(..., context_start)` 给每轮三个派生量：`gray: Option<GrayCause>`
+     （整轮都不在当前分支的模型上下文里时的成因）、`gray_segment`（相邻同成因灰轮的段号，
+     判据「连续灰段合并」）、`excluded`（这一轮被条目级排除的正文条数，部分排除只报数）。
+     两种成因**分开**：`Reset`（`snapshot.context.startEntryId` 之前；reset / compaction
+     共用这一个下界，**不新增第二个边界概念**）与 `Excluded`（条目级排除）。
+  5. 导出 `Opts.view: View::{Full, Active}`，**两种不可混称**：`Full` = 一条不丢 +
+     「⚠ 已从模型上下文排除（审计 #N）—— 条目仍在历史里，可恢复」+ 审计行；
+     `Active` = 只导出 `contextExcluded == false` 的条目、不写标注与审计行。
+     文件头各带视图名；头部「N 条消息」只数真消息（边界 / 审计 / 标注都不算）。
+     `Active` 的口径只按**条目级排除**，reset 边界归目录灰段 —— 不在这里再编一套。
+- **为什么**：
+  - 判据 6「不存第二份排除表」：排除的真相是引擎的 latest-wins 投影；客户端再存一份
+    `excluded_ids`，重连 / fork / 多客户端三个入口都会和引擎打架。写回条目自己的投影字段
+    既满足「一帧更新灰态」，又让快照能整份覆盖。
+  - 两种灰因必须分开：`Reset` 是「这条分支的上下文从哪儿开始」（只能 fork / 往回翻），
+    `Excluded` 是「这一条被拿掉了」（restore 就回来）。合并成一种灰会让用户找不到恢复入口。
+  - 导出是审计面：默认完整历史；「仅有效上下文」是另一个明确选择，不偷偷过滤。
+- **反悔点**：
+  - 引擎若把 `entry_appended` 也改成带投影字段（或新增事件族）→ 本地 `edits` 推导整段删掉，
+    只保留 `project_context_edit` 的「带投影键就跳过」分支（调用方不用改）。
+  - 若产品要求「仅有效上下文」也按 reset 起点裁剪 → 给 `Opts` 加 `context_start` 并让
+    `app.rs` 导出前取 `context.startEntryId`；不要偷偷按 `pi.reset` 位置猜。
+  - 若要显示「这条是谁排除的」之外的审计细节（`replace` 换成了什么）→ 需要引擎在
+    `/v1/entries` 的 `pi.context-edit` items 上投影 `edits`（今天没有），客户端不补。
+
+## Desk-A6R 评审修复（#93 / #94 / #92，2026-12-12）：口径名实、restore 水位、哨兵补齐
+
+- **选了什么**：
+  1. **导出口径按名实取**（评审 SP-2）：`View::Active` 的文件头从「仅有效上下文」改成
+     「仅未排除条目」。它只按**条目级排除**过滤，reset / compaction 起点归目录灰段 ——
+     叫「仅有效上下文」会让人以为这是「模型实际看到什么」，而它会把 reset 之前的整段原文
+     一起导出来。**不改行为**（不接 `context_start`）：上面 #94 的反悔点仍然有效，等产品
+     真要「按模型取材面导出」时再加 `Opts.context_start`，那时名字才配改回去。
+  2. **restore 后留水位、迟到的旧 `omit` 不重新灰化**（评审 SP-5）：引擎投影在「没被排除」
+     时把 `contextExcludedBy` 写回 `null`，「最后一次审计是 13 号 restore」就没有痕迹了；
+     而 `live.rs` 的重复帧去重窗口只有 2048 帧 —— 超窗的旧 `omit` 帧会把刚恢复的条目
+     重新灰掉。加本机键 `history::AUDITED_BY`（`contextAuditedBy`）= 落到这条目标上的
+     **最后一条审计 id**，latest-wins 取 `max(contextExcludedBy, 水位)`。
+     **它不是第二份排除表**：灰态仍然只看 `contextExcluded`，它不参与渲染（不画、不导出、
+     不参与目录），快照 / `GET …/entries` 按 durable id 覆盖时一起被换掉（引擎永远是权威面）。
+  3. **快照口径写清是 merge**（评审 SP-4）：`wire.md` / `history.rs` 里「快照整份替换」改成
+     「按 durable id 覆盖（`history::merge`）+ 快照投影优先」。整份 `replace` 只在首次 / 切
+     会话 / 导出用；SSE 快照走 `merge`，所以同 id 的目标被换、别的条目留着。补一条
+     `live` + `history` 联动的哨兵（`live.rs::重连快照按_durable_id_覆盖同一目标的灰态`）。
+  4. **demo 不掺假**（评审 SP-1 / ST-3）：`demo/desk-a6r-selective` 里「写路径照**已落地**的
+     `POST …/context/exclusions`」改成「按 `Nous#167` 的契约画（**未上线**）」，并补一句
+     「能力声明 false 时入口一律灰；真引擎上今天一律灰」。`preview.html` 用 `build.py` 重拼。
+- **为什么**：
+  - 名字与内容不符等于在验收时骗人（ST-3 是同一条毛病在 demo 里的样子）。
+  - 「迟到帧」不是假想：`live.rs` 自己去重窗口的注释里就写着「很久以前的重复帧不再被拦住」，
+    窗口外唯一的兜底是下一次快照 —— 灰态自己抖一下再纠正，比不许它抖差。
+- **反悔点**：
+  - 引擎哪天把「最后一条审计 id」也投影出来（`contextAuditedBy` 之类）→ 本机水位整段删掉，
+    只读引擎字段（`project_context_edit` 的不变量 2 已经给了「投影面优先」的入口）。
+  - 产品要求导出「模型实际取材面」→ 加 `Opts.context_start`，`Active` 才配叫
+    「仅有效上下文」（届时改回 `label`，并补按 id 裁剪的单测）。
+
+## Desk-A6R3（#95）：上下文条目级管理 UI —— 方案定案与实现选择
+
+**方案定案**：demo 十案里选 **01「目录勾选」**。理由：#92 票面里用户原始设计描述
+（「只删某一条 / 勾选批量、目录列灰化、多条合并灰、reset 整段灰 + 边界、单删只灰
+那一条」）与方案 01 逐条对应；方案 07（命令面板）作为键盘入口并入（`/context`
+进勾选模式），不另开第二块浮层。反悔点：换方案 = 换 `nav_ui.rs` 的行渲染与
+批量条，逻辑层（`context_edit.rs`）与数据层（#94）不动。
+
+**实现选择**：
+
+- 键盘入口走 `/` 命令面板（`/context`）而不是全局快捷键：复用 `command_gate` 的
+  Blocked 通道，「capabilities false 时键盘 Action 被拦」与 Compact 同一条口径，
+  不新增第二套键盘拦截链。Esc 退出勾选模式是唯一的全局键（Clear 不走能力门 ——
+  退出永远可以）。
+- 灰态不进 `ContextEdit`（那是勾选 / 锚 / 回执）：目录列每帧从 `context_map()`
+  现算（`build(&entries, &nav_groups(), context_start)`），气泡灰标走
+  `session_nav::gray_cause`。UI 层零第二份排除表。
+- `⊘`/`↺` 行内钮在能力门关着时不挂点击（灰点），点不动也不冒充可用；批量条同
+  理，`inflight` 时也灰（一次只发一个）。
+- 恢复整段（灰带 ↺）发的是那一段的 `restoreable` 集合 —— 一次请求一次提交，
+  引擎侧 latest-wins（#94 水位）兜迟到帧。
+
+**反悔点**：若后续想要方案 06（暂存托盘）或 10（排除收件箱），勾选集合已经有
+（`Picking.selected`），只差呈现层一块托盘 / 收件箱。
+**外观定案（#101，2026-12-09）**：demo 十案里选 **01「目录账本」**
+（`demo/desk-a10-consistency/preview.html` 的 `#s01` + `roundMarks()`；demo 在
+`feat/desk-a10-history` 的 be8aa50，不进构建）。落在 `nav_ui.rs` 的 `nav_row` /
+`row_marks` / `row_chips` / `at_hhmm`，只动目录行，不加新页面、不改骨架。
+
+1. **目录行两行**：第一行 = 序号 + 问题（截断）+ **未读红点**；第二行 = 计数 chip
+   + 时刻（`at` → 当地 `%H:%M`，`at` 没有就不画，不编）。行内未读与计数分家，
+   避免「红点混在一排 chip 里认不出是未读还是计数」。
+2. **计数口径 = demo `roundMarks()` 的顺序**：边界 →「续跑」（`synthetic`）→「N 段」
+   （`assistants > 1`）→「N 工具」（`tools > 0`）→「写 N」（`writes > 0`）。
+   **目录显示 assistants / writes 计数**（票面待拍板项 1 = 显示）。一条 `assistants == 1`
+   是常态，不占 chip。
+3. **未读形态 = B 组圆点**（票面待拍板项 2）：5px `badge` 色圆点贴在问题后面，
+   不进第二行。未读只认 `NavRound::after_read`（引擎水位），不按本地条数数。
+4. **列表 / 搜索预览维持 C1 前缀式**（票面待拍板项 3）：`history::list_preview`
+   的「工具输出 · …」「上下文已重置 · handoff」等前缀同一来源给列表第二行与搜索预览，
+   不改。
+5. **边界 chip 仍按 #99 的定案**：reset / compaction 同形不同字，文案只认
+   `BoundaryKind::label()`（`新上下文` / `上下文已压缩`），**不抄 demo 的「已压缩」**
+   —— 文案口径一处，改字先改那里。demo 给 compaction 的 warn 色也没抄（同形 chip）。
+6. **代码块 chip 从目录行撤掉**（demo `roundMarks()` 里没有）：`codes` 仍进悬停浮窗
+   的 `meta_line`（「含代码块」），只是不占目录那排 chip —— 第二行要留给计数，
+   一段回答常带代码块，chip 会一直亮着、失去信息量。
+
+**为什么 01**：目录的职责是「这趟聊了什么、哪轮有几个工具」，两行式把「问题」和
+「账目」分开——单行里计数 chip 一多就把问题挤没了；红点又在第一行原位（微信肌肉记忆
+里的角标位置），不用重新学。
+
+**反悔点**：如果目录列宽变窄（< 220px）或某轮 chip 超过 4 个导致第二行换行，
+先回到 demo 补一个「+N」折叠方案再改 `row_chips`；如果用户要「边界成行」（demo A3）
+或「点 + 右侧计数」（A2），先改 demo 再改 `nav_ui`，别在 `chips()` 里就地画；
+如果产品要恢复「含代码块」chip，改 `roundMarks` 口径（decisions 先写）而不是只在
+`chip_element` 里加一条。
+
+## Desk#100：`/v1/entries` 分页（自动拉旧页 + 滚动锚）
+
+**选了什么**：
+1. **首屏显式 `?limit=100`，往后一页一页翻**。引擎不带 `limit` 时默认就是上限 1000 条
+   （`ENTRIES_MAX_LIMIT`），主视图一屏只画最近 `KEEP=12` 条 —— 首屏要 1000 条是白等。
+   `paging::PAGE = 100`，`paging::Paging` 里**只有游标、没有页码**。
+2. **游标原样回传**。`next` 是引擎的不透明串（`d<base36>`），客户端不解码、不换算、
+   不自己造；伪造游标 / `limit=0` 的 400 直接当失败（不重试、不降级）。
+3. **触发只在「主视图滚到顶附近」**（`paging::at_top`，160px）且 `next` 非空并且没开
+   抽屉。**不自动展开主视图** —— 「主视图永远 12 行」（A6 用户拍板的那条）没改：
+   前插之后 `main_from` 跟着挪，看到的还是同一屏；想往上读就继续滚，页面在后台补齐
+   （目录 / 抽屉的全量历史跟着变长）。
+4. **滚动锚按 durable `entry.id` 记，不按下标**（`paging::Anchor`）：抓「视口顶上那条
+   entry + 这一行里被滚掉的像素」，prepend 之后用 `scroll_to_top_of_item` 放回视口顶，
+   再等一帧布局（`flush_anchor`，帧号 +2）把那段像素补回去。用户中途自己滚了就把位置
+   还给他（偏移对不上就不动）。
+5. **下标型的指针一律跟着 entries 挪**：`nav.main_from`（主视图从哪条起）按「首个旧
+   entry 的新下标」饱和前移；目录高亮（轮次序号）按 durable id 重绑
+   （`rebind_nav_current`）。不挪，前插之后主视图会自己滑一屏、目录会指到别的轮次上。
+6. **重连快照 / 别的客户端的写入前插时走同一条路**（`peek` 出「有没有比手上第一条更
+   旧的」，有才动）；追加（最常见）一律走原来的路，不给每帧加活。
+7. **未读语义一个字没动**：水位仍只跟 `GET /v1/unread`，前插不数条数、不推水位。
+
+**为什么**：`history::merge` 早就按 id 幂等、`follow_bottom` 早就只在贴底时跟随，
+缺的就是「游标往哪传」和「前插之后视口 / 下标怎么办」。把这两件事收进
+`paging.rs` 的纯函数 + `app.rs` 的接线，协议层只多一个 `entries_page(id, limit, cursor)`。
+
+**反悔点**：① 如果引擎开始给「稳定 offset / 页码」（不是游标），`Paging` 换成页码 +
+`Anchor` 可以简化成 offset 直算 —— 但别在客户端自己造 offset。② 如果用户抱怨「滚到顶
+看不到更早的内容，还得先去目录里展开」，那就是**无限滚动**这个产品决定要重做：先按
+仓库规矩出 HTML demo（滚动到顶自动展开主视图 vs 保持 12 行 + 抽屉），用户挑完再改；
+不要直接改 `KEEP` / `main_from`。③ 主视图没有虚拟化（跟抽屉一样整段渲染）：真遇到过
+千条会话卡顿，先做 `nav_rows` 的窗口化，再谈把 `PAGE` 调大。
+
+**修订（2026-12-09，`fix/desk-a10-review`）——上面第 3 条「不自动展开主视图」作废**
+（原行保留在上面，不删；反悔点 ② 正是这次触发的那一条）：
+
+- **症状（实现证明与票面冲突）**：`load_older_page` 用 `shift_main_from` 把
+  `nav.main_from` 跟着前插条数往后挪，`nav.from_of(len)` 仍是原来那最近 12 条 ——
+  新拉到的旧页永远待在窗口上面，主视图里**根本滚不到**（#100 票面要的「往上读」没
+  实现）；同时 `capture_anchor` 抓到的 entry 前插后孩子下标不变，`arm_anchor` 必然
+  `child == anchor.child` 提前 return，滚动锚 / `flush_anchor` 是死代码。
+- **改为**：前插之后窗口**向上扩到第 0 条**（`paging::main_from_after_prepend`），
+  已加载的历史整段摆开，用户真的能往上滚着读；顶栏既有的「收起」
+  （`SessionNav::is_short` / `nav_ui::collapse_button`）负责还原成最近 `KEEP=12` 条。
+  A6 那条「主视图**默认** 12 行」没变，变的是「拉回旧页之后允许它变长」。
+- **删掉的工具**：`paging::shift_index` + `app::shift_main_from`（不再拿下标挪窗口）；
+  原单测「下标前插之后跟着挪」换成 `前插后主视图窗口从_0_起` /
+  `前插后窗口把已加载的历史整段摆开`，另把「孩子下标没变就别动视口」这条判据抽成
+  纯函数 `paging::rearmed_child`（`锚行孩子下标变了才要钉回去` +
+  `app::tests::前插之后锚行孩子下标往后挪_不再提前_返回`）。
+- **第 5 条部分收窄**：「下标型的指针跟着 entries 挪」只对**目录高亮**有效（仍按
+  durable id 重绑，`rebind_nav_current`）；`main_from` 不再「挪」，而是「扩」。
+- **第 2 条补一句**：`paging::cursor_text` 只把**非空字符串**当游标，`null` / 空串 /
+  对象 / 数字一律当「没有下一页」—— 原先 `other.to_string()` 是把不认识的形状序列化
+  回传，那是自造契约（`wire.md` 只要求「原样回传」，没让客户端改形状）。
+- **反悔点**：① 千条会话展开后真卡顿了（主视图没有虚拟化），先做窗口化，再谈把窗口
+  收窄 —— 不许拿「把旧页藏起来」当性能手段。② 用户嫌「一往上滚就多出 100 行」，先按
+  仓库规矩出 HTML demo 拍板（滑到顶自动展开 vs 顶栏插一条「已加载更早 100 条，点开读」），
+  别直接回退 `shift_main_from`。③ 若真机验出「视口钉回原位」抖（GPUI `scroll_to_top_of_item`
+  + `flush_anchor` 那两帧），先量再改 `flush_anchor` 的帧号，别把 `arm_anchor` 关掉。
+
+## Desk-A10 边界标记（#99）
+
+**边界标记定案（#99）**：目录边界 chip 用 **demo A1 的小 chip**，与已经落地的 reset
+chip 同一形态、只换文案（`BoundaryKind::label()`：`新上下文` / `上下文已压缩`）——
+**不是新外观**，不加控件、不加行、不加右侧计数。反悔点：将来要「边界成行」（A3）或
+「点 + 右侧计数」（A2），先改 demo 再改 `nav_ui::row_chips`（#101 之后计数 chip 全在第二行），
+别在 `chips()` 里就地画。
+
+## #91：旧引擎的「无信封」语义与「不设 seq 单调闸门」
+
+**决定一：`sessionId` 只拦「说了自己是别的会话」的帧。** 老引擎（contract 1）一帧都不带信封，
+那是「这条流没有身份」，不是「这条会话不对」—— 判断改成
+`frame.session_id().is_some_and(|s| s != bound)`。反悔点：如果哪天同一进程里能同时挂两条真流
+（现在不可能：`start_stream` 每条会话只建一条，切会话先 drop 旧流），无信封帧就无法归属，
+届时要先让引擎把 `sessionId` 变成必需，而不是在客户端补猜。
+
+**决定二：不给 `Live` 加 `seq` 单调闸门（`seq < last_seq` 就丢）。** 两条理由：① 一条提交可以产
+0 帧或多帧，`seq` 是提交序不是帧序，跨提交的合帧还带 `seqFrom`（`5→7` 本来就合法）；
+② Desk 是单流，重连时旧流在新建前 drop，「旧连接的迟到帧」在传输层就不存在了 —— 加闸门只能
+误伤（同提交续流的帧、`seq` 回退的引擎实现），挡不住真问题。会话隔离靠信封 `sessionId`，
+重复靠 durable 身份去重（`#90`）。反悔点：真出现「旧流与新流并存」或引擎承认 `seq` 会回退，
+先改引擎语义再谈闸门；`capability.agent.events.seq.gapsAreLossless` 是这条的唯一依据。
