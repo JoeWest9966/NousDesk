@@ -309,7 +309,8 @@ NOUS_DESKTOP_CONFIG="$RESET_WORK/desktop.toml" HOME="$RESET_WORK/home" \
   "http://$RESET_ADDR" "$TOKEN" --reset 2>&1 | tee "$WORK/reset.log"
 for assert_name in reset.context.start reset.context.kind reset.context.head.self \
                   reset.entry.in.history reset.old-entry.kept reset.run.continues \
-                  reset.sessions.last-not-live reset.capability.declared; do
+                  reset.sessions.last-not-live reset.entries.newest-is-reset \
+                  reset.capability.declared; do
   grep -q "^ASSERT OK $assert_name" "$WORK/reset.log" \
     || { echo "FAIL: reset / handoff 场景少了一条断言：$assert_name"; exit 1; }
 done

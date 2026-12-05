@@ -13632,6 +13632,98 @@ b
         // 只有第 0 条可见 entry 排在它前面 → 孩子下标 1。
         assert_eq!(nav_child_index(&es, 2, 0, false, false), Some(1));
     }
+
+    /// Desk-A10（#99）判据 1 的**接线层**：`nav_ui_tests` 用**手搓的** `NavRound`
+    /// 钉住「`boundary` 有就画 chip」，但「compaction / reset 那条 entry 真的把
+    /// `boundary` 写进了轮次」是 `build_nav` 的事 —— 两半分开测过，接起来没测过。
+    /// 这里从历史 entries 一路走到目录第二行的 chip，钉住那条线。
+    #[test]
+    fn 边界从历史到目录_chip_compaction_与_reset_都画() {
+        use crate::history::BoundaryKind;
+        use crate::nav_ui::{Mark, row_chips};
+        use crate::session_nav::build_nav;
+
+        let es = vec![
+            e(1, "pi.user", Some("旧问题")),
+            e(2, "pi.assistant", Some("旧回答")),
+            e(3, "pi.compaction", Some("<summary>旧的压掉了</summary>")),
+            e(4, "pi.user", Some("压缩后的问题")),
+            e(5, "pi.assistant", Some("压缩后的回答")),
+            e(6, "pi.reset", Some("handoff: 接着做")),
+            e(7, "pi.user", Some("reset 后的问题")),
+            e(8, "pi.assistant", Some("reset 后的回答")),
+        ];
+        let days = build_nav(&es, &HashMap::new(), None, false, None);
+        let rounds: Vec<_> = days.iter().flat_map(|day| day.rounds.iter()).collect();
+        assert_eq!(rounds.len(), 3, "边界条目不占一轮：{rounds:?}");
+
+        // 压缩后的第一问：chip 画的是 compaction 边界（不是 reset）。
+        assert_eq!(rounds[1].boundary, Some(BoundaryKind::Compaction));
+        assert_eq!(
+            row_chips(rounds[1]),
+            vec![Mark::Boundary("上下文已压缩")],
+            "目录第二行要画出 compaction 边界 chip"
+        );
+        // reset 后的第一问：同一形态、文案不同。
+        assert_eq!(rounds[2].boundary, Some(BoundaryKind::Reset));
+        assert_eq!(
+            row_chips(rounds[2]),
+            vec![Mark::Boundary("新上下文")],
+            "reset 与 compaction 同形不同字"
+        );
+    }
+
+    /// Desk-A10（#99）判据 3 的**接线层**：`build_nav` 给空正文用户消息的轮次
+    /// `entry_index` 指向那条**不画**的 entry；`nav_jump` 实际走的是
+    /// `nearest_visible` + `nav_child_index` 这两步。分开测过（`build_nav` 的
+    /// 「（空消息）」与 `nearest_visible` 的换行），这里把它们接起来 —— 目录里点
+    /// 这一轮，落点是**下一段回答**的孩子下标，不是没反应。
+    #[test]
+    fn 空消息轮次从历史到跳转落点是下一段回答() {
+        use crate::session_nav::build_nav;
+
+        let es = vec![
+            e(1, "pi.user", Some("第一问")),
+            e(2, "pi.assistant", Some("第一答")),
+            e(3, "pi.user", None),
+            e(4, "pi.assistant", Some("第二答")),
+        ];
+        let days = build_nav(&es, &HashMap::new(), None, false, None);
+        let rounds: Vec<_> = days.iter().flat_map(|day| day.rounds.iter()).collect();
+        let empty = rounds.last().expect("空正文的用户消息也要占一轮");
+        assert_eq!(empty.text, "（空消息）", "目录里不能凭空消失");
+        assert_eq!(empty.entry_index, 2, "起点是那条不画的用户 entry");
+
+        // `nav_jump`（主视图分支）的算法：先换到可见 entry，再算孩子下标。
+        let target = nearest_visible(&es, empty.entry_index).expect("往后有回答可跳");
+        assert_eq!(target, 3);
+        // from=0：第 0 / 1 条可见 entry 排在它前面，空消息那条跳过 → 孩子下标 2。
+        assert_eq!(nav_child_index(&es, target, 0, false, false), Some(2));
+    }
+
+    /// 判据 3 的另一半（票面「（空消息）/（续跑）」）：`continue` 起的轮次没有用户
+    /// 消息，起点也可能是一条**空正文**的 assistant（中断 / 被过滤的回答）——
+    /// 「（续跑）」轮照样要能往后落到第一段可见输出。
+    #[test]
+    fn 续跑轮起点不可见也能落到下一段输出() {
+        use crate::session_nav::build_nav;
+
+        let es = vec![
+            e(1, "pi.assistant", None),
+            e(2, "pi.assistant", Some("续跑后的输出")),
+        ];
+        let days = build_nav(&es, &HashMap::new(), None, false, None);
+        let rounds: Vec<_> = days.iter().flat_map(|day| day.rounds.iter()).collect();
+        assert_eq!(rounds.len(), 1, "续跑的 assistant 不按段切轮：{rounds:?}");
+        assert!(rounds[0].synthetic);
+        assert_eq!(rounds[0].text, "（续跑）");
+        assert_eq!(rounds[0].entry_index, 0, "起点是第一条公开 entry（不可见）");
+
+        let target = nearest_visible(&es, rounds[0].entry_index).expect("下一段输出可跳");
+        assert_eq!(target, 1);
+        // from=0：排在它前面的只有那条空正文 entry（不画）→ 孩子下标 0。
+        assert_eq!(nav_child_index(&es, target, 0, false, false), Some(0));
+    }
 }
 
 /// 性能探针的假会话标记。实现放在这儿而不是 `perf.rs`：`perf` 不该知道 `Session`

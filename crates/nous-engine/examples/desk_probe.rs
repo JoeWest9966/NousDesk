@@ -641,15 +641,28 @@ async fn reset_scenario_checks(client: &EngineClient) {
     let sessions = client.sessions().await.expect("sessions 可读");
     let row = sessions.items.iter().find(|s| s.id == 1).expect("会话 1");
     let kept_ids: Vec<String> = kept.items.iter().map(|e| e.id.to_string()).collect();
+    let last_kind = row.last.as_ref().map(|last| last.kind.as_str());
     assert_line(
         kept.items.iter().any(|e| e.id == serde_json::json!(10))
             && kept
                 .items
                 .iter()
                 .any(|e| e.id == serde_json::json!(12) && e.kind == "pi.reset")
-            && row.last.as_ref().is_some_and(|last| last.kind == "pi.reset"),
+            && last_kind == Some("pi.reset")
+            // 票面原话是「不是 `pi.live`」：上面那句已经更强（必须是 pi.reset），
+            // 这一句留着把**负向**也写明白 —— 会话列表不许拿内部 record 当摘要。
+            && last_kind != Some("pi.live"),
         "reset.sessions.last-not-live",
         format!("entries={kept_ids:?}, last={:?}", row.last),
+    );
+    // 判据（#99）续：历史列表新的在前 —— reset 之后**最上面那条就是 reset 自己**，
+    // 不是内部 record（`pi.live` 的 checkpoint 之类不许混到 `entries` 顶上）。
+    assert_line(
+        kept.items
+            .first()
+            .is_some_and(|e| e.id == serde_json::json!(12) && e.kind == "pi.reset"),
+        "reset.entries.newest-is-reset",
+        format!("entries={kept_ids:?}"),
     );
     // 能力门（判据：入口灰不灰按引擎声明）：今天部署引擎 reset = false
     // （只有库面，没有 /v1 入口）—— 入口灰，引擎接线翻 true 才亮。
@@ -768,9 +781,16 @@ async fn history_scenario_checks(client: &EngineClient) {
         format!("{:?}", row.last),
     );
     // 判据（#99）：重复帧幂等 —— 同一份快照重放（另开一条 SSE 重连）不长第二条
-    // 历史、不重复回答。Desk 侧按 durable entry id 合并（`history::merge`），
-    // 这里钉引擎侧的前提：重放回来的就是同一份 id、`GET /v1/entries` 的条数不动。
+    // 历史、**不重复回答**。Desk 侧按 durable entry id 合并（`history::merge`），
+    // 这里钉引擎侧的前提，而且钉的是**整张表**：重放回来与重放后的
+    // `GET /v1/entries` 都得是同一份 id 序列（不是「条数碰巧一样」），
+    // assistant 条数也不许多出来一条回答。
     let first_ids: Vec<String> = snapshot.entries.iter().map(|e| e.key()).collect();
+    let assistants_before = snapshot
+        .entries
+        .iter()
+        .filter(|e| e.kind == "pi.assistant")
+        .count();
     let mut replayed = client.events(1).await.expect("重连 SSE 200").boxed_local();
     let second: Frame = tokio::time::timeout(Duration::from_secs(5), replayed.next())
         .await
@@ -781,48 +801,87 @@ async fn history_scenario_checks(client: &EngineClient) {
         panic!("重连首帧不是 snapshot");
     };
     let replay_ids: Vec<String> = replay.entries.iter().map(|e| e.key()).collect();
+    let assistants_replayed = replay
+        .entries
+        .iter()
+        .filter(|e| e.kind == "pi.assistant")
+        .count();
     let after_replay = client.entries(1).await.expect("重放后 entries 可读");
     let after_ids: Vec<String> = after_replay
         .items
         .iter()
         .map(|e| e.id.to_string())
         .collect();
+    let assistants_after = after_replay
+        .items
+        .iter()
+        .filter(|e| e.kind == "pi.assistant")
+        .count();
+    let ids_text: Vec<String> = entries.items.iter().map(|e| e.id.to_string()).collect();
     let unique_after: std::collections::HashSet<&String> = after_ids.iter().collect();
     assert_line(
         replay_ids == first_ids
-            && ids.len() == entries.items.len()
-            && after_ids.len() == entries.items.len()
-            && unique_after.len() == after_ids.len(),
+            && after_ids == ids_text
+            && unique_after.len() == after_ids.len()
+            && assistants_before == assistants_replayed
+            && assistants_after == assistants_before,
         "history.frame.replay.idempotent",
         format!(
-            "快照 {:?} → 重放 {:?}；entries {} → {}",
-            first_ids,
-            replay_ids,
-            entries.items.len(),
-            after_ids.len()
+            "快照 {first_ids:?}（assistant {assistants_before}）→ 重放 {replay_ids:?}\
+             （assistant {assistants_replayed}）→ GET {after_ids:?}（assistant {assistants_after}）"
         ),
     );
     // 判据（#99）：导出负向哨兵 —— 内部 state / checkpoint 只在 `tasks` / `documents`
     // 里，不进 `entries`。Desk 的导出只吃 entries（`history::is_internal` 再兜一层），
-    // 这里钉「导出源里根本没有它们」。
-    let state_in_tasks = snapshot.tasks.iter().any(|task| {
-        task.state
-            .as_ref()
-            .is_some_and(|state| state.checkpoint.is_some())
+    // 这里钉「导出源里根本没有它们」，而且**哨兵得真存在**（`tasks` 里确实有
+    // checkpoint、`documents` 里确实有 `pi.live`）—— 否则这条负向检查就是空的。
+    let task_sentinels: Vec<&serde_json::Value> = snapshot
+        .tasks
+        .iter()
+        .filter_map(|task| task.state.as_ref()?.checkpoint.as_ref())
+        .collect();
+    let live_document = snapshot.documents.iter().find(|doc| doc.kind == "pi.live");
+    // 内部 record 的 kind 单子（`history::is_internal` 那份的线上版）：entries 里
+    // 一条都不许出现。上一条 `history.entry.kinds.public` 已经按**白名单**查了快照，
+    // 这里再按**黑名单**查 `GET /v1/entries`，两边都错才会漏。
+    const INTERNAL: [&str; 8] = [
+        "pi.live",
+        "pi.memo",
+        "pi.signal",
+        "pi.usage",
+        "pi.ext",
+        "pi.inbox",
+        "pi.agent",
+        "pi.checkpoint",
+    ];
+    let struct_leak = entries.items.iter().find_map(|entry| {
+        // 结构面：内部 kind，或 `extra` 里挂着 checkpoint / state 载荷。
+        (INTERNAL.contains(&entry.kind.as_str())
+            || entry.extra.contains_key("checkpoint")
+            || entry.extra.contains_key("state"))
+        .then_some((entry.kind.clone(), entry.extra.clone()))
     });
-    let live_document = snapshot.documents.iter().any(|doc| doc.kind == "pi.live");
-    // `Entry` 只反序列化（客户端吃引擎的形状），导出源就按「正文 + 透传字段」扫一遍：
-    // 内部 record 的 checkpoint / pi.live 载荷一旦混进 entries，这里会照出来。
-    let leaked = entries.items.iter().find_map(|entry| {
-        let payload = format!("{}{:?}", entry.text.as_deref().unwrap_or(""), entry.extra);
-        (payload.contains("checkpoint") || payload.contains("pi.live"))
-            .then_some((entry.kind.clone(), payload))
-    });
+    // 正文面：把每条 entry 的「导出会读到的字」（正文 + 透传字段）摊成一份，
+    // 内部 record 的名字 / checkpoint 都不许出现。
+    let exported_source: String = entries
+        .items
+        .iter()
+        .map(|entry| format!("{}{:?}", entry.text.as_deref().unwrap_or(""), entry.extra))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text_leak = ["checkpoint", "pi.live"]
+        .into_iter()
+        .find(|needle| exported_source.contains(*needle));
     assert_line(
-        state_in_tasks && live_document && leaked.is_none(),
+        !task_sentinels.is_empty()
+            && live_document.is_some()
+            && struct_leak.is_none()
+            && text_leak.is_none(),
         "history.export.no-internal-state",
         format!(
-            "tasks.checkpoint={state_in_tasks} pi.live={live_document} entries={} 条, leak={leaked:?}",
+            "tasks.checkpoint={} pi.live={} entries={} 条, struct_leak={struct_leak:?} text_leak={text_leak:?}",
+            task_sentinels.len(),
+            live_document.is_some(),
             entries.items.len()
         ),
     );

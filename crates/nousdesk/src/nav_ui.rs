@@ -852,7 +852,8 @@ pub(crate) fn row_marks(r: &NavRound) -> Vec<Mark> {
 /// 边界 → 续跑 → N 段 → N 工具 → 写 N；再补灰因（整轮灰给成因，部分排除报条数）。
 ///
 /// Desk-A10（#99）：reset 与 compaction 都是上下文边界，走**同一个** chip
-/// （A6 已落地的小 chip 形态）；`reset` 布尔不再单独判，避免两条分支漂。
+/// （A6 已落地的小 chip 形态）；A6 那条 `reset` 布尔已删 —— 边界只剩
+/// [`NavRound::boundary`] 一个判据，不会两条分支漂。
 /// Desk-A6R2/3（#94/#95）：灰因两种分开说，不让人读成「删了」。
 pub(crate) fn row_chips(r: &NavRound) -> Vec<Mark> {
     let mut out = Vec::new();

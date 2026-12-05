@@ -42,11 +42,11 @@ pub struct NavRound {
     pub codes: usize,
     /// 这一轮在读水位之后（引擎没给水位就不标）。
     pub after_read: bool,
-    /// 这一轮的起点是 `pi.reset`（新上下文）。**一轮最多一次**；保留这个布尔是为了
-    /// 已经落地的 A6 目录 chip，语义与 [`NavRound::boundary`] 的 Reset 一致。
-    pub reset: bool,
     /// Desk-A10（#89）：这一轮的上下文边界（reset 或 compaction）。两者语义不同：
     /// reset 开新上下文，compaction 只压缩旧上下文（旧 entry 仍在库里）。
+    ///
+    /// **边界只有一个判据**：A6 那条布尔 `reset` 已在 #99 删掉 —— 目录 chip / 灰段 /
+    /// 导出都只读这个字段，不再有第二个能漂的布尔。
     pub boundary: Option<BoundaryKind>,
     /// 这一轮不是用户发起的（`continue` / 后台任务续写），没有用户消息可跳。
     pub synthetic: bool,
@@ -139,7 +139,6 @@ pub fn build_nav(
                     writes: 0,
                     codes: 0,
                     after_read: false,
-                    reset: boundary == Some(BoundaryKind::Reset),
                     boundary,
                     synthetic,
                     gray: None,
@@ -451,8 +450,8 @@ mod tests {
     }
 
     /// Desk-A6（#85）判据 9：目录轮次能表达边界 —— reset 之后的第一问带
-    /// `reset: true` 标记（目录里画边界标记）；reset 条目本身不占一轮。
-    /// compaction 的边界（`pi.compaction`）不标 —— 那是 #86 的语义。
+    /// `boundary = Reset` 标记（目录里画边界标记）；reset 条目本身不占一轮。
+    /// compaction 的边界是同一字段的另一个值（#99），不是「不标」。
     #[test]
     fn reset_之后的第一问带边界标记() {
         let es = vec![
@@ -466,8 +465,12 @@ mod tests {
         let mut all: Vec<_> = days.iter().flat_map(|g| g.rounds.iter()).collect();
         all.sort_by_key(|r| r.index);
         assert_eq!(all.len(), 2, "reset 不额外占一轮");
-        assert!(!all[0].reset, "旧上下文那轮不带标记");
-        assert!(all[1].reset, "reset 之后的第一问带边界标记");
+        assert_eq!(all[0].boundary, None, "旧上下文那轮不带标记");
+        assert_eq!(
+            all[1].boundary,
+            Some(BoundaryKind::Reset),
+            "reset 之后的第一问带边界标记"
+        );
         assert_eq!(all[1].text, "新对话");
         assert_eq!(all[1].entry_index, 3, "跳转到新上下文那轮的用户消息（0 起）");
     }
@@ -480,7 +483,7 @@ mod tests {
         let mut all: Vec<_> = days.iter().flat_map(|g| g.rounds.iter()).collect();
         all.sort_by_key(|r| r.index);
         assert_eq!(all.len(), 2);
-        assert!(all[1].reset);
+        assert_eq!(all[1].boundary, Some(BoundaryKind::Reset));
     }
 
     /// 三轮、两个工具、一个代码块、一条没时间 —— 切得对不对。
@@ -653,7 +656,6 @@ mod tests {
         all.sort_by_key(|r| r.index);
         assert_eq!(all.len(), 2, "摘要 entry 不额外占一轮");
         assert_eq!(all[1].boundary, Some(BoundaryKind::Compaction));
-        assert!(!all[1].reset, "compaction 不是 reset");
         assert_eq!(all[1].entry_index, 3);
     }
 
