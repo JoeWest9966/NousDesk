@@ -1,0 +1,35 @@
+{
+  "groupBy": "day",
+  "totals": {
+    "totalTokens": 586890,
+    "costTotal": 0.0,
+    "requests": 91,
+    "errors": 2
+  },
+  "rows": [
+    {
+      "key": "2026-10-28",
+      "label": "10-28",
+      "totalTokens": 540593,
+      "costTotal": 0.0,
+      "requests": 63,
+      "errors": 1
+    },
+    {
+      "key": "2026-10-30",
+      "label": "10-30",
+      "totalTokens": 1375,
+      "costTotal": 0.0,
+      "requests": 1,
+      "errors": 0
+    },
+    {
+      "key": "2026-11-14",
+      "label": "11-14",
+      "totalTokens": 44922,
+      "costTotal": 0.0,
+      "requests": 27,
+      "errors": 1
+    }
+  ]
+}

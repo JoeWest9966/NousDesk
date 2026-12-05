@@ -1,0 +1,1949 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NousDesk · 服务器管理实验室 D/E/F/G · 概念方案</title>
+<style>
+/* ═══════════ 真实 Desk 默认皮 token（crates/nousdesk/src/theme.rs · Palette::DEFAULT）═══════════
+   sidebar #2e2e2e · list #f7f7f7 · chat #ededed · panel #fff · surface #f6f6f6
+   accent #07c160 · text #1a1a1a · text2 #333 · muted #999 · faint #aaa
+   line #e6e6e6 · selected #d9d9d9 · hover #f0f0f0 · badge #fa5151
+   bubble_me #95ec69 · danger #d32f2f · warn #c77700 · ok #079c50                        */
+:root{
+  --rail:#2e2e2e; --rail-hover:#3a3a3a; --rail-open:#3f3f3f; --rail-idle:#9a9a9a;
+  --list:#f7f7f7; --chat:#ededed; --panel:#ffffff; --panel-alt:#fafafa; --surface:#f6f6f6;
+  --text:#1a1a1a; --text2:#333333; --muted:#999999; --faint:#aaaaaa;
+  --line:#e6e6e6; --line-soft:#eeeeee; --line-strong:#e2e2e2;
+  --accent:#07c160; --accent-hover:#06ad56; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
+  --sel:#d9d9d9; --hover:#f0f0f0; --badge:#fa5151;
+  --bubble-me:#95ec69; --bubble-other:#ffffff;
+  --danger:#d32f2f; --danger-soft:#fff1f0; --danger-fg:#c0392b;
+  --warn:#c77700; --warn-soft:#fff8ee; --ok:#079c50;
+  --concept:#b45309; --concept-bg:#fff8ee; --concept-line:#e8c98a;
+  --sans:"PingFang SC","Noto Sans CJK SC","Hiragino Sans GB","Microsoft YaHei",-apple-system,"Segoe UI",sans-serif;
+  --mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,"Noto Sans Mono CJK SC",monospace;
+}
+/* 深色探索：仍是同一套产品 token，只翻surface —— 不做「换个网站」 */
+body.dark{
+  --list:#232323; --chat:#1b1b1b; --panel:#262626; --panel-alt:#212121; --surface:#2a2a2a;
+  --text:#e9e9e9; --text2:#c9c9c9; --muted:#8f8f8f; --faint:#6f6f6f;
+  --line:#383838; --line-soft:#313131; --line-strong:#454545;
+  --accent-soft:rgba(7,193,96,.16); --danger-soft:rgba(211,47,47,.16); --warn-soft:rgba(199,119,0,.14);
+  --sel:#3a3a3a; --hover:#2f2f2f;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden}
+body{background:#dfdfdf;font-family:var(--sans);color:var(--text);-webkit-font-smoothing:antialiased}
+body.dark{background:#171717}
+
+/* ═══════════ 舞台：HUD / Desk 视口 / 底部说明 ═══════════ */
+#hud{
+  position:fixed;top:0;left:0;right:0;height:46px;z-index:40;
+  display:flex;align-items:center;gap:12px;padding:0 16px;
+  background:#dfdfdf;border-bottom:1px solid var(--line);user-select:none;
+}
+body.dark #hud{background:#1d1d1d;border-color:#333}
+#hud-title{font-size:12.5px;font-weight:600;color:var(--text2);white-space:nowrap}
+#hud-sub{font-size:10.5px;color:var(--muted);white-space:nowrap}
+.scheme-tabs{display:flex;gap:6px;flex:none}
+stab{
+  font-family:var(--sans);font-size:11.5px;color:var(--text2);background:#f7f7f7;
+  border:1px solid var(--line);border-radius:6px;padding:4px 11px;cursor:pointer;
+  transition:background .16s,border-color .16s,color .16s;white-space:nowrap;
+}
+stab:hover{background:#efefef;border-color:#d5d5d5}
+stab.on{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+stab .k{font-family:var(--mono);font-size:9.5px;opacity:.65;margin-right:5px}
+#goal{
+  font-size:11px;color:var(--text2);background:#fafafa;border:1px solid var(--line-soft);
+  border-radius:6px;padding:4px 10px;max-width:470px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+#goal b{color:var(--accent-fg)}
+.hbtn{
+  font-family:var(--sans);font-size:11px;color:var(--text2);background:#fff;
+  border:1px solid var(--line);border-radius:6px;padding:4px 11px;cursor:pointer;
+  transition:background .15s,border-color .15s;white-space:nowrap;flex:none;
+}
+.hbtn:hover{background:var(--hover);border-color:#d5d5d5}
+.hbtn.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-fg);font-weight:600}
+#hud-right{margin-left:auto;display:flex;gap:8px;flex:none}
+
+#viewport{position:fixed;top:46px;left:0;right:0;bottom:34px;display:flex;align-items:center;justify-content:center;overflow:hidden}
+#scale{transform-origin:center center}
+.scene-fade{animation:sfade .2s ease both}
+@keyframes sfade{from{opacity:.5;transform:translateY(3px)}to{opacity:1;transform:none}}
+
+#caption{
+  position:fixed;left:0;right:0;bottom:0;height:34px;z-index:40;
+  display:flex;align-items:center;gap:16px;padding:0 16px;
+  background:#dfdfdf;border-top:1px solid var(--line);
+  font-size:10.5px;color:var(--muted);user-select:none;white-space:nowrap;overflow:hidden;
+}
+body.dark #caption{background:#1d1d1d;border-color:#333}
+#caption b{color:var(--text2);font-weight:600}
+#caption .mono{font-family:var(--mono)}
+
+/* ═══════════ Desk 窗口（1280×800 · 真比例 · Linux 客户端装饰）═══════════ */
+.desk{
+  width:1280px;height:800px;background:var(--list);border-radius:8px;overflow:hidden;
+  box-shadow:0 18px 50px rgba(0,0,0,.28),0 2px 8px rgba(0,0,0,.16);
+  display:flex;flex-direction:column;position:relative;font-size:13px;
+}
+.tbar{
+  height:34px;flex:none;background:var(--list);border-bottom:1px solid var(--line-soft);
+  display:flex;align-items:center;padding:0 12px;user-select:none;gap:10px;
+}
+.tbar-brand{font-size:12.5px;font-weight:600;color:var(--text2)}
+.tbar .demo-tag{
+  font-size:9.5px;color:var(--concept);background:var(--concept-bg);
+  border:1px solid var(--concept-line);border-radius:3px;padding:0 5px;font-weight:500;
+}
+.tbar-right{margin-left:auto;display:flex;gap:8px;align-items:center}
+.tbar-btn{width:12px;height:12px;border-radius:50%;background:#c8c8c8;cursor:pointer}
+.tbar-btn:hover{background:#b0b0b0}
+
+.dbody{flex:1;display:flex;min-height:0}
+
+/* 窄图标条（rail · 60px · 七枚） */
+.rail{
+  width:60px;flex:none;background:var(--rail);
+  display:flex;flex-direction:column;align-items:center;padding:10px 0;gap:4px;
+}
+.rail-spacer{height:10px}
+.rail-gap{height:10px}
+.rail-btn{
+  width:40px;height:40px;border-radius:8px;display:flex;align-items:center;justify-content:center;
+  color:var(--rail-idle);cursor:pointer;transition:background .15s,color .15s;position:relative;
+}
+.rail-btn:hover{background:var(--rail-hover)}
+.rail-btn.on{color:var(--accent)}
+.rail-btn svg{width:22px;height:22px}
+.rail-btn .num{
+  position:absolute;bottom:3px;right:4px;font-size:7.5px;color:var(--rail-idle);
+  font-family:var(--mono);line-height:1;
+}
+.rail-btn.on .num{color:var(--accent)}
+
+/* 左栏（280px） */
+.listcol{width:280px;flex:none;background:var(--list);display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line-soft)}
+.lc-search{margin:12px 12px 8px;display:flex;align-items:center;gap:6px;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:5px 9px}
+.lc-search .ico{width:13px;height:13px;flex:none;opacity:.45}
+.lc-search input{border:none;outline:none;background:transparent;font-size:12px;color:var(--text);width:100%;font-family:var(--sans)}
+.lc-search input::placeholder{color:var(--faint)}
+.lc-cap{padding:12px 14px 6px;font-size:9.5px;font-weight:600;letter-spacing:.12em;color:var(--faint);display:flex;align-items:center;gap:6px}
+.lc-cap .add{margin-left:auto;font-size:11px;color:var(--accent-fg);cursor:pointer;letter-spacing:0;font-weight:500}
+.lc-cap .add:hover{text-decoration:underline}
+.lc-list{flex:1;overflow-y:auto;min-height:0;padding:0 8px 14px}
+.lc-list::-webkit-scrollbar{width:0}
+.lrow{
+  display:flex;flex-direction:column;justify-content:center;gap:3px;min-height:52px;
+  padding:6px 10px;border-left:2px solid transparent;cursor:pointer;transition:background .14s;position:relative;
+}
+.lrow:hover{background:var(--hover)}
+.lrow.sel{background:var(--sel)}
+.lrow.sel::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:2px;background:var(--accent);border-radius:2px}
+.lrow .r1{display:flex;align-items:center;gap:6px}
+.lrow .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px;font-weight:500}
+.lrow.sel .nm{font-weight:600;color:var(--accent-fg)}
+.lrow .dot{width:7px;height:7px;border-radius:50%;flex:none}
+.lrow .dot.on{background:var(--ok)}
+.lrow .dot.off{background:var(--badge)}
+.lrow .dot.test{background:var(--warn)}
+.lrow .r2{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted)}
+.lrow .r2 .mono{font-family:var(--mono);font-size:10.5px;color:var(--faint)}
+.lrow .srvbadge{
+  font-size:10px;color:var(--accent-fg);background:var(--accent-soft);
+  border-radius:3px;padding:1px 4px;flex:none;max-width:90px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.legend{display:flex;flex-direction:column;gap:7px;padding:12px 14px;border-top:1px solid var(--line-soft)}
+.legend .li{display:flex;align-items:center;gap:8px;font-size:10.5px;color:var(--muted)}
+.legend .sw{width:10px;height:10px;border-radius:3px;flex:none}
+.legend .sw.desk{background:#5b6b7a}
+.legend .sw.srv{background:var(--accent)}
+.legend .sw.ssh{background:#b9b9b9;border:1px dashed #999}
+.legend .sw.gon{background:transparent;border:1.5px solid var(--accent);border-radius:50%}
+
+/* 主内容区 */
+.main{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--panel);position:relative;overflow:hidden}
+.pg{flex:1;display:flex;flex-direction:column;min-height:0}
+.pg-head{
+  height:56px;flex:none;display:flex;align-items:center;gap:12px;padding:0 20px;
+  border-bottom:1px solid var(--line-soft);background:var(--list);
+}
+.pg-title{font-size:14px;font-weight:600;display:flex;align-items:center;gap:8px}
+.pg-sub{font-size:11px;color:var(--muted);margin-top:2px}
+.pg-spacer{flex:1}
+.pg-body{flex:1;overflow-y:auto;min-height:0}
+.pg-body::-webkit-scrollbar{width:0}
+
+.primary{
+  font-family:var(--sans);font-size:12px;font-weight:600;color:#fff;background:var(--accent);
+  border:none;border-radius:6px;padding:7px 14px;cursor:pointer;transition:background .16s;white-space:nowrap;
+}
+.primary:hover{background:var(--accent-hover)}
+.primary:disabled{background:#c9c9c9;cursor:not-allowed}
+.ghost{
+  font-family:var(--sans);font-size:12px;color:var(--text2);background:#fff;
+  border:1px solid var(--line);border-radius:6px;padding:6px 13px;cursor:pointer;transition:background .15s,border-color .15s;white-space:nowrap;
+}
+.ghost:hover{background:var(--hover);border-color:#d5d5d5}
+.ghost.danger{color:var(--danger-fg);border-color:#f0c8c8}
+.ghost.danger:hover{background:var(--danger-soft)}
+
+.concept-tag{
+  font-size:9.5px;font-weight:500;color:var(--concept);background:var(--concept-bg);
+  border:1px solid var(--concept-line);border-radius:3px;padding:0 5px;letter-spacing:.03em;white-space:nowrap;
+}
+.chip{font-size:10px;border:1px solid var(--line);background:var(--panel);color:var(--text2);border-radius:4px;padding:1px 6px;white-space:nowrap}
+.chip.ok{border-color:#bfe8cf;background:var(--accent-soft);color:var(--accent-fg)}
+.chip.bad{border-color:#f3c1c1;background:var(--danger-soft);color:var(--danger-fg)}
+.chip.warn{border-color:#ecd9ae;background:var(--warn-soft);color:var(--warn)}
+.chip.mono{font-family:var(--mono);font-size:9.5px}
+.st-pill{font-size:10.5px;border-radius:4px;padding:2px 8px;white-space:nowrap}
+.st-pill.on{background:var(--accent-soft);color:var(--accent-fg)}
+.st-pill.off{background:var(--danger-soft);color:var(--danger-fg)}
+.st-pill.test{background:var(--warn-soft);color:var(--warn)}
+.demo-hl{outline:2px solid var(--accent)!important;outline-offset:2px;border-radius:8px}
+.concept-note{font-size:11px;color:#8a642b;line-height:1.6}
+
+/* ═══════════ 方案 D：连接拓扑 / 星图 ═══════════ */
+.starmap{flex:1;position:relative;min-height:0;overflow:hidden;
+  background:radial-gradient(900px 460px at 16% 46%, rgba(7,193,96,.055), transparent 62%), var(--panel)}
+.starmap svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+.node{cursor:pointer}
+.node .node-bg{fill:var(--panel);stroke:var(--line-strong);stroke-width:1.6;transition:stroke .18s,fill .18s}
+.node:hover .node-bg{stroke:var(--accent)}
+.node.sel .node-bg{stroke:var(--accent);stroke-width:2.4;fill:var(--accent-soft)}
+.node.off .node-bg{fill:#efefef;stroke:var(--faint);stroke-dasharray:4 4}
+body.dark .node.off .node-bg{fill:#2e2e2e;stroke:#555}
+.node .node-ic{stroke:var(--text2);fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;transition:stroke .18s}
+.node.sel .node-ic{stroke:var(--accent-fg)}
+.node text{fill:var(--text2);font-size:12px;font-weight:500;font-family:var(--sans)}
+.node.off text{fill:var(--faint)}
+.node .node-sub{fill:var(--faint);font-size:9.5px;font-family:var(--mono)}
+.node .halo{fill:none;stroke:var(--accent);stroke-width:1.4;opacity:0;transition:opacity .18s}
+.node.demo-hl .halo{opacity:.9}
+.pulse-ring{fill:none;stroke:var(--accent);stroke-width:1.2;transform-box:fill-box;transform-origin:center;animation:nodering 2.8s ease-out infinite}
+.node.testing .node-bg{stroke:var(--warn);stroke-dasharray:5 7;animation:dashmove .9s linear infinite}
+.link{fill:none;stroke:var(--line-strong);stroke-width:1.4}
+.link.hot{stroke:var(--accent);stroke-dasharray:7 5;animation:dashmove 1.6s linear infinite;opacity:.9}
+.link.cold{stroke-dasharray:3 5;opacity:.45}
+body.dark .link{stroke:#4a4a4a}
+@keyframes nodering{0%{transform:scale(.9);opacity:.55}70%{opacity:0}100%{transform:scale(1.55);opacity:0}}
+@keyframes dashmove{to{stroke-dashoffset:-24}}
+.map-panel{
+  position:absolute;top:0;right:0;bottom:0;width:376px;background:var(--panel);z-index:6;
+  border-left:1px solid var(--line);box-shadow:-12px 0 32px rgba(0,0,0,.10);
+  display:flex;flex-direction:column;animation:slidein .2s ease both;
+}
+@keyframes slidein{from{transform:translateX(22px);opacity:.4}to{transform:none;opacity:1}}
+.mp-head{height:52px;flex:none;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--line-soft);background:var(--list)}
+.mp-head .t{font-size:13.5px;font-weight:600;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mp-x{width:26px;height:26px;border-radius:6px;display:flex;align-items:center;justify-content:center;color:var(--muted);cursor:pointer;font-size:14px}
+.mp-x:hover{background:var(--hover);color:var(--text)}
+.mp-body{flex:1;overflow-y:auto;padding:16px 18px 22px}
+.mp-body::-webkit-scrollbar{width:0}
+.mp-sec{margin-bottom:18px}
+.mp-sec .lbl{font-size:9.5px;font-weight:600;letter-spacing:.12em;color:var(--faint);margin-bottom:8px}
+.kv{display:flex;font-size:12px;padding:5px 0;line-height:1.5}
+.kv .k{width:86px;flex:none;color:var(--muted);font-size:11.5px;padding-top:1px}
+.kv .v{flex:1;min-width:0;color:var(--text);word-break:break-all}
+.kv .v.mono{font-family:var(--mono);font-size:11px;color:var(--text2)}
+.mp-acts{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+
+/* ═══════════ 方案 E：硬件机架 / 设备墙 ═══════════ */
+.rack{flex:1;overflow-y:auto;min-height:0;padding:18px 20px 20px}
+.rack-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:14px}
+.unit{
+  position:relative;display:flex;align-items:center;gap:14px;border:1px solid var(--line-strong);border-radius:10px;
+  background:linear-gradient(180deg,var(--panel),var(--panel-alt));padding:12px 14px;cursor:pointer;
+  transition:transform .2s ease,box-shadow .2s ease,border-color .2s;box-shadow:0 1px 2px rgba(0,0,0,.05);
+}
+.unit:hover{transform:translateY(-2px);border-color:#d5d5d5}
+.unit.sel{border-color:var(--accent);transform:translateY(-3px);box-shadow:0 10px 24px rgba(7,193,96,.14),0 2px 6px rgba(0,0,0,.08)}
+.unit.off{filter:saturate(.35);opacity:.8}
+.leds{display:flex;flex-direction:column;gap:6px;flex:none}
+.led{width:8px;height:8px;border-radius:50%;background:#c9c9c9;transition:background .2s}
+.led.p.on{background:var(--ok);box-shadow:0 0 7px rgba(7,156,80,.75)}
+.led.l.on{background:var(--accent);animation:ledblink 2.4s ease-in-out infinite}
+.led.a.on{background:#ffd76a;animation:ledact .85s ease-in-out infinite}
+.unit.off .led.p{background:#d78a8a}
+.unit.off .led.l,.unit.off .led.a{background:#4a4a4a}
+@keyframes ledblink{0%,100%{opacity:1}50%{opacity:.3}}
+@keyframes ledact{0%,100%{opacity:.12}35%{opacity:1}}
+.vents{flex:1;height:36px;display:flex;align-items:center}
+.vents i{display:block;width:100%;height:2px;background:var(--line-strong);margin:3px 0;border-radius:1px}
+.u-mid{min-width:0;flex:none;width:150px}
+.u-name{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.u-host{font-family:var(--mono);font-size:10px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.u-side{display:flex;flex-direction:column;gap:6px;align-items:flex-end;flex:none}
+.unit.empty{border-style:dashed;justify-content:center;color:var(--faint);font-size:12px;background:transparent;box-shadow:none}
+.unit.empty:hover{border-color:var(--accent);color:var(--accent-fg)}
+.strip{border-top:1px solid var(--line-soft);background:var(--list);padding:13px 20px;display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap}
+.strip .sv{flex:1;min-width:260px}
+.strip .acts{display:flex;gap:8px;flex-wrap:wrap}
+
+/* ═══════════ 方案 F：控制塔 / 任务指挥舱 ═══════════ */
+.cockpit-body{flex:1;display:flex;min-height:0}
+.squad{width:152px;flex:none;border-right:1px solid var(--line-soft);padding:10px 8px;display:flex;flex-direction:column;gap:4px;background:var(--list);overflow-y:auto}
+.squad::-webkit-scrollbar{width:0}
+.squad-item{display:flex;align-items:center;gap:8px;padding:9px 10px;border-radius:7px;cursor:pointer;font-size:12px;transition:background .15s;position:relative}
+.squad-item:hover{background:var(--hover)}
+.squad-item.sel{background:var(--sel);font-weight:600}
+.squad-item.sel::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:2px;background:var(--accent);border-radius:2px}
+.squad-item .dot{width:7px;height:7px;border-radius:50%;flex:none}
+.squad-item .dot.on{background:var(--ok)}
+.squad-item .dot.off{background:var(--badge)}
+.squad-item .dot.test{background:var(--warn)}
+.squad-item .sub{font-family:var(--mono);font-size:9px;color:var(--faint);margin-left:auto}
+.stage{flex:1;position:relative;display:flex;align-items:center;justify-content:center;min-width:0;
+  background:radial-gradient(560px 320px at 50% 44%, rgba(7,193,96,.05), transparent 64%), var(--panel)}
+.stage svg{width:min(400px,86%);height:min(400px,86%)}
+.stage-name{position:absolute;top:16px;left:0;right:0;text-align:center;font-size:16px;font-weight:600}
+.stage-sub{position:absolute;top:40px;left:0;right:0;text-align:center;font-size:11px;color:var(--muted)}
+.stage-pill{position:absolute;bottom:18px;left:50%;transform:translateX(-50%);display:flex;gap:8px}
+.radar-ring{fill:none;stroke:var(--line);stroke-width:1}
+.radar-ring.dim{stroke:var(--line-soft)}
+.radar-sweep{transform-box:fill-box;transform-origin:center;animation:sweep 4s linear infinite}
+@keyframes sweep{to{transform:rotate(360deg)}}
+.radar-pulse{fill:none;stroke:var(--accent);stroke-width:1.3;transform-box:fill-box;transform-origin:center;animation:nodering 2.8s ease-out infinite}
+.radar-glyph{stroke:var(--text2);fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.matrix{width:302px;flex:none;border-left:1px solid var(--line-soft);padding:14px 16px;display:flex;flex-direction:column;gap:12px;overflow-y:auto}
+.matrix::-webkit-scrollbar{width:0}
+.contract-banner{font-size:11px;border-radius:7px;padding:8px 11px;line-height:1.55;border:1px solid var(--line);color:var(--text2);background:var(--surface)}
+.contract-banner.ok{border-color:#bfe8cf;background:var(--accent-soft);color:var(--accent-fg)}
+.contract-banner.bad{border-color:#f3c1c1;background:var(--danger-soft);color:var(--danger-fg)}
+.matrix .lbl{font-size:9.5px;font-weight:600;letter-spacing:.12em;color:var(--faint)}
+.cap-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:6px}
+.cap-cell{border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:11px;display:flex;align-items:center;gap:6px;color:var(--faint)}
+.cap-cell .tick{width:12px;height:12px;flex:none;border-radius:3px;border:1px solid var(--line-strong);display:flex;align-items:center;justify-content:center;font-size:8px}
+.cap-cell.on{border-color:#bfe8cf;background:var(--accent-soft);color:var(--accent-fg)}
+.cap-cell.on .tick{background:var(--accent);border-color:var(--accent);color:#fff}
+.cap-cell.gon{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-fg)}
+.cap-cell.gon .tick{background:var(--accent);border-color:var(--accent);color:#fff}
+.cap-cell.no{border-color:#f3c1c1;background:var(--danger-soft);color:var(--danger-fg)}
+.cockpit-foot{border-top:1px solid var(--line-soft);display:flex;gap:18px;padding:10px 18px;align-items:center;background:var(--list)}
+.events{flex:1;display:flex;flex-direction:column;gap:3px;min-width:0}
+.ev{font-size:11px;color:var(--muted);display:flex;gap:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ev .t{font-family:var(--mono);font-size:10px;color:var(--faint);flex:none}
+.quick-acts{display:flex;gap:8px;flex:none}
+
+/* ═══════════ 方案 G：服务器卡组 / 空间切换 ═══════════ */
+.deck-wrap{flex:1;position:relative;display:flex;align-items:center;justify-content:center;perspective:1500px;min-height:0;
+  background:radial-gradient(640px 300px at 50% 62%, rgba(7,193,96,.05), transparent 60%), var(--panel)}
+.deck{position:relative;width:500px;height:330px;transform-style:preserve-3d;flex:none}
+.dcard{
+  position:absolute;inset:0;border-radius:14px;border:1px solid var(--line-strong);
+  background:linear-gradient(165deg,var(--panel),var(--panel-alt));
+  box-shadow:0 14px 34px rgba(0,0,0,.14);cursor:pointer;padding:18px 20px;
+  transition:transform .26s ease,opacity .26s ease,box-shadow .26s ease,border-color .26s ease;
+  display:flex;flex-direction:column;transform-origin:center center;
+}
+.dcard.sel{border-color:var(--accent);box-shadow:0 22px 50px rgba(7,193,96,.18),0 4px 12px rgba(0,0,0,.16)}
+.dcard.off{filter:saturate(.4)}
+.dcard-top{display:flex;align-items:center;gap:10px}
+.dcard-top .nm{font-size:15px;font-weight:600;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dcard .idx{font-family:var(--mono);font-size:10px;color:var(--faint)}
+.dcard .host{font-family:var(--mono);font-size:10.5px;color:var(--muted);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dcard .dev{flex:1;display:flex;align-items:center;justify-content:center}
+.dcard .dev svg{width:210px;height:120px}
+.dcard .chips{display:flex;gap:6px;flex-wrap:wrap}
+.deck-arrow{
+  position:absolute;top:50%;transform:translateY(-50%);z-index:9;width:34px;height:34px;border-radius:50%;
+  border:1px solid var(--line);background:var(--panel);color:var(--text2);font-size:15px;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;transition:background .15s,border-color .15s;
+}
+.deck-arrow:hover{background:var(--hover);border-color:#d5d5d5}
+.deck-arrow.l{left:16px}
+.deck-arrow.r{right:16px}
+.deck-arrow.dis{opacity:.35;pointer-events:none}
+
+/* ═══════════ 表单（添加/编辑服务器 · SSH 元素）═══════════ */
+.form-card{border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:18px 20px;max-width:560px}
+.form-card.wide{max-width:640px}
+.f-title{font-size:14px;font-weight:600;display:flex;align-items:center;gap:8px;margin-bottom:4px}
+.f-note{font-size:11px;color:var(--muted);line-height:1.6;margin-bottom:16px}
+.field{margin-bottom:14px}
+.field label{display:block;font-size:11px;color:var(--muted);margin-bottom:6px;line-height:1.4}
+.field label .hint{color:var(--faint);font-weight:400}
+.field input,.field select,.field textarea{
+  width:100%;border:1px solid var(--line);border-radius:6px;background:var(--surface);
+  padding:7px 10px;font-size:12.5px;color:var(--text);outline:none;font-family:var(--sans);
+}
+.field input:focus,.field select:focus,.field textarea:focus{border-color:var(--accent)}
+.field textarea{font-family:var(--mono);font-size:11.5px;resize:vertical;min-height:64px;white-space:pre}
+.field input[readonly]{background:#efefef;color:var(--text2)}
+body.dark .field input[readonly]{background:#303030}
+.field .sub{font-size:10.5px;color:var(--faint);margin-top:5px;line-height:1.5}
+.token-row{display:flex;gap:8px;align-items:stretch}
+.token-row input{flex:1;font-family:var(--mono);font-size:11.5px;letter-spacing:.05em}
+.mini-btn{
+  font-size:11px;color:var(--text2);background:#fff;border:1px solid var(--line);border-radius:6px;
+  padding:0 12px;cursor:pointer;white-space:nowrap;transition:background .15s;
+}
+.mini-btn:hover{background:var(--hover)}
+.test-result{
+  display:none;font-size:11.5px;border-radius:6px;padding:8px 11px;margin-bottom:14px;line-height:1.6;
+}
+.test-result.on{display:block;animation:fade .16s ease both}
+.test-result.ok{background:var(--accent-soft);color:var(--accent-fg);border:1px solid #bfe8cf}
+.test-result.bad{background:var(--danger-soft);color:var(--danger-fg);border:1px solid #f3c1c1}
+.test-result.warn{background:var(--warn-soft);color:var(--warn);border:1px solid #ecd9ae}
+.form-acts{display:flex;gap:8px;margin-top:18px}
+.ref-line{font-size:11px;color:var(--muted);line-height:1.6}
+.ref-line b{color:var(--text2);font-weight:600}
+.err-line{font-size:11.5px;color:var(--danger-fg);background:var(--danger-soft);border:1px solid #f3c1c1;border-radius:6px;padding:8px 11px;margin-bottom:12px;line-height:1.6;display:none}
+.err-line.on{display:block;animation:fade .16s ease both}
+
+/* ── 元素库（组 → 包 → 详情） ── */
+.elem-main{flex:1;display:flex;min-height:0}
+.elem-mid{width:236px;flex:none;border-right:1px solid var(--line-soft);display:flex;flex-direction:column;min-height:0;background:var(--panel)}
+.elem-mid .lc-list{padding:0 6px 14px}
+.elem-mid .row-min{
+  display:flex;align-items:center;gap:7px;padding:7px 10px;border-radius:6px;cursor:pointer;
+  transition:background .14s;font-size:12px;position:relative;
+}
+.elem-mid .row-min:hover{background:var(--hover)}
+.elem-mid .row-min.sel{background:var(--sel)}
+.elem-mid .row-min.sel::before{content:"";position:absolute;left:0;top:7px;bottom:7px;width:2px;background:var(--accent);border-radius:2px}
+.elem-mid .row-min .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.elem-mid .row-min .ct{font-size:10px;color:var(--faint);font-variant-numeric:tabular-nums}
+.elem-mid .row-min .secret-dot{width:6px;height:6px;border-radius:50%;background:var(--accent);flex:none}
+.elem-mid .row-min .secret-dot.off{background:#d8d8d8}
+.elem-detail{flex:1;overflow-y:auto;min-width:0;padding:20px 24px 28px}
+.elem-detail::-webkit-scrollbar{width:0}
+.secret-pick{display:flex;gap:8px;align-items:center}
+.secret-pick select{max-width:340px}
+.secret-state{font-size:10.5px;color:var(--muted);line-height:1.5}
+.secret-state b{color:var(--text2)}
+.saved-banner{
+  font-size:11px;color:var(--accent-fg);background:var(--accent-soft);border:1px solid #bfe8cf;
+  border-radius:6px;padding:8px 11px;margin-bottom:14px;line-height:1.6;display:none;
+}
+.saved-banner.on{display:block;animation:fade .16s ease both}
+
+/* ── 新建会话盘面 ── */
+.board{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:30px;background:var(--chat)}
+.board-card{
+  width:480px;background:var(--panel);border:1px solid var(--line);border-radius:12px;
+  padding:26px 28px;box-shadow:0 2px 10px rgba(0,0,0,.06);display:flex;flex-direction:column;gap:14px;
+}
+.board .kicker{font-size:9.5px;font-weight:600;letter-spacing:.14em;color:var(--faint);text-transform:uppercase}
+.board .bt{font-size:16px;font-weight:600;margin-top:2px;margin-bottom:6px}
+.board .f-note{font-size:11px;color:var(--muted);line-height:1.6}
+.switch-row{display:flex;align-items:center;gap:10px;font-size:12.5px;cursor:pointer;user-select:none}
+.switch{width:34px;height:20px;border-radius:10px;background:#d8d8d8;position:relative;transition:background .18s;flex:none;display:inline-block}
+.switch::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:left .18s;box-shadow:0 1px 2px rgba(0,0,0,.2)}
+.switch.on{background:var(--accent)}
+.switch.on::after{left:16px}
+.switch.dis{opacity:.45;cursor:not-allowed}
+.switch-note{font-size:10.5px;color:var(--faint);line-height:1.5;margin-top:-4px}
+
+/* ── 聊天（右栏 · 链路收尾） ── */
+.chat-main{flex:1;display:flex;flex-direction:column;min-height:0;background:var(--chat)}
+.chat-head{
+  height:48px;flex:none;display:flex;align-items:center;gap:9px;padding:0 14px;
+  background:var(--list);border-bottom:1px solid var(--line-soft);
+}
+.chat-title{font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.env-chip{
+  margin-left:auto;display:flex;align-items:center;gap:5px;flex:none;font-size:11px;color:var(--accent-fg);
+  border:1px solid var(--accent);background:var(--accent-soft);border-radius:5px;padding:3px 9px;font-weight:600;
+}
+.msg-area{flex:1;overflow-y:auto;padding:14px 0;display:flex;flex-direction:column;gap:10px}
+.msg-area::-webkit-scrollbar{width:0}
+.bubble-row{display:flex;padding:2px 16px}
+.bubble-row.me{justify-content:flex-end}
+.avatar{width:32px;height:32px;border-radius:6px;flex:none;margin-top:2px;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;color:#fff}
+.avatar.ai{background:#7ba7d7}
+.avatar.me{background:#5b6b7a}
+.bubble{max-width:520px;min-width:0;border-radius:8px;padding:9px 13px;font-size:12.5px;line-height:1.65;white-space:pre-wrap;word-break:break-word}
+.bubble.other{background:var(--bubble-other);border:1px solid var(--line-soft);color:var(--text)}
+.bubble.me{background:var(--bubble-me);color:#0d3d1e}
+.composer-card{background:var(--panel);border:1px solid var(--line-soft);border-radius:10px;margin:0 14px 14px;padding:10px 12px;font-size:11.5px;color:var(--faint);text-align:center}
+
+/* ── 弹层（居中 modal） ── */
+.modal-scrim{position:absolute;inset:0;background:rgba(0,0,0,.28);z-index:20;display:flex;align-items:center;justify-content:center;animation:fade .16s ease both}
+.modal{
+  width:520px;max-height:640px;background:var(--panel);border-radius:12px;box-shadow:0 18px 50px rgba(0,0,0,.3);
+  display:flex;flex-direction:column;overflow:hidden;animation:pop .18s ease both;
+}
+@keyframes pop{from{transform:translateY(8px) scale(.98);opacity:.5}to{transform:none;opacity:1}}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+.modal-head{height:52px;flex:none;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--line-soft);background:var(--list)}
+.modal-head .t{font-size:13.5px;font-weight:600;flex:1}
+.modal-body{flex:1;overflow-y:auto;padding:18px 20px 20px}
+.modal-body::-webkit-scrollbar{width:0}
+
+/* ── toast / 提示胶囊 / 高亮 ── */
+#toast{
+  position:fixed;left:50%;top:60px;transform:translateX(-50%) translateY(-8px);z-index:70;
+  background:#1a1a1a;color:#fff;font-size:12px;padding:8px 18px;border-radius:6px;
+  opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;max-width:640px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+#toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+#toast.err{background:#8c1f1f}
+#hint-pill{
+  position:fixed;left:50%;bottom:66px;transform:translateX(-50%);z-index:46;
+  background:#1a1a1a;color:#fff;font-size:12px;padding:8px 18px;border-radius:20px;
+  display:none;align-items:center;gap:8px;white-space:nowrap;pointer-events:none;box-shadow:0 4px 14px rgba(0,0,0,.25);
+}
+#hint-pill.on{display:flex;animation:sfade .22s ease both}
+#hint-pill b{color:#7ee2a8;font-weight:600}
+#demo-next{
+  position:fixed;left:50%;bottom:46px;transform:translateX(-50%);z-index:46;display:none;
+  font-family:var(--sans);font-size:11.5px;color:#fff;background:var(--accent);border:none;
+  border-radius:6px;padding:6px 16px;cursor:pointer;box-shadow:0 4px 12px rgba(7,193,96,.35);
+}
+#demo-next.on{display:block;animation:sfade .22s ease both}
+.pulse{outline:2px solid var(--accent)!important;outline-offset:2px;border-radius:8px;animation:pulse 1.3s ease-in-out infinite;z-index:5}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(7,193,96,.35)}55%{box-shadow:0 0 0 9px rgba(7,193,96,0)}}
+
+/* 减少动态：一刀切，动画全部让位 */
+@media (prefers-reduced-motion: reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important}
+}
+</style>
+</head>
+<body>
+
+<div id="hud">
+  <span id="hud-title">服务器管理 · 实验室方案 D/E/F/G</span>
+  <span id="hud-sub">第七个 rail 菜单 · 概念方案 · 尚未实现</span>
+  <div class="scheme-tabs">
+    <button class="stab" data-scheme="D"><span class="k">1</span>D 连接拓扑 · 星图</button>
+    <button class="stab" data-scheme="E"><span class="k">2</span>E 硬件机架 · 设备墙</button>
+    <button class="stab" data-scheme="F"><span class="k">3</span>F 控制塔 · 指挥舱</button>
+    <button class="stab" data-scheme="G"><span class="k">4</span>G 服务器卡组 · 空间切换</button>
+  </div>
+  <span id="goal"></span>
+  <span id="hud-right">
+    <button class="hbtn" id="btn-theme" title="深浅色（T）">◐ 深色</button>
+    <button class="hbtn" id="btn-demo">▶ 演示链路</button>
+    <button class="hbtn" id="btn-sem">语义对照</button>
+  </span>
+</div>
+
+<div id="viewport"><div id="scale"><div class="desk scene-fade" id="desk"></div></div></div>
+
+<div id="caption">
+  <span><b>键盘</b> <span class="mono">1/2/3/4</span> 切方案 · <span class="mono">T</span> 深浅色 · <span class="mono">Esc</span> 关闭 · <span class="mono">→</span> 演示下一步</span>
+  <span>骨架照 Desk：窄图标条 60px → 列表 280px → 主内容区 · 默认皮 token 逐值复刻</span>
+  <span>数据全部本地预置 · 无外部资源 · <b>所有新增界面均为概念方案 · 尚未实现</b></span>
+</div>
+
+<div id="toast"></div>
+<div id="hint-pill"></div>
+<button id="demo-next">下一步 →</button>
+
+<script>
+"use strict";
+/* ══════════════════════ 数据（全部本地预置） ══════════════════════ */
+
+/* Nous 服务器连接配置 —— 属于 Desk（地址 + token 都在客户端） */
+var SERVERS = [
+  { id:'home',  name:'家里 · j1900', host:'http://192.168.1.7:4789', token:'sk-9f3c…e2a1',
+    online:true, testing:false, contract:'v1', caps:12, capsState:'ok',
+    gondo:true, gondoReason:'', isDefault:true, ssh:'j1900-ssh', note:'desktop.toml 那台' },
+  { id:'lab',   name:'实验室两台', host:'http://10.0.0.51:4789', token:'sk-51aa…77c9',
+    online:true, testing:false, contract:'v1', caps:9, capsState:'ok',
+    gondo:false, gondoReason:'该服务器的 Gondolin 扩展未接入', isDefault:false, ssh:'lab-ssh', note:'内网第二台' },
+  { id:'cloud', name:'云端评审', host:'http://rg-workspace:4789', token:'—',
+    online:false, testing:false, contract:null, caps:0, capsState:'probe',
+    gondo:null, gondoReason:'离线：能力探测未执行', isDefault:false, ssh:'review-ssh', note:'workspace 主机名' }
+];
+
+/* SSH 机器 = 执行环境连接信息（元素库「SSH 配置」组里的元素） */
+var SSH = [
+  { id:'j1900-ssh', alias:'j1900', user:'nous', host:'192.168.1.7', port:22, cwd:'/opt/Nous/content',
+    secret:'secret://ssh-keys/j1900-ed25519', ready:true,
+    refs:{ servers:['home'], templates:['review-flow'] } },
+  { id:'lab-ssh', alias:'lab-51', user:'pi', host:'10.0.0.51', port:2222, cwd:'/srv/lab',
+    secret:'secret://ssh-keys/lab-ed25519', ready:true,
+    refs:{ servers:['lab'], templates:[] } },
+  { id:'review-ssh', alias:'review', user:'ci', host:'rg-workspace', port:22, cwd:'/workspaces/review',
+    secret:null, ready:false,
+    refs:{ servers:['cloud'], templates:[] } },
+  { id:'old-ssh', alias:'退役机', user:'root', host:'10.0.0.9', port:22, cwd:'/tmp',
+    secret:null, ready:false,
+    refs:{ servers:[], templates:[] } }
+];
+
+/* 受保护 secret（私钥/token 存内核，元素正文只有引用） */
+var SECRETS = [
+  { id:'secret://ssh-keys/j1900-ed25519', kind:'ed25519 私钥', created:'2026-11-01', note:'只写不读 · 值在内核 0600' },
+  { id:'secret://ssh-keys/lab-ed25519',   kind:'ed25519 私钥', created:'2026-11-12', note:'只写不读 · 值在内核 0600' }
+];
+
+var TEMPLATES = [
+  { id:'review-flow', name:'评审流', server:'home', machine:'j1900-ssh', cwd:'/opt/Nous/content', gondo:true }
+];
+
+var SESSIONS = [
+  { id:1, name:'多服务器导览', srv:'home', time:'14:02', prev:'工具卡片展开后的执行环境…' },
+  { id:2, name:'评审流 · 前端', srv:'home', time:'11:40', prev:'先拉日志再读文件…' },
+  { id:3, name:'实验室 · 编译', srv:'lab', time:'昨天', prev:'交叉编译 arm64…' }
+];
+
+/* 元素库既有分组（示意，SSH 配置组是新增的） */
+var GROUPS = [
+  { id:'frontend', name:'前端', count:1, concept:false, note:'' },
+  { id:'backend',  name:'后端', count:1, concept:false, note:'' },
+  { id:'sources',  name:'订阅源', count:1, concept:false, note:'含 1 颗凭证包' },
+  { id:'ssh',      name:'SSH 配置', count:4, concept:true, note:'执行环境连接信息 · 复用给服务器与会话' }
+];
+var PKGS = {
+  frontend:[ {id:'react-rules', name:'React 规则'} ],
+  backend:[ {id:'api-errors', name:'API 错误码'} ],
+  sources:[ {id:'github-creds', name:'GitHub 凭证包', cred:true} ]
+};
+
+/* 方案 F 能力矩阵的固定能力名（Gondolin 格单独判定） */
+var CAPS = ['工具触发','元素库','数据','模板','技能','扩展','订阅源','Gondolin'];
+
+/* 方案 F 事件流（按服务器预置） */
+var EVENTS = {
+  home:[
+    { t:'14:02', txt:'连接成功 · GET /v1/device 200 · 18ms' },
+    { t:'13:58', txt:'capabilities 已返回 · 12 项' },
+    { t:'13:55', txt:'启动探测 · contract v1 匹配' }
+  ],
+  lab:[
+    { t:'12:31', txt:'连接成功 · GET /v1/device 200 · 22ms' },
+    { t:'12:30', txt:'capabilities 已返回 · 9 项' },
+    { t:'12:28', txt:'Gondolin 扩展探测：未接入（保持不可用）' }
+  ],
+  cloud:[
+    { t:'昨天 22:10', txt:'连接超时 · 已标记离线' },
+    { t:'昨天 22:09', txt:'探测中…（未完成）' },
+    { t:'11-20 09:12', txt:'最后一次在线 · contract v1' }
+  ]
+};
+
+/* ══════════════════════ 状态 ══════════════════════ */
+var S = {
+  scheme:'D',
+  view:'servers',            /* servers | elements | newchat | chat */
+  selServer:'home',
+  mapSel:null,              /* 方案 D：星图选中节点 {kind,id} */
+  serverForm:null,          /* null | {mode:'new'|'edit', id} */
+  serverDraft:null,
+  testState:{},             /* formKey -> 'testing'|'ok'|'bad'|'warn' */
+  sshGroup:'ssh',
+  sshSel:'j1900-ssh',
+  sshForm:null,             /* null | 'new' */
+  sshDraft:{ alias:'', user:'', host:'', port:22, cwd:'', secret:'' },
+  sshSavedBanner:false,
+  sshErr:'',
+  nc:{ name:'', server:'home', machine:'j1900-ssh', cwd:'/opt/Nous/content', gondo:false },
+  tplModal:false,
+  semModal:false,
+  dark:false,
+  demo:null,                /* {step:0} 演示链路 */
+  toastTimer:null
+};
+
+var GOALS = {
+  D:'<b>D · 连接拓扑 / 星图</b>：Desk→服务器→SSH→Gondolin 的隶属关系画成一张活的星图 —— 适合想一眼看清「谁连着谁」的人。',
+  E:'<b>E · 硬件机架 / 设备墙</b>：每台服务器是一台带状态灯与槽位的硬件单元 —— 适合喜欢设备质感、按机架巡检的人。',
+  F:'<b>F · 控制塔 / 任务指挥舱</b>：当前服务器占满主舞台，脉冲、能力矩阵、事件流环绕 —— 适合聚焦单台服务器深度运维的人。',
+  G:'<b>G · 服务器卡组 / 空间切换</b>：设备卡组横向铺开，当前服务器前推、其余退后，切换连贯 —— 适合服务器多、喜欢空间感切换的人。'
+};
+
+/* ══════════════════════ 工具 ══════════════════════ */
+function $(id){ return document.getElementById(id); }
+function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function serverById(id){ for(var i=0;i<SERVERS.length;i++) if(SERVERS[i].id===id) return SERVERS[i]; return null; }
+function sshById(id){ for(var i=0;i<SSH.length;i++) if(SSH[i].id===id) return SSH[i]; return null; }
+function toast(msg, isErr){
+  var t = $('toast');
+  t.textContent = msg;
+  t.className = 'on' + (isErr?' err':'');
+  clearTimeout(S.toastTimer);
+  S.toastTimer = setTimeout(function(){ t.className = ''; }, 2600);
+}
+function secretLabel(id){
+  for(var i=0;i<SECRETS.length;i++) if(SECRETS[i].id===id) return SECRETS[i];
+  return null;
+}
+function maskToken(t){
+  if(!t || t.length<=8) return t;
+  return t.slice(0,6) + '…' + t.slice(-4);
+}
+function serverIndex(id){ for(var i=0;i<SERVERS.length;i++) if(SERVERS[i].id===id) return i; return -1; }
+
+/* ══════════════════════ rail 图标（照 crates/nousdesk/src/rail_icons.rs） ══════════════════════ */
+var ICONS = {
+  chats:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5.4 8.4a6.6 6.6 0 0 1 13.2 0v7.2a3.6 3.6 0 0 1-3.6 3.6H9a3.6 3.6 0 0 1-3.6-3.6V8.4Z"/><circle cx="9.6" cy="11.6" r="1.05" fill="currentColor" stroke="none"/><circle cx="14.2" cy="11.6" r="1.05" fill="currentColor" stroke="none"/><path d="M9.4 15.6h5.2" opacity="0.6"/><path d="M20.2 10.6h1.6v3.4h-1.6" opacity="0.75"/></svg>',
+  templates:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="6.4" y="6.4" width="11.2" height="11.2" rx="1.4"/><path d="M4.5 9.20H6.4M17.6 9.20H19.5M4.5 12.00H6.4M17.6 12.00H19.5M4.5 14.80H6.4M17.6 14.80H19.5"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg>',
+  triggers:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="6.4" cy="12" r="2.6"/><path d="M10.4 8.2a5.4 5.4 0 0 1 0 7.6" opacity="0.9"/><path d="M13.6 6a9 9 0 0 1 0 12" opacity="0.7"/><path d="M16.8 3.8a12.6 12.6 0 0 1 0 16.4" opacity="0.45"/></svg>',
+  resources:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3.6" width="16" height="16.8" rx="1.6"/><path d="M4 9.2h16M4 14.8h16"/><circle cx="6.6" cy="6.4" r="0.75" fill="currentColor" stroke="none"/><circle cx="6.6" cy="12" r="0.75" fill="currentColor" stroke="none"/><circle cx="6.6" cy="17.6" r="0.75" fill="currentColor" stroke="none"/><path d="M10 6.4h7M10 12h7M10 17.6h4.6" opacity="0.55"/></svg>',
+  elements:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="9" r="4.0"/><circle cx="9" cy="9" r="2.25"/><path d="M12.90 9.00L14.25 9.00M11.43 12.05L12.27 13.10M8.13 12.80L7.83 14.12M5.49 10.69L4.27 11.28M5.49 7.31L4.27 6.72M8.13 5.20L7.83 3.88M11.43 5.95L12.27 4.90" stroke-width="2.8"/><path d="M15.4 12.6 19.4 16.6"/><circle cx="20.4" cy="17.6" r="2.2"/><path d="M16.6 14 18 12.6" opacity="0.6"/><path d="M6.4 18.4 8.6 20.6" opacity="0.5"/><circle cx="5.4" cy="17.4" r="0.9" fill="currentColor" stroke="none"/></svg>',
+  data:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.4c4.6 0 8.2 1.3 8.2 3s-3.6 3-8.2 3-8.2-1.3-8.2-3 3.6-3 8.2-3Z"/><path d="M3.8 6.4v11.2c0 1.7 3.6 3 8.2 3s8.2-1.3 8.2-3V6.4"/><path d="M3.8 12c0 1.7 3.6 3 8.2 3s8.2-1.3 8.2-3"/></svg>',
+  servers:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3.8" width="16" height="5" rx="1.3"/><rect x="4" y="10.4" width="16" height="5" rx="1.3"/><rect x="4" y="17" width="16" height="4.2" rx="1.3"/><circle cx="7.2" cy="6.3" r="0.8" fill="currentColor" stroke="none"/><circle cx="7.2" cy="12.9" r="0.8" fill="currentColor" stroke="none"/><circle cx="7.2" cy="19.1" r="0.8" fill="currentColor" stroke="none"/><path d="M11 6.3h6M11 12.9h6" opacity="0.65"/></svg>'
+};
+var RAIL = [
+  { id:'chats',     view:'chat',     label:'聊天', num:'01' },
+  { id:'templates', view:'elements', label:'模板', num:'02' },
+  { id:'triggers',  view:null,       label:'触发器 · 能力未开', num:'03', off:true },
+  { id:'resources', view:null,       label:'资源 · 能力未开', num:'04', off:true },
+  { id:'elements',  view:'elements', label:'元素库', num:'05', demo:'rail-elements' },
+  { id:'data',      view:null,       label:'数据 · 能力未开', num:'06', off:true },
+  { id:'servers',   view:'servers',  label:'服务器（概念方案）', num:'07', concept:true, demo:'rail-servers' }
+];
+
+/* ══════════════════════ 渲染 ══════════════════════ */
+function r(){
+  renderHUD();
+  renderDesk();
+}
+
+function renderHUD(){
+  var tabs = document.querySelectorAll('.stab');
+  for(var i=0;i<tabs.length;i++){
+    tabs[i].className = 'stab' + (tabs[i].getAttribute('data-scheme')===S.scheme?' on':'');
+  }
+  $('goal').innerHTML = GOALS[S.scheme];
+  $('btn-theme').textContent = S.dark ? '◑ 浅色' : '◐ 深色';
+}
+
+function renderDesk(){
+  syncNcFromDOM();
+  var desk = $('desk');
+  desk.innerHTML = tbarHTML() + '<div class="dbody">' + railHTML() + listColHTML() + mainHTML() + overlaysHTML() + '</div>';
+  var ncsel = $('nc-server');
+  if(ncsel) ncsel.addEventListener('change', function(){ S.nc.server = this.value; r(); });
+  applyDemoHighlight();
+}
+
+function syncNcFromDOM(){
+  /* 输入值在重渲染前收进状态 —— 否则开关一拨、已输入的名称就没了 */
+  if(S.view!=='newchat') return;
+  var n=$('nc-name'); if(n) S.nc.name = n.value;
+  var s=$('nc-server'); if(s) S.nc.server = s.value;
+  var m=$('nc-machine'); if(m) S.nc.machine = m.value;
+  var c=$('nc-cwd'); if(c) S.nc.cwd = c.value;
+}
+
+function tbarHTML(){
+  return '<div class="tbar">' +
+    '<span class="tbar-brand">NousDesk</span>' +
+    '<span class="demo-tag">概念</span>' +
+    '<span class="tbar-right">' +
+      '<span class="tbar-btn" title="最小化"></span>' +
+      '<span class="tbar-btn" title="最大化"></span>' +
+      '<span class="tbar-btn" title="关闭"></span>' +
+    '</span></div>';
+}
+
+function railHTML(){
+  var h = '<div class="rail">';
+  for(var i=0;i<RAIL.length;i++){
+    var it = RAIL[i];
+    var cls = 'rail-btn' + ((it.view===S.view)?' on':'') + (it.off?' off':'');
+    h += '<div class="' + cls + '" data-act="nav" data-view="' + (it.view||'') + '" ' +
+         'data-rail="' + it.id + '"' + (it.demo?' data-demo="'+it.demo+'"':'') +
+         ' title="' + esc(it.label) + '">' +
+         ICONS[it.id] + '<span class="num">' + it.num + '</span></div>';
+    if(i===5) h += '<div class="rail-gap"></div>';
+  }
+  h += '<div class="rail-spacer"></div></div>';
+  return h;
+}
+
+/* ── 左栏（280px） ── */
+function listColHTML(){
+  var inner;
+  if(S.view==='servers') inner = serversListColHTML();
+  else if(S.view==='elements') inner = groupsListColHTML();
+  else inner = sessionsListColHTML();
+  return '<div class="listcol">' + inner + '</div>';
+}
+
+function sessionsListColHTML(){
+  var h = '<div class="lc-search"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 20 20"/></svg><input placeholder="搜索会话"></div>';
+  h += '<div class="lc-cap"><span>会话 · ' + SESSIONS.length + '</span><span class="add" data-act="open-newchat">＋ 新会话</span></div>';
+  h += '<div class="lc-list">';
+  for(var i=0;i<SESSIONS.length;i++){
+    var s = SESSIONS[i];
+    var sv = serverById(s.srv);
+    h += '<div class="lrow' + (S.view==='chat'&&s.id===1?' sel':'') + '">' +
+      '<div class="r1"><span class="nm">' + esc(s.name) + '</span>' +
+      (sv?'<span class="srvbadge">' + esc(sv.name.split(' · ')[0]) + '</span>':'') + '</div>' +
+      '<div class="r2"><span>' + esc(s.prev) + '</span><span class="mono">' + esc(s.time) + '</span></div></div>';
+  }
+  h += '</div>';
+  return h;
+}
+
+function groupsListColHTML(){
+  var h = '<div class="lc-search"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 20 20"/></svg><input placeholder="搜组 / 包"></div>';
+  h += '<div class="lc-cap"><span>元素库 · 组</span></div>';
+  h += '<div class="lc-list">';
+  for(var i=0;i<GROUPS.length;i++){
+    var g = GROUPS[i];
+    var sel = (S.sshGroup===g.id)?' sel':'';
+    h += '<div class="lrow' + sel + '" data-act="sel-group" data-id="' + g.id + '">' +
+      '<div class="r1"><span class="nm">' + esc(g.name) +
+      (g.concept?' <span class="concept-tag">新增</span>':'') + '</span>' +
+      '<span class="dot" style="background:' + (g.id==='ssh'?'var(--accent)':'#d8d8d8') + '"></span></div>' +
+      '<div class="r2"><span>' + esc(g.note||('' + g.count + ' 个包')) + '</span></div></div>';
+  }
+  h += '</div>';
+  return h;
+}
+
+function serversListColHTML(){
+  /* 方案 F：左栏保持会话列表，服务器导航在舱内 squad —— 两种导航都真实可点 */
+  if(S.scheme==='F') return sessionsListColHTML();
+  var h = '<div class="lc-search"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 20 20"/></svg><input placeholder="搜服务器"></div>';
+  h += '<div class="lc-cap"><span>服务器 · ' + SERVERS.length + '</span><span class="add" data-act="add-server" data-demo="add-server-btn">＋ 添加</span></div>';
+  h += '<div class="lc-list">';
+  for(var i=0;i<SERVERS.length;i++){
+    var sv = SERVERS[i];
+    var sel = (S.selServer===sv.id)?' sel':'';
+    h += '<div class="lrow' + sel + '" data-act="sel-server" data-id="' + sv.id + '" data-demo="sel-server-scheme">' +
+      '<div class="r1"><span class="dot ' + (sv.online?(sv.testing?'test':'on'):'off') + '"></span>' +
+      '<span class="nm">' + esc(sv.name) + (sv.isDefault?' <span style="color:var(--warn)">★</span>':'') + '</span></div>' +
+      '<div class="r2"><span class="mono">' + esc(sv.host.replace(/^https?:\/\//,'')) + '</span>' +
+      (sv.gondo===true?'<span class="chip ok" style="padding:0 4px">⬢</span>':'') + '</div></div>';
+  }
+  h += '</div>';
+  if(S.scheme==='D'){
+    h += '<div class="legend">' +
+      '<div class="li"><span class="sw desk"></span>Desk · 桌面客户端（连接配置属于 Desk）</div>' +
+      '<div class="li"><span class="sw srv"></span>Nous 服务器（Desk 管理）</div>' +
+      '<div class="li"><span class="sw ssh"></span>SSH 机器 · 元素（执行环境）</div>' +
+      '<div class="li"><span class="sw gon"></span>Gondolin · 扩展接入的 microVM</div>' +
+      '</div>';
+  }
+  return h;
+}
+
+/* ── 主内容区 ── */
+function mainHTML(){
+  if(S.view==='servers') return serversMainHTML();
+  if(S.view==='elements') return elementsMainHTML();
+  if(S.view==='newchat') return newchatMainHTML();
+  return chatMainHTML();
+}
+
+function serversMainHTML(){
+  var addLabel = (S.scheme==='G') ? '＋ 插入新卡' : '＋ 添加服务器';
+  var head = '<div class="pg"><div class="pg-head">' +
+    '<div><div class="pg-title">服务器 <span class="concept-tag">概念方案 · 尚未实现</span></div>' +
+    '<div class="pg-sub">第七个 rail 菜单 · Desk 管 Nous 服务器 · SSH 机器是元素 · Gondolin 是扩展接入的 microVM</div></div>' +
+    '<div class="pg-spacer"></div>' +
+    '<button class="ghost" data-act="open-newchat" data-demo="open-newchat">＋ 新会话</button>' +
+    '<button class="primary" data-act="add-server" data-demo="add-server-btn">' + addLabel + '</button>' +
+    '</div>';
+  if(S.scheme==='D') return head + starMapHTML() + mapPanelHTML();
+  if(S.scheme==='E') return head + rackHTML();
+  if(S.scheme==='F') return head + cockpitHTML();
+  return head + deckHTML();
+}
+
+function serversHeadOnly(){
+  return '<div class="pg"><div class="pg-head">' +
+    '<div><div class="pg-title">服务器 <span class="concept-tag">概念方案 · 尚未实现</span></div>' +
+    '<div class="pg-sub">第七个 rail 菜单 · Desk 管 Nous 服务器</div></div>' +
+    '</div>';
+}
+
+/* ════════════ 共用详情片段（kv / 状态 / 操作） ════════════ */
+function stPill(sv){
+  if(sv.testing) return '<span class="st-pill test">探测中…</span>';
+  if(sv.online) return '<span class="st-pill on">● 在线</span>';
+  return '<span class="st-pill off">○ 离线</span>';
+}
+function capsLine(sv){
+  if(!sv.online) return '未探测（服务器离线）—— 不靠 404 推断能力';
+  if(sv.capsState==='ok') return 'GET /v1/capabilities 已返回 · ' + sv.caps + ' 项';
+  return '引擎未返回 capabilities —— 按「能力不可用」处理，不重试猜测';
+}
+function gondoLine(sv){
+  if(sv.gondo===true) return '✓ 可用 —— 由这台服务器 / SSH 宿主上的 Nous 扩展接入';
+  if(sv.gondo===false) return '✗ 不可用：' + esc(sv.gondoReason||'未接入 Gondolin 扩展');
+  return '— 离线：能力探测未执行';
+}
+function kv2(k, v, mono){
+  return '<div class="kv"><span class="k">' + esc(k) + '</span><span class="v' + (mono?' mono':'') + '">' + v + '</span></div>';
+}
+function serverActionsHTML(sv){
+  var acts = '<button class="ghost" data-act="edit-server" data-id="' + sv.id + '">编辑</button>';
+  if(sv.online){
+    acts += '<button class="ghost danger" data-act="toggle-disable" data-id="' + sv.id + '">停用</button>';
+  } else {
+    acts += '<button class="primary" data-act="reconnect" data-id="' + sv.id + '">重新连接</button>';
+  }
+  acts += '<button class="ghost" data-act="test-server" data-id="' + sv.id + '">测试连接</button>';
+  acts += '<button class="ghost" data-act="goto-ssh" data-id="' + sv.id + '">SSH 元素</button>';
+  return acts;
+}
+function sshRefHTML(sv){
+  var m = sv.ssh ? sshById(sv.ssh) : null;
+  if(!m) return '<div class="ref-line">未设置执行机器 —— <button class="mini-btn" data-act="goto-ssh" data-id="' + sv.id + '">去元素库选 SSH 元素</button></div>';
+  return '<div class="ref-line"><b>' + esc(m.alias) + '</b> · ' + esc(m.user) + '@' + esc(m.host) + ':' + m.port +
+    ' · cwd ' + esc(m.cwd) + ' · ' + esc(m.secret||'未挂 secret') +
+    ' —— <button class="mini-btn" data-act="goto-ssh" data-id="' + sv.id + '">去元素库编辑</button></div>';
+}
+
+/* ════════════ 方案 D：星图 ════════════ */
+var starSeed = 7;
+function srand(){ starSeed=(starSeed*1103515245+12345)&0x7fffffff; return starSeed/0x7fffffff; }
+
+function nodeIcon(kind){
+  if(kind==='desk') return '<rect x="-9" y="-7.5" width="18" height="12.5" rx="2"/><path d="M-4.5 5h9M0 5v3.2" opacity="0.7"/>';
+  if(kind==='server') return '<rect x="-8" y="-9.5" width="16" height="6.2" rx="1.3"/><rect x="-8" y="-1.8" width="16" height="6.2" rx="1.3"/><circle cx="-4.6" cy="-6.4" r="0.9" fill="currentColor" stroke="none"/><circle cx="-4.6" cy="1.3" r="0.9" fill="currentColor" stroke="none"/><path d="M-1 6.4h8" opacity="0.55"/>';
+  if(kind==='ssh') return '<rect x="-9" y="-7.5" width="18" height="14.5" rx="2"/><path d="M-5 -2.8l4 3.6-4 3.6"/><path d="M2.6 -0.2h4.2"/>';
+  return '<path d="M0 -9.5l8.2 -4.7v9.4L0 9.5l-8.2-4.7v-9.4z"/><path d="M0 -4.2l3.7 -2.1v4.2L0 4.2l-3.7-2.1v-4.2z" opacity="0.55"/>';
+}
+
+function starMapHTML(){
+  var W=940, H=640, n=SERVERS.length;
+  var ys=[];
+  for(var i=0;i<n;i++){
+    ys[i] = n===1 ? Math.round(H/2) : Math.round(90 + i*(H-180)/(n-1));
+  }
+  var pos = { desk:{x:92,y:Math.round(H/2)} };
+  for(var j=0;j<n;j++){
+    var sv=SERVERS[j];
+    pos[sv.id]={x:340,y:ys[j]};
+    pos[sv.id+'-ssh']={x:566,y:ys[j]};
+    if(sv.gondo===true) pos[sv.id+'-gon']={x:792,y:ys[j]};
+  }
+  var h = '<div class="starmap"><svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="xMidYMid meet">';
+  h += '<defs><radialGradient id="starmap-bg" cx="30%" cy="50%" r="75%">' +
+    '<stop offset="0%" stop-color="rgba(7,193,96,.05)"/><stop offset="100%" stop-color="rgba(7,193,96,0)"/></radialGradient></defs>';
+  h += '<rect x="0" y="0" width="'+W+'" height="'+H+'" fill="url(#starmap-bg)"/>';
+  /* 星尘 */
+  h += '<g class="stars">';
+  for(var s=0;s<52;s++){
+    var sx=Math.round(srand()*W), sy=Math.round(srand()*H), sr=(0.7+srand()*1.1).toFixed(1);
+    h += '<circle cx="'+sx+'" cy="'+sy+'" r="'+sr+'" fill="var(--faint)" opacity="'+(0.06+srand()*0.14).toFixed(2)+'"/>';
+  }
+  h += '</g>';
+  /* 连线：Desk→服务器→SSH→Gondolin */
+  var desk=pos.desk;
+  for(var k=0;k<n;k++){
+    var sv2=SERVERS[k], sp=pos[sv2.id], ss=pos[sv2.id+'-ssh'];
+    var hot = sv2.online && !sv2.testing;
+    h += '<line class="link ' + (hot?'hot':'cold') + '" x1="'+desk.x+'" y1="'+desk.y+'" x2="'+sp.x+'" y2="'+sp.y+'"/>';
+    h += '<line class="link ' + (sv2.online?'cold':'cold') + '" x1="'+sp.x+'" y1="'+sp.y+'" x2="'+ss.x+'" y2="'+ss.y+'"/>';
+    if(sv2.gondo===true){
+      var gp=pos[sv2.id+'-gon'];
+      h += '<line class="link hot" x1="'+ss.x+'" y1="'+ss.y+'" x2="'+gp.x+'" y2="'+gp.y+'"/>';
+    }
+  }
+  /* Desk 节点 */
+  var dSel = S.mapSel && S.mapSel.kind==='desk';
+  h += '<g class="node' + (dSel?' sel':'') + '" data-act="sel-node" data-kind="desk" data-id="desk" transform="translate('+desk.x+','+desk.y+')">' +
+    '<circle class="halo" r="46"/><circle class="node-bg" r="32"/>' +
+    '<g class="node-ic">' + nodeIcon('desk') + '</g>' +
+    '<text class="node-label" y="56" text-anchor="middle">Desk · 桌面客户端</text>' +
+    '<text class="node-sub" y="72" text-anchor="middle">连接配置属于 Desk</text></g>';
+  /* 服务器 / SSH / Gondolin 节点 */
+  for(var m=0;m<n;m++){
+    var sv3=SERVERS[m], sp2=pos[sv3.id], ss2=pos[sv3.id+'-ssh'];
+    var selSrv = (S.selServer===sv3.id);
+    var selNode = S.mapSel && S.mapSel.id===sv3.id;
+    h += '<g class="node' + (selNode?' sel':'') + (sv3.online?'':' off') + (sv3.testing?' testing':'') + '" ' +
+      'data-act="sel-node" data-kind="server" data-id="'+sv3.id+'" data-demo="sel-server-scheme" transform="translate('+sp2.x+','+sp2.y+')">' +
+      '<circle class="halo" r="48"/>' +
+      (sv3.online?'<circle class="pulse-ring" r="34"/>':'') +
+      '<circle class="node-bg" r="34"/>' +
+      '<g class="node-ic">' + nodeIcon('server') + '</g>' +
+      '<text class="node-label" y="58" text-anchor="middle">' + esc(sv3.name) + '</text>' +
+      '<text class="node-sub" y="74" text-anchor="middle">' + esc(sv3.host.replace(/^https?:\/\//,'')) + '</text></g>';
+    /* SSH 节点 */
+    var m2 = sshById(sv3.ssh);
+    var selSsh = S.mapSel && S.mapSel.id===sv3.id+'-ssh';
+    if(m2){
+      h += '<g class="node' + (selSsh?' sel':'') + '" data-act="sel-node" data-kind="ssh" data-id="'+sv3.id+'-ssh" transform="translate('+ss2.x+','+ss2.y+')">' +
+        '<circle class="halo" r="36"/><circle class="node-bg" r="21"/>' +
+        '<g class="node-ic">' + nodeIcon('ssh') + '</g>' +
+        '<text class="node-label" y="42" text-anchor="middle">' + esc(m2.alias) + ' · SSH</text></g>';
+    }
+    /* Gondolin 节点 */
+    if(sv3.gondo===true){
+      var gp2=pos[sv3.id+'-gon'];
+      var selGon = S.mapSel && S.mapSel.id===sv3.id+'-gon';
+      h += '<g class="node' + (selGon?' sel':'') + '" data-act="sel-node" data-kind="gondo" data-id="'+sv3.id+'-gon" transform="translate('+gp2.x+','+gp2.y+')">' +
+        '<circle class="halo" r="36"/>' +
+        '<circle class="pulse-ring" r="21"/>' +
+        '<circle class="node-bg" r="21"/>' +
+        '<g class="node-ic">' + nodeIcon('gondo') + '</g>' +
+        '<text class="node-label" y="42" text-anchor="middle">⬢ Gondolin</text>' +
+        '<text class="node-sub" y="56" text-anchor="middle">microVM</text></g>';
+    }
+  }
+  h += '</svg>';
+  h += '<div style="position:absolute;left:18px;bottom:14px;font-size:10.5px;color:var(--faint);line-height:1.7;pointer-events:none">' +
+    '<span class="concept-tag">概念方案 · 尚未实现</span> 实线流动 = 链路活跃 · 虚线 = 离线/降级 · 点节点看详情（Gondolin 只在扩展接入时出现）</div>';
+  h += '</div>';
+  return h;
+}
+
+function mapPanelHTML(){
+  if(!S.mapSel) return '';
+  var kind = S.mapSel.kind, id = S.mapSel.id;
+  var head, body;
+  if(kind==='desk'){
+    head = '<span class="t">Desk · 桌面客户端</span>';
+    body = '<div class="mp-sec"><div class="lbl">这是什么</div>' +
+      '<div class="ref-line">NousDesk 桌面端只做两件事：<b>皮</b>（桌面 IM 骨架 + 几何极简 设计语言）与<b>哑协议层</b>。服务器连接配置（地址 + token）属于 Desk，存在客户端 —— 引擎一行都不碰。</div></div>' +
+      '<div class="mp-sec"><div class="lbl">语义</div>' +
+      '<div class="ref-line">Desk 管 Nous 服务器；SSH 机器是元素（执行环境）；Gondolin 是 Nous 扩展接入的宿主 microVM。三个概念不在一个层级。</div></div>';
+  } else if(kind==='server'){
+    var sv = serverById(id);
+    if(!sv) return '';
+    head = '<span class="t">' + esc(sv.name) + '</span>' + (sv.isDefault?'<span class="chip ok">默认</span>':'');
+    body =
+      '<div class="mp-sec"><div class="lbl">Nous 连接 · 属于 Desk</div>' +
+      kv2('地址 host', esc(sv.host), true) +
+      kv2('Token', esc(sv.token) + '（掩码）', true) +
+      kv2('在线状态', sv.online?'在线':'离线') +
+      kv2('contract', sv.contract||'—') +
+      kv2('capabilities', capsLine(sv)) + '</div>' +
+      '<div class="mp-sec"><div class="lbl">执行环境（SSH 机器 · 元素）</div>' + sshRefHTML(sv) + '</div>' +
+      '<div class="mp-sec"><div class="lbl">Gondolin · microVM 执行环境</div>' +
+      kv2('可用性', gondoLine(sv)) +
+      '<div class="ref-line">Gondolin 是这台服务器 / SSH 宿主上的 microVM 执行环境，由 Nous 扩展接入 —— 不是 agent 内置模型工具，也不是模块。</div></div>' +
+      '<div class="mp-sec"><div class="lbl">操作</div><div class="mp-acts">' + serverActionsHTML(sv) + '</div></div>';
+  } else if(kind==='ssh'){
+    var sid = id.replace('-ssh','');
+    var sv2 = serverById(sid);
+    var m = sv2 ? sshById(sv2.ssh) : null;
+    if(!m) return '';
+    head = '<span class="t">' + esc(m.alias) + ' · SSH 元素</span><span class="concept-tag">概念</span>';
+    body =
+      '<div class="mp-sec"><div class="lbl">连接信息（元素库「SSH 配置」组）</div>' +
+      kv2('user', esc(m.user), true) +
+      kv2('host', esc(m.host) + ':' + m.port, true) +
+      kv2('默认 cwd', esc(m.cwd), true) +
+      kv2('secret', esc(m.secret||'未挂 secret'), true) +
+      kv2('状态', m.ready?'私钥就绪（secret 引用）':'未挂私钥 —— 只能只读环境') + '</div>' +
+      '<div class="mp-sec"><div class="lbl">语义</div>' +
+      '<div class="ref-line">SSH 机器是<b>执行环境连接信息</b>，不等同 Nous 服务器；服务器与会话都引用本组元素，不复制连接细节。</div></div>' +
+      '<div class="mp-sec"><div class="lbl">操作</div><div class="mp-acts">' +
+      '<button class="ghost" data-act="goto-ssh" data-id="' + sid + '">在元素库中编辑</button>' +
+      '<button class="ghost" data-act="edit-server" data-id="' + sid + '">编辑服务器引用</button>' +
+      '</div></div>';
+  } else { /* gondo */
+    var sid2 = id.replace('-gon','');
+    var sv3 = serverById(sid2);
+    if(!sv3) return '';
+    head = '<span class="t">⬢ Gondolin microVM</span><span class="concept-tag">概念</span>';
+    body =
+      '<div class="mp-sec"><div class="lbl">执行环境</div>' +
+      kv2('宿主服务器', esc(sv3.name)) +
+      kv2('可用性', gondoLine(sv3)) + '</div>' +
+      '<div class="mp-sec"><div class="lbl">语义</div>' +
+      '<div class="ref-line">Gondolin 是选定服务器 / SSH 宿主上的 microVM 执行环境，<b>由 Nous 扩展接入</b>。工具在 VM 里跑，模型和凭证留在宿主 —— 不是 agent 内置模型工具，也不是模块。</div></div>' +
+      '<div class="mp-sec"><div class="lbl">会话里怎么用</div>' +
+      '<div class="ref-line">新建会话时选服务器（serverId 固定归属），执行环境可选 Gondolin —— 依附于所选服务器 / SSH 宿主。</div></div>';
+  }
+  return '<div class="map-panel">' +
+    '<div class="mp-head">' + head + '<span class="mp-x" data-act="close-map">✕</span></div>' +
+    '<div class="mp-body">' + body + '</div></div>';
+}
+
+/* ════════════ 方案 E：机架 ════════════ */
+function rackHTML(){
+  var h = '<div class="rack"><div class="rack-grid">';
+  for(var i=0;i<SERVERS.length;i++){
+    var sv = SERVERS[i];
+    h += '<div class="unit' + (S.selServer===sv.id?' sel':'') + (sv.online?'':' off') + '" data-act="sel-server" data-id="'+sv.id+'" data-demo="sel-server-scheme">' +
+      '<div class="leds">' +
+        '<span class="led p' + (sv.online?' on':'') + '"></span>' +
+        '<span class="led l' + (sv.online?' on':'') + '"></span>' +
+        '<span class="led a' + (sv.online?' on':'') + '"></span>' +
+      '</div>' +
+      '<div class="vents">' + ventSlots() + '</div>' +
+      '<div class="u-mid"><div class="u-name">' + esc(sv.name) + (sv.isDefault?' <span style="color:var(--warn)">★</span>':'') + '</div>' +
+      '<div class="u-host">' + esc(sv.host.replace(/^https?:\/\//,'')) + '</div></div>' +
+      '<div class="u-side">' +
+        (sv.contract?'<span class="chip ok mono">' + esc(sv.contract) + '</span>':'<span class="chip">contract —</span>') +
+        '<span class="chip' + (sv.online&&sv.capsState==='ok'?' ok':'') + '">caps ' + (sv.online?sv.caps:'—') + '</span>' +
+        (sv.gondo===true?'<span class="chip ok">⬢ Gondolin</span>':(sv.gondo===false?'<span class="chip bad">Gondolin ✗</span>':'<span class="chip">Gondolin —</span>')) +
+      '</div></div>';
+  }
+  h += '<div class="unit empty" data-act="add-server" data-demo="add-server-btn">＋ 空槽 · 添加服务器</div>';
+  h += '</div></div>';
+  h += serverStripHTML(serverById(S.selServer));
+  return h;
+}
+function ventSlots(){
+  var s='';
+  for(var i=0;i<9;i++) s += '<i></i>';
+  return s;
+}
+function serverStripHTML(sv){
+  if(!sv) return '<div class="strip"><span class="ref-line">选一台设备查看详情 —— 或点「＋ 添加服务器」装新设备。</span></div>';
+  return '<div class="strip">' +
+    '<div class="sv">' +
+      '<div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">' +
+        '<span class="u-name" style="font-size:14px">' + esc(sv.name) + '</span>' + stPill(sv) +
+        (sv.isDefault?'<span class="chip ok">默认</span>':'') +
+        '<span class="concept-tag">概念方案 · 尚未实现</span></div>' +
+      '<div class="kv"><span class="k">地址 host</span><span class="v mono">' + esc(sv.host) + '</span></div>' +
+      '<div class="kv"><span class="k">Token</span><span class="v mono">' + esc(sv.token) + '（掩码）</span></div>' +
+      '<div class="kv"><span class="k">contract</span><span class="v">' + (sv.contract||'—') + '</span></div>' +
+      '<div class="kv"><span class="k">capabilities</span><span class="v">' + capsLine(sv) + '</span></div>' +
+      '<div style="margin-top:8px;font-size:11px;color:var(--muted)"><b style="color:var(--text2)">SSH 元素</b>　' +
+        (sv.ssh?'<span class="mono">' + esc(sv.ssh) + '</span>':'未设置') + '</div>' +
+      '<div style="margin-top:6px;font-size:11px;color:var(--muted)"><b style="color:var(--text2)">Gondolin</b>　' + gondoLine(sv) + '</div>' +
+    '</div>' +
+    '<div class="acts">' + serverActionsHTML(sv) + '</div>' +
+  '</div>';
+}
+
+/* ════════════ 方案 F：控制塔 ════════════ */
+function cockpitHTML(){
+  var sv = serverById(S.selServer);
+  if(!sv) return serversHeadOnly() + '<div style="padding:60px;text-align:center;color:var(--faint)">还没有服务器。</div></div>';
+  /* squad */
+  var squad = '';
+  for(var i=0;i<SERVERS.length;i++){
+    var s2 = SERVERS[i];
+    squad += '<div class="squad-item' + (S.selServer===s2.id?' sel':'') + '" data-act="sel-server" data-id="'+s2.id+'" data-demo="sel-server-scheme">' +
+      '<span class="dot ' + (s2.online?(s2.testing?'test':'on'):'off') + '"></span>' +
+      '<span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(s2.name) + '</span>' +
+      '<span class="sub">' + (s2.isDefault?'★':'') + '</span></div>';
+  }
+  /* 雷达 */
+  var rings = '';
+  var rs = [44, 82, 120, 158];
+  for(var r=0;r<rs.length;r++){
+    rings += '<circle class="radar-ring' + (r%2?' dim':'') + '" cx="160" cy="160" r="' + rs[r] + '"/>';
+  }
+  rings += '<line class="radar-ring" x1="2" y1="160" x2="318" y2="160"/><line class="radar-ring" x1="160" y1="2" x2="160" y2="318"/>';
+  var sweep = sv.online
+    ? '<g class="radar-sweep"><defs><linearGradient id="sw' + sv.id + '" x1="0" y1="0" x2="1" y2="0">' +
+      '<stop offset="0%" stop-color="rgba(7,193,96,0)"/><stop offset="100%" stop-color="rgba(7,193,96,.30)"/></linearGradient></defs>' +
+      '<path d="M160 160 L160 2 A158 158 0 0 1 316 160 Z" fill="url(#sw' + sv.id + ')"/></g>'
+    : '';
+  var pulses = sv.online ? '<circle class="radar-pulse" cx="160" cy="160" r="26"/><circle class="radar-pulse" cx="160" cy="160" r="26" style="animation-delay:1.4s"/>' : '';
+  var radar = '<svg viewBox="0 0 320 320">' + rings + sweep + pulses +
+    '<g class="radar-glyph" transform="translate(160,160)">' + nodeIcon('server') + '</g>' +
+    '</svg>';
+  /* 合同横幅 */
+  var banner;
+  if(!sv.online) banner = '<div class="contract-banner bad">○ 离线 —— 连接不通时先分三层：地址 → token（无/错都 401）→ contract</div>';
+  else if(sv.contract) banner = '<div class="contract-banner ok">✓ contract ' + esc(sv.contract) + ' 匹配 · capabilities ' + sv.caps + ' 项 · GET /v1/capabilities</div>';
+  else banner = '<div class="contract-banner bad">✗ contract 不匹配 —— 界面会出「版本不匹配」横幅，不猜、不降级</div>';
+  /* 能力矩阵 */
+  var cells = '';
+  for(var c=0;c<CAPS.length;c++){
+    var cap = CAPS[c];
+    var on;
+    if(cap==='Gondolin'){
+      on = sv.gondo===true ? 'gon' : 'no';
+    } else {
+      on = (c < sv.caps && sv.online) ? 'on' : '';
+    }
+    cells += '<div class="cap-cell ' + on + '"><span class="tick">' + (on?'✓':'') + '</span>' + esc(cap) + '</div>';
+  }
+  /* 事件流 */
+  var evs = (EVENTS[sv.id]||[]).map(function(ev){
+    return '<div class="ev"><span class="t">' + esc(ev.t) + '</span><span>' + esc(ev.txt) + '</span></div>';
+  }).join('');
+  return '<div class="cockpit-body">' +
+    '<div class="squad">' + squad + '</div>' +
+    '<div class="stage">' +
+      '<div class="stage-name">' + esc(sv.name) + '</div>' +
+      '<div class="stage-sub">serverId ' + esc(sv.id) + ' · 会话归属固定 · ' + esc(sv.host.replace(/^https?:\/\//,'')) + '</div>' +
+      radar +
+      '<div class="stage-pill">' + stPill(sv) +
+        (sv.gondo===true?'<span class="chip ok">⬢ Gondolin ✓</span>':(sv.gondo===false?'<span class="chip bad">Gondolin ✗</span>':'<span class="chip">Gondolin —</span>')) +
+        '<span class="chip">' + esc(sv.ssh||'SSH 未设置') + '</span></div>' +
+    '</div>' +
+    '<div class="matrix">' +
+      banner +
+      '<div><div class="lbl" style="margin-bottom:8px">能力矩阵</div><div class="cap-grid">' + cells + '</div></div>' +
+      '<div class="ref-line"><b>Gondolin</b> 由选定服务器 / SSH 宿主上的 Nous 扩展接入 —— 不是模块，也不是 agent 内置工具。不可用时灰掉并给理由。</div>' +
+      '<div class="ref-line" style="margin-top:8px"><b>SSH 元素</b>：' + sshRefHTML(sv) + '</div>' +
+    '</div>' +
+  '</div>' +
+  '<div class="cockpit-foot">' +
+    '<div class="events">' + evs + '</div>' +
+    '<div class="quick-acts">' + serverActionsHTML(sv) + '</div>' +
+  '</div>';
+}
+
+/* ════════════ 方案 G：卡组 ════════════ */
+function deckTransform(d){
+  if(d===0) return 'translateX(0) translateZ(70px) scale(1)';
+  var dir = d>0?1:-1;
+  var ad = Math.min(Math.abs(d),3);
+  var tx = dir*(150 + (ad-1)*95);
+  var sc = (1 - ad*0.13).toFixed(2);
+  var op = ad===1?'0.92':(ad===2?'0.6':'0.35');
+  var ry = dir*(14 + ad*9);
+  return 'translateX(' + tx + 'px) translateZ(-' + (ad*70) + 'px) scale(' + sc + ') rotateY(' + ry + 'deg)';
+}
+function deckCardHTML(sv, idx, cur){
+  var d = idx - cur;
+  var t = deckTransform(d);
+  var m = sv.ssh ? sshById(sv.ssh) : null;
+  return '<div class="dcard' + (d===0?' sel':'') + (sv.online?'':' off') + '" data-act="sel-server" data-id="'+sv.id+'" data-demo="sel-server-scheme" ' +
+    'style="transform:'+t+';opacity:'+(d===0?'1':(Math.abs(d)===1?'0.92':(Math.abs(d)===2?'0.6':'0.35')))+'" data-idx="'+idx+'">' +
+    '<div class="dcard-top"><span class="nm">' + esc(sv.name) + '</span>' +
+    (sv.isDefault?'<span style="color:var(--warn)">★</span>':'') +
+    '<span class="idx">' + String(idx+1).padStart(2,'0') + ' / ' + String(SERVERS.length).padStart(2,'0') + '</span></div>' +
+    '<div class="host">' + esc(sv.host.replace(/^https?:\/\//,'')) + '</div>' +
+    '<div class="dev">' + deckDeviceSVG(sv) + '</div>' +
+    '<div class="chips">' + stPill(sv) +
+      (sv.contract?'<span class="chip ok mono">'+esc(sv.contract)+'</span>':'<span class="chip">contract —</span>') +
+      '<span class="chip'+(sv.online&&sv.capsState==='ok'?' ok':'')+'">caps '+(sv.online?sv.caps:'—')+'</span>' +
+      (sv.gondo===true?'<span class="chip ok">⬢ Gondolin</span>':(sv.gondo===false?'<span class="chip bad">Gondolin ✗</span>':'<span class="chip">Gondolin —</span>')) +
+    '</div></div>';
+}
+function deckDeviceSVG(sv){
+  var ledColor = sv.online ? 'var(--ok)' : '#d78a8a';
+  var ledLink = sv.online ? 'var(--accent)' : '#4a4a4a';
+  return '<svg viewBox="0 0 210 120">' +
+    '<defs><linearGradient id="dg'+sv.id+'" x1="0" y1="0" x2="0" y2="1">' +
+    '<stop offset="0%" stop-color="var(--panel)"/><stop offset="100%" stop-color="var(--panel-alt)"/></linearGradient></defs>' +
+    '<rect x="30" y="18" width="150" height="84" rx="8" fill="url(#dg'+sv.id+')" stroke="var(--line-strong)" stroke-width="1.2"/>' +
+    '<rect x="42" y="28" width="126" height="10" rx="2" fill="var(--line)"/>' +
+    '<rect x="42" y="44" width="126" height="10" rx="2" fill="var(--line)"/>' +
+    '<rect x="42" y="60" width="126" height="10" rx="2" fill="var(--line)"/>' +
+    '<circle cx="46" cy="82" r="3.4" fill="'+ledColor+'"/>' +
+    '<circle cx="58" cy="82" r="3.4" fill="'+ledLink+'"/>' +
+    '<circle cx="70" cy="82" r="3.4" fill="#ffd76a" opacity="'+ (sv.online?'.9':'.3') +'"/>' +
+    '<rect x="84" y="78" width="60" height="8" rx="4" fill="var(--line-soft)"/>' +
+    (sv.gondo===true ? '<g transform="translate(158,80)"><path d="M0 -11l9.6 -5.5v11L0 11 9.6 5.5v-11z" fill="none" stroke="var(--accent)" stroke-width="1.6"/><path d="M0 -4.4l4.3 -2.5v5L0 4.4l-4.3-2.5v-5z" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.2"/></g>' : '') +
+    '</svg>';
+}
+function deckHTML(){
+  var cur = serverIndex(S.selServer);
+  if(cur<0) cur = 0;
+  var cards = '';
+  for(var i=0;i<SERVERS.length;i++){
+    cards += deckCardHTML(SERVERS[i], i, cur);
+  }
+  var prev = true, next = true;
+  var h = '<div class="deck-wrap">' +
+    '<button class="deck-arrow l"' + (cur>0?'':' style="display:none"') + ' data-act="deck-prev" title="上一台">‹</button>' +
+    '<button class="deck-arrow r"' + (cur<SERVERS.length-1?'':' style="display:none"') + ' data-act="deck-next" title="下一台">›</button>' +
+    '<div class="deck">' + cards + '</div>' +
+  '</div>';
+  h += serverStripHTML(serverById(S.selServer));
+  return h;
+}
+/* 卡组切换：只改 transform，不重建 DOM —— 260ms 连贯动画才成立 */
+function switchDeck(id){
+  S.selServer = id;
+  var cur = serverIndex(id);
+  var cards = document.querySelectorAll('.dcard');
+  for(var i=0;i<cards.length;i++){
+    var idx = parseInt(cards[i].getAttribute('data-idx'),10);
+    var d = idx - cur;
+    cards[i].style.transform = deckTransform(d);
+    cards[i].style.opacity = d===0?'1':(Math.abs(d)===1?'0.92':(Math.abs(d)===2?'0.6':'0.35'));
+    cards[i].className = cards[i].className.replace(' sel','') + (d===0?' sel':'');
+  }
+  var strip = document.querySelector('.strip');
+  if(strip && strip.parentElement) strip.outerHTML = serverStripHTML(serverById(id));
+  /* 箭头可用性跟着选中位走 —— 不重渲染也得更新 */
+  var al = document.querySelector('.deck-arrow.l');
+  var ar = document.querySelector('.deck-arrow.r');
+  if(al) al.style.display = (cur>0)?'':'none';
+  if(ar) ar.style.display = (cur<SERVERS.length-1)?'':'none';
+  var rows = document.querySelectorAll('.listcol .lrow');
+  for(var j=0;j<rows.length;j++){
+    rows[j].className = rows[j].className.replace(' sel','') + ((rows[j].getAttribute('data-id')===id)?' sel':'');
+  }
+  var squad = document.querySelectorAll('.squad-item');
+  for(var k=0;k<squad.length;k++){
+    squad[k].className = squad[k].className.replace(' sel','') + ((squad[k].getAttribute('data-id')===id)?' sel':'');
+  }
+  applyDemoHighlight();
+}
+
+/* ════════════ 服务器表单（添加 / 编辑）：四方案共用弹层 ════════════ */
+function formKey(form){
+  return form.mode + ':' + (form.id || 'new');
+}
+function serverFormHTML(form){
+  var sv = form.mode==='edit' ? serverById(form.id) : null;
+  var f = sv || S.serverDraft || { name:'', host:'', token:'', ssh:'', isDefault:false };
+  var key = formKey(form);
+  var ts = S.testState[key] || '';
+  var testLine = '';
+  if(ts==='testing') testLine = '<div class="test-result warn on">探测中 · GET /v1/device …</div>';
+  else if(ts==='ok') testLine = '<div class="test-result ok on">✓ 通了 · GET /v1/device 200 · contract v1 匹配 · 18ms</div>';
+  else if(ts==='bad') testLine = '<div class="test-result bad on">✗ 地址不通（超时）—— 先分三层：地址 → token（无/错都 401）→ contract</div>';
+  else if(ts==='warn') testLine = '<div class="test-result warn on">△ 通了但 contract 不匹配 —— 界面会出「版本不匹配」横幅，不猜、不降级</div>';
+
+  var sshOpts = '<option value="">（不设置执行机器）</option>';
+  for(var i=0;i<SSH.length;i++){
+    var m = SSH[i];
+    sshOpts += '<option value="' + m.id + '"' + (f.ssh===m.id?' selected':'') + '>' + esc(m.alias) + ' · ' + esc(m.user) + '@' + esc(m.host) + ':' + m.port + '</option>';
+  }
+  var body =
+    '<div class="form-card wide">' +
+    '<div class="f-title">' + (form.mode==='new'?'添加服务器':'编辑服务器') + ' <span class="concept-tag">概念方案 · 尚未实现</span></div>' +
+    '<div class="f-note">Nous 服务器连接配置属于 Desk：地址 + token 都存在客户端配置里，引擎一行都不碰。SSH 机器是另一回事 —— 在元素库「SSH 配置」组里复用，不在本表单复制。</div>' +
+    '<div class="field"><label>服务器名称</label>' +
+    '<input id="af-name" value="' + esc(f.name||'') + '" placeholder="例如：实验室两台"></div>' +
+    '<div class="field"><label>Nous 地址 host <span class="hint">· 一个地址，一个来源</span></label>' +
+    '<input id="af-host" value="' + esc(f.host||'') + '" placeholder="http://192.168.1.7:4789"></div>' +
+    '<div class="field"><label>Token <span class="hint">· 与 host 是不同字段</span></label>' +
+    '<div class="token-row"><input id="af-token" type="password" value="' + esc(f.token||'') + '" placeholder="sk-…" readonly>' +
+    '<button class="mini-btn" data-act="toggle-token">显示</button></div>' +
+    '<div class="sub">token 掩码显示 · 取值顺序：NOUS_DESK_TOKEN → desktop.toml → ~/.config/nousdesk/token（0600）</div></div>' +
+    '<div class="field"><label>执行机器（SSH 元素 · 可选）</label>' +
+    '<select id="af-ssh">' + sshOpts + '</select>' +
+    '<div class="sub">引用元素库「SSH 配置」组的 SSH 元素 —— 换机器只改这一处引用，服务器与模板不复制连接信息。</div></div>' +
+    '<div class="field"><label class="switch-row"><span class="switch' + (f.isDefault?' on':'') + '" id="af-default" data-act="toggle-default"></span><span>设为默认服务器</span></label></div>' +
+    testLine +
+    '<div class="form-acts">' +
+    '<button class="ghost" data-act="close-form">取消</button>' +
+    '<button class="ghost" data-act="test-new" data-demo="af-test"' + (ts==='testing'?' disabled':'') + '>' + (ts==='testing'?'探测中…':'测试连接') + '</button>' +
+    '<button class="primary" data-act="save-new" data-demo="af-save">保存' + (form.mode==='edit'?'并关闭':'并添加') + '</button>' +
+    '</div></div>';
+  return '<div class="modal-scrim" data-act="close-form-scrim"><div class="modal" data-act="stop">' +
+    '<div class="modal-head"><span class="t">' + (form.mode==='new'?'添加服务器':'编辑服务器') +
+    ' <span class="concept-tag">概念方案 · 尚未实现</span></span>' +
+    '<span class="dr-x" data-act="close-form">✕</span></div>' +
+    '<div class="modal-body">' + body + '</div></div></div>';
+}
+
+/* ════════════ 元素库页（组 → 包 → 详情） ════════════ */
+function elementsMainHTML(){
+  var g = null;
+  for(var i=0;i<GROUPS.length;i++) if(GROUPS[i].id===S.sshGroup) g = GROUPS[i];
+  var h = '<div class="pg" style="padding:0"><div class="pg-head">' +
+    '<div><div class="pg-title">元素库 <span class="concept-tag">SSH 配置组为新增概念</span></div>' +
+    '<div class="pg-sub">组 → 包 → 详情 · 唯一真相是那份 JSON · SSH 元素私钥只存 secret 引用</div></div>' +
+    '</div><div class="elem-main" style="flex:1">';
+
+  h += '<div class="elem-mid"><div class="lc-cap"><span>' + esc(g.name) + ' 的包 · ' +
+    (g.id==='ssh'?SSH.length:(PKGS[g.id]||[]).length) + '</span>' +
+    (g.id==='ssh'?'<span class="add" data-act="new-ssh" data-demo="new-ssh-btn">＋ 新建 SSH 元素</span>':'') +
+    '</div><div class="lc-list">';
+  if(g.id==='ssh'){
+    for(var j=0;j<SSH.length;j++){
+      var m = SSH[j];
+      h += '<div class="row-min' + (S.sshSel===m.id?' sel':'') + '" data-act="sel-ssh" data-id="' + m.id + '">' +
+        '<span class="secret-dot' + (m.ready?'':' off') + '"></span>' +
+        '<span class="nm">' + esc(m.alias) + '</span>' +
+        '<span class="ct">' + (m.refs.servers.length + m.refs.templates.length) + ' 引用</span></div>';
+    }
+  } else {
+    var pk = PKGS[g.id]||[];
+    for(var k=0;k<pk.length;k++){
+      h += '<div class="row-min' + (S.sshSel===pk[k].id?' sel':'') + '" data-act="sel-pkg" data-id="' + pk[k].id + '">' +
+        '<span class="nm">' + esc(pk[k].name) + '</span></div>';
+    }
+    if(!pk.length) h += '<div style="padding:10px;color:var(--faint);font-size:11px">还没有包</div>';
+  }
+  h += '</div></div>';
+
+  h += '<div class="elem-detail">';
+  if(g.id==='ssh') h += sshDetailHTML();
+  else {
+    var p = null;
+    var lst = PKGS[g.id]||[];
+    for(var q=0;q<lst.length;q++) if(lst[q].id===S.sshSel) p = lst[q];
+    h += '<div class="form-card" style="max-width:560px">' +
+      '<div class="f-title">' + esc(p?p.name:'（未选择）') + '</div>' +
+      '<div class="f-note">既有分组示意 —— 与服务器管理无关。可见 SSH 配置组才是新增的那一组：SSH 机器是执行环境连接信息，不等同 Nous 服务器。</div>' +
+      '</div>';
+  }
+  h += '</div></div></div>';
+  return h;
+}
+
+function sshDetailHTML(){
+  var creating = (S.sshForm==='new');
+  var m = creating ? S.sshDraft : sshById(S.sshSel);
+  if(!m) return '<div class="empty-big" style="padding:60px 20px;text-align:center;color:var(--faint);font-size:12px;line-height:1.8">在 SSH 配置组里选一颗包，或点「＋ 新建 SSH 元素」。</div>';
+  var refs = m.refs || { servers: [], templates: [] };
+  var savedBanner = '';
+  if(S.sshSavedBanner && !creating){
+    savedBanner = '<div class="saved-banner on">已保存 · 引用它的：服务器 ' +
+      (m.refs.servers.map(function(id){ var s=serverById(id); return s?s.name:id; }).join('、')||'无') +
+      ' · 模板 ' + (m.refs.templates.length?m.refs.templates.join('、'):'无') +
+      '（引用按 id，无需复制多份）</div>';
+  }
+  var errLine = S.sshErr ? '<div class="err-line on">' + esc(S.sshErr) + '</div>' : '';
+  var secretOpts = '<option value="">（未选择 secret）</option>';
+  for(var i=0;i<SECRETS.length;i++){
+    secretOpts += '<option value="' + SECRETS[i].id + '"' + (m.secret===SECRETS[i].id?' selected':'') + '>' +
+      esc(SECRETS[i].id) + ' · ' + esc(SECRETS[i].kind) + '</option>';
+  }
+  var secretState = m.secret
+    ? '<div class="secret-state"><b>只写不读</b> · ' + esc(secretLabel(m.secret).kind) + ' · 值在内核（0600），不进元素正文 · ' + esc(secretLabel(m.secret).note) + '</div>'
+    : '<div class="secret-state">私钥 / token <b>不</b>明文塞进普通元素正文 —— 只选受保护 secret 引用</div>';
+
+  var body =
+    '<div class="form-card wide">' +
+    '<div class="f-title">' + (creating?'新建 SSH 元素':'编辑 SSH 元素') +
+    ' <span class="concept-tag">概念方案 · 尚未实现</span></div>' +
+    '<div class="f-note">SSH 机器 = 执行环境连接信息（user / host / port / 默认 cwd），不等同 Nous 服务器；服务器与会话都引用本组元素，不复制连接细节。</div>' +
+    savedBanner + errLine +
+    '<div class="field"><label>别名 alias</label><input id="se-alias" value="' + esc(m.alias) + '"' + (creating?'':' readonly') + '></div>' +
+    '<div class="field"><label>user</label><input id="se-user" value="' + esc(m.user) + '"' + (creating?'':' readonly') + '></div>' +
+    '<div class="field"><label>host</label><input id="se-host" value="' + esc(m.host) + '"' + (creating?'':' readonly') + '></div>' +
+    '<div class="field"><label>port</label><input id="se-port" type="number" value="' + esc(m.port) + '"' + (creating?'':' readonly') + '></div>' +
+    '<div class="field"><label>默认 cwd</label><input id="se-cwd" value="' + esc(m.cwd) + '"' + (creating?'':' readonly') + '></div>' +
+    '<div class="field"><label>私钥 / token <span class="hint">· 只选受保护 secret 引用</span></label>' +
+    '<div class="secret-pick"><select id="se-secret">' + secretOpts + '</select></div>' +
+    secretState + '</div>' +
+    '<div class="mp-sec" style="margin-top:14px"><div class="lbl">引用它的（编辑后哪些服务器 / 模板受影响）</div>' +
+    '<div class="chips" style="display:flex;gap:5px;flex-wrap:wrap">' +
+      refs.servers.map(function(id){ var s=serverById(id); return '<span class="chip' + (s&&s.online?' ok':'') + '">服务器 ' + esc(s?s.name:id) + '</span>'; }).join('') +
+      refs.templates.map(function(id){ var t=null; for(var i=0;i<TEMPLATES.length;i++) if(TEMPLATES[i].id===id) t=TEMPLATES[i]; return '<span class="chip">模板 ' + esc(t?t.name:id) + '</span>'; }).join('') +
+      (!refs.servers.length && !refs.templates.length ? '<span class="chip plain" style="border-style:dashed;color:var(--faint)">暂无引用</span>' : '') +
+    '</div>' +
+    '<div class="ref-line" style="margin-top:8px">引用按 id 记 —— 编辑 SSH 元素不会复制出第二份连接信息；受影响的面就是上面这些。</div></div>' +
+    '<div class="form-acts">' +
+    '<button class="ghost danger" data-act="delete-ssh"' + (creating?' disabled style="opacity:.45;cursor:not-allowed"':'') + '>删除</button>' +
+    '<button class="ghost" data-act="close-ssh-form">完成</button>' +
+    '<button class="primary" data-act="save-ssh" data-demo="ssh-save">保存</button>' +
+    '</div></div>';
+  return body;
+}
+
+/* ════════════ 新建会话盘面（serverId 固定归属 · Gondolin 依附） ════════════ */
+function newchatMainHTML(){
+  var sv = serverById(S.nc.server);
+  var gondoDis = sv.gondo!==true;
+  var serverOpts = '';
+  for(var i=0;i<SERVERS.length;i++){
+    var s2 = SERVERS[i];
+    if(!s2.online) continue;
+    serverOpts += '<option value="' + s2.id + '"' + (S.nc.server===s2.id?' selected':'') + '>' +
+      esc(s2.name) + '（serverId ' + esc(s2.id) + '）' + (s2.isDefault?' · 默认':'') + '</option>';
+  }
+  var machOpts = '';
+  for(var j=0;j<SSH.length;j++){
+    var m = SSH[j];
+    machOpts += '<option value="' + m.id + '"' + (S.nc.machine===m.id?' selected':'') + '>' +
+      esc(m.alias) + ' · ' + esc(m.user) + '@' + esc(m.host) + ':' + m.port + '</option>';
+  }
+  return '<div class="board"><div class="board-card">' +
+    '<div><div class="kicker">新建会话</div><div class="bt">从这台服务器开始</div></div>' +
+    '<div class="field"><label>名称</label><input id="nc-name" value="' + esc(S.nc.name) + '" placeholder="会话名称"></div>' +
+    '<div class="field"><label>服务器 <span class="hint">· serverId 固定会话归属，创建后不迁移</span></label>' +
+    '<select id="nc-server" data-act="nc-server-change">' + serverOpts + '</select>' +
+    '<div class="sub">Nous 服务器连接配置属于 Desk；这里只选归属，不存 token。</div></div>' +
+    '<div class="field"><label>执行机器 <span class="hint">· 来自元素库「SSH 配置」组</span></label>' +
+    '<select id="nc-machine">' + machOpts + '</select>' +
+    '<div class="sub">SSH 机器是执行环境连接信息，不等同服务器；一台服务器可挂多台。</div></div>' +
+    '<div class="field"><label>cwd（工作目录）</label><input id="nc-cwd" value="' + esc(S.nc.cwd) + '"></div>' +
+    '<div class="field"><label class="switch-row" data-act="toggle-gondo" data-demo="nc-gondo"><span class="switch' + (S.nc.gondo?' on':'') + (gondoDis?' dis':'') + '" id="nc-gondo"' + (gondoDis?' data-dis="1"':'') + '></span>' +
+    '<span>使用 Gondolin <span class="concept-tag">概念</span></span></label>' +
+    '<div class="switch-note">' + (gondoDis
+      ? '不可用：' + esc(sv.gondoReason||'所选服务器未接入 Gondolin 扩展')
+      : '依附于选定服务器 / SSH 宿主 · microVM 执行环境，由 Nous 扩展接入，不是 agent 内置模型工具，也不是模块') + '</div></div>' +
+    '<div class="form-acts">' +
+    '<button class="ghost" data-act="tpl-save">存为模板</button>' +
+    '<button class="primary" data-act="nc-create" data-demo="nc-create">创建会话</button>' +
+    '</div></div></div>';
+}
+
+/* ════════════ 聊天（右栏 · 链路收尾） ════════════ */
+function chatMainHTML(){
+  var sv = serverById('home');
+  return '<div class="chat-main">' +
+    '<div class="chat-head"><span class="chat-title">多服务器导览</span>' +
+    '<span class="srvbadge" style="font-size:10px;color:var(--accent-fg);background:var(--accent-soft);border-radius:3px;padding:1px 4px">归属 ' + esc(sv.name) + ' · serverId ' + esc(sv.id) + '</span>' +
+    '<span class="env-chip">⬢ Gondolin microVM <span style="font-weight:400">概念</span></span></div>' +
+    '<div class="msg-area">' +
+    '<div class="bubble-row"><span class="avatar ai">AI</span><div class="bubble other">收到。工具会在 Gondolin microVM 里执行 —— 归属仍是 ' + esc(sv.name) + '，模型和凭证留在宿主。</div></div>' +
+    '<div class="bubble-row me"><div class="bubble me">好，先跑一条 bash 拉日志。</div><span class="avatar me">我</span></div>' +
+    '</div>' +
+    '<div class="composer-card">演示止步于此 —— 会话正文由引擎 SSE 推（本页不联网）</div>' +
+    '</div>';
+}
+
+/* ════════════ 弹层 ════════════ */
+function overlaysHTML(){
+  var h = '';
+  if(S.serverForm) h += serverFormHTML(S.serverForm);
+  if(S.tplModal) h += tplModalHTML();
+  if(S.semModal) h += semModalHTML();
+  return h;
+}
+
+function tplModalHTML(){
+  return '<div class="modal-scrim" data-act="close-tpl"><div class="modal" data-act="stop">' +
+    '<div class="modal-head"><span class="t">存为模板 <span class="concept-tag">概念方案 · 尚未实现</span></span>' +
+    '<span class="dr-x" data-act="close-tpl">✕</span></div>' +
+    '<div class="modal-body">' +
+    '<div class="f-note">模板保存的是引擎侧引用 —— 不保存服务器 token。</div>' +
+    '<div class="form-card">' +
+    kv3('服务器（serverId）', esc(S.nc.server) + ' · ' + esc((serverById(S.nc.server)||{}).name||'')) +
+    kv3('执行机器', esc(S.nc.machine)) +
+    kv3('cwd', esc(S.nc.cwd)) +
+    kv3('Gondolin', S.nc.gondo?'使用（依附于选定服务器 / SSH 宿主）':'不使用') +
+    '<div class="ref-line" style="margin-top:10px"><b>不保存</b>：服务器 token（连接配置属于 Desk，模板只存引用）。</div>' +
+    '<div class="form-acts"><button class="ghost" data-act="close-tpl">取消</button>' +
+    '<button class="primary" data-act="tpl-confirm">保存模板</button></div>' +
+    '</div></div></div></div>';
+}
+function kv3(k, v){
+  return '<div class="kv"><span class="k">' + esc(k) + '</span><span class="v">' + v + '</span></div>';
+}
+
+function semModalHTML(){
+  return '<div class="modal-scrim" data-act="close-sem"><div class="modal" style="width:600px" data-act="stop">' +
+    '<div class="modal-head"><span class="t">语义对照 <span class="concept-tag">概念方案 · 尚未实现</span></span>' +
+    '<span class="dr-x" data-act="close-sem">✕</span></div>' +
+    '<div class="modal-body">' +
+    '<div class="mp-sec"><div class="lbl">① Nous 服务器连接配置 —— 属于 Desk</div>' +
+    '<div class="ref-line">地址 + token 都存在客户端（desktop.toml / token 文件）。桌面端只做皮与哑协议层；多服务器配置、探测、serverId 路由都在桌面客户端里，引擎一行都不碰。</div></div>' +
+    '<div class="mp-sec"><div class="lbl">② SSH 机器 —— 执行环境连接信息</div>' +
+    '<div class="ref-line">user / host / port / 默认 cwd，是「会话跑在哪台机器上」的连接信息，元素库「SSH 配置」组统一管理、被服务器与会话复用。<b>不等同 Nous 服务器</b>：一台服务器可以挂多台 SSH 机器。</div></div>' +
+    '<div class="mp-sec"><div class="lbl">③ Gondolin —— microVM 执行环境</div>' +
+    '<div class="ref-line">选定服务器 / SSH 宿主上的 microVM 执行环境，<b>由 Nous 扩展接入</b>。不是 agent 内置模型工具，也不是模块。会话选服务器（serverId 固定归属），执行环境可选 Gondolin —— 它依附于所选服务器 / SSH 宿主。</div></div>' +
+    '<div class="mp-sec"><div class="lbl">④ 秘密只引用 secret</div>' +
+    '<div class="ref-line">私钥 / token 存内核受保护 secret（0600，只写不读）；元素正文、表单、模板里只有 <span class="mono">secret://…</span> 引用。</div></div>' +
+    '</div></div></div>';
+}
+
+/* ════════════ 事件 ════════════ */
+$('desk').addEventListener('click', function(e){
+  var el = e.target;
+  while(el && el !== this){
+    var act = el.getAttribute && el.getAttribute('data-act');
+    if(act){ handleAct(act, el, e); return; }
+    el = el.parentNode;
+  }
+  var d = (e.target.closest ? e.target.closest('[data-demo]') : null);
+  demoHit(d);
+});
+
+function demoHit(el){
+  if(!S.demo || !el || !el.getAttribute) return false;
+  var d = el.getAttribute('data-demo');
+  if(!d) return false;
+  var step = DEMO[S.demo.step];
+  if(step && d===step.d){ advanceDemo(); }
+  return true;
+}
+
+function handleAct(act, el, e){
+  runAct(act, el, e);
+  demoHit(el);
+}
+
+function runAct(act, el, e){
+  switch(act){
+    case 'nav': {
+      var v = el.getAttribute('data-view');
+      if(v){ S.view = v; if(v==='servers'){ S.serverForm=null; S.mapSel=null; } r(); }
+      return;
+    }
+    case 'sel-server': {
+      var id = el.getAttribute('data-id');
+      if(S.scheme==='G'){ switchDeck(id); }
+      else { S.selServer = id; S.mapSel = (S.scheme==='D')?{kind:'server',id:id}:S.mapSel; r(); }
+      return;
+    }
+    case 'sel-node': {
+      var kind = el.getAttribute('data-kind');
+      var nid = el.getAttribute('data-id');
+      S.mapSel = { kind:kind, id:nid };
+      if(kind==='server') S.selServer = nid;
+      r(); return;
+    }
+    case 'close-map':
+      S.mapSel = null; r(); return;
+    case 'deck-prev': case 'deck-next': {
+      var cur = serverIndex(S.selServer);
+      var ni = (act==='deck-next') ? cur+1 : cur-1;
+      if(ni>=0 && ni<SERVERS.length) switchDeck(SERVERS[ni].id);
+      return;
+    }
+    case 'add-server': {
+      S.serverForm = { mode:'new', id:null };
+      /* 演示链路预置了草稿 —— 非演示态才清空 */
+      if(!S.demo){ S.serverDraft = { name:'', host:'', token:'', ssh:'', isDefault:false }; }
+      S.testState[formKey(S.serverForm)] = '';
+      r(); return;
+    }
+    case 'close-form':
+    case 'close-form-scrim':
+      if(act==='close-form-scrim' && e.target !== el) return;
+      S.serverForm = null; r(); return;
+    case 'toggle-token': {
+      var t = $('af-token');
+      if(t){ t.readOnly = !t.readOnly; t.type = t.readOnly?'password':'text';
+        el.textContent = t.readOnly?'显示':'隐藏'; }
+      return;
+    }
+    case 'test-new': runTest(S.serverForm); return;
+    case 'save-new': saveServer(S.serverForm); return;
+    case 'edit-server': {
+      S.serverForm = { mode:'edit', id: el.getAttribute('data-id') };
+      S.testState[formKey(S.serverForm)] = '';
+      r(); return;
+    }
+    case 'test-server': {
+      var svT = serverById(el.getAttribute('data-id'));
+      if(svT){
+        svT.testing = true; svT.online = false; r();
+        setTimeout(function(){
+          svT.testing = false;
+          var host = svT.host;
+          if(host.indexOf('rg-workspace')>=0){ svT.online=false; toast('「'+svT.name+'」仍不通 —— 地址/端口层问题', true); }
+          else {
+            svT.online = true; svT.contract='v1'; svT.capsState='ok';
+            svT.caps = (host.indexOf('10.0.0.51')>=0) ? 9 : 12;
+            svT.gondo = null; svT.gondoReason='已重连：Gondolin 扩展探测中';
+          }
+          toast('「' + svT.name + '」测试完成 · contract ' + (svT.contract||'—') + ' · capabilities ' + svT.caps + ' 项');
+          r();
+        }, 1000);
+      }
+      return;
+    }
+    case 'toggle-disable': {
+      var sv = serverById(el.getAttribute('data-id'));
+      if(sv){ sv.online=false; toast('已停用「' + sv.name + '」· 会话归属不变（serverId 固定）'); if(S.scheme==='G') switchDeck(sv.id); else r(); }
+      return;
+    }
+    case 'reconnect': {
+      var sv2 = serverById(el.getAttribute('data-id'));
+      if(sv2){
+        sv2.testing=true; sv2.online=false;
+        if(S.scheme==='G') switchDeck(sv2.id); else r();
+        setTimeout(function(){
+          sv2.testing=false; sv2.online=true; sv2.contract='v1'; sv2.capsState='ok'; sv2.caps=8;
+          sv2.gondo=null; sv2.gondoReason='已重连：Gondolin 扩展探测中';
+          toast('「' + sv2.name + '」已重连 · capabilities 重新探测');
+          if(S.scheme==='G') switchDeck(sv2.id); else r();
+        }, 1200);
+      }
+      return;
+    }
+    case 'goto-ssh': {
+      var svG = serverById(el.getAttribute('data-id'));
+      S.view='elements'; S.sshGroup='ssh';
+      S.sshSel = svG && svG.ssh ? svG.ssh : (SSH[0]?SSH[0].id:null);
+      S.sshForm=null; S.sshSavedBanner=false; S.sshErr='';
+      r(); return;
+    }
+    case 'sel-group':
+      S.sshGroup = el.getAttribute('data-id');
+      if(S.sshGroup!=='ssh'){ S.sshForm=null; S.sshSel = ((PKGS[S.sshGroup]||[])[0]||{}).id || null; }
+      else { S.sshSel = SSH[0]?SSH[0].id:null; S.sshForm=null; }
+      r(); return;
+    case 'sel-ssh':
+      S.sshSel = el.getAttribute('data-id'); S.sshForm=null; S.sshSavedBanner=false; S.sshErr=''; r(); return;
+    case 'sel-pkg':
+      S.sshSel = el.getAttribute('data-id'); r(); return;
+    case 'new-ssh':
+      S.sshForm='new';
+      if(!S.demo){ S.sshDraft = { alias:'', user:'nous', host:'', port:22, cwd:'', secret:'' }; }
+      S.sshSavedBanner=false; S.sshErr=''; r(); return;
+    case 'close-ssh-form':
+      S.sshForm=null; r(); return;
+    case 'save-ssh': saveSsh(); return;
+    case 'delete-ssh': deleteSsh(); return;
+    case 'open-newchat': S.view='newchat'; r(); return;
+    case 'nc-server-change':
+      S.nc.server = ($('nc-server')||{}).value || S.nc.server;
+      r(); return;
+    case 'toggle-gondo': {
+      var cur = ($('nc-server')||{}).value || S.nc.server;
+      S.nc.server = cur;
+      var svGon = serverById(cur);
+      if(svGon && svGon.gondo!==true){ toast('不可用：' + (svGon.gondoReason||'所选服务器未接入 Gondolin 扩展'), true); return; }
+      S.nc.gondo = !S.nc.gondo;
+      r(); return;
+    }
+    case 'nc-create': {
+      var nc = readNc();
+      if(!nc.name){ toast('先填会话名称', true); return; }
+      S.nc = nc;
+      var svNc = serverById(nc.server);
+      SESSIONS.unshift({ id:Date.now(), name:nc.name, srv:nc.server, time:'刚刚', prev:(nc.gondo?'工具在 Gondolin microVM 里跑…':'新建 · ' + (svNc?svNc.name:'')) });
+      S.view = 'chat';
+      toast('会话「' + nc.name + '」已创建 · 归属 ' + (svNc?svNc.name:'') + '（serverId ' + nc.server + ' 固定）' +
+        (nc.gondo?' · Gondolin ✓':''));
+      r(); return;
+    }
+    case 'tpl-save': S.nc = readNc(); S.tplModal=true; r(); return;
+    case 'close-tpl': S.tplModal=false; r(); return;
+    case 'tpl-confirm': {
+      var t = null;
+      for(var i=0;i<TEMPLATES.length;i++) if(TEMPLATES[i].id==='demo-tpl') t = TEMPLATES[i];
+      if(!t) TEMPLATES.push({ id:'demo-tpl', name:S.nc.name||'新模板', server:S.nc.server, machine:S.nc.machine, cwd:S.nc.cwd, gondo:S.nc.gondo });
+      S.tplModal=false;
+      toast('模板已保存（引擎侧引用）· 服务器 token 不随模板保存');
+      r(); return;
+    }
+    case 'close-sem': S.semModal=false; r(); return;
+  }
+}
+
+/* 表单值在动作时现读（不随输入重渲染） */
+function readServerForm(){
+  return {
+    name: ($('af-name')||{}).value || '',
+    host: ($('af-host')||{}).value || '',
+    token: ($('af-token')||{}).value || '',
+    ssh: ($('af-ssh')||{}).value || '',
+    isDefault: ($('af-default')||{}).className.indexOf('on')>=0
+  };
+}
+function readNc(){
+  return {
+    name: ($('nc-name')||{}).value || '',
+    server: ($('nc-server')||{}).value || 'home',
+    machine: ($('nc-machine')||{}).value || '',
+    cwd: ($('nc-cwd')||{}).value || '',
+    gondo: !!S.nc.gondo
+  };
+}
+function readSshForm(){
+  return {
+    alias: ($('se-alias')||{}).value || '',
+    user: ($('se-user')||{}).value || '',
+    host: ($('se-host')||{}).value || '',
+    port: parseInt(($('se-port')||{}).value||'22',10) || 22,
+    cwd: ($('se-cwd')||{}).value || '',
+    secret: ($('se-secret')||{}).value || ''
+  };
+}
+
+function runTest(form){
+  if(!form) return;
+  if(form.mode==='new'){ S.serverDraft = readServerForm(); }
+  var key = formKey(form);
+  S.testState[key] = 'testing';
+  r();
+  var host = ($('af-host')||{}).value || '';
+  setTimeout(function(){
+    if(host.indexOf('rg-workspace')>=0) S.testState[key] = 'bad';
+    else if(host.indexOf('10.0.0.51')>=0) S.testState[key] = 'warn';
+    else S.testState[key] = 'ok';
+    r();
+  }, 900);
+}
+
+function saveServer(form){
+  if(!form) return;
+  var f = readServerForm();
+  if(!f.name || !f.host){ toast('名称与地址必填', true); return; }
+  if(form.mode==='new'){
+    var id = 'srv-' + Date.now().toString(36);
+    SERVERS.push({
+      id:id, name:f.name, host:f.host, token:f.token?maskToken(f.token):'—',
+      online:true, testing:false, contract:'v1', caps:8, capsState:'ok',
+      gondo:null, gondoReason:'新服务器：Gondolin 扩展探测中', isDefault:!!f.isDefault,
+      ssh:f.ssh||'', note:'演示新增'
+    });
+    S.selServer = id;
+    S.serverForm = null;
+    S.serverDraft = null;
+    toast('服务器「' + f.name + '」已添加 · 测试通过 · serverId ' + id);
+  } else {
+    var sv = serverById(form.id);
+    if(sv){
+      var sshChanged = sv.ssh !== f.ssh;
+      sv.name = f.name; sv.host = f.host; sv.ssh = f.ssh; sv.isDefault = !!f.isDefault;
+      SERVERS.forEach(function(x){ if(x!==sv) x.isDefault=false; });
+      S.serverForm = null;
+      var aff = [];
+      if(sshChanged && sv.ssh) aff.push('此服务器现引用 SSH 元素 ' + sv.ssh);
+      toast('已保存' + (aff.length?' · ' + aff.join('；'):'') + '（引用按 id，无需复制多份）');
+    }
+  }
+  r();
+}
+
+function saveSsh(){
+  var f = readSshForm();
+  if(!f.alias || !f.host){ S.sshErr = '别名与 host 必填（校验在引擎，客户端只显示 400 的原文）'; r(); return; }
+  if(S.sshForm==='new'){
+    SSH.push({ id:'ssh-' + f.alias, alias:f.alias, user:f.user, host:f.host, port:f.port, cwd:f.cwd,
+      secret:f.secret, ready:!!f.secret, refs:{servers:[],templates:[]} });
+    S.sshSel = 'ssh-' + f.alias;
+    S.sshForm = null;
+    S.sshSavedBanner = true;
+    toast('SSH 元素「' + f.alias + '」已保存 · 私钥走 secret 引用（不进正文）');
+  } else {
+    var m = sshById(S.sshSel);
+    if(m){
+      m.alias=f.alias; m.user=f.user; m.host=f.host; m.port=f.port; m.cwd=f.cwd;
+      if(f.secret && m.secret!==f.secret){ m.secret=f.secret; m.ready=true; }
+      S.sshSavedBanner = true;
+      toast('已保存 · 引用它的：' + refList(m));
+    }
+  }
+  S.sshErr = '';
+  r();
+}
+function refList(m){
+  var parts = [];
+  m.refs.servers.forEach(function(id){ var s=serverById(id); if(s) parts.push('服务器 ' + s.name); });
+  m.refs.templates.forEach(function(id){ parts.push('模板 ' + id); });
+  return parts.length?parts.join(' · '):'暂无引用';
+}
+
+function deleteSsh(){
+  var m = sshById(S.sshSel);
+  if(!m) return;
+  if(m.refs.servers.length || m.refs.templates.length){
+    S.sshErr = '删除被拒：「' + m.alias + '」仍被 ' +
+      m.refs.servers.length + ' 台服务器 / ' + m.refs.templates.length + ' 个模板引用 —— 先解除引用（编辑那台服务器或模板），避免连接信息断链。';
+    toast('删除被拒：元素仍被引用', true);
+    r();
+    return;
+  }
+  var idx = SSH.indexOf(m);
+  SSH.splice(idx,1);
+  S.sshSel = SSH.length?SSH[0].id:null;
+  S.sshSavedBanner = false;
+  toast('SSH 元素「' + m.alias + '」已删除（无引用）');
+  r();
+}
+
+/* ════════════ 演示链路（统一交互演示模式） ════════════ */
+var DEMO = [
+  { t:'<b>第 1 步</b> 点 rail 第七个图标「服务器」', s:function(){ S.view='servers'; S.mapSel=null; }, d:'rail-servers' },
+  { t:'<b>第 2 步</b> 点选一台服务器（星图节点 / 机架单元 / 指挥舱名单 / 卡组卡片）', s:function(){ S.selServer='home'; S.mapSel={kind:'server',id:'home'}; }, d:'sel-server-scheme' },
+  { t:'<b>第 3 步</b> 点「＋ 添加服务器」', s:function(){ S.serverForm={mode:'new',id:null}; S.testState[formKey(S.serverForm)]=''; S.serverDraft={name:'演示服务器',host:'http://10.0.0.88:4789',token:'sk-demo-88-0001',ssh:'',isDefault:false}; }, d:'add-server-btn' },
+  { t:'<b>第 4 步</b> 点「测试连接」看结果', s:function(){}, d:'af-test' },
+  { t:'<b>第 5 步</b> 点「保存并添加」', s:function(){}, d:'af-save' },
+  { t:'<b>第 6 步</b> 打开「元素库」→ SSH 配置组', s:function(){ S.view='elements'; S.sshGroup='ssh'; S.sshSel=SSH[0].id; S.sshForm=null; }, d:'rail-elements' },
+  { t:'<b>第 7 步</b> 点「＋ 新建 SSH 元素」', s:function(){ S.sshForm='new'; S.sshDraft={alias:'演示机',user:'nous',host:'10.0.0.88',port:22,cwd:'/opt/Nous/content',secret:'secret://ssh-keys/j1900-ed25519'}; }, d:'new-ssh-btn' },
+  { t:'<b>第 8 步</b> 点「保存」（私钥走 secret 引用）', s:function(){}, d:'ssh-save' },
+  { t:'<b>第 9 步</b> 回到服务器页，打开「＋ 新会话」', s:function(){ S.view='servers'; S.nc.server='home'; S.nc.machine='j1900-ssh'; S.nc.gondo=false; S.nc.name='演示会话'; }, d:'open-newchat' },
+  { t:'<b>第 10 步</b> 打开 Gondolin 开关', s:function(){}, d:'nc-gondo' },
+  { t:'<b>第 11 步</b> 点「创建会话」', s:function(){}, d:'nc-create' },
+  { t:'<b>完成</b> —— 添加服务器 → 测试 → 引用 SSH 元素 → 新建会话选 Gondolin，关键链路走通', s:function(){ S.demo=null; }, d:null }
+];
+
+function startDemo(){
+  SERVERS.length = 3;
+  SERVERS[0].online=true; SERVERS[0].testing=false; SERVERS[0].contract='v1'; SERVERS[0].caps=12; SERVERS[0].capsState='ok'; SERVERS[0].gondo=true; SERVERS[0].gondoReason=''; SERVERS[0].isDefault=true;
+  SERVERS[1].online=true; SERVERS[1].testing=false; SERVERS[1].contract='v1'; SERVERS[1].caps=9; SERVERS[1].capsState='ok'; SERVERS[1].gondo=false; SERVERS[1].gondoReason='该服务器的 Gondolin 扩展未接入'; SERVERS[1].isDefault=false;
+  SERVERS[2].online=false; SERVERS[2].testing=false; SERVERS[2].contract=null; SERVERS[2].caps=0; SERVERS[2].capsState='probe'; SERVERS[2].gondo=null; SERVERS[2].gondoReason='离线：能力探测未执行'; SERVERS[2].isDefault=false;
+  SSH.length = 4;
+  if(SSH.length<4 || SSH[3].alias!=='退役机'){
+    SSH.length = 3;
+    SSH.push({ id:'old-ssh', alias:'退役机', user:'root', host:'10.0.0.9', port:22, cwd:'/tmp', secret:null, ready:false, refs:{servers:[],templates:[]} });
+  }
+  SESSIONS.length = 3;
+  S.serverDraft = null;
+  S.nc = { name:'', server:'home', machine:'j1900-ssh', cwd:'/opt/Nous/content', gondo:false };
+  S.demo = { step:0 };
+  DEMO[0].s();
+  r();
+  demoFrame();
+}
+function demoFrame(){
+  if(!S.demo){ endDemo(); return; }
+  var step = DEMO[S.demo.step];
+  if(!step){ endDemo(); return; }
+  $('hint-pill').innerHTML = step.t + ' <span style="color:#7ee2a8">▸</span>';
+  $('hint-pill').className = 'on';
+  $('demo-next').className = 'on';
+  applyDemoHighlight();
+}
+function applyDemoHighlight(){
+  if(!S.demo) return;
+  var step = DEMO[S.demo.step];
+  if(!step || !step.d) return;
+  var olds = document.querySelectorAll('.demo-hl,.pulse');
+  for(var i=0;i<olds.length;i++){
+    var cls = (olds[i].getAttribute('class')||'').replace(' demo-hl','').replace(' pulse','');
+    olds[i].setAttribute('class', cls);
+  }
+  var t = document.querySelector('[data-demo="'+step.d+'"]');
+  if(t){
+    var tc = (t.getAttribute('class')||'') + ' demo-hl';
+    t.setAttribute('class', tc);
+  }
+}
+function advanceDemo(){
+  S.demo.step++;
+  var step = DEMO[S.demo.step];
+  if(step && step.s) step.s();
+  r();
+  if(step) demoFrame(); else endDemo();
+}
+function endDemo(){
+  S.demo = null;
+  S.serverDraft = null;
+  $('hint-pill').className = '';
+  $('demo-next').className = '';
+  var olds = document.querySelectorAll('.demo-hl,.pulse');
+  for(var i=0;i<olds.length;i++){
+    var cls = (olds[i].getAttribute('class')||'').replace(' demo-hl','').replace(' pulse','');
+    olds[i].setAttribute('class', cls);
+  }
+  setTimeout(function(){ toast('演示完成 —— 关键链路走通'); }, 60);
+}
+$('demo-next').addEventListener('click', function(){
+  if(S.demo) advanceDemo();
+});
+$('btn-demo').addEventListener('click', startDemo);
+$('btn-sem').addEventListener('click', function(){ S.semModal = !S.semModal; r(); });
+$('btn-theme').addEventListener('click', function(){
+  S.dark = !S.dark;
+  document.body.classList.toggle('dark', S.dark);
+  renderHUD();
+});
+
+/* ════════════ 键盘 ════════════ */
+document.addEventListener('keydown', function(e){
+  if(e.key==='Escape'){
+    if(S.semModal){ S.semModal=false; r(); return; }
+    if(S.tplModal){ S.tplModal=false; r(); return; }
+    if(S.serverForm){ S.serverForm=null; r(); return; }
+    if(S.sshForm==='new'){ S.sshForm=null; r(); return; }
+    if(S.mapSel){ S.mapSel=null; r(); return; }
+    if(S.demo){ endDemo(); return; }
+    if(S.view!=='servers' && S.view!=='elements'){ S.view='servers'; r(); return; }
+    return;
+  }
+  if(e.key==='ArrowRight' && S.demo){ e.preventDefault(); advanceDemo(); return; }
+  if(e.key==='t' || e.key==='T'){
+    if(e.target && (e.target.tagName==='INPUT' || e.target.tagName==='SELECT' || e.target.tagName==='TEXTAREA')) return;
+    S.dark = !S.dark;
+    document.body.classList.toggle('dark', S.dark);
+    renderHUD();
+    return;
+  }
+  if(e.target && (e.target.tagName==='INPUT' || e.target.tagName==='SELECT' || e.target.tagName==='TEXTAREA')) return;
+  if(e.key==='1'){ S.scheme='D'; S.serverForm=null; S.mapSel=null; r(); }
+  if(e.key==='2'){ S.scheme='E'; S.serverForm=null; S.mapSel=null; r(); }
+  if(e.key==='3'){ S.scheme='F'; S.serverForm=null; S.mapSel=null; r(); }
+  if(e.key==='4'){ S.scheme='G'; S.serverForm=null; S.mapSel=null; r(); }
+});
+
+document.querySelectorAll('.stab').forEach(function(b){
+  b.addEventListener('click', function(){
+    S.scheme = b.getAttribute('data-scheme');
+    S.serverForm = null;
+    S.mapSel = null;
+    r();
+  });
+});
+
+/* ════════════ 自适应缩放 ════════════ */
+function fit(){
+  var s = Math.min(1, (innerWidth-28)/1320, (innerHeight-96)/900);
+  $('scale').style.transform = 'scale(' + s + ')';
+}
+window.addEventListener('resize', fit);
+
+/* 供自动化自检用（不影响页面行为） */
+window.__labs = { S: S, SERVERS: SERVERS, SSH: SSH, SESSIONS: SESSIONS };
+
+/* ════════════ 启动 ════════════ */
+fit();
+r();
+</script>
+</body>
+</html>

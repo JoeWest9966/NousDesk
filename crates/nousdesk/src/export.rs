@@ -23,6 +23,7 @@ use std::path::PathBuf;
 
 use nous_engine::types::{Entry, Session};
 
+use crate::history::{self, Kind, classify, tool_fact};
 use crate::md;
 use crate::preview::plain;
 use crate::session_nav::one_line;
@@ -67,32 +68,71 @@ impl Opts {
 /// （协议是哑的，将来多一种条目不该让导出悄悄少东西）。
 pub fn export_markdown(session: &Session, entries: &[Entry], opts: Opts) -> String {
     let mut blocks: Vec<String> = Vec::new();
+    // 边界不算「消息」（判据 9：reset / compaction 不是用户气泡 —— 头部那条计数只数真消息）。
+    let mut boundaries = 0usize;
 
-    for entry in entries {
+    // Desk-A10（#89）判据 10：分页 / SSE 重放重叠时同一个 durable entry 只导出一次，
+    // 顺序照传进来的历史顺序（旧的在前），不按 kind 重排、不按到达顺序重排。
+    for entry in &history::dedupe(entries) {
+        let kind = classify(&entry.kind);
+        if kind == Kind::Internal {
+            // 判据 11：`pi.live` checkpoint / memo / signal / `pi.ext` 私有 state 是
+            // 文档 / 任务 record，不是 entry —— 不许因为「未知 kind 全导出」漏成正文。
+            continue;
+        }
         // 壳是给模型看的，文件里不要。
         let text = md::strip_harness(entry.text.as_deref().unwrap_or(""));
+        // 上下文边界**先判**（空正文跳过那条不能把边界一起吞掉 ——
+        // 无交接说明的 reset / 空摘要的 compaction 正文就是空的）。
+        if kind == Kind::Reset {
+            boundaries += 1;
+            blocks.push(reset_boundary(&text));
+            continue;
+        }
+        if kind == Kind::Compaction {
+            boundaries += 1;
+            blocks.push(compaction_boundary(&text));
+            continue;
+        }
         if text.trim().is_empty() {
             // 空正文（空回复、被过滤的条目）没有导出价值。
             continue;
         }
-        match entry.kind.as_str() {
+        match kind {
             // 思考：今天基本不会出现。出现了就折叠，不占版面。
-            "pi.thinking" => blocks.push(details("💭 思考", &text)),
-            "pi.tool-result" => {
+            Kind::Unknown if entry.kind == "pi.thinking" => {
+                blocks.push(details("💭 思考", &text))
+            }
+            Kind::Tool => {
                 if opts.tools {
+                    let fact = tool_fact(entry);
+                    let name = fact
+                        .as_ref()
+                        .and_then(|fact| fact.name.as_deref())
+                        .filter(|name| !name.is_empty());
+                    let nested = fact.as_ref().is_some_and(|fact| fact.nested);
+                    let error = fact.as_ref().is_some_and(|fact| fact.is_error);
+                    let head = match (name, nested, error) {
+                        (Some(name), true, true) => format!("🔧 {name}（嵌套）· 失败"),
+                        (Some(name), true, false) => format!("🔧 {name}（嵌套）"),
+                        (Some(name), false, true) => format!("🔧 {name} · 失败"),
+                        (Some(name), false, false) => format!("🔧 {name}"),
+                        (None, _, true) => "🔧 工具输出 · 失败".into(),
+                        (None, _, false) => "🔧 工具输出".into(),
+                    };
                     let summary = short(&plain(&text), 60);
-                    blocks.push(details(
-                        &format!("🔧 工具输出 · {summary}"),
-                        &fenced_code(&text),
-                    ));
+                    blocks.push(details(&format!("{head} · {summary}"), &fenced_code(&text)));
                 }
             }
-            "pi.system" => {
+            Kind::System => {
                 if opts.system {
                     blocks.push(format!("> 系统：{}", short(&one_line(&plain(&text)), 160)));
                 }
             }
-            kind => blocks.push(format!("**{}：** {}", who(kind), text)),
+            Kind::User | Kind::Assistant | Kind::Unknown => {
+                blocks.push(format!("**{}：** {}", who(&entry.kind), text))
+            }
+            Kind::Reset | Kind::Compaction | Kind::Internal => unreachable!(),
         }
     }
 
@@ -100,7 +140,7 @@ pub fn export_markdown(session: &Session, entries: &[Entry], opts: Opts) -> Stri
         "# {}\n\n> 由 NousDesk 导出于 {} · {} 条消息\n> 会话 #{}",
         title(session),
         opts.stamp.trim(),
-        blocks.len(),
+        blocks.len() - boundaries,
         session.id
     );
     if let Some(model) = session
@@ -159,6 +199,35 @@ fn who(kind: &str) -> &str {
 /// 折叠块。`body` 自己可以带围栏 / 段落。
 fn details(summary: &str, body: &str) -> String {
     format!("<details>\n<summary>{summary}</summary>\n\n{body}\n\n</details>")
+}
+
+/// `pi.reset` entry → 上下文边界（Desk-A6 / #85）：分隔线 + 标记 + 交接说明引用。
+///
+/// 不是用户气泡、不是 assistant 回答 —— 旧 entry 原样保留在导出里（可查看 /
+/// fork / 导出），模型从这条起看新上下文。交接说明是引擎写进 entry 正文的原文，
+/// Desk 不自己拼摘要。
+fn reset_boundary(text: &str) -> String {
+    let mut out = String::from("---\n\n**── 新上下文 ──**\n");
+    let trimmed = text.trim();
+    if !trimmed.is_empty() {
+        out.push_str(&format!("\n> 交接说明：{trimmed}\n"));
+    }
+    out
+}
+
+/// `pi.compaction` entry → 压缩边界（Desk-A7 / #86 + Desk-A10 / #89）。
+///
+/// 摘要 entry 不是用户气泡、也不是 assistant 回答：模型从这条起看见摘要，旧 entry
+/// 仍在库里（可查看 / fork / 导出）。摘要正文是引擎原文（带 `<summary>` 壳），
+/// 这里只剥壳，不改写、不自己重述。
+fn compaction_boundary(text: &str) -> String {
+    let mut out = String::from("---\n\n**── 上下文已压缩 ──**\n");
+    let summary = text.replace("<summary>", " ").replace("</summary>", " ");
+    let summary = one_line(&plain(&summary));
+    if !summary.is_empty() {
+        out.push_str(&format!("\n> 摘要：{}\n", short(&summary, 240)));
+    }
+    out
 }
 
 /// 前 `n` 个字 + 省略号（`<summary>` 那一行不能整段塞进去）。
@@ -223,14 +292,26 @@ mod tests {
         .expect("会话 JSON 要能解析")
     }
 
-    fn entry(kind: &str, text: &str) -> Entry {
+    /// 测试里每条 entry 要有**唯一 durable id**（导出按 id 去重；都写 1 会把
+    /// 不同消息当成同一份提交的重放）。
+    fn next_id() -> i64 {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        static NEXT: AtomicI64 = AtomicI64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn entry_with_id(id: i64, kind: &str, text: &str) -> Entry {
         Entry {
-            id: serde_json::json!(1),
+            id: serde_json::json!(id),
             kind: kind.into(),
             text: Some(text.into()),
             parent: None,
             extra: Default::default(),
         }
+    }
+
+    fn entry(kind: &str, text: &str) -> Entry {
+        entry_with_id(next_id(), kind, text)
     }
 
     fn opts() -> Opts {
@@ -274,6 +355,52 @@ mod tests {
 **我：** 嗨
 "
         );
+    }
+
+    /// Desk-A6（#85）判据 9：reset 不是用户气泡、handoff 不是 assistant 回答 ——
+    /// 导出里画成**上下文边界**（分隔线 + 交接说明引用），旧 entry 原样保留在下方
+    /// （可查看 / fork / 导出）。无交接说明的 reset 只画边界标记。
+    #[test]
+    fn reset_画成上下文边界不是气泡() {
+        let s = sess("边界", None);
+        let entries = vec![
+            entry("pi.user", "第一段对话"),
+            entry("pi.assistant", "第一段回答"),
+            entry("pi.reset", "handoff: 继续做 Phase 2"),
+            entry("pi.user", "新上下文第一句"),
+        ];
+        let doc = export_markdown(&s, &entries, opts());
+        assert!(
+            doc.contains("**── 新上下文 ──**"),
+            "reset 画成边界标记，不是气泡：{doc}"
+        );
+        assert!(
+            doc.contains("> 交接说明：handoff: 继续做 Phase 2"),
+            "handoff 文本保留成引用：{doc}"
+        );
+        assert!(
+            !doc.contains("**pi.reset：**"),
+            "不画成普通 kind 气泡：{doc}"
+        );
+        assert!(
+            !doc.contains("**我：** handoff"),
+            "handoff 不是用户气泡：{doc}"
+        );
+        // 旧 entry 仍在、顺序不变（导出能表达边界）。
+        assert!(doc.find("第一段对话").unwrap() < doc.find("新上下文第一句").unwrap());
+        assert!(doc.find("第一段对话").unwrap() < doc.find("── 新上下文 ──").unwrap());
+    }
+
+    /// 无交接说明的 reset（`handoff: None` = 从零开始）：正文为空也要画边界 ——
+    /// 空正文跳过（坑.md 7）不能把边界一起吞掉。
+    #[test]
+    fn 无交接说明的_reset_也画边界() {
+        let s = sess("从零", None);
+        let entries = vec![entry("pi.user", "旧对话"), entry("pi.reset", "")];
+        let doc = export_markdown(&s, &entries, opts());
+        assert!(doc.contains("**── 新上下文 ──**"), "{doc}");
+        assert!(!doc.contains("交接说明"), "没给交接说明就不编一段：{doc}");
+        assert!(doc.contains("**我：** 旧对话"), "旧 entry 保留：{doc}");
     }
 
     /// 一条消息都没有：只留头 + 一句说明，不产出空文件。
@@ -417,6 +544,99 @@ mod tests {
         assert_eq!(file_name("  ", "2026-11-30 14:02"), "会话-2026-11-30.md");
         // 时刻里没有日期段：不产出 `-` 结尾的怪名字
         assert_eq!(file_name("周报整理", ""), "周报整理-未标日期.md");
+    }
+
+    fn tool_entry(call: &str, name: &str, error: bool, text: &str) -> Entry {
+        Entry {
+            id: serde_json::json!(next_id()),
+            kind: "pi.tool-result".into(),
+            text: Some(text.into()),
+            parent: None,
+            extra: std::collections::HashMap::from([(
+                "model".into(),
+                serde_json::json!([{
+                    "role": "toolResult",
+                    "toolCallId": call,
+                    "toolName": name,
+                    "isError": error
+                }]),
+            )]),
+        }
+    }
+
+    /// Desk-A10（#89）判据 10：多 assistant 顺序不变；工具 / 嵌套结果有可读形态；
+    /// reset / compaction 是边界不是气泡。
+    #[test]
+    fn 多回答与工具和边界顺序一致() {
+        let s = sess("顺序", None);
+        let entries = vec![
+            entry("pi.user", "做两件事"),
+            entry("pi.assistant", "第一段回答"),
+            tool_entry("call-1/a", "search", false, "find x"),
+            tool_entry("call-1", "script", true, "boom"),
+            entry("pi.compaction", "<summary>旧上下文摘要</summary>"),
+            entry("pi.assistant", "第二段回答"),
+        ];
+        let doc = export_markdown(&s, &entries, opts());
+        let order = [
+            "做两件事",
+            "第一段回答",
+            "🔧 search（嵌套）",
+            "🔧 script · 失败",
+            "**── 上下文已压缩 ──**",
+            "第二段回答",
+        ];
+        let mut last = 0;
+        for needle in order {
+            let at = doc
+                .find(needle)
+                .unwrap_or_else(|| panic!("少了 {needle}：{doc}"));
+            assert!(at >= last, "{needle} 顺序乱了：{doc}");
+            last = at;
+        }
+        assert!(doc.contains("> 摘要：旧上下文摘要"), "{doc}");
+        assert!(!doc.contains("**pi.compaction：**"), "摘要不冒充消息：{doc}");
+        assert!(doc.contains("· 5 条消息"), "边界不算消息：{doc}");
+    }
+
+    /// 判据 11：内部文档 / 任务 record 不进导出（哪怕 kind 不认识也不当公开 entry）。
+    #[test]
+    fn 内部_record_不进导出() {
+        let s = sess("内部", None);
+        let entries = vec![
+            entry("pi.user", "真的问题"),
+            entry("pi.live", "{\"checkpoint\":{\"phase\":\"tools\"}}"),
+            entry("pi.memo", "signal payload secret"),
+            entry("pi.usage", "{\"models\":{}}"),
+            entry("pi.ext", "{\"private\":true}"),
+        ];
+        let doc = export_markdown(&s, &entries, opts());
+        assert!(doc.contains("真的问题"));
+        for secret in ["checkpoint", "signal payload", "private", "pi.live", "pi.memo"] {
+            assert!(!doc.contains(secret), "内部 record 泄漏：{secret}\n{doc}");
+        }
+        assert!(doc.contains("· 1 条消息"), "{doc}");
+    }
+
+    /// 未知公开 kind 仍然原样保留（协议是哑的，不能静默丢）。
+    #[test]
+    fn 未知公开_entry_不丢() {
+        let s = sess("未来", None);
+        let doc = export_markdown(&s, &[entry("pi.future", "以后才有的条目")], opts());
+        assert!(doc.contains("**pi.future：** 以后才有的条目"), "{doc}");
+    }
+
+    /// 同一 durable entry 重放 / 分页重叠：导出里只出现一次。
+    #[test]
+    fn 导出按_entry_id_去重() {
+        let s = sess("去重", None);
+        let entries = vec![
+            entry_with_id(77, "pi.user", "同一句"),
+            entry_with_id(77, "pi.user", "同一句"),
+        ];
+        let doc = export_markdown(&s, &entries, opts());
+        assert_eq!(doc.matches("同一句").count(), 1, "{doc}");
+        assert!(doc.contains("· 1 条消息"), "{doc}");
     }
 
     /// 围栏跟着内容变长（从 app.rs 搬过来：工具输出正文里本身有 ``` 也不能被切断）。

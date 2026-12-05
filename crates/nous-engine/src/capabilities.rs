@@ -40,6 +40,348 @@ impl Capabilities {
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false)
     }
+
+    /// `#156` 的 `agent` 块：**能力粒度**的声明（`wire.md` §「能力粒度：`agent` 块」）。
+    ///
+    /// 老引擎没有这一块 → `None`，调用方一律按「没有」处理（`AgentCapabilities::absent`）。
+    /// 不在这里判断功能能不能用 —— 判定只在 `capability.rs` 的 `Feature → gate` 一处。
+    ///
+    /// 读法是「缺省即否」：块里没有的键 = 引擎没声明 = 不可用。**不许**把缺省猜成
+    /// 「大概能用」—— 那正是「按钮亮着、点下去 404」的老毛病。
+    pub fn agent(&self) -> Option<AgentCapabilities> {
+        let value = self.extra.get("agent")?;
+        AgentCapabilities::from_value(value)
+    }
+
+    /// 这一份声明里的合同版本（老引擎放在顶层 `contract`，`#156` 起 `agent.contract`
+    /// 也有一份；两者不一致时以**顶层**为准 —— 那是模块门的版本，`agent` 只是它的细分）。
+    pub fn agent_contract(&self) -> u32 {
+        self.agent()
+            .and_then(|agent| agent.contract)
+            .unwrap_or(self.contract)
+    }
+}
+
+/// `#156` 的 `agent` 块。**逐格照 `wire.md` 的声明抄**，多一个键不认识也不炸。
+///
+/// 三态说明（`wire.md`）：
+/// - `true` / `false`：整块可用 / 不可用；
+/// - 对象：同一能力里分几件（压缩的 configure / manual / auto；嵌套工具的
+///   snapshot / events），**每件单独给值**。客户端不许拿对象当 truthy。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCapabilities {
+    /// 引擎自报的 agent 契约版本（`#156` 起是 2）。老引擎没有 → `None`。
+    #[serde(default)]
+    pub contract: Option<u32>,
+    #[serde(default)]
+    pub snapshot: Option<SnapshotCapabilities>,
+    #[serde(default)]
+    pub events: Option<EventCapabilities>,
+    #[serde(default)]
+    pub features: AgentFeatures,
+    #[serde(default)]
+    pub when_busy: Option<WhenBusy>,
+    #[serde(default)]
+    pub extensions: Option<AgentExtensions>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+impl AgentCapabilities {
+    /// 从 `capabilities.agent` 的原始 `Value` 解。**解不动就返回 `None`** ——
+    /// 一份说不清的声明不许被当成「有」。
+    pub fn from_value(value: &serde_json::Value) -> Option<Self> {
+        if !value.is_object() {
+            return None;
+        }
+        serde_json::from_value(value.clone()).ok()
+    }
+
+    /// 引擎**没有**这一块时的形状：一律不可用。
+    pub fn absent() -> Self {
+        Self::default()
+    }
+
+    /// 首帧快照的切点是不是 `seq`（`#156` §1：快照与后续帧必须能对账）。
+    pub fn snapshot_cut_is_seq(&self) -> bool {
+        self.snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.cut.as_deref())
+            == Some("seq")
+    }
+
+    /// 慢消费者策略是不是「关流」（`disconnect`）。`#156` §3 的另一条合法值不存在 ——
+    /// 服务端不发 `resync_required`，关流本身就是信号。
+    pub fn slow_consumer_disconnects(&self) -> bool {
+        self.events
+            .as_ref()
+            .and_then(|events| events.slow_consumer.as_deref())
+            == Some("disconnect")
+    }
+
+    /// 引擎声明能不能投递 signal（`POST /v1/tasks/:id/signal`）。
+    pub fn signals(&self) -> bool {
+        self.features.signals.unwrap_or(false)
+    }
+
+    pub fn approvals(&self) -> bool {
+        self.features.approvals.unwrap_or(false)
+    }
+
+    pub fn steer(&self) -> bool {
+        self.features.steer.unwrap_or(false)
+    }
+
+    pub fn follow_up(&self) -> bool {
+        self.features.follow_up.unwrap_or(false)
+    }
+
+    pub fn reset(&self) -> bool {
+        self.features.reset.unwrap_or(false)
+    }
+
+    pub fn handoff(&self) -> bool {
+        self.features.handoff.unwrap_or(false)
+    }
+
+    /// 压缩的三件（configure / manual / auto）各判各的，**不拿对象当 truthy**。
+    pub fn compaction(&self) -> CompactionCapabilities {
+        self.features.compaction.clone().unwrap_or_default()
+    }
+
+    /// 嵌套工具的两件（snapshot / events）各判各的。
+    pub fn nested_tools(&self) -> NestedToolsCapabilities {
+        self.features.nested_tools.clone().unwrap_or_default()
+    }
+
+    /// 后台任务的三件（observe / signal / abort）。
+    pub fn background_tasks(&self) -> BackgroundTasksCapabilities {
+        self.features.background_tasks.clone().unwrap_or_default()
+    }
+
+    /// Desk-A9：`agent.extensions` 的声明面（协议版本 / 状态文档 / reload / probe /
+    /// registryRefresh）。`extensions` 本身是 `Option`：老引擎没有这一块 → 全部按「没有」
+    /// 处理（缺省即否），调用方不许把 `None` 猜成「大概能用」。
+    pub fn extensions_protocol(&self) -> Option<u32> {
+        self.extensions.as_ref().and_then(|e| e.protocol)
+    }
+
+    pub fn extensions_state_document(&self) -> Option<String> {
+        self.extensions
+            .as_ref()
+            .and_then(|e| e.state_document.clone())
+    }
+
+    pub fn extensions_reload(&self) -> bool {
+        self.extensions.as_ref().is_some_and(|e| e.reload)
+    }
+
+    pub fn extensions_probe(&self) -> bool {
+        self.extensions.as_ref().is_some_and(|e| e.probe)
+    }
+
+    pub fn registry_refresh(&self) -> Option<String> {
+        self.extensions
+            .as_ref()
+            .and_then(|e| e.registry_refresh.clone())
+    }
+
+    /// 引擎收哪个 `whenBusy` 值（`accepted` 是封闭清单）。
+    pub fn accepts_when_busy(&self, value: &str) -> bool {
+        self.when_busy
+            .as_ref()
+            .is_some_and(|when_busy| when_busy.accepted.iter().any(|v| v == value))
+    }
+
+    /// 这个值是不是「收下但映射到别的行为」（`followUp` → `queue`）。
+    pub fn when_busy_alias(&self, value: &str) -> Option<&str> {
+        self.when_busy
+            .as_ref()
+            .and_then(|when_busy| when_busy.aliases.get(value).map(String::as_str))
+    }
+}
+
+/// `agent.snapshot`：切点与内嵌了哪些数据。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotCapabilities {
+    /// 切点字段名（`#156` 起是 `seq`）。
+    #[serde(default)]
+    pub cut: Option<String>,
+    /// 快照内嵌了哪些数据（内嵌 = 客户端不必再发第二个 GET 去对账）。
+    #[serde(default)]
+    pub fields: Vec<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+impl SnapshotCapabilities {
+    /// 快照里有没有这一份数据（`live` / `tasks` / `submissions` …）。
+    pub fn has(&self, field: &str) -> bool {
+        self.fields.iter().any(|f| f == field)
+    }
+}
+
+/// `agent.events`：身份键、run 身份、`seq` 表示法、慢消费者策略。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventCapabilities {
+    /// 能当身份用的键（`sessionId` / `seq` / `taskId` / `callId` …）。
+    #[serde(default)]
+    pub identity: Vec<String>,
+    /// run 的身份字段（`live.run.taskId` —— 没有单独的 `runId`）。
+    #[serde(default)]
+    pub run_identity: Option<String>,
+    #[serde(default)]
+    pub seq: Option<SeqCapabilities>,
+    /// `disconnect` = 慢消费者关流，客户端重连拿新快照。
+    #[serde(default)]
+    pub slow_consumer: Option<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+impl EventCapabilities {
+    pub fn has_identity(&self, key: &str) -> bool {
+        self.identity.iter().any(|k| k == key)
+    }
+}
+
+/// `agent.events.seq`：合帧时 `seq` 怎么表示。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeqCapabilities {
+    /// 最后一条提交的字段名（`seq`）。
+    #[serde(default)]
+    pub last: Option<String>,
+    /// 第一条提交的字段名（`seqFrom`，只在跨提交时出现）。
+    #[serde(default)]
+    pub first: Option<String>,
+    /// `seq` 跳号是不是无损（`#156`：一条提交可以产 0 帧）。
+    #[serde(default)]
+    pub gaps_are_lossless: bool,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `agent.features`：每个功能一格的原始值。
+///
+/// 布尔格用 `Option<bool>`：`None` = 引擎没说 = 不可用（和 `false` 同效，但保留
+/// 「没声明」与「声明了不行」的区别给诊断用）。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentFeatures {
+    #[serde(default)]
+    pub signals: Option<bool>,
+    #[serde(default)]
+    pub approvals: Option<bool>,
+    #[serde(default)]
+    pub steer: Option<bool>,
+    #[serde(default)]
+    pub follow_up: Option<bool>,
+    #[serde(default)]
+    pub reset: Option<bool>,
+    #[serde(default)]
+    pub handoff: Option<bool>,
+    #[serde(default)]
+    pub compaction: Option<CompactionCapabilities>,
+    #[serde(default)]
+    pub nested_tools: Option<NestedToolsCapabilities>,
+    #[serde(default)]
+    pub background_tasks: Option<BackgroundTasksCapabilities>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `features.compaction`：配置 / 手动 / 自动三件，外加触发表。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactionCapabilities {
+    #[serde(default)]
+    pub configure: bool,
+    #[serde(default)]
+    pub manual: bool,
+    #[serde(default)]
+    pub auto: bool,
+    /// 已接的触发器（`threshold` / `overflow` / `manual`）。
+    #[serde(default)]
+    pub triggers: Vec<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `features.nestedTools`：快照里有、事件有没有是两件事。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NestedToolsCapabilities {
+    #[serde(default)]
+    pub snapshot: bool,
+    #[serde(default)]
+    pub events: bool,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `features.backgroundTasks`：看得见 / 投得进 / 停得掉。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundTasksCapabilities {
+    #[serde(default)]
+    pub observe: bool,
+    #[serde(default)]
+    pub signal: bool,
+    #[serde(default)]
+    pub abort: bool,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `agent.whenBusy`：收哪些值、哪些是别名、哪些明确 400。
+///
+/// 三个清单都是**封闭**的：`steer` / `reject` 在 `unsupported` 里，客户端不许
+/// 「大概能发」地发出去再让引擎 400 —— 也不许静默换成排队（`wire.md`：那会把一句
+/// 插话变成另一种行为）。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhenBusy {
+    #[serde(default)]
+    pub accepted: Vec<String>,
+    /// 收下但映射到别的行为（`{"followUp": "queue"}`）。
+    #[serde(default)]
+    pub aliases: HashMap<String, String>,
+    /// 明确不支持、必须 400 的值。
+    #[serde(default)]
+    pub unsupported: Vec<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+impl WhenBusy {
+    pub fn is_unsupported(&self, value: &str) -> bool {
+        self.unsupported.iter().any(|v| v == value)
+    }
+}
+
+/// `agent.extensions`：扩展运行时的可观察状态。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentExtensions {
+    /// 扩展协议版本（`#145` 起是 4）。
+    #[serde(default)]
+    pub protocol: Option<u32>,
+    /// 状态文档的 kind（`pi.ext`）。
+    #[serde(default)]
+    pub state_document: Option<String>,
+    #[serde(default)]
+    pub reload: bool,
+    #[serde(default)]
+    pub probe: bool,
+    /// 注册表什么时候刷新（`reload`）。
+    #[serde(default)]
+    pub registry_refresh: Option<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

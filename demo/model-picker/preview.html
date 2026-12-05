@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NousDesk · 模型两列铁路图：点供应商不出模型（现状 / 修复后）</title>
+<style>
+@font-face{font-family:UiFallback;src:local("Inter"),local("Manrope"),local("Noto Sans CJK SC"),local("Source Han Sans SC"),local("Microsoft YaHei UI");}
+:root{
+  --accent:#07c160; --accent-hover:#06ad56; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
+  --text:#1a1a1a; --text2:#333; --muted:#999; --faint:#aaa;
+  --line:#e6e6e6; --line-soft:#eee; --panel:#fff; --panel-alt:#fafafa; --hover:#f0f0f0;
+  --danger:#d32f2f; --danger-soft:#fff1f0;
+}
+*{box-sizing:border-box;margin:0}
+body{font-family:UiFallback,system-ui,-apple-system,sans-serif;background:#ececec;color:var(--text);
+     padding:26px 30px 90px;-webkit-font-smoothing:antialiased}
+h1{font-size:20px;font-weight:650;letter-spacing:-.02em}
+.lead{font-size:12.5px;color:#666;margin:7px 0 4px;line-height:1.7;max-width:960px}
+.lead b{color:#1a1a1a;font-weight:600}
+.lead code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;background:#f2f2f2;border-radius:4px;padding:1px 5px}
+.wrap{display:flex;gap:22px;flex-wrap:wrap;margin-top:20px;align-items:flex-start}
+
+/* 一张卡片 = 一个方案 */
+.case{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 18px 20px;flex:1 1 620px;min-width:600px}
+.case.bug{order:1}.case.fix{order:2}
+.chead{display:flex;align-items:baseline;gap:10px;margin-bottom:3px}
+.idx{font-size:12px;font-weight:700;color:#bbb;font-variant-numeric:tabular-nums}
+.chead h2{font-size:15px;font-weight:650;letter-spacing:-.01em}
+.tag{font-size:10px;font-weight:700;border-radius:5px;padding:2px 7px;margin-left:2px;vertical-align:2px}
+.tag.bad{color:#b3261e;background:#fdecea}.tag.ok{color:#0a7a3f;background:var(--accent-soft)}
+.cdesc{font-size:11.5px;color:#888;margin:2px 0 14px;line-height:1.6;min-height:34px}
+
+/* 面板外框（真实 560×400） */
+.panel{width:560px;height:400px;display:flex;border:1px solid var(--line-soft);border-radius:12px;
+       overflow:hidden;background:var(--panel);box-shadow:0 1px 3px rgba(0,0,0,.05);margin:0 auto}
+/* 左栏 158 */
+.side{width:158px;flex:none;height:100%;background:var(--panel-alt);border-right:1px solid var(--line);
+      padding:6px;display:flex;flex-direction:column;gap:1px}
+.srow{display:flex;align-items:center;gap:8px;height:32px;padding:0 8px;border-radius:6px;font-size:12px;color:var(--text2);cursor:default}
+.srow .dot{width:14px;height:14px;border-radius:4px;background:#dcdcdc;flex:none}
+.srow.active{background:var(--accent-soft);color:var(--accent-fg);font-weight:600}
+.srow.active .dot{background:var(--accent)}
+.srow .val{margin-left:auto;font-size:10.5px;color:var(--muted);max-width:64px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.srow.active .val{color:var(--accent-fg)}
+
+/* 右栏 */
+.main{width:401px;flex:none;height:100%;display:flex;flex-direction:column;background:#fff}
+.mhead{flex:none;display:flex;align-items:center;gap:8px;padding:9px 13px;border-bottom:1px solid var(--line-soft)}
+.mhead .ttl{font-size:12px;color:var(--muted)}
+.mhead .cur{margin-left:auto;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+            font-size:12px;font-weight:600;font-family:ui-monospace,Consolas,monospace;color:var(--accent-fg)}
+.mhead .cur.empty{color:#bbb}
+.mbody{flex:1;min-height:0;overflow-y:auto;padding:6px 8px;position:relative}
+.mbody::-webkit-scrollbar{width:8px}
+.mbody::-webkit-scrollbar-thumb{background:#d8d8d8;border-radius:4px}
+
+/* 两列铁路图：PITCH 27, PAD 8, col 0.34/0.66 */
+.rail{position:relative;width:377px;padding:8px 0}
+.rail .trunk{position:absolute;width:1px;background:var(--line)}
+.node{position:absolute;width:5px;height:5px;border-radius:50%;background:var(--line)}
+.stub{position:absolute;height:1px;width:7px;background:var(--line)}
+.item{position:absolute;height:21px;display:flex;align-items:center;padding:0 8px;border:1px solid var(--line-soft);
+      border-radius:5px;background:var(--panel-alt);font-family:ui-monospace,Consolas,monospace;font-size:10.5px;
+      color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item.pick{cursor:pointer}
+.item.pick:hover{background:var(--hover)}
+.item.sel{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-fg)}
+.node.sel,.stub.sel{background:var(--accent)}
+.empty-note{position:absolute;left:18px;top:50%;transform:translateY(-50%);font-size:11px;color:#bbb;line-height:1.7}
+.empty-note b{color:#c0392b;font-weight:600}
+
+/* 诊断条 */
+.diag{margin-top:12px;border-radius:9px;font-size:11.5px;line-height:1.75;padding:10px 12px;font-family:ui-monospace,Consolas,monospace}
+.diag.bad{background:var(--danger-soft);border:1px solid #f6cfcb;color:#8a1c14}
+.diag.ok{background:var(--accent-soft);border:1px solid #cdeeda;color:#0a5a30}
+.diag .lbl{font-family:UiFallback,sans-serif;font-weight:600;font-size:10.5px;letter-spacing:.04em;text-transform:uppercase;opacity:.7}
+.diag b{font-weight:700}
+
+/* 根因对照 */
+.root{margin-top:26px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px 20px 20px}
+.root h2{font-size:15px;font-weight:650;margin-bottom:4px}
+.root .sub{font-size:11.5px;color:#888;margin-bottom:16px}
+.wire{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.wcol{border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.wcol .wh{font-size:11px;font-weight:700;padding:8px 12px;letter-spacing:.03em}
+.wcol.bad .wh{background:var(--danger-soft);color:#b3261e}
+.wcol.ok .wh{background:var(--accent-soft);color:#0a7a3f}
+.wcol pre{margin:0;padding:12px;font-family:ui-monospace,Consolas,monospace;font-size:11px;line-height:1.7;color:#333;background:#fcfcfc;white-space:pre-wrap}
+.k{color:#0b6bcb}.s{color:#c0392b}.g{color:#0a7a3f}.c{color:#999}
+.note{font-size:11.5px;color:#666;line-height:1.75;margin-top:14px}
+.note b{color:#1a1a1a}
+.evidence{margin-top:14px;background:#fafafa;border:1px dashed #dcdcdc;border-radius:10px;padding:12px 14px;font-size:11px;line-height:1.7;color:#555;font-family:ui-monospace,Consolas,monospace;white-space:pre-wrap}
+.evidence b{font-family:UiFallback,sans-serif;color:#1a1a1a;font-weight:600;display:block;margin-bottom:6px;font-size:11.5px}
+.hintbtn{font-size:11px;color:#888;margin:10px 0 0;text-align:center}
+.hintbtn button{font:inherit;font-size:11.5px;border:1px solid #cfcfcf;background:#fff;border-radius:7px;padding:6px 12px;cursor:pointer;color:#333}
+.hintbtn button:hover{background:#f4f4f4}
+@media (max-width:1320px){.case{min-width:0}.panel{width:100%;max-width:560px}}
+</style>
+</head>
+<body>
+<h1>模型两列铁路图：点供应商，为什么选不到模型</h1>
+<p class="lead">
+「这条对话的设置」（输入区左下角 <b>DNA</b> 图标）→ <b>模型</b> 页是一张两列铁路图：左列供应商、右列该供应商的模型。
+现状是<b>点供应商后右列始终空着</b>，挑不到模型。<br>
+下面 <b>①</b> 是现在（可点，看它怎么空着）；<b>②</b> 是修复后同一操作的样子（用真实引擎 <code>/v1/models</code> 的 51 条数据）。面板按真实 560×400、左栏 158、行距 27px、字体 10.5 复刻。
+</p>
+
+<div class="wrap">
+  <!-- ① 现状 -->
+  <section class="case bug">
+    <div class="chead"><span class="idx">①</span><h2>现状（bug）</h2><span class="tag bad">点供应商 → 模型列空</span></div>
+    <p class="cdesc">会话 model 为空 → 右列没有「当前供应商」可过滤，本就空。点 <b>wb2api</b>：Desk 发的是字符串 <code>"wb2api/cn:auto"</code>，服务端存进去、但 <code>/v1/sessions</code> 读回 <code>null</code>，右列依旧空 → 永远挑不到。</p>
+    <div class="panel" id="bugPanel"></div>
+    <div class="diag bad" id="bugDiag"><span class="lbl">当前状态</span><br>模型列：<b>空</b> — 会话读回的 model 是 null，没有可列出的模型。</div>
+    <div class="hintbtn"><button onclick="bugClick('wb2api')">点一下「wb2api」看现状</button></div>
+  </section>
+
+  <!-- ② 修复后 -->
+  <section class="case fix">
+    <div class="chead"><span class="idx">②</span><h2>修复后</h2><span class="tag ok">点供应商 → 列出其模型</span></div>
+    <p class="cdesc">Desk 改发对象 <code>{"provider":"wb2api","modelId":"…"}</code>（引擎契约的形状）→ 存成对象、<code>/v1/sessions</code> 读回 <code>"wb2api/cn:auto"</code> → 右列按当前供应商列出全部模型，可滚动、可点选。</p>
+    <div class="panel" id="fixPanel"></div>
+    <div class="diag ok" id="fixDiag"><span class="lbl">当前状态</span><br>模型列：<b>空</b> — 还没点供应商（会话 model 为空）。点左侧任意供应商试试。</div>
+    <div class="hintbtn"><button onclick="fixClick('wb2api')">点一下「wb2api」看修复后</button> &nbsp; <button onclick="fixClick('quickproxy')">点「quickproxy」</button></div>
+  </section>
+</div>
+
+<!-- 根因对照 -->
+<section class="root">
+  <h2>根因：写进去的是字符串，读出来按对象解析</h2>
+  <p class="sub">同一个 <code>pi.agent.model</code> 字段，写和读对形状的假设不一致 —— <code>POST /v1/sessions/:id/config</code> 在 <code>wire.md</code> 里是「合同外调用」，没人钉形状，于是漂了。</p>
+  <div class="wire">
+    <div class="wcol bad">
+      <div class="wh">① 现状 · Desk 发的 model 是字符串</div>
+<pre><span class="c">// Desk → POST /v1/sessions/ID/config</span>
+{ <span class="k">"model"</span>: <span class="s">"wb2api/cn:auto"</span> }      <span class="c">// 字符串</span>
+
+<span class="c">// 引擎 configure_session：原样写进 pi.agent.model</span>
+pi.agent.model = <span class="s">"wb2api/cn:auto"</span>
+
+<span class="c">// /v1/sessions 渲染（agent_state_query）：
+//   要求 model 是 { provider, modelId } 对象</span>
+model.get(<span class="k">"provider"</span>)  <span class="c">// 字符串没有此键 → None</span>
+→ 会话列表 model = <span class="s">null</span>
+→ 面板右列（按当前 provider 过滤）= 空</pre>
+    </div>
+    <div class="wcol ok">
+      <div class="wh">② 修复后 · Desk 发的 model 是对象</div>
+<pre><span class="c">// Desk → POST /v1/sessions/ID/config</span>
+{ <span class="k">"model"</span>: { <span class="k">"provider"</span>: <span class="g">"wb2api"</span>,
+           <span class="k">"modelId"</span>: <span class="g">"cn:auto"</span> } }
+
+<span class="c">// 引擎：按对象存；还能查编目夹 thinkingLevels</span>
+pi.agent.model = { provider, modelId }
+thinkingLevel = <span class="g">medium</span>   <span class="c">// 按新模型重夹，不再掉成 off</span>
+
+<span class="c">// /v1/sessions 渲染：拼回字符串</span>
+→ 会话列表 model = <span class="g">"wb2api/cn:auto"</span>
+→ 面板右列 = 该家全部模型（可滚动/点选）</pre>
+    </div>
+  </div>
+  <div class="note">
+    <b>旁证（真引擎 j1900 实测，会话 24567）：</b>发字符串 → 配置回包 <code>model:"wb2api/cn:hy4flash"</code>，但 <code>/v1/sessions</code> 读回 <code>model: null</code>、<code>thinkingLevel:"off"</code>；
+    发对象 → 回包 <code>{provider,modelId}</code>，<code>/v1/sessions</code> 读回 <code>"wb2api/cn:hy4flash"</code>、<code>thinkingLevel:"medium"</code>（档位被正确重夹）。
+  </div>
+  <div class="evidence"><b>同一台引擎、同一个会话，只改 model 的形状：</b>A) {"model":"wb2api/cn:hy4flash"}         → GET /v1/sessions: model=None, think=off
+B) {"model":{"provider":"wb2api","modelId":"cn:hy4flash"}} → GET /v1/sessions: model="wb2api/cn:hy4flash", think=medium
+（A 就是 Desk 现在发的；B 是引擎单测 session_write_endpoints.rs 钉住的契约）</div>
+</section>
+
+<script>
+// 真实数据（GET /v1/models，2026-12-02）
+const MODELS = {
+  wb2api: ["cn:auto","cn:fast-model","cn:balanced-model","cn:deep-model","cn:hy4std","cn:hy4flash","cn:hy4flash-free","cn:hy4-preview-ctrl","cn:hy4-preview-exp","cn:hy4-preview-x","cn:hy4preview-exp1","cn:hy4preview-exp2","cn:hy3-b","cn:hy3-c","cn:glm-5.3","cn:glm-5.3-flash","cn:glm-5.2","cn:glm-5.0-turbo","cn:glm-4.6v","cn:glm-4.6","cn:deepseek-v4.1-flash","cn:deepseek-v4-flash","cn:deepseek-v4-pro","cn:deepseek-v3-2-volc","cn:deepseek-v3-1-volc","cn:deepseek-v3-1-lkeap","cn:deepseek-v3-1","cn:deepseek-v3-0324-lkeap","cn:deepseek-v3-0324","cn:deepseek-r1-0528-lkeap","cn:deepseek-r1-0528","cn:kimi-k3.1-pro","cn:kimi-k3-1","cn:kimi-k2.8-preview","cn:kimi-k2.5","cn:kimi-k2-thinking","cn:kimi-k2-instruct-taiji","cn:minimax-m3.1-flash","cn:minimax-m2.7","cn:minimax-m2.5","cn:space-bunny","cn:step-5-preview","cn:mimo-v2.6-pro","cn:default-1.1","cn:default-1.2","cn:hunyuan-2.0-instruct","cn:hunyuan-chat"],
+  quickproxy: ["smart","fast","balanced","auto"]
+};
+const PROVIDERS = ["wb2api","quickproxy"];
+const PITCH=27, PAD=8;
+const TABS=[["模型","#3c3"],["思考档位",""],["技能",""],["模板",""],["机器",""],["目录",""],["只读",""]];
+
+// 画一个面板骨架，返回 {rail, cur, body}
+function buildPanel(host, state){
+  host.innerHTML="";
+  // 左栏
+  const side=document.createElement("div"); side.className="side";
+  TABS.forEach(([name],i)=>{
+    const r=document.createElement("div"); r.className="srow"+(i===0?" active":"");
+    r.innerHTML='<span class="dot"></span><span>'+name+'</span>'+(i===0?'<span class="val">'+(state.model||"—")+'</span>':"");
+    side.appendChild(r);
+  });
+  // 右栏
+  const main=document.createElement("div"); main.className="main";
+  const head=document.createElement("div"); head.className="mhead";
+  head.innerHTML='<span class="ttl">模型</span><span class="cur '+(state.model?"":"empty")+'">'+(state.model||"—")+'</span>';
+  const body=document.createElement("div"); body.className="mbody";
+  const rail=document.createElement("div"); rail.className="rail"; rail.style.width="377px";
+  rail.style.height=(Math.max(PROVIDERS.length, state.models.length||0,1)*PITCH + PAD*2)+"px";
+  body.appendChild(rail);
+  main.appendChild(head); main.appendChild(body);
+  host.appendChild(side); host.appendChild(main);
+  return {screen:side, rail, cur:head.querySelector(".cur"), headVal:side.querySelector(".srow.active .val"), body};
+}
+
+// 画铁路图两列
+function drawRail(rail, state){
+  rail.innerHTML="";
+  const w=377, col=[w*0.34, w*0.66], xs=[0,col[0]];
+  const cols=[[PROVIDERS.map(p=>p),0],[state.models,1]];
+  cols.forEach(([items,ci])=>{
+    const x=xs[ci], n=items.length;
+    if(n>1){ const tl=document.createElement("div"); tl.className="trunk";
+      tl.style.left=(x+12)+"px"; tl.style.top=(PAD+PITCH/2)+"px"; tl.style.height=(PITCH*(n-1))+"px"; rail.appendChild(tl); }
+    items.forEach((item,row)=>{
+      const y=PAD+row*PITCH;
+      const sel = ci===0 ? (state.provider===item) : (state.model && state.model===state.provider+"/"+item);
+      const node=document.createElement("div"); node.className="node"+(sel?" sel":"");
+      node.style.left=(x+10)+"px"; node.style.top=(y+PITCH/2-2)+"px"; rail.appendChild(node);
+      const stub=document.createElement("div"); stub.className="stub"+(sel?" sel":"");
+      stub.style.left=(x+17)+"px"; stub.style.top=(y+PITCH/2)+"px"; rail.appendChild(stub);
+      const el=document.createElement("div"); el.className="item"+(sel?" sel":"");
+      if(state.clickable){ el.classList.add("pick"); }
+      el.style.left=(x+26)+"px"; el.style.top=y+"px"; el.style.width=(col[ci]-30)+"px";
+      el.textContent=item;
+      if(state.clickable && ci===0){ el.onclick=()=>state.onProvider(item); }
+      if(state.clickable && ci===1){ el.onclick=()=>state.onModel(item); }
+      rail.appendChild(el);
+    });
+  });
+}
+
+// ===== ① bug 面板 =====
+let bug={provider:null, model:null, models:[], clickable:true};
+let bugUI;
+function renderBug(){
+  bugUI=buildPanel(document.getElementById("bugPanel"), bug);
+  bug.clickable=true;
+  bug.onProvider=(p)=>{ bugClick(p); };
+  bug.onModel=()=>{};
+  drawRail(bugUI.rail, bug);
+  bugUI.cur.textContent = bug.model || "—"; bugUI.cur.className="cur"+(bug.model?"":" empty");
+  if(bugUI.headVal) bugUI.headVal.textContent = bug.model || "—";
+}
+function bugClick(p){
+  // 现状：发字符串 → 服务端读回 null → 右列保持空
+  bug.provider=p;
+  bug.model=null;              // 读回 null
+  bug.models=[];               // 于是没有"当前 provider"可列
+  renderBug();
+  document.getElementById("bugDiag").innerHTML =
+    '<span class="lbl">点「'+p+'」后</span><br>'+
+    'Desk 发 <b>{"model":"'+p+'/…"}</b>（字符串）→ 存进去 → <code>/v1/sessions</code> 读回 <b>model: null</b> → 右列<b>依旧空</b>。<br>'+
+    '（连 thinkingLevel 都会被错夹成 off，见下）';
+}
+
+// ===== ② 修复后 面板 =====
+let fix={provider:null, model:null, models:[], clickable:true};
+let fixUI;
+function renderFix(){
+  fixUI=buildPanel(document.getElementById("fixPanel"), fix);
+  fix.clickable=true;
+  fix.onProvider=(p)=>{
+    fix.provider=p;
+    fix.models=MODELS[p]||[];
+    fix.model=p+"/"+fix.models[0];   // 点供应商→自动落到该家第一个
+    renderFix();
+    document.getElementById("fixDiag").innerHTML =
+      '<span class="lbl">点「'+p+'」后</span><br>右列列出该供应商 <b>'+fix.models.length+' 个模型</b>（可滚动），当前选中 <b>'+fix.model+'</b>。点任一行即可换。';
+  };
+  fix.onModel=(m)=>{ fix.model=fix.provider+"/"+m; renderFix(); };;
+  drawRail(fixUI.rail, fix);
+  fixUI.cur.textContent = fix.model || "—"; fixUI.cur.className="cur"+(fix.model?"":" empty");
+  if(fixUI.headVal) fixUI.headVal.textContent = fix.model || "—";
+}
+function fixClick(p){
+  fix.onProvider(p);
+}
+
+renderBug(); renderFix();
+</script>
+</body>
+</html>

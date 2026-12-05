@@ -1,7 +1,7 @@
 //! Desk#25 · 09 能力链路：`Feature 声明 → probe 端点 → gate 结论` 的**画法**。
 //!
 //! 判定只有 `capability.rs` 一份：这里不写新的 if，只把 `Feature::probe_path()`
-//! 与 `gate()` 的结果投影成三步，断在哪步哪步给红。
+//! 与 `gate_feature()` 的结果投影成三步，断在哪步哪步给红。
 //! 示例三条（demo 定稿）：设备一路绿；元素库断在③（`elements` 模块名对不上）；
 //! 选择断在③（capabilities 的 16 行里没有这个模块）。
 
@@ -42,7 +42,11 @@ impl Chain {
 /// 三步的事实都取自 `capability.rs`：
 /// ① `Feature` 变体在客户端有声明（传进来的就是）；
 /// ② probe 端点必须在 capabilities 的模块声明里（同一条 `endpoint_enabled` 通道）；
-/// ③ gate 结论（同一条 `gate()`）。
+/// ③ gate 结论（同一条 `gate_feature()` —— agent 面走 `agent` 块，页面级走模块门）。
+///
+/// ③ 走分派而不是直接 `gate()`：`Feature::Signals` 这类**没有自己模块**的能力，
+/// 直接 `gate()` 会永远 `Unknown`。现在这三条示例都是页面级，行为不变；
+/// 但哪天把 agent 面加进这一屏，不会静默画成「断在③」。
 pub fn chain(caps: &Capabilities, feature: Feature) -> Chain {
     let (method, path) = feature.probe_path();
     Chain {
@@ -52,7 +56,7 @@ pub fn chain(caps: &Capabilities, feature: Feature) -> Chain {
         } else {
             Step::Fail
         },
-        gate: match capability::gate(caps, feature) {
+        gate: match capability::gate_feature(caps, feature) {
             Gate::Enabled => Step::Pass,
             Gate::Disabled { .. } | Gate::Unknown => Step::Fail,
         },
@@ -67,7 +71,7 @@ pub fn probe_label(feature: Feature) -> String {
 
 /// ③ 那一步的人话后缀：gate 给的理由原文只取 `disabled_text` 这一条通道。
 pub fn gate_detail(caps: &Capabilities, feature: Feature) -> String {
-    match capability::gate(caps, feature) {
+    match capability::gate_feature(caps, feature) {
         Gate::Enabled => String::new(),
         Gate::Disabled { code, reason } => capability::disabled_text(code, &reason.message),
         Gate::Unknown => "16 行里没有这个模块".to_string(),

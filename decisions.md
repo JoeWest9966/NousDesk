@@ -4,6 +4,126 @@
 
 ---
 
+## 2026-12-10 · Desk-A4（#83）忙时投递 UI 接线：照方案 07 落 Rust（新增四个接线决定）
+
+敲定的是外观（上面那条），下面是落地时**必须定下来、又不在外观里**的四件事。
+
+**D5 面板在「在生成 + 手上有字」或「上一句被拒收」时开**（`app.rs::delivery_open`）。
+闲着回车照旧直发 —— 没在生成时「这条话去哪儿」没有歧义，弹一个只有「发 / 不发」的面板
+等于给回车加一下。`Ctrl K` 也走同一道门，关着时不抢键。**被拒那句是例外**：
+409 / 4xx 之后这一轮根本没跑起来（`streaming=false`），若还卡着「忙时才开」，
+发件箱 tab 那行「同锚重试」就永远够不着 —— 所以那时也开，并直接停在发件箱 tab。
+**反悔点**：真人验下来「忙时想先看一眼发件箱再决定」很常见 → 把门槛放开到
+`selected.is_some()`，面板里那两行忙时去向在闲时灰掉（改一处 `delivery_open`）。
+
+**D6 「等这一轮结束」= 落本机 outbox，flush 挂在 `run_settled` 上**。
+不新开一条「轮次结束投递」路径：条目进 `outbox.json`（`busy=queue`），本轮
+**真的收场**（`drained.notices.run_settled`）时 `flush_outbox(cx)` 按 `created_at` 补发；
+离线就留在队列里等连接跃迁（Desk#60 那条老路）。**反悔点**：若发现「收场那一下就发」
+会把用户没来得及撤回的话送出去，就在面板里把 Local 改成二次确认，不改 flush 时机。
+
+**D7 `Ctrl ⏎` 直发 followUp，能力没声明就改开面板**。不静默降级成普通 queue
+（判据 1）；面板里那行灰着写引擎原话，本机两条照旧能走。停止旁边那颗「追问」
+和 `Ctrl ⏎` 同一条路（`send_follow_up`），**不是**第二个发送实现。
+
+**D8 面板不记忆「上次选了哪项」，也不跨会话保留**。切会话就收（`select_session_inner`
+顺手清 `reject`）；被拒那行按 `pending.session == selected` 过滤后才画。
+理由：这份证据属于**那条会话的那一句**，跟着会话走才不会把 409 挂到别人头上。
+
+**不做（留给别的票）**：忙时 reset 排队提示（Desk-A6 / #85 的输入区 pill）、
+停止 keep/withdraw 的选择（Desk-A5，停止键自己带两个入口）、目录列的 reset 边界呈现。
+
+---
+
+## 2026-12-10 · Desk-A4（#83）忙时投递外观敲定 **方案 07「Ctrl K 投递面板」**
+
+
+十方案 demo 2.0（真实四栏 56 / 253 / 240 / 余下 + #81 方案 12 工具卡）里用户挑 07。
+此前 2026-12-09 那条「待 demo 定案（A 分段控件 / B 默认追问）」作废，以本条为准。
+
+**D1 为什么是 07**：忙时是少数状态，不值得常驻一栏。四栏已经吃掉 549px，01 的侧栏
+把聊天压到 431（时间轴只能点开看）、04 的托盘压到 262（工具卡被切），而 07 是**按需模态**，
+聊天区保持 731；状态不常驻，代价只在忙时多按一下。
+
+**D2 每个去向都带键位与理由**：面板四项 = `followUp`（排本轮之后，引擎已收）/ `steer`（未声明就灰在行里，
+写明 `features.steer = false`）/「等这一轮结束」= 落 `outbox.json` /「不发，留在输入框」。
+这正对判据 1「能力不支持时退回明确禁用/拒绝，不悄悄换行为」——门在 `capability.rs`，
+面板只消费 `disabled_reason()`，不自己判断能力。
+
+**D3 发件箱是同一面板的第二个 tab**：Ctrl K → ↑↓ → ⏎，`esc` 回输入框且正文不丢；
+本地两条、引擎 followUp、409 那行「同锚重试」都在同一处，不另开一个界面。
+面板只消费 `outbox` / `session_state` 已有事实，不新增状态。
+
+**D4 遮罩只盖聊天区**，图标条 / 会话列表 /「你问过的」仍在：忙时也要能确认自己在哪个会话、
+目录列还指得到那一轮。
+
+**落地口径（还没动 Rust）**：闲时回车直接发；忙时回车开面板、`Ctrl ⏎` 直接 followUp。
+「等这一轮结束」= 落 outbox（按 `created_at` 序），不是引擎 queue。「停止时保留/撤销」**不在面板里选**
+（07 的叠条写着「⑤⑥ 停止策略在停止时另选」），停止键自己带两个入口。
+
+**反悔点**：
+1. 忙时连发三条以上、真人验下来「每次多按一下」能感觉到 → 把忙时回车改成默认直接 followUp，
+   面板只留 `Ctrl ⏎`/`Alt ⏎` 入口。改的是 composer 的 busy 分支一处，不动面板。
+2. `Ctrl K` 与用户终端/桌面快捷键打架 → 换 `Ctrl P`，只动键位表。
+3. 引擎接上 steer 后，第二项从禁用变可选；只改 gate 结果，面板不重排。
+4. 遮罩盖住聊天、看不见刚说的那句很别扭 → 去掉遮罩、面板贴底；只改 scrim 一处。
+5. 若以后要把「停止保留/撤销」搬进面板，先定「面板关着时停止键按哪个策略」，
+   否则队列里会有两个真相。
+
+---
+
+## 2026-12-05 · Desk-A5R（#84）UI 落地：按 demo 方案 11 最终版接线，台账 sheet 保留灰行
+
+**选了什么**：
+1. 外观逐项照 `demo/desk-a5-stop/preview.html#p11` 落地：五态键（≥104px）+ 键下小字 +
+   页头状态 chip + 常驻范围摘要行（点开三段归属）+ 排队输入面板 + `⌘.` 二级台账 +
+   502 冻结卡（两个选择）。文案/色调都在 `stop_state` 的纯函数里派生，渲染层只摆位置。
+2. **台账 sheet 保留 task 71 / 701 / 88 灰行与 `abort=false` 判据**（demo 3021–3031
+   的最终 markup），上一版「sheet 只带 run/队列账」的写法以 demo 为准覆盖。两处不是两份
+   真相：摘要行与 sheet 都从 `Scope::from_state` 同一份派生；灰行带判据正好解释摘要行里
+   那句「停不了」。
+3. 四项代定按原样落：continuing（放弃停止 → run 继续，键回「■ 停止」）、范围在摘要行、
+   stopped 后键变「发送」（A4 新 submission）、终态只认 `live.run` 缺席（demo 的 1.2s/8s
+   只是演示值）。
+4. 已停止 / 失败**不是永久态**：又出现 run（本机发送会 `reset_stop_ui`，但别的客户端
+   也能开一轮）回到空闲；失败后 run 自然离场 → 回空闲（冻结卡不许永远盖着）。
+
+**反悔点**：chip / 摘要行 / sheet 三处都在说状态，若觉得太吵，先砍 chip（它只值
+「滚到哪儿都看得见」这一点）；范围行过长 → 收进 hover。
+
+---
+
+## 2026-12-04 · Desk-A5（#84）停止与后台任务控制 —— 逻辑层落地 + UI 待 demo 定案
+
+**选了什么**（已落，不涉外观）：
+1. 停止状态机单列 `crates/nousdesk/src/stop_state.rs`（纯，可离线验）：可停止 /
+   请求中 / 收尾中（abortRequested）/ 已停止 / 失败。**回执（200/409）不是终态
+   证据** —— Ok 与 Conflict 都只推进到「等证据」，唯一能写「已停止」的是 durable
+   证据（快照 `live.run` 缺席）。重复点击不重复发请求；失败期间再点 = 重试。
+2. `stop_generation` 不再请求前清现场：半截正文与工具卡保留（停止不是清空聊天），
+   收场交 `run_settled` 那条通道（历史以引擎为准重拉）；失败走红条
+   （`TurnError::Stop`），重试 = 原样再发一次 abort，引擎幂等顶住重复，Desk
+   不自造业务字段。
+3. 预期停止不出红条：`UnansweredReason` 认 `user_cancel` / `aborted` /
+   `interrupted`；generation 任务带 `abortRequested` 挂掉也按预期停止结算
+   （证据 durable，重启后不翻红）。
+4. 撤回排队输入凭 submissionId 撤乐观气泡（`optimistic` 账，durable id 关联，
+   不靠正文匹配）；`keep` 的项留在队列里，下一轮被答时历史整份替换，不重复气泡。
+5. 显式后台任务停止单独判 `backgroundTasks.abort`（`capability.rs`）——
+   observe / signal 亮着不代表能停；部署引擎现为 `false`，查询先备，入口等
+   demo + 引擎接线。普通 Stop 不跨 ownership 边界（范围引擎回答，Desk 不遍历
+   父子任务算级联）。
+
+**为什么**：旧 `stop_generation` 请求前就置 `streaming=false`、失败只写日志、
+随后立刻重拉历史 —— durable abort（慢 afterTool / afterRun 延长真实停止时间）
+落地后全不成立；且 `user_cancel` 被画成「没答上来」红条。
+
+**反悔点**：① 停止按钮的「正在收尾」等可见状态与后台任务面板入口是外观 ——
+`demo/desk-a5-stop/preview.html` 已交，等用户挑，选完才动 `composer.rs` 渲染；
+② 若引擎把 409 的语义改成「有活但拒绝」，`classify_err` 的 Conflict 一支要跟着改。
+
+---
+
 ## 2026-12-05 · 开源合规整改：字体许可证 / 删运行期库 / 默认地址回本机
 
 **决定**：
@@ -3170,3 +3290,538 @@ demo 交付物：`demo/upstream-diff/preview.html`（五个状态并排，字体
 （`ResourceState::scope` 的初始值一处改）；② 若将来词表要支持「批量改 / 排序」，
 那个得回到一页列表的形态（右键不适合批量），届时别在树上硬塞；③ 若引擎把
 `categories.json` 的语义改成「目录名」而不是自由文字，改名就不再是纯 UI 的事。
+
+## 2026-12-03 · Agent 契约承接：信封 + 完整快照 + `agent` 能力块（Desk#79 / Nous#156）
+
+**选了什么**：
+1. **SSE 帧带信封**：`nous-engine` 的 `sse::Frame` = 事件体 + `Envelope { sessionId, seq, seqFrom }`。
+   `EngineClient::events` 现在返回 `Stream<Item = Result<Frame, SseError>>`。
+2. **未知事件保留 type 与原始 payload**（`SseEvent::Other { type_name, payload }`），
+   并按 `CRITICAL_FAMILIES` / `CRITICAL_NAMES` 判定 `ResyncPolicy::Refetch` 或 `Ignore`。
+3. **完整快照强类型**（`sse::Snapshot` 九件，载荷装箱），`Live::ingest_frame` 把它整份存进
+   `SnapshotState`，作为**替换基线**（不是增量合并）。
+4. **`capabilities.agent` 强类型** + `Feature::AGENT` 九项 + `agent_gate`（唯一判定处）。
+5. **`CLIENT_CONTRACT` 1 → 2**。
+6. 只接 `POST /v1/tasks/{id}/signal`（`SignalClient`），审批 / steer / reset / compaction /
+   后台 abort 的方法**先不写** —— 声明是 `false`，写了也没有调用方。
+
+**为什么未知事件要分族而不是一律忽略**：`nous_wire` 的 `Unknown` 是 `#[serde(other)]` 单元
+变体，**不记得原 `type`**。后果是「引擎加了一个 `run_end`，Desk 当成噪音」—— 界面永远停在
+「正在生成」。分族之后保守方向明确：**判不出来就重拉**。重拉一份 `snapshot` 是几十 KB，
+猜错的代价是界面说谎。反向的坑也堵住了：`typing_indicator` 这类噪音不重拉，否则每来一条
+心跳就重连一次。
+
+**为什么快照载荷装箱**：`SseEvent::Snapshot` 光字段就有 1520 字节，而 `message_update` 只有
+几十字节。不装箱的话**每一帧**（含流式回答里每秒几十条增量）都得搬 1.5KB。clippy 的
+`large_enum_variant` 抓到了这条，不是提前想到的。
+
+**为什么快照是替换基线而不是合并**：重连之后如果合并，上一份基线里的死对象会留着 ——
+已经收场的 task 还在「活任务」里、已经投过的 signal 还挂着「等待中」。服务端每次给的是
+同一读事务里的全量，合并没有收益，只有残留风险。
+
+**为什么 `run` 没有独立 `runId`**：`#156` 钉的是 `pi.live.run.taskId`（generation 的那个任务）。
+客户端不发明第二个身份 —— 两套 id 迟早有不一致的一刻，那时候没人知道该信谁。
+
+**为什么 `agent` 的九项不进 `Feature::ALL`**：`ALL` 是「引擎模块 → 桌面页」对照表（插件页按
+它判「已登记 / 未登记」）。这九项没有自己的引擎模块（宿主都是 `Sessions`），硬塞进去会让
+插件页凭空多九行、`module_feature("Sessions")` 也开始抢一个不存在的模块名。所以单开
+`Feature::AGENT`，`agent_gate` 一并单开 —— 和 `Attachments` 的两半门是同一个先例。
+
+**为什么 `Compaction` 拿「任意一件为 true」当可用**：`{configure:false, manual:false, auto:false}`
+是个**对象**，truthy 会判成能用。三件里有一件能用（0.1.50 是 `configure`）这一项就算可用；
+每一件的细分值 UI 单独读（`agent.compaction().manual`），不是一刀切。
+
+**新旧矩阵**（`wire.md` 有完整的表）：旧 Desk × 新引擎会出「版本不匹配」横幅 —— 这是
+**有意的**，`#156` 明确说 `contract` 升到 2。真要长期共存，只能在引擎侧给旧客户端一个
+contract 1 的投影，那不在本票边界里。
+
+**夹具来源**：`crates/nous-engine/tests/fixtures/agent/*.json` 是 `nous-app 0.1.50`
+（build f555d43a，Nous main @ `#156` 合入之后）的 11 条 faux 场景**现抓首帧**，
+外加 `capabilities-agent.json`（`/v1/capabilities` 的 `agent` 键原文）。
+**不按 Desk 当前实现反向编造**：`nested.json` 里那两个嵌套槽 Desk 现在还画不出来
+（工具时间线归 Desk-A2 #81），夹具照抓。
+
+**反悔点**：
+1. **`CRITICAL_FAMILIES` 的前缀匹配总有漏网**（比如引擎哪天把事件叫 `evt.state`）。
+   反悔信号：真机上出现「界面停在旧状态、日志里有不认识的事件」——那时把这族加进表，
+   或者干脆改成「除白名单外一律 Refetch」。
+2. **`CLIENT_CONTRACT = 2` 会让旧 Desk 与新引擎互相报不匹配**。如果用户同时跑着两代
+   Desk，这条会变成噪音 —— 那时要么让引擎发 `contract` 的可协商清单，要么接受
+   「只支持同代」。
+3. **`SnapshotState` 现在只填不读**（读它的是 Desk-A1 #80）。如果 #80 最终需要的是
+   「增量事件也更新 `SnapshotState`」而不是「只换基线」，那这个结构要改成可增量应用 ——
+   届时 `ingest_into` 的非 `Snapshot` 分支也得写它。
+4. **`signal` 的 `duplicate` 当成功**。如果哪天引擎把 `duplicate` 的语义改成「版本冲突、
+   值没落进去」，这条要立刻反过来（那时 UI 会漏一次审批）。
+
+## 2026-12-03（补）· #79 收尾：`pi.inbox` 强类型、usage 只透传、收窄 dead_code
+
+**1. `pi.inbox.items[]` 建强类型，形状取源码契约不取 faux 桩。**
+`crates/nous-engine/src/inbox.rs` 的 `InboxState`/`InboxItem` 照着
+`crates/Pi/Durable/src/harness/inbox.rs::InboxItem`（`#[serde(tag="mode")]` 内部标签枚举：
+`steer`/`followUp`/`write`，字段 `id`/`content`/`entry`/`onAbort`）建。**不**照
+`Nous/Server/src/scenarios.rs` 里那份 `{kind, submissionId, requestId}` 的场景手写桩 ——
+那份和真实 durable 序列化对不上（见「反悔点」第 5 条）。
+两条硬规矩写进类型：**队列顺序 = `items[]` 数组顺序**（`InboxState::queue()`），**按 `id` 关联
+submission**（`InboxState::resolve()`），**绝不用 `submissions` 的 id 升序自己推导队列顺序** ——
+steer/followUp 混排、abort `keep`/`withdraw` 之后 id 顺序和真实队列顺序会不一致。
+未知字段进 `extra` 透传，未知 `mode` 落 `InboxItem::Other{raw}` 不崩。
+
+**2. `pi.usage` / entry `model[].usage` 只透传，不建强类型。**
+这是**合规透传**，不是欠账：`snapshot.documents[].value` 与 `SnapshotEntry.model` 都是
+`Value`，引擎事实原样递给 UI；`/v1/stats/*` 才是用量投影，Desk 不从 `pi.usage` 自己算账单。
+强类型与统计语义等 Nous#152 的形状在产物里出现再处理。本票不猜一套 `Usage`。
+
+**3. 收窄 `#[allow(dead_code)]`：`SnapshotState` / `Drained` 不再整块豁免。**
+- 删掉真没人用的：`SnapshotState::arrived_signals` / `queued_submissions`；`Drained.resync`
+  字段（它和读流任务抢 `take_resync()`，留着会把重拉请求吞掉 —— 是 bug 不是死代码）。
+- 由 #80 接续消费的字段 / 方法，改成 `#[cfg_attr(not(test), expect(dead_code, reason="由 #80 消费"))]`。
+  **不是永久豁免**：#80 接上、字段真被读之后，`expect` 会变「未兑现的预期」报警，提醒摘掉。
+- 顺手删掉 `Live::resync_requested`（窥视口，`take_resync` 是唯一取用口）。
+
+**4. 九项门的「拦键盘 Action」尚无实例。** 九项都没有 UI 入口（归 #82/#84/#85/#86/#87），
+本票不为验证造假按钮；键盘拦截测试分别留在这几张后续票。
+
+**反悔点**：
+1. **`InboxItem` 形状只由源码契约支撑，没有产物夹具。** 真机会落 `pi.inbox` 的引擎出来后，
+   第一件事是抓一份真夹具用 `InboxState::from_value` 解一遍对表；形状若变（尤其 tag 从
+   `mode` 改成 `kind`），以真实产物为准改类型。
+2. **`resolve()` 按 `id` 线性找 submission。** inbox 里 item 数很少（十几个量级），线性够用；
+   真出现几百条再换索引。
+3. **`Other` 兜底可能掩盖契约漂移。** 如果日志里 steady 出现 `pi.inbox` 项落 `Other`，说明
+   引擎加了新 `mode` 或形状变了 —— 那时要么补 variant，要么确认它就是噪音。
+4. **`Drained.snapshot` 每次 `drain()` 都 clone 一份基线。** 现在没人读、但每 16ms 合帧都克隆
+   一次；#80 接上时若发现这是热点，改成 `Option::take()` 或按需快照。
+5. **场景桩 ≠ 真实契约（上游 bug 待修）。** `Nous/Server/src/scenarios.rs` 的 `steer-followup`
+   写的是 `{kind, submissionId, requestId}`，与 `harness/inbox.rs::InboxItem` 不符。已记入
+   `wire.md`「被上游阻塞」；Nous 修好前，`steer-followup.json` 的 `pi.inbox` 段不能当形状依据。
+
+## 2026-12-09 · Desk-A1：会话实时状态机（message / run / submission / connection 分家）（#80）
+
+**选了什么**：新增纯 reducer `crates/nousdesk/src/session_state.rs`（`SessionState` +
+`UiNotices`），把旧 `LiveState` 里 `streaming + done + error` 三个压扁的维度拆开：
+connection 归 `nous_engine::link`（不存第二份）；run 身份 = `live.run.taskId`；
+每条 assistant message 各自定稿（onYield 多段）；每条 submission 按 `submissionId`
+关联；afterRun / 后台任务按 `taskId` 归因。`Live` 只剩传输侧（信封校验、round、
+工具卡正文、时间戳、权威重拉请求）。
+
+**为什么**：
+1. **一条 message_end ≠ 整轮结束**。旧代码一条 `message_end(pi.assistant)` 就置 done、
+   恢复发送、清工具卡、重拉历史 —— onYield / afterRun 落地后全不成立。整轮收场的
+   真相只在「run 没了」：run_end 是未知关键帧 → 权威重拉 → 新快照整份替换，
+   `live.run` 缺席才 settle。判据可离线验（夹具 afterrun.json / park.json /
+   retry-poll-limit.json 全部喂得进去）。
+2. **30 秒无正文的通用判定删掉**。sleeping / waiting / park / 长 afterRun 都有 run
+   在场，`idle_snapshot`（run 与 generation.message **都**不在）才是「这一轮没起来」
+   的证据；传输健康归 link 的倒计时。看门狗只剩这一条（8 秒）。
+3. **失败归因按 task / owner 分**。generation task 挂了 → 前台红条 + 本轮结算；
+   afterRun / compaction / 后台工具挂了 → 只记这条任务，已答的 submission 不许被
+   retroactively 改成失败。`unanswered` 按 reason 分语义（turn_limit / reset /
+   abort / model_error / 其他），abort 与 reset 不出红条（按预期发生的事）。
+4. **streaming 门 = run 在场且相位不是 afterRun**。onYield 续跑期间输入区保持锁
+   （「续跑不得提前恢复空闲」）；afterRun 期间答已落、后台在跑，输入区回到能发
+   ——旧 Desk 在 message_end 就恢复发，对 onYield 恰好错、对 afterRun 恰好对。
+5. **完成音的判据 = run 收场且答过**，不是每条 message_end（判据 10）。
+
+**反悔点**：
+1. **`prepare` / `finish` / `drain` 三个相位快照不单独区分**，按可得证据落
+   Prepare / Streaming / Tools（判据 8 说的是「能恢复」，不是「逐相位可见」）。引擎
+   将来若在 `live.generation` 里加相位字段，再细分。
+2. **重连竞态窗口**（`start_stream` 建 Live → `reset_round` 之间）理论上能吃到旧轮
+   事件，但随后的 reset 整份清状态，效果被抹掉；round 号守卫再兜一层。
+3. **后台任务失败目前只记日志**（不动红条）。Desk-A2 工具时间线落地后，那条失败
+   应该画在它自己的卡片上 —— 届时把 `UiNotices::background_failures` 接到那里。
+4. **abort / reset 的 unanswered 不出红条**，只结算轮 + 记日志。若真人验下来用户
+   觉得「点了没反应」，再补一个中性提示条（那是外观，要先出 demo）。
+## Desk-A8（#87）：Usage、数据监控与迁移边界
+
+**pi.usage 强类型**（`crates/nous-engine/src/usage.rs`）：`{models: {provider/modelId: Usage}, tools: {toolName: Usage}}`。
+桶值是 `Value` 不定长（provider 多给 `imageOutput` 之类计数器不丢），桶键是 durable 身份（`provider/modelId` 与工具名），未知字段原样留 `extra`。协议层只递事实不算账单——`/v1/stats/*` 才是用量投影。
+
+**usage_changed 软失效**（`live.rs`）：事件触发权威重拉（`CRITICAL_FAMILIES` 前缀 `usage_`），同时置 `usage_dirty`——UI 下次打开账单屏时重拉，不随 token 每个 delta 拉全量或重建六屏（判据 5）。
+
+**迁移边界**（`data_console.rs` 账单屏）：旧管理账保留只读、新账不回填时，有会话 entry 但用量全零 → 显示「用量数据从迁移起算」而不是「消费为 0」（判据 4）。
+
+**sleeping 口径**（`console.rs` + `data_console.rs`）：`StatsHealthTasks` 加 `sleeping` 字段。sleeping 是等在 signal 上，不是 stuck（引擎 `STUCK_MS=10min`，sleeping 不计入 stuck）。拉片加「睡着的任务」读数。
+
+**回放用量关联**（`data_console.rs` 回放屏）：从 `documents[]` 里取 `pi.usage` 文档，嵌套调用无普通 entry 时用量在 tools 桶——不靠缺 entry 把它的用量丢掉（判据 7）。
+
+**stats usage 夹具**：`kernel_stats/stats_usage.json` 新增，`kernel_stats_shapes.rs` 加解析断言（rows 的和回到 totals）。
+
+## Desk-A9（#88）：扩展 PROTOCOL 4、Registry 状态与能力刷新
+
+**PROTOCOL 3 → 4 的升级路径**（#145 要求写清）：扩展按 `nous-ext-sdk` 重编到 PROTOCOL 4
+（帧里加 state / snapshot / memo 通道），重编后**重载注册表**即生效 —— Desk 侧不重启、
+不重装 Desk：`POST /v1/extensions/reload` → 注册表发布 → Desk 重探 capabilities 一次
+（`Desktop::refresh_capabilities`）→ 入口开关下一帧自动对齐。升级前的旧扩展在内核只支持
+4 时显示「需重编」（amber，不是 danger —— 有路可走），不假装 hooks 可用。
+
+**demo（`demo/ext-registry/preview.html`，2026-12-04）**：扩展详情「能力 / 协议」块定稿
+**方案 A**（进程层 state/pid 与定义层 protocol/兼容并排 kv + 结论横幅）；方案 B（行 chip
+收进列表行尾）备选未选 —— 理由：判据 2/3 的核心动作是「查这条扩展到底算不算数」发生在
+详情，行尾 chip 密度高且「为什么不兼容」要点进去才看得见。demo 里七种状态全画了
+（运行 / 崩溃 / 禁用 / 熔断 / 需重编 / 待重写 / 没装），文案全部区分「进程活着」与
+「定义已发布且兼容」。
+
+**判定单点**（判据 4 要求）：协议兼容判定只在 `capability.rs`
+（`extension_protocol` / `extension_protocol_compatible` / `extension_rebuild_reason`）；
+`agent.extensions.registryRefresh` **不当刷新时机用** —— 装 / 卸 / reload 之后照常重探
+caps（一次 GET），声明只是引擎语义说明。`ext_rows` 消费判定结论加 `Rebuild` 档，
+`state` / `pid` / `loaded` 单独留在行上（进程层与定义层不互相冒充）。
+
+**能力刷新不重启 Desk**：`refresh_capabilities` 只把新 caps 换进 `Desktop.caps`，
+按钮 / 键盘 Action 走既有 `feature_gate`（单点）自动同步 —— 与 `toggle_module` 写穿后
+重拉 caps 同一套已验证路径。
+
+**反悔点**：
+1. 方案 B 若用户偏好行尾 chip：改 `ext_capability_block` 为空 + 行尾多挂状态 chip，
+   `ExtRow.state` / `protocol` 字段已就位，迁移只动渲染。
+2. `extension_protocol_compatible` 判**相等**（PROTOCOL 4 是不兼容升级，不向下兼容）：引擎哪天声明多代兼容
+   （「4 支持 3」），改成按引擎声明的兼容清单判，不按相等。
+3. `pi.ext` 强类型按票体契约建（真夹具未拿到，同 pi.inbox「被上游阻塞」）：等真产物出现
+   后按产物回填，`ExtState.state` 保持 `Value` 不定长。
+
+## 2026-12-09 · Desk-A4（#83）Inbox / Composer / 本地发件箱 v2 —— 已完成层 + 待 demo 定案层
+
+**已落（协议 / 状态 / 发件箱逻辑层，不涉外观）**：
+1. `EngineClient::send_message` 按 `SubmissionDraft` 契约带 `whenBusy` / `onAbort`
+   （`Some` 才进 body，缺席 = 引擎缺省）。协议层保持哑：收哪个值、怎么映射是引擎的事。
+2. outbox v2：条目带 `busy`（`queue`/`interrupt`/`followUp`/`steer`）与 `abort`
+   （`withdraw`/`keep`），v1 文件按缺省迁移（判据：重启恢复同策略）。
+3. `SessionState` 加 `submission(id)` 与 `inbox_queue()`（引擎队列序 = `pi.inbox`
+   数组序，靠 id 关联）—— 每条 submission 独立跟踪，不再用单一 `pending` 代表全部。
+4. 忙时发送路由：`followUp` 能力在 → 忙时按「随后追问」发（引擎 queue 别名）；
+   `steer` 能力在但选择控件未落地 → 明确拦下，不默认插话；都不支持 → 拦下（Composer
+   提示照旧）。能力判定只在 `capability.rs`（`busy_send_policy` 只消费）。
+5. 4xx 拒绝（409 ConversationBusy / ConversationIdle / validation）：不自动重试，
+   撤乐观气泡 + 正文回输入框（`draft_fill`），红条说引擎原话，「用同一锚重试」幂等。
+6. 乐观气泡对账：失败路径撤（`drop_optimistic` 按 null-id + 正文匹配）；历史重拉
+   整份替换照旧。远端无单独撤销端点 → 本地「撤回」只对本地条目生效，不谎称撤销远端。
+
+**待 demo 定案（外观，未动 Rust）**：`demo/desk-a4-inbox/preview.html`（方案 A 分段控件 /
+方案 B 默认追问 + 六态：本地待发 / 引擎排队 / 插话 / 随后追问 / 停止保留 / 停止撤销）。
+Composer 的忙时选择行、队列条、抽屉徽章都在等用户挑。**反悔点**：若选 B（回车默认
+followUp），`busy_send_policy` 的默认项从「能力在就 followUp」改成「UI 选中项」，
+一处改（`send_with` 顶部）。
+
+**夹具缺口**：部署引擎 faux 场景不写 `pi.inbox` 文档（steer 报未实现）—— 契约按
+`harness/inbox.rs::InboxItem` 源码建（#79 已记），真夹具回来再回填。
+
+## 2026-12-09 · Desk-A6（#85）Reset / Handoff 与上下文边界 —— 协议 / 状态层已落，UI 待 demo 定案
+
+**已落（不涉外观）**：
+1. 协议层（nous-engine，哑客户端）：`types.rs` 的 `ResetRequest` / `ResetOutcome`
+   与 Nous durable `session::commands::reset()` 逐键对齐；`EngineClient::reset_session`
+   POST `v1/sessions/{id}/reset`，body `{handoff?, requestId}`。**路径是 Desk 侧预期**：
+   上游 #156 §4 要求 A4 给出 reset 的路径 / body / 忙时响应，A4 收口时只落了库面
+   （`features.reset = false`，没有 /v1 入口）—— Desk 按 durable 形状先把客户端这
+   一侧写好，引擎接线翻 true 即亮。**反悔点**：上游若另选路径（并入 messages 或
+   插件），改 `client.rs::reset_session` 一处 + wire.md 那一节。
+2. 状态层（session_state.rs）：`context_start_entry_id()` / `is_reset_boundary()`
+   两个查询口（边界只从快照来，本地不存第二份边界表 —— 重启后同一个切点）；reset
+   的 unanswered 结算不出红条（`UnansweredReason::Reset`，A1 已有，A6 补了快照路径
+   的单测）；reset 之后旧轮迟到事件照旧被 round 底座丢弃（A6 专用形状单测）。
+3. 能力门：`Feature::Reset` / `Feature::Handoff` 按 `agent.features.reset` /
+   `.handoff` 灰（部署引擎 false → 入口灰，理由「服务端未声明这个功能」）—— A0
+   已建，A6 实测复验（check-desk.sh 的 `reset.capability.declared`）。
+4. 导出（export.rs）：`pi.reset` 画成上下文边界（分隔线 + 交接说明引用），不是
+   用户气泡、不是 assistant 回答；无交接说明的 reset（空正文）也画边界 —— 空正文
+   跳过不能吞边界；头部「N 条消息」不把边界算进去。
+5. 目录（session_nav.rs）：reset 条目关掉当前轮，**下一个用户问题**带 `reset: true`
+   标记（边界信息落在用户重新进场的地方；reset 条目本身不占一轮，画「（空）」轮
+   反而搅乱目录）；渲染侧在轮次小标记里加「新上下文」chip（nav_ui.rs）。
+6. 列表摘要（app.rs session_row）：最后一条是 `pi.reset` 时预览画
+   「上下文已重置 · handoff 摘要」，不拿交接说明冒充用户消息。
+7. 验收（check-desk.sh）：独立引擎实例 `NOUS_FAUX_SCENARIO=reset-handoff` +
+   探针 `--reset` 模式，七条断言（context 起点 / kind / head / entry 在历史 /
+   旧 entry 保留 / run 继续 / 能力声明 false）。
+
+**待 demo 定案（外观，未动 Rust）**：`demo/desk-a6-reset/preview.html` —— 手动 reset
+确认（案 A 居中确认框 / 案 B 底部动作单）、reset 边界（案 A 细分隔线卡 / 案 B
+muted 小字行）、自动 handoff 边界（工具触发标记 + run 继续）、忙时排队提示（输入区
+上方 pill），另附入口灰态与目录边界标记。**选完才动** composer 入口 / 边界渲染 /
+确认框的 Rust。**反悔点**：若边界选案 B（纯小字行），`bubble()` 里 `pi.reset` 的
+渲染分支从「分隔线卡」改成一行 muted 文本，一处改。
+
+**被上游阻塞**：手动 reset 的真跑通（空闲 / 忙时排队 / handoff+terminate 收尾）
+等引擎 /v1 接线 —— 今天只能验场景形状（faux reset-handoff 首帧）与 Desk 侧归账
+（同一份夹具的单测）。四种场景的引擎侧过程事件（排队 reset 的 inbox 落地、
+terminate 轮 run.last）未由产物覆盖，如实记。
+
+## Desk-A11（#90）：SSE 重同步、重复/迟到事件与性能（2026-12-09）
+
+**选了什么**：
+1. **丢帧信号只有一个**：连接被关（含 `Lagged` 关流）。`seq` 跳号不是丢帧（一条提交可产
+   0/多帧），客户端不按 `seq + 1` 校验、不猜缺失内容 —— 重连拿新 `snapshot` 整份替换
+   reducer 基线（替换语义 A1 已定，A11 只补「什么时候断」）。
+2. **重复帧按 durable id 锚去重**：身份 = `sessionId` + `seq` + 事件类型 + 对象 id
+   （`messageId`/`entryId`/`submissionId`/`taskId`/`callId`）+ 载荷指纹。**快照不去重**：
+   它同时是替换基线与通知（run_settled）的来源，丢一份逐字节相同的快照 = 丢一次对比。
+   窗口有界 2048 帧。
+3. **迟到事件四隔离**：旧连接 / 旧会话（信封 sessionId）、旧 run（round 号）、
+   旧 task（`task_failed` 的 taskId 不在活任务表且不是 run 的任务 → 整条丢）。
+4. **重同步触发的断流立即重连**（`retry_link_now`），传输层断走退避 —— 引擎主动关的流
+   等退避只是白等；连接态反馈照旧走 `link` 状态条（判据 4「给连接态反馈」不新增 UI）。
+5. **性能账可解释**：`Live::stats()`（帧数 / 去重命中 / 工具卡内存）+ `app.rs` 每 60s 一行
+   `PERF` 日志；工具卡正文 256KB 封顶、一轮 128 张封顶；1000 帧合帧单测带耗时上界。
+   **不上 criterion**：仓库没有这个依赖，为一个计时断言引网络依赖不值（计时断言钉的是
+   O(n²)/每帧锁争用那类实现，足够）。
+
+**为什么**：协议层保持哑（去重/替换都在传输层 reducer，不碰业务）；「猜缺失内容」与
+「猜重复」都是界面说谎的来源，宁可多一次几十 KB 的快照。
+
+**反悔点**：如果引擎以后提供显式的 `resync_required` 事件（票面「以 Nous #156 为准」
+留的口子），`ResyncPolicy` 那边加一个变体即可，去重与替换语义不变；如果去重窗口在
+超长会话（>2048 帧不重连）里出现「旧帧重放拼上去」，先看是不是快照没换，再考虑扩窗口。
+
+## Desk-A2（#81）：完整工具时间线与嵌套工具树（2026-12-10）
+
+**选了什么**：
+1. **终态从快照读，不等 `tool_execution_end` 帧**。上游 Nous main（#156 之后）明确
+   不发那个帧（`nous-wire` 模块注释：wire.md 只点名 start / update）—— 发一个永不
+   来的帧等于把时间线永远停在 running。终态事实 = 快照 `live.tools[].status: "done"`
+   + `entry` + 诊断；若将来引擎真发了 end 帧，它落「未知关键帧」（`tool_execution`
+   已在 `CRITICAL_FAMILIES`）→ 权威重拉 → 快照恢复照样对。**协议层为此不加新变体**。
+2. **工具时间线住在 `live.rs`（传输层 reducer），不进 `session_state.rs`**。A1 的
+   五维度（run / message / submission / task / inbox）不含工具；工具是「这一轮的
+   呈现层」，与 16ms drain 合帧的耦合比状态机紧（判据 10 的克隆优化就在这一层）。
+   状态机的 `derive_phase` 只读 `live.tools[].status` 判 Tools 相位，不重复存一份。
+3. **扁平表 + `parent_call_id` 建父子**（不是树结构）。引擎保证槽按创建序摆（父先于
+   子、任务 id 递增），UI 按 parent 分组缩进即可；嵌套结果**不伪造成普通顶层 entry**
+   （它们根本不是 entry，`NestedCallDoc` 只在调用方进程里）。
+4. **`set` / `append` 严格分家**：`set` 覆盖（`""` = 清空）、`append` 追加；外壳未
+   钉死（上游两种都发过），认不出的形状记日志不猜；坏帧一律按到达序应用，真相以快照为准。
+5. **快照恢复只动在场的卡**：缺席的卡留着（已收场轮次 / 父已收场的嵌套 —— 后者结果
+   不在 entry 里，冻结最后一次正文）；在场卡按 callId upsert，`done` 槽没有 output
+   **不许清掉已累积的正文**（结果 entry 接管展示，时间线正文冻结）。
+6. **诊断落成卡片自己的失败**：`severity: "error"` 的诊断 / 嵌套 summary 的
+   `isError` / `[error]` 前缀 = 这张卡失败（fail-closed gate、`invalid_park`、
+   `ExecutionEnv` 错误都走它），**不出全局模型失败红条**；错误原因带诊断码展示。
+7. **park 事实从任务 record 补**（`state.until` deadline、`state.signals` 等着的
+   key）：恢复时间线时按 `taskId` 关联进卡片 —— sleeping / waiting 无输出是合法态，
+   `durationMs` 含整段 park（嵌套 summary 带；顶层从结果 entry 补）。
+
+**为什么**：上游契约（#156 的 live 全量可观察 + C1 的 durable callId + B3 的 park
+语义）是这套归账的依据；每一处「猜」都换成「快照或诊断说了什么」。「模型原参数 vs
+实际执行参数」分两条通道：模型参数来自 assistant entry 的 toolcall 块（UI 从历史对照），
+实参来自嵌套槽 `arguments` / 顶层任务 `input.arguments` —— 不编一份「大概的」参数。
+
+**反悔点**：如果上游引擎开始发 `tool_execution_end`（显式终态帧），`sse.rs` 加回
+强类型变体 + `live.rs` 消费它（快照恢复仍是权威，重叠不冲突）；如果工具时间线将来
+需要跨轮持久化（比如「这一轮之前调过什么」），把它从 `live.rs` 挪进 `session_state.rs`
+的第六维度 —— 届时 drain 的克隆语义要重定。
+
+---
+
+## Desk-A5 外观敲定（#84）——方案 11「缝合」（2026-12-04，用户亲手在 demo 上开发定稿）
+
+- **选了什么**：01 的停止键（五态：■停止/停止中/收尾+计时/发送/↻重试，≥104px）+ 09 的范围先行（摘要行「会停 run 70 + task 701 · 停不了 task 88」）+ 04 的失败壳（502 冻结层 + 出路）+ 08 的二级台账（keep/withdraw 账在 sheet 里，esc/scrim 关）。40 条 demo 自测断言随 demo 存档（demo/desk-a5-stop/preview.html），落 Rust 后当验收清单用。
+- **为什么**：六态与 stop_state.rs 数据层一一对应（回执≠终态、重复点击不二发、半截正文不清、失败可重试），数据层零改动纯接线；视觉与 A2 方案 12 / A4 方案 07 同语言。
+- **四个待定点由代理代定**：
+  1. 「继续跑/让它跑完」成为真需求：stop_state.rs 增加 continuing 态（失败后第三条路：放弃停止，run 继续、正文继续写）。反悔点：若引擎 abort 语义后续明确「失败即未送达且不可放弃」，去掉该态。
+  2. 范围信息（停不了 task 88）放摘要行（常驻一眼可见）；台账 sheet 只带 run/队列账，不重复后台任务只读行——避免两处同真相。
+  3. stopped 后键变「发送」：发送的是新草稿，与 A4 方案 07 的 Composer 约定「发送=新 submission，与上一轮停止状态无关」；落 Rust 时两边一起对一次。
+  4. 演示超时（收尾 8s/请求 1.2s）只是 demo 值，真实现以 live.run 缺席为准（用户已知）。
+- **反悔点**：聚合卡信息量不够/台账没人开 → 调摘要行与 sheet 的分工；范围行过长 → 收进 hover。
+
+---
+
+## Desk-A7 外观敲定（#86）——方案 20 卡 + /compact 命令（2026-12-04，交互版 demo 定稿）
+
+- **选了什么**：压缩状态收进输入区那张 20 号底部圆角卡（与输入卡同宽）；点卡开「自动压缩设置」浮层（开关/Token·轮数阈值/触发点/最近记录）；手动压缩**无按钮**，唯一入口 `/compact` 命令面板（`/compact` / `status` / `config` / `retry` / `help`，↑↓/Tab/补全/过滤）；摘要 entry 作为会话内容落地（firstKept 脚注 + before→after），聊天区无其他状态条；失败原文照登 + 自动暂停、成功才清失败。
+- **为什么**：卡与输入区共生（压缩是输入的伴生状态，不该占聊天区）；/命令与「先删后加」一致——手动压缩是低频动作，不给常驻按钮；交互版 40+ 项自检全绿，状态机与 compaction_state.rs 对得上（三触发器/失败保留/软失效）。
+- **反悔点**：`/compact` 发现率不行（没人知道有这命令）→ 在配置浮层里给一行「试试 /compact」提示；卡上信息过密 → 砍「还差 Xk」留用量条。
+- **已知边界**：手动压缩无 /v1 端点（wire.md：端点归插件），入口按引擎 capabilities 声明灰/亮；全局设置无端点 → 浮层只做会话级。
+
+---
+
+## 2026-12-04 · Desk-A3（#82）：审批中心与 signal 投递 —— 发现靠快照、值域只认两种证据
+
+**选了什么**：
+
+1. **待审批 = 快照里的等待键，不扫文本。** 一条 gate 的身份是
+   `(taskId, signal, version, key)` + **参数指纹**（`crates/nousdesk/src/approval.rs::GateKey`）。
+   来源是 `tasks[].state.signals[]`（唯一来源）+ `tasks[].state.until`（deadline）+
+   `tasks[].state.checkpoint.phase == "call"`（工具门）+ `live.tools[].taskId`（工具名 / 实参）。
+   `approval.rs` 有一条吃**真引擎夹具**（`crates/nous-engine/tests/fixtures/agent/approval.json`）
+   的单测：形状一变那条先红。
+2. **相位只由「引擎回执 + 快照」推进**：`待批 / 只读 / 已到待唤醒 / 提交中 / 已送达 /
+   duplicate / 值不合 schema / 已收场 / 任务不存在 / 没送达 / 已结算 / 不再等待`。
+   `submit()` 是点击与键盘 Action 的**唯一入口**（票面「键盘 Action 与点击同拦」：
+   两道闸都在这一处 —— 相位可答 ∧ 值域合）。
+3. **值域只有两种证据**：等待键自带 JSON Schema（`signals[].schema`，认得出的叶子 =
+   bool / string(+enum) / number / integer，嵌套对象一律不画，宁缺不假），或
+   `capabilities.agent.features.approvals == true`（审批形态 `{allow: bool}`）。
+   **两者都没有 = 只读诊断**。部署引擎现在 `approvals=false`，所以真实桌面上审批卡
+   是只读的 —— 这不是没做完，是引擎还没声明（`wire.md` 那一节）。
+4. **`duplicate` 算「值到了」，`closed` / `not_found` 算「迟到 / 不存在」**，网络错 / 5xx /
+   401 / 看不懂的回包落「没送达」（**不是成功**，可重试）。重试沿用同一个
+   `(task, signal, key, version)` + 同一个值 —— 那条端点没有 `requestId`，幂等锚只有这三元组。
+   `404` 永远不是成功（`坑.md` 98 的先例）。
+5. **参数变了 = 另一条 gate。** 指纹取**实参**（`beforeTool` 改写之后），模型原参数单列
+   （`model_arguments`）与它对照。同一个 key 在参数被改写后重审时，旧答案不生效但「已送达」
+   这个回执仍是真的（条目留在结算区，写明「参数变了：这次重审要按新参数重新批」）。
+6. **本地留 16 条最近结算**（`SETTLED_KEEP`），只为了让票面的七态能看见「已批准 / 已拒绝 /
+   已过期」。它**不是真相**：Desk 重启就没了，真相在引擎盘上（快照 + memo）。
+7. **deadline 只格式化，不改状态。** `remaining_ms / deadline_text(now)` 用引擎的 epoch ms；
+   本地墙钟过了只显示「已到截止（以引擎回执为准）」，相位不动。
+8. **通知按身份去重**：新出现的 gate 记账一次 `Appeared`、结算一次 `Settled`，同一份快照
+   重放不会重复弹（`ApprovalCenter::take_announcements`）。
+9. **跨会话只有 `busy` 这一粒度**：`other_sessions_waiting()` 收 `busy == sleeping|waiting`
+   的会话，措辞只说「在等外部输入」。没有 `GET /v1/tasks`，别把指示升级成「在等审批」。
+10. **fail-closed 只读**：诊断码 `gate_unavailable` 或文案前缀 `审批扩展不可用` 归成
+    `Refusal`，界面上没有「仍然执行」的入口（票点 8）。这是 gate 类扩展熔断时唯一正确的
+    动作：审批者缺席 = 不放行。
+
+**为什么发现要走 `state.signals` 而不是 `live.tools[].status == "sleeping"`**：工具槽的
+`sleeping` 是**显示**（它同时在工具内部 park），等待键才是「等什么、等到什么时候、答什么」。
+`checkpoint.phase` 又比工具名可靠 —— 工具门是 `call` 阶段重跑，park 是 `execute` 里的事。
+
+**为什么 `approvals=false` 还做审批中心**：票面要求「待审批可见、可操作、可恢复」，而
+引擎一旦接线（翻 `true`）Desk 不该再动判定层。现在做的是**数据层 + 投递链路 + 幂等** +
+只读兜底；按钮按能力表翻。反悔点见下。
+
+**反悔点**：
+1. **审批值域 `{allow: bool}` 是从引擎 faux 场景 + `approvals` 声明推的**，不是正式契约。
+   哪天 `wire.md` / capabilities 给出审批 schema（比如 `agent.approvals.schema`），
+   把 `ValueDomain::Approval` 一条删掉、改走 `ValueDomain::Form` 即可（判定只在
+   `approval.rs::domain_for`）。
+2. **`signals[].schema` 是加法键**（现在引擎不发）。若上游决定「schema 走信号注册表、
+   不随键下发」，`schema_of()` 要改成读注册表（那时 `FromPlan` 不用动）。
+3. **本地 request_id 不是引擎锚。** 如果将来 signal 端点加 `requestId`，重试语义应换成
+   「同 requestId 回第一次回执」，`SignalDelivery.request_id` 就从日志 id 升成幂等锚。
+4. **结算区留 16 条**是为了看得见七态。若觉得「已批准」的历史该归到工具卡（而不是审批
+   中心），把 `SETTLED_KEEP` 调小甚至清零，只留工具卡上的终态。
+5. **`other_sessions_waiting` 只认 `busy`。** 若引擎出跨会话待办面（`GET /v1/tasks` 或
+   `sessions[].pendingSignals`），这条函数要换成读那一份 —— 现在的指示**说不了「在等审批」**。
+
+---
+
+## Desk-A10（#89）：历史 / 目录 / 导出 / 搜索 / 未读一致性
+
+**选了什么**：
+1. **entry 边界按上游 `EntryKind::ALL` 的六种公开 entry 划**。`pi.live` checkpoint /
+   `pi.memo` / `pi.signal` / `pi.usage` / `pi.ext` / `pi.inbox` / `pi.agent` 是文档 /
+   任务 record，不是 entry：历史不画、目录不计数、导出跳过、搜索不索引。名单只有
+   `crates/nousdesk/src/history.rs::INTERNAL_KINDS` 一处；未知**公开** kind 照原样展示，
+   不静默丢（协议是哑的）。
+2. **历史按 durable `entry.id` 幂等合并**（`history::merge`）。`entry_appended` 增量与
+   重连快照的全量历史都并进当前 `entries`（不整份替换 —— 替换会吞掉乐观气泡）；
+   `GET /v1/entries` 整份替换才走 `history::replace`：按 id 去重，并用
+   `pi.live.run.inputs` 的 submission id 对账乐观气泡（已 placed 的不补，未接管的才补）。
+   真实 `pi.user` 一到就撤同正文的 `id=null` 气泡 —— 屏幕上不并排两条。
+3. **目录不再假设「一个用户消息 = 一轮 = 一条回答」**：`continue` 起的一轮用第一条公开
+   entry 当起点（`synthetic` /「（续跑）」）；一轮里 assistant / 工具 / 写入各自计数，
+   工具按 **callId** 去重；reset 与 compaction 都是边界，但 `NavRound::boundary` 分开记，
+   `reset` 布尔保留给已经落地的 A6 chip。
+4. **KEEP=12 只裁旧轮**：`active_floor`（最后一条用户消息，没有就最后一条上下文边界）
+   在 run 活跃时把主视图下限往前推；不在跑恢复默认。滚动跟随只看「本来就在底部」
+   （`history::follow_bottom`）—— 用户翻旧账时 `entry_appended` / 重连快照 / 压缩边界
+   不把他甩到底部，未读也不因此改变（水位归引擎）。
+5. **导出多 assistant 顺序不变**，compaction 画成压缩边界（摘要只剥 `<summary>` 壳），
+   reset 画成新上下文边界，工具 / 嵌套结果有可读形态（名字 / 嵌套 / 失败 / 围栏正文），
+   未知公开 kind 原样保留；内部 record 跳过。同一 durable entry 只导出一次。
+6. **未读与通知同源**：左栏角标只画 `/v1/unread`；后台心跳比水位上涨时，桌面通知与
+   完成音都从**同一张**上涨会话单发（一次上涨一次提示，重复轮询不再响）。后台任务失败
+   （afterRun / compaction / 后台工具）另发通知、不冒充前台红条、不响完成音；审批 /
+   park 等待键只在 `arrived` 从 false 变 true 时通知一次，第一次快照只建基线。
+   `task_failed` / `submission.unanswered` 的重放由状态机去重（不重复记账 / 不重复红条）。
+7. **会话列表 `last` 按 kind 说人话**：`pi.reset` →「上下文已重置 · handoff」、
+   `pi.compaction` →「上下文已压缩 · 摘要」、`pi.tool-result` →「工具输出 · …」、
+   `pi.system` →「系统提示已更新」，内部 record 空串（退回 `#id · 模型 · 目录`）。
+   搜索预览与左栏第二行**同一个来源**（`history::list_preview`），所以搜的是用户看得见的
+   那句话，不是 checkpoint / memo 载荷。
+
+**为什么**：新增 entry 类型后，聊天主视图、目录、导出、未读、搜索如果各写一套
+「哪些算消息」，必然漂移。把所有口径收在 `history.rs` 的纯函数里，UI 只消费；
+协议层保持哑，不重算引擎的未读水位 / 摘要 / ownership。
+
+**反悔点**：如果上游把内部 record 也作为 entry 暴露（或新增第 7 种公开 entry），
+先改 `history::is_internal` / `classify` 与 `wire.md` 的边界表，再加渲染；
+如果引擎提供「entry 页码 + 稳定 offset」的事件流，`follow_bottom` 的滚动锚可以
+从「贴底才跟随」升级成「按 entry id 恢复」。
+
+**待 demo 定案（外观，未动 Rust）**：`demo/desk-a10-consistency/preview.html` ——
+目录轮次的三种标法（A1 小 chip / A2 点 + 右侧计数 / A3 边界成行）、未读角标的三种形态
+（B1 绿色数字 pill / B2 软底细描边 / B3 圆点 + 幽灵数字）、搜索 / 列表预览的两种表达
+（C1 前缀式 / C2 类型标签 + 正文）。**选完写这里再动 `nav_ui` / 角标 / 列表行的 Rust。**
+
+## Desk-A3（#82）审批 UI —— 决定不做（2026-12-04，用户拍板）
+
+- **决定**：审批中心 UI **不开发**，也不进待开发清单。数据层（approval.rs 相位状态机 + signal 投递 + capability 门 + 15 条探针断言）已合入集成分支**原样保留**——它只在引擎真的发出审批请求时才会被触发，日常 agent 自由调用工具完全不受影响。
+- **为什么**：用户不使用审批工作流（pi durable 的 gate 语义是引擎能力，不是本产品的需求）；界面不亮假按钮、不做没人用的功能（先删后加）。
+- **将来反悔点**：如果某天真的配了 beforeTool gate 扩展、想人工放行工具，数据层已在，只需补 demo + UI 接线（app.rs 的渲染一层），不用重做协议。
+
+## Desk-A2 外观敲定（#81）—— 方案 12「05 聚合卡 ↔ 11 时间轴」（2026-12-10）
+
+- **选了什么**：折叠 = 05 式聚合卡（「本轮执行」+ N 次调用/M 嵌套 + 四色分段条与图例 +
+  调用 chip（嵌套带 `↳` 虚线）+ 还停在 park 的那句实话）；点「展开全部调用 ›」换成 11 式
+  左侧时间轴（序号刻度列 + 状态方点 + 铭牌：竖排状态钢印 | 名称/实参/说明/输出/诊断 |
+  TASK/CALL/DUR/BYTES 读数栏；嵌套子在父铭牌钢架里再带一层子刻度）；「▾ 折叠成聚合卡」
+  原路收回。九态各有钢印与说法（RUN / SLEEP / WAIT / APPR / DONE / BLOCK / INTR / ABRT / BAD），
+  认不出的状态原样大写、中性灰、**不进四色分段条**。
+- **为什么**：05 的卡在聊天里只占一条（一轮一次，不抢叙事），11 的轴在要核对「谁先谁后、
+  卡在哪」时给出调用序与嵌套；两态共用同一份 `live.rs::ToolRun` 与 `tool_ui` 纯函数，
+  不重复算状态。耗时只认 `summary.durationMs` 或结果 entry 的 `durationMs`，没有就「—」。
+- **左列是调用序，不是墙钟**：`live.tools[]` 不给开始时刻，编一个时间是伪造事实。
+- **两个待定点**：① 结果 entry 的正文归时间线卡（同一张卡不画两遍），抽屉不重复画这一轮
+  （`ElementId` 同帧撞名会共享 hover/点击状态）；② 整轮结算后 `live_tools` 清空 → 历史回落到
+  每结果一张 `tool_card`（跨轮持久化在 `live.rs` 的反悔点里）。
+- **反悔点**：调用多到 chip 一行放不下（>20）就收成计数；引擎将来给 `startedAt` 就把序号换成
+  真实时刻；需要「当前轮也进历史」时按数据层反悔点把工具维度搬进 `session_state.rs`。
+
+---
+
+## Desk-A7 落地（#86）—— 方案 20 的 Rust 实现，以及五处「不造假」的减法（2026-12-04）
+
+- **分工**：`compaction_ui.rs` 只把 `CompactionView` + 会话设置画成人话（卡 / 设置浮层 /
+  摘要 entry / 状态行）；`commands.rs` 是通用的 `/` 面板（内置命令 + 技能一条清单）；
+  执行落在 `app.rs`。数据层一行没动（`compaction_state.rs` 的三触发器 / 失败保留 /
+  软失效原样消费），判定仍在 `capability.rs`。
+- **与 demo 的四处减法**（票面判据要求，不是省事）：
+  1. 不画「用量条 / 还差 Xk」：契约里没有「当前上下文占了多少 token」（判据 10：阈值与
+     校验归引擎，Desk 不算）；`pi.usage` 是累计账本不是占用。摘要 usage 归 A8（判据 12），
+     所以摘要卡也没有 `before → after`。
+  2. 不画「摘要中 62%」：引擎只给 `tasks[].state.checkpoint.phase`，没有百分比。
+  3. 没有「轮数阈值」：`CompactionSettings` 只有 reserve / keepRecent / background 三个
+     token 阈值；轮数模式没有端点，也不进契约。
+  4. 「最近记录」只列进行中 / 最近失败 / 最近摘要与 boundary —— 引擎没有压缩历史查询，
+     demo 那份历史列表是演示数据。
+- **设置浮层没有读端点**：`/v1/_routes` 复核（0.1.50）只有 `POST /v1/sessions/:id/config`，
+  空 patch 回 400 `config patch is empty`，当不了读口。所以浮层只显示**引擎回包给过的那份**
+  （`Desktop.compaction_cfg`，切会话清空）；没写过就说「引擎默认」，绝不编数字。写的时候
+  **整份**发（整值替换，漏一个键就把它清掉），回来用回包覆盖 —— 不把请求值冒充生效值。
+- **全局那一半不做**：没有端点。浮层底部照 demo 写「全局设置无端点 · 只改会话值」。
+- **手动压缩**：入口只有 `/compact`（没有常驻按钮）。能力门是 `features.compaction.manual`，
+  理由走 `capability::compaction_manual_reason`（判定仍只一处）。端点归插件：今天引擎
+  `manual:false`，就算哪天翻成 true 也还要等那条路由 —— 执行路径现在会**明说「还没接」**，
+  不伪造成功。
+- **`/` 面板形态变了**：从「技能面板、占位把输入卡顶上去」变成「命令 + 技能一条清单」，
+  仍是**占位**（不盖聊天区）。与 demo 的浮层差一层「是否遮挡」：取现有机制，改动最小、
+  hitbox 不会被裁。设置浮层则必须挂整窗（绝对定位 + `compaction_anchor` 量几何），
+  跟配置面板 / 草稿历史同一个理由（塞进输入区，超出的那段点不到）。
+- **反悔点**：
+  - 面板占位 vs demo 的浮层：用户嫌「把聊天区顶得跳」→ 换整窗绝对定位（锚点已现成）。
+  - `/compact` 发现率不行 → 浮层底部那行 `/compact` 提示升级成可点的键（决策表 2026-12-04
+    的「反悔点」原文）。
+  - 引擎补上「上下文用量 / 压缩历史」字段 → 卡上可以把用量条与最近记录列表加回来，
+    仍然只读引擎给的数，不在客户端算。
+
+---
+
+## Desk-A9 外观敲定（#88）——「参考」版（现状为尺，最小改动）（2026-12-04）
+
+- **选了什么**：demo 的「参考 · 真实 Desk（现状）」标签——照 resources.rs/theme.rs 一比一的现有资源→扩展页，A9 功能（需重编 amber 档、crashed/已停止分档带错误原文、pid 观测、能力/协议块、⋯→重载注册表）**以最小改动长在现有结构上**，不换摆法、不新开页。
+- **为什么**：票面是「注册表信息呈现」不是「重设计设置页」；前 6 案重摆布的增量换不来肌肉记忆重学的代价（AGENTS.md：挪位置=丢肌肉记忆）；与 A2/A4/A5 敲定的「现有骨架上长新形态」同路线。
+- **反悔点**：真桌面用下来「需重编/crashed」不够醒目 → 局部借 demo 案 02 的「进程/协议/生效三格」进详情区，不动列表行结构。
+- 逐案判据对照：需重编 amber（不 danger）✓、crashed 原文照登 ✓、能力协议块 ✓、reload 重探同步 ✓、装不上点名 ✓。
+
+**落地时补的三处**（都是「参考版」内部的一致性，不换摆法）：
+1. 结论横幅的文案收成纯函数 `resources::ext_verdict` —— 「需重编」那句的版本号取
+   行上的 `protocol` 与 `capability::extension_protocol`，不写死 3/4（内核声明换代后
+   这句话自己跟上）；`crashed` 说「进程已崩溃」，别的状态不替引擎编词。
+2. 错误原文只在「加载失败 / 需重编」两档画：启用中的扩展即便清单里还挂着上次的
+   `error`，也不当现状摆出来（那是在替引擎说它现在坏了）。
+3. `ext_history::kind_has_history` 从「只认启用中」放宽到「在私库里发布过」
+   （启用中 / 已停止 / 需重编）：回滚是 git 动作，跟进程起没起来无关；否则新拆出的
+   两档会被写成「这条不在私库里（…加载失败），没有历史可回」。

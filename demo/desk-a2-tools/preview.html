@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Desk-A2 · 工具时间线与嵌套树（demo）</title>
+<style>
+/* ── 真字号真栏宽真字体（取值 = theme.rs 默认皮 + 现工具卡实现）── */
+:root {
+  --sidebar: #3f3f3f; --sidebar-hover: #4a4a4a; --sidebar-open: #2e2e2e;
+  --list-bg: #f7f7f7; --chat-bg: #ededed; --panel: #ffffff; --panel-alt: #fafafa;
+  --text: #1a1a1a; --text-2: #333333; --muted: #999999; --faint: #aaaaaa;
+  --line: #e6e6e6; --line-soft: #eeeeee;
+  --accent: #07c160; --accent-soft: #e8f7ee; --accent-fg: #0a7a3f;
+  --danger: #d32f2f; --danger-soft: #fff1f0; --danger-fg: #c0392b;
+  --warn: #c77700; --warn-soft: #fff8ee;
+  --code-bg: #f4f4f4; --hover: #f2f2f2; --badge: #fa5151;
+  --mono: "JetBrains Mono", "SF Mono", Consolas, "Liberation Mono", monospace;
+  --sans: Inter, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+body {
+  font-family: var(--sans); font-size: 14px; color: var(--text);
+  background: var(--chat-bg); display: flex; overflow: hidden;
+}
+button { font-family: inherit; }
+
+/* ── 微信骨架：三栏 ── */
+.rail { width: 56px; background: var(--sidebar); flex: none; display: flex; flex-direction: column; align-items: center; padding-top: 12px; gap: 14px; }
+.rail .av { width: 30px; height: 30px; border-radius: 6px; background: var(--accent); color: #fff; font-size: 13px; font-weight: 600; display: grid; place-items: center; }
+.rail .ic { width: 22px; height: 22px; color: #9a9a9a; font-size: 15px; display: grid; place-items: center; }
+.rail .ic.on { color: #fff; background: var(--sidebar-open); border-radius: 6px; }
+.list { width: 236px; flex: none; background: var(--list-bg); border-right: 1px solid var(--line); overflow-y: auto; }
+.list .row { padding: 10px 12px; display: flex; gap: 9px; align-items: center; cursor: default; }
+.list .row:hover { background: var(--hover); }
+.list .row.sel { background: var(--selected, #d9d9d9); }
+.list .row .av { width: 30px; height: 30px; border-radius: 6px; background: #7ba7d7; color: #fff; font-size: 12px; display: grid; place-items: center; flex: none; }
+.list .row .meta { flex: 1; min-width: 0; }
+.list .row .t { font-size: 13px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.list .row .s { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.list .row .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
+.main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.head { height: 44px; display: flex; align-items: center; padding: 0 14px; background: var(--panel); border-bottom: 1px solid var(--line-soft); font-size: 13px; color: var(--text-2); flex: none; }
+.body { flex: 1; overflow-y: auto; padding: 14px 0 24px; }
+.composer { flex: none; height: 52px; background: var(--panel); border-top: 1px solid var(--line-soft); display: flex; align-items: center; padding: 0 14px; gap: 10px; }
+.composer .box { flex: 1; height: 32px; border-radius: 6px; background: var(--panel-alt); display: flex; align-items: center; padding: 0 10px; font-size: 12.5px; color: var(--muted); }
+.composer .send { width: 32px; height: 32px; border-radius: 6px; background: var(--accent); color: #fff; border: none; font-size: 14px; }
+
+/* ── 气泡（微信骨架）── */
+.bubble { display: flex; margin: 6px 14px; }
+.bubble .av { width: 30px; height: 30px; border-radius: 6px; flex: none; }
+.bubble .txt { max-width: 560px; background: var(--panel); border-radius: 6px; padding: 8px 12px; font-size: 14px; line-height: 1.55; margin-left: 8px; }
+.bubble.me { flex-direction: row-reverse; }
+.bubble.me .txt { background: #95ec69; margin-right: 8px; margin-left: 0; }
+.bubble .txt .who { font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+
+/* ── 工具卡片（甲案：一行细灰条，点开块内滚动）── */
+.tool { margin: 4px 14px; }
+.tool .bar {
+  display: flex; align-items: center; gap: 7px; max-width: 560px;
+  padding: 5px 10px; border: 1px solid var(--line-soft); border-radius: 5px;
+  background: var(--panel); cursor: pointer; transition: background .12s;
+}
+.tool .bar:hover { background: var(--panel-alt); }
+.tool .caret { font-size: 10px; color: var(--muted); width: 10px; flex: none; }
+.tool .state { width: 6px; height: 6px; border-radius: 3px; flex: none; background: var(--accent); }
+.tool .state.running { background: var(--accent); animation: pulse 1.6s ease-in-out infinite; }
+.tool .state.sleeping, .tool .state.waiting { background: var(--warn); }
+.tool .state.done { background: var(--accent); opacity: .9; }
+.tool .state.error, .tool .state.blocked, .tool .state.interrupted, .tool .state.aborted, .tool .state.invalid_park { background: var(--badge); }
+@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+.tool .name { font-size: 12.5px; font-weight: 500; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tool .tag { font-size: 10px; color: var(--muted); border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; flex: none; }
+.tool .tag.err { color: var(--danger-fg); border-color: #f3c1c1; background: var(--danger-soft); }
+.tool .tag.warn { color: var(--warn); border-color: #ecd9b0; background: var(--warn-soft); }
+.tool .meta { font-size: 11px; color: var(--muted); margin-left: auto; flex: none; padding-left: 8px; }
+.tool .copy { font-size: 11px; color: var(--accent-fg); border-radius: 4px; padding: 1px 6px; cursor: pointer; flex: none; }
+.tool .copy:hover { background: var(--accent-soft); }
+.tool .out {
+  display: none; margin-top: 6px; max-width: 560px; background: var(--code-bg);
+  border-radius: 5px; padding: 8px 10px; font-family: var(--mono); font-size: 12px;
+  line-height: 1.5; white-space: pre-wrap; word-break: break-all; max-height: 190px; overflow-y: auto;
+}
+.tool.open .out { display: block; }
+.tool .out .err { color: var(--danger-fg); }
+.tool .args { display: none; margin-top: 6px; max-width: 560px; font-size: 11px; color: var(--muted); line-height: 1.6; }
+.tool.open .args { display: block; }
+.tool .args .k { color: var(--text-2); }
+.tool .args .old { text-decoration: line-through; color: var(--faint); }
+.tool .args .diff { color: var(--accent-fg); }
+
+/* ── 嵌套树 ── */
+.tree { margin: 4px 14px; }
+.tool > .kids { padding-left: 18px; margin-top: 4px; }
+.tool > .kids { border-left: 1px solid var(--line-soft); margin-left: 5px; padding-left: 13px; }
+.tree .kids { padding-left: 18px; }
+.tree .kids.l1 { border-left: 1px solid var(--line-soft); margin-left: 5px; padding-left: 13px; }
+.tree .kids .tool { margin: 3px 0; }
+.tree .kids .tool .bar { max-width: 520px; }
+.tree .kids .tool .name { font-size: 12px; }
+.tree .kids .kids .tool .bar { max-width: 480px; }
+.tree .kids .kids .tool .name { font-size: 11.5px; }
+.tree .kids .kids .kids .tool .bar { max-width: 440px; }
+
+/* ── 变体切换 ── */
+.variants { position: fixed; top: 10px; right: 14px; z-index: 9; display: flex; gap: 6px; }
+.variants button { font-size: 11px; color: var(--muted); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 3px 8px; cursor: pointer; }
+.variants button.on { color: var(--accent-fg); border-color: var(--accent); background: var(--accent-soft); }
+.variants .note { font-size: 10.5px; color: var(--faint); max-width: 300px; line-height: 1.5; margin-top: 2px; }
+.trunc { color: var(--warn); }
+</style>
+</head>
+<body>
+
+<div class="variants">
+  <div>
+    <button id="vA" class="on">方案 A · 缩进树</button>
+    <button id="vB">方案 B · 父卡内折叠区</button>
+  </div>
+  <div class="note" id="noteA">嵌套调用缩进画在父卡下面 —— 树形一眼可见，父长什么样、子里调了什么一目了然。</div>
+  <div class="note" id="noteB" style="display:none">嵌套调用收进父卡的展开区 —— 顶层更干净，父卡展开才看到子调用，适合嵌套深的场景。</div>
+</div>
+
+<div class="rail">
+  <div class="av">N</div>
+  <div class="ic on">≡</div><div class="ic">⌕</div><div class="ic">＋</div><div class="ic">⇩</div>
+</div>
+
+<div class="list">
+  <div class="row sel"><div class="av">工</div><div class="meta"><div class="t">跑构建流水线</div><div class="s">嵌套调用演示</div></div><div class="dot"></div></div>
+  <div class="row"><div class="av">设</div><div class="meta"><div class="t">改压缩阈值</div><div class="s">昨天</div></div></div>
+  <div class="row"><div class="av">对</div><div class="meta"><div class="t">代码审查</div><div class="s">周三</div></div></div>
+</div>
+
+<div class="main">
+  <div class="head">跑构建流水线</div>
+  <div class="body" id="body">
+
+    <div class="bubble"><div class="av" style="background:#7ba7d7">我</div><div class="txt"><div class="who">我</div>帮我跑一下构建流水线，bash 和 search 都可以调</div></div>
+
+    <div class="bubble me"><div class="txt">好，先看仓库状态，再串起来跑</div></div>
+
+    <!-- 顶层工具卡：running，输出按提交节奏增长 -->
+    <div class="tool open" data-tool>
+      <div class="bar"><span class="caret">▾</span><span class="state running"></span>
+        <span class="name">script</span><span class="tag">bash</span>
+        <span class="meta">跑动中 · 3 行 · 217 B</span><span class="copy">复制</span></div>
+      <div class="out">step 1: checkout main
+step 2: install deps
+step 3: run tests…</div>
+    </div>
+
+    <!-- 嵌套树（方案 A）/ 父卡内折叠区（方案 B） -->
+    <div class="tree" id="tree">
+      <div class="kids">
+        <div class="tool" data-tool>
+          <div class="bar"><span class="caret">▸</span><span class="state done"></span>
+            <span class="name">search</span><span class="tag">嵌套</span>
+            <span class="meta">done · 3.0 s · 42 B</span><span class="copy">复制</span></div>
+          <div class="out">packages/release-engine@0.3.1
+packages/ci-hooks@0.9.2</div>
+          <div class="args"><span class="k">实参（beforeTool 改写后）：</span> <span class="diff">{ "q": "release-engine", "limit": 5 }</span><br>
+            <span class="k">模型原参数：</span> <span class="old">{ "q": "release-engine" }</span>　<span class="k">（审批看到的是改写后的那份）</span></div>
+        </div>
+        <div class="tool open" data-tool>
+          <div class="bar"><span class="caret">▾</span><span class="state running"></span>
+            <span class="name">read</span><span class="tag">嵌套</span>
+            <span class="meta">跑动中 · 1 行</span><span class="copy">复制</span></div>
+          <div class="out">#!/usr/bin/env bash
+set -euo pipefail
+…（还在长）</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- park：sleeping，deadline + 等着的 key 可见 -->
+    <div class="tool" data-tool>
+      <div class="bar"><span class="caret">▸</span><span class="state sleeping"></span>
+        <span class="name">wait</span><span class="tag warn">park · 睡眠</span>
+        <span class="meta">睡到 14:32 · 等 ci.done</span><span class="copy">复制</span></div>
+      <div class="out">（睡眠中，没有输出 —— 这是合法态）</div>
+      <div class="args"><span class="k">checkpoint：</span> { "phase": "call" }　<span class="k">deadline：</span> 2026-12-10T14:32:00+08:00</div>
+    </div>
+
+    <!-- waiting：并行子任务 -->
+    <div class="tool" data-tool>
+      <div class="bar"><span class="caret">▸</span><span class="state waiting"></span>
+        <span class="name">join</span><span class="tag warn">park · 等待</span>
+        <span class="meta">等 2 个子任务（any）</span><span class="copy">复制</span></div>
+      <div class="out">（等待中，无输出）</div>
+    </div>
+
+    <!-- done：冻结正文 + durationMs -->
+    <div class="tool" data-tool>
+      <div class="bar"><span class="caret">▸</span><span class="state done"></span>
+        <span class="name">read</span>
+        <span class="meta">done · 1.2 s · 88 B</span><span class="copy">复制</span></div>
+      <div class="out">Cargo.toml: workspace = true
+members = ["crates/*"]</div>
+    </div>
+
+    <!-- 失败：诊断带码（fail-closed gate 决策）—— 不是全局模型失败 -->
+    <div class="tool open" data-tool>
+      <div class="bar"><span class="caret">▾</span><span class="state blocked"></span>
+        <span class="name">bash</span><span class="tag err">blocked · fail-closed</span>
+        <span class="meta">失败 · 1 行</span><span class="copy">复制</span></div>
+      <div class="out"><span class="err">[gate_unavailable] 审批扩展不可用（fail-closed）—— 该工具本次未执行</span></div>
+      <div class="args"><span class="k">诊断：</span> { "severity": "error", "code": "gate_unavailable", "message": "审批扩展不可用（fail-closed）" }</div>
+    </div>
+
+    <!-- interrupted：replay-unsafe 中断，不假装成功 -->
+    <div class="tool" data-tool>
+      <div class="bar"><span class="caret">▸</span><span class="state interrupted"></span>
+        <span class="name">bash</span><span class="tag err">interrupted</span>
+        <span class="meta">中断 · 未重跑（replay=unsafe）</span><span class="copy">复制</span></div>
+      <div class="out"><span class="err">工具在执行中被中断；replay=unsafe，没有重跑</span></div>
+    </div>
+
+    <!-- aborted -->
+    <div class="tool" data-tool>
+      <div class="bar"><span class="caret">▸</span><span class="state aborted"></span>
+        <span class="name">bash</span><span class="tag err">aborted</span>
+        <span class="meta">已中止</span><span class="copy">复制</span></div>
+      <div class="out"><span class="err">这一调用被用户中止</span></div>
+    </div>
+
+    <!-- invalid_park：违规 park 的错误结果 -->
+    <div class="tool" data-tool>
+      <div class="bar"><span class="caret">▸</span><span class="state invalid_park"></span>
+        <span class="name">bash</span><span class="tag err">invalid_park</span>
+        <span class="meta">违规 park · 终态</span><span class="copy">复制</span></div>
+      <div class="out"><span class="err">[invalid_park] 同时声明 sleep 与 wait 的 park 非法</span></div>
+    </div>
+
+    <!-- 长输出：截断可见 -->
+    <div class="tool" data-tool>
+      <div class="bar"><span class="caret">▸</span><span class="state done"></span>
+        <span class="name">bash</span>
+        <span class="meta">done · 62.4 s · 262 KB <span class="trunc">· 已截断</span></span><span class="copy">复制</span></div>
+      <div class="out">…（262 KB 正文，只显示封顶前的部分；完整输出在历史 entry 里）</div>
+    </div>
+
+    <div class="bubble me"><div class="txt">sleeping 的那个 CI 好了叫我</div></div>
+  </div>
+
+  <div class="composer">
+    <div class="box">输入消息…（工具跑动中，发送会排队）</div>
+    <button class="send">↑</button>
+  </div>
+</div>
+
+<script>
+// 展开 / 收起（甲案：点开在块内滚动）
+document.querySelectorAll('[data-tool] .bar').forEach(bar => {
+  bar.addEventListener('click', e => {
+    if (e.target.classList.contains('copy')) return;
+    bar.parentElement.classList.toggle('open');
+    bar.querySelector('.caret').textContent = bar.parentElement.classList.contains('open') ? '▾' : '▸';
+  });
+});
+document.querySelectorAll('.copy').forEach(copy => {
+  copy.addEventListener('click', e => {
+    e.stopPropagation();
+    const out = copy.closest('.tool').querySelector('.out');
+    navigator.clipboard && navigator.clipboard.writeText(out.innerText);
+    copy.textContent = '已复制';
+    setTimeout(() => copy.textContent = '复制', 1200);
+  });
+});
+
+// 方案 A（缩进树）/ 方案 B（父卡内折叠区）
+const tree = document.getElementById('tree');
+const topRun = document.querySelector('.body .tool[data-tool]');
+function variantB() {
+  // 嵌套卡移进父卡展开区：顶层更干净，父卡展开才看到子调用。
+  topRun.classList.add('open');
+  topRun.querySelector('.caret').textContent = '▾';
+  topRun.appendChild(tree);
+}
+function variantA() {
+  // 嵌套卡回到时间线，缩进画在父卡下面。
+  topRun.parentElement.insertBefore(tree, topRun.nextSibling);
+}
+document.getElementById('vA').addEventListener('click', () => {
+  document.getElementById('vA').classList.add('on');
+  document.getElementById('vB').classList.remove('on');
+  document.getElementById('noteA').style.display = '';
+  document.getElementById('noteB').style.display = 'none';
+  variantA();
+});
+document.getElementById('vB').addEventListener('click', () => {
+  document.getElementById('vB').classList.add('on');
+  document.getElementById('vA').classList.remove('on');
+  document.getElementById('noteA').style.display = 'none';
+  document.getElementById('noteB').style.display = '';
+  variantB();
+});
+</script>
+</body>
+</html>

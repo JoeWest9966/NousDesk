@@ -9,7 +9,8 @@ use serde::Serialize;
 use url::Url;
 
 use crate::capabilities::{Capabilities, ModuleGraph};
-use crate::sse::{SseError, SseEvent};
+use crate::sse::{Frame, SseError};
+use crate::urlencoding;
 use crate::elements::{
     ElementFile, ElementKind, ElementList, ElementPush, ElementReceipt, Elements,
 };
@@ -18,7 +19,7 @@ use crate::types::{
     DefaultSet, Dirs, Entries, ExtCategories, ExtRefs, Extensions, Forked, Machines, Models, ModelRef,
     ModuleEnabled, NewPreset, PluginReadme, PresetFile, PresetValidation, Presets, Prompts, ReadReceipt, Renamed, ReorderedPreset,
     ProbeOut, RepoArchive, RepoVariants,
-    SessionConfig, Sessions, Skills, Submission, Triggers, Unread,
+    ResetOutcome, SessionConfig, Sessions, Skills, Submission, Triggers, Unread,
 };
 use crate::resource::{RepoHistory, RepoPending, RepoStatus, RollbackResult};
 
@@ -877,11 +878,18 @@ impl EngineClient {
     }
 
     /// 发一条。`request_id` 是幂等锚，桌面端**必须传**（重发不会答两遍）。
+    ///
+    /// Desk-A4（#83）：`when_busy` / `on_abort` 按 Nous `SubmissionDraft` 契约透传
+    /// （`Some` 才进 body，缺席 = 引擎默认 `queue` / `withdraw`）。协议层保持哑：
+    /// 收哪个值、怎么映射是引擎的事（部署引擎收 `queue`/`interrupt`/`followUp`，
+    /// `steer`/`reject` 回 400 —— 那由能力门拦在发送之前）。
     pub async fn send_message(
         &self,
         id: i64,
         content: &str,
         request_id: &str,
+        when_busy: Option<&str>,
+        on_abort: Option<&str>,
     ) -> Result<Submission, EngineError> {
         // **键名必须是 camelCase `requestId`**：内核 `SubmitBody` 是
         // `#[serde(rename_all = "camelCase")]` 且没有 alias，发 `request_id` 会被
@@ -893,12 +901,56 @@ impl EngineClient {
             content: &'a str,
             #[serde(rename = "requestId")]
             request_id: &'a str,
+            #[serde(rename = "whenBusy", skip_serializing_if = "Option::is_none")]
+            when_busy: Option<&'a str>,
+            #[serde(rename = "onAbort", skip_serializing_if = "Option::is_none")]
+            on_abort: Option<&'a str>,
         }
         let resp = self
             .http
             .post(self.url(&format!("v1/sessions/{id}/messages"))?)
             .json(&Body {
                 content,
+                request_id,
+                when_busy,
+                on_abort,
+            })
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
+    /// 手动重置上下文（Desk-A6 / #85）：`POST /v1/sessions/:id/reset`，
+    /// body `{handoff?, requestId}`，回 `{submissionId, entryId, status}`（与 Nous
+    /// durable `ResetOutcome` 同形）。
+    ///
+    /// `handoff: None` = 从零开始；`Some(text)` = 带交接说明起新上下文。后者引擎原样
+    /// 写进 `pi.reset` entry 的 `model` —— **Desk 不自己拼摘要**。忙时引擎排进
+    /// `pi.inbox`（`status: "queued"`），落地时当前 run 以 `unanswered` + reason
+    /// `reset` 结算、排队输入在新 context 里跑（Desk 只转发，语义全在引擎）。
+    ///
+    /// 入口灰不灰由 `capability.rs` 的 `Feature::Reset` 按 `agent.features.reset`
+    /// 拦在发送之前；现在部署引擎还没这个端点（能力 false），点亮归上游接线。
+    pub async fn reset_session(
+        &self,
+        id: i64,
+        handoff: Option<&str>,
+        request_id: &str,
+    ) -> Result<ResetOutcome, EngineError> {
+        // 键名 camelCase 同 `send_message`：`requestId` 发 `request_id` 会被
+        // 静默丢掉，幂等分支根本不进（Desk#61 同款坑）。
+        #[derive(Serialize)]
+        struct Body<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            handoff: Option<&'a str>,
+            #[serde(rename = "requestId")]
+            request_id: &'a str,
+        }
+        let resp = self
+            .http
+            .post(self.url(&format!("v1/sessions/{id}/reset"))?)
+            .json(&Body {
+                handoff,
                 request_id,
             })
             .send()
@@ -1391,11 +1443,16 @@ impl EngineClient {
         self.json(resp).await
     }
 
-    /// SSE。拿到的是解析好的事件流，合帧是 UI 层的事。
+    /// SSE。拿到的是**带信封**的帧流（`Frame` = 事件体 + `sessionId`/`seq`/`seqFrom`），
+    /// 合帧是 UI 层的事。
+    ///
+    /// 每帧的 `seq` 是**提交序**，跳号不是丢帧（一条提交可以产 0 帧）。唯一认丢帧的方式
+    /// 是这条流结束 —— 服务端在慢消费者 `Lagged` 时**关流**（`#156` §3），调用方重连
+    /// 拿新 `snapshot`，那是**替换基线**而不是叠加。
     pub async fn events(
         &self,
         id: i64,
-    ) -> Result<impl Stream<Item = Result<SseEvent, SseError>>, EngineError> {
+    ) -> Result<impl Stream<Item = Result<Frame, SseError>>, EngineError> {
         let resp = self
             .sse
             .get(self.url(&format!("v1/sessions/{id}/events"))?)
@@ -1822,6 +1879,10 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("GET", "v1/selection"),
     ("POST", "v1/selection"),
     ("GET", "v1/sessions/:id/events"),
+    // #79 / Nous#139（B2）：signal 投递。审批门、park 唤醒都走这一条 ——
+    // 客户端**不**在 `Sessions` 模块 enabled 上猜它有没有，`capabilities.agent.features.signals`
+    // 才是门（`capability.rs` 的 `Feature::Signals`）。
+    ("POST", "v1/tasks/:id/signal"),
 ];
 /// `EngineClient::client_paths_manifest` 的自由函数别名（静态清单用）。
 pub fn client_paths() -> &'static [(&'static str, &'static str)] {
@@ -1861,18 +1922,6 @@ const RESOURCES: &str = "v1/resources";
 /// 元素库的单条路径。`id` 就是文件名，但仍编码：不对未来形状设限，也防 `/` 穿越。
 fn element_url(kind: ElementKind, id: &str) -> String {
     format!("{ELEMENTS}/{}/{}", kind.dir(), urlencoding(id))
-}
-
-/// 最保守的一层：非 `[A-Za-z0-9._-]` 全部百分号编码。
-fn urlencoding(segment: &str) -> String {
-    let mut out = String::with_capacity(segment.len());
-    for b in segment.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-' => out.push(b as char),
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
 }
 
 /// 写请求体：`{ fields, base?, requestId? }`。空值不出现（服务端按缺省处理）。

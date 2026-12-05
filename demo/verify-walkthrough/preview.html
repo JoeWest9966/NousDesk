@@ -1,0 +1,2761 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NousDesk · Agent 对齐 8 票 + A11 半项 · 真机验收走查（#97）</title>
+<style>
+/* ══════════════════════════════════════════════════════════════════
+   评审壳（中性灰） + 里层 NousDesk 真骨架（theme.rs 的 Palette::DEFAULT）
+   四栏：56 / 253 / 240 / 731（1280×800）· 工具卡 = #81 方案 12
+   停止 = #84 方案 11 · 压缩 = #86 方案 20 · 扩展 = #88 参考版（data-p=7）
+   ══════════════════════════════════════════════════════════════════ */
+@font-face { font-family: InterFallback;
+  src: local("Inter"), local("Manrope"), local("Noto Sans CJK SC"),
+       local("Source Han Sans SC"), local("PingFang SC"), local("Microsoft YaHei"); }
+@font-face { font-family: MonoFallback;
+  src: local("JetBrains Mono"), local("JetBrainsMono"), local("SF Mono"),
+       local("Menlo"), local("DejaVu Sans Mono"); }
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; height: 100%; }
+body {
+  background: #e7e9ec; color: #16171a; font-size: 13px; line-height: 1.5;
+  font-family: InterFallback, system-ui, -apple-system, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums;
+  overflow: hidden;
+}
+button, input, select, textarea { font-family: inherit; }
+button { color: inherit; }
+code, .mono { font-family: MonoFallback, ui-monospace, monospace; }
+:focus-visible { outline: 2px solid #07c160; outline-offset: 1px; }
+
+/* ── 评审顶栏 ── */
+.topbar {
+  height: 58px; flex: none; display: flex; align-items: center; gap: 18px;
+  padding: 0 20px; background: #17181b; color: #fff; position: relative; z-index: 50;
+}
+.brand { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.brand b { font-size: 15px; font-weight: 650; letter-spacing: -.01em; white-space: nowrap; }
+.brand span { font-size: 11.5px; color: #9ba1aa; white-space: nowrap; }
+.brand em { font-style: normal; font-size: 10px; color: #7ddca4; border: 1px solid #2f5a43;
+  background: #16261d; border-radius: 4px; padding: 1px 5px; letter-spacing: .05em; }
+.progress { margin-left: auto; display: flex; align-items: center; gap: 10px; min-width: 290px; }
+.progress .bar { flex: 1; height: 5px; border-radius: 3px; background: #2b2e33; overflow: hidden; }
+.progress .bar i { display: block; height: 100%; width: 0; background: #07c160; transition: width .2s; }
+.progress b { font-size: 11.5px; font-weight: 600; color: #fff; white-space: nowrap; }
+.progress .sub { font-size: 10px; color: #8f959d; white-space: nowrap; }
+.tb-btn { height: 27px; padding: 0 10px; border-radius: 6px; border: 1px solid #383c42;
+  background: #202226; color: #d4d8de; font-size: 11px; cursor: pointer; white-space: nowrap; }
+.tb-btn:hover { background: #2a2d32; color: #fff; }
+
+/* ── 票切换 ── */
+.tabs {
+  height: 48px; flex: none; display: flex; align-items: stretch; gap: 2px;
+  padding: 0 14px; background: #fff; border-bottom: 1px solid #dfe2e6;
+  overflow-x: auto; position: relative; z-index: 40; scrollbar-width: none;
+}
+.tabs::-webkit-scrollbar { height: 0; }
+.tab {
+  flex: none; border: 0; background: transparent; cursor: pointer; padding: 0 13px;
+  display: flex; align-items: center; gap: 7px; font-size: 12px; color: #5f646c;
+  border-bottom: 2px solid transparent; white-space: nowrap;
+}
+.tab:hover { color: #16171a; background: #f5f6f7; }
+.tab.on { color: #111; border-bottom-color: #111; font-weight: 600; }
+.tab .no { font-family: MonoFallback, monospace; font-size: 10px; color: #9aa0a8; letter-spacing: .05em; }
+.tab.on .no { color: #07a152; }
+.tab .cnt { font-size: 9.5px; color: #9aa0a8; background: #f0f2f4; border-radius: 8px; padding: 0 5px; }
+.tab.on .cnt { background: #e8f7ee; color: #0a7a3f; }
+.tab .cnt.all { background: #e8f7ee; color: #0a7a3f; }
+
+/* ── 工作区 ── */
+.workspace { display: flex; height: calc(100vh - 106px); min-height: 520px; }
+.probes {
+  width: 382px; flex: none; background: #fff; border-right: 1px solid #dfe2e6;
+  overflow-y: auto; padding: 14px 14px 40px; scrollbar-width: thin;
+}
+.probe-head { padding: 0 2px 10px; border-bottom: 1px solid #eef0f2; margin-bottom: 10px; }
+.probe-head h2 { margin: 0; font-size: 14px; font-weight: 650; letter-spacing: -.01em; }
+.probe-head .meta { display: flex; gap: 7px; align-items: center; margin-top: 4px; flex-wrap: wrap; }
+.probe-head .meta span { font-size: 10px; color: #71767e; background: #f3f5f7; border-radius: 99px; padding: 1px 7px; }
+.probe-head .meta span.ok { color: #0a7a3f; background: #e9f7ef; }
+.probe-head p { margin: 7px 0 0; font-size: 11px; color: #5f646c; line-height: 1.6; }
+.probe {
+  border: 1px solid #e6e8eb; border-radius: 10px; padding: 9px 10px 10px; margin-bottom: 8px;
+  background: #fff; transition: border-color .12s, box-shadow .12s;
+}
+.probe:hover { border-color: #c8ccd2; }
+.probe.on { border-color: #17181b; box-shadow: 0 0 0 1px #17181b inset; background: #fcfcfc; }
+.probe.pass { background: #f6fbf8; border-color: #bfe6cf; }
+.probe.bad { background: #fff8f7; border-color: #f0c7c3; }
+.probe-h { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+.probe .num { font-family: MonoFallback, monospace; font-size: 9.5px; color: #fff;
+  background: #17181b; border-radius: 4px; padding: 2px 4px; letter-spacing: .04em; flex: none; }
+.probe.pass .num { background: #079c50; }
+.probe.bad .num { background: #d32f2f; }
+.probe h3 { margin: 0; font-size: 12px; font-weight: 600; line-height: 1.35; min-width: 0; }
+.probe .go { margin-left: auto; border: 1px solid #dfe2e6; background: #fff; border-radius: 5px;
+  padding: 2px 6px; font-size: 10px; color: #3d434b; cursor: pointer; flex: none; white-space: nowrap; }
+.probe .go:hover { border-color: #9aa0a8; background: #f7f8f9; }
+.probe.on .go { background: #17181b; color: #fff; border-color: #17181b; }
+.probe .quote { margin: 7px 0 0; padding-left: 8px; border-left: 2px solid #e6e8eb;
+  font-size: 10.5px; line-height: 1.55; color: #62676f; }
+.probe .judge { margin: 6px 0 0; font-size: 10.5px; line-height: 1.5; color: #24262b;
+  background: #f4f6f8; border-radius: 5px; padding: 4px 7px; }
+.probe .judge b { color: #0a7a3f; font-weight: 600; }
+.probe .vote { display: flex; align-items: center; gap: 5px; margin-top: 7px; }
+.probe .vote button {
+  border: 1px solid #dfe2e6; background: #fff; border-radius: 5px; padding: 2px 7px;
+  font-size: 10px; color: #5f646c; cursor: pointer;
+}
+.probe .vote button:hover { border-color: #9aa0a8; color: #16171a; }
+.probe .vote button.on-pass { background: #07a152; border-color: #07a152; color: #fff; font-weight: 600; }
+.probe .vote button.on-bad { background: #d32f2f; border-color: #d32f2f; color: #fff; font-weight: 600; }
+.probe .vote .st { margin-left: auto; font-size: 9.5px; color: #9aa0a8; }
+.probe .vote .st.pass { color: #0a7a3f; }
+.probe .vote .st.bad { color: #c0392b; }
+
+/* ── 舞台 ── */
+.stage { flex: 1; min-width: 0; display: flex; flex-direction: column; background: #e7e9ec; }
+.stagebar {
+  height: 38px; flex: none; display: flex; align-items: center; gap: 10px;
+  padding: 0 14px; background: #f7f8f9; border-bottom: 1px solid #dfe2e6;
+  font-size: 11px; color: #5f646c; overflow: hidden;
+}
+.stagebar .scenario { font-size: 10.5px; color: #3d434b; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; font-family: MonoFallback, monospace; }
+.stagebar .grow { flex: 1; }
+.stagebar label { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.stagebar select { height: 24px; border: 1px solid #dfe2e6; border-radius: 5px; background: #fff;
+  font-size: 10.5px; color: #3d434b; padding: 0 4px; }
+.stagebar .sbtn { height: 24px; padding: 0 8px; border: 1px solid #dfe2e6; background: #fff;
+  border-radius: 5px; font-size: 10.5px; color: #3d434b; cursor: pointer; white-space: nowrap; }
+.stagebar .sbtn:hover { border-color: #9aa0a8; }
+.stagebar .sbtn.on { background: #17181b; border-color: #17181b; color: #fff; }
+.stageinner { flex: 1; min-height: 0; position: relative; overflow: hidden; }
+.hintbar {
+  height: 36px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 14px;
+  background: #fff; border-top: 1px solid #dfe2e6; font-size: 10.5px; color: #5f646c;
+  overflow: hidden; white-space: nowrap;
+}
+.hintbar .dot { width: 6px; height: 6px; border-radius: 50%; background: #07c160; flex: none; }
+.hintbar b { color: #16171a; font-weight: 600; }
+.hintbar code { background: #f0f2f4; border-radius: 3px; padding: 0 4px; font-size: 9.5px; color: #343a42; }
+.hintbar .right { margin-left: auto; color: #9aa0a8; font-size: 9.5px; }
+
+/* ══════════════════════════════════════════════════════════════════
+   里层：NousDesk 真骨架。颜色 / 圆角全部 theme.rs Palette::DEFAULT；
+   深色替换值取自同一份 Palette 的 ModelS / Paper / Cyber / Amber。
+   ══════════════════════════════════════════════════════════════════ */
+.shell {
+  --rail:#2e2e2e; --rail-hover:#3a3a3a; --rail-idle:#9a9a9a;
+  --list:#f7f7f7; --chat:#ededed; --panel:#fff; --panel-alt:#fafafa; --surface:#f6f6f6;
+  --me:#95ec69; --other:#fff; --text:#1a1a1a; --text2:#333; --muted:#999; --faint:#aaa;
+  --on-accent:#fff; --line:#e6e6e6; --line-strong:#e2e2e2; --line-soft:#eee;
+  --accent:#07c160; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
+  --danger:#d32f2f; --danger-soft:#fff1f0; --danger-fg:#c0392b;
+  --warn:#c77700; --warn-soft:#fff8ee; --ok:#079c50; --ok-fg:#2e7d32;
+  --badge:#fa5151; --disabled:#b2b2b2; --avatar:#7ba7d7;
+  --hover:#f2f2f2; --selected:#d9d9d9; --well:#f2f2f2; --tool:#4d5156; --code:#f4f4f4;
+  --tb:#f7f7f7; --overlay:#fff; --shadow:0 1px 3px rgba(0,0,0,.07);
+  position: absolute; left: 0; top: 10px; width: 1280px; height: 800px;
+  transform-origin: top left; display: flex; flex-direction: column; overflow: hidden;
+  background: var(--chat); color: var(--text); font-size: 13px; line-height: 1.5;
+  border: 1px solid #d6d8da; border-radius: 10px;
+  box-shadow: 0 20px 50px rgba(20,24,30,.18), 0 2px 6px rgba(20,24,30,.08);
+  font-family: InterFallback, system-ui, "Noto Sans CJK SC", sans-serif;
+}
+.shell[data-skin="models"] {
+  --rail:#17181a; --rail-hover:#222327; --rail-idle:#7c8088;
+  --list:#1b1c1f; --chat:#131416; --panel:#202124; --panel-alt:#26272b; --surface:#26272b;
+  --me:#2b2d33; --other:#202124; --text:#eceef1; --text2:#a5a9b0; --muted:#767a82; --faint:#4e5158;
+  --on-accent:#16171a; --line:#2b2d31; --line-strong:#3a3d42; --line-soft:#232428;
+  --accent:#c8ccd4; --accent-soft:#2a2c31; --accent-fg:#e6e9ee;
+  --danger:#d95c5c; --danger-soft:#2a1b1b; --danger-fg:#e58a8a;
+  --warn:#c9a15a; --warn-soft:#2a2418; --ok:#5aa877; --ok-fg:#6ec08b;
+  --badge:#d95c5c; --disabled:#4e5158; --avatar:#3a3d43;
+  --hover:#24252a; --selected:#2b2d33; --well:#1b1c1f; --tool:#b0b4b8; --code:#1a1b1e;
+  --tb:#1b1c1f; --overlay:#202124; --shadow:0 1px 3px rgba(0,0,0,.35);
+  border-color:#232529; border-radius: 8px;
+}
+.shell[data-skin="paper"] {
+  --rail:#f0f0ee; --rail-hover:#e6e6e3; --rail-idle:#9298a0;
+  --list:#fbfbfa; --chat:#fbfbfa; --panel:#fff; --panel-alt:#f5f5f3; --surface:#f5f5f3;
+  --me:#f0f0ee; --other:#fff; --text:#171a1c; --text2:#62686d; --muted:#9298a0; --faint:#b9bec3;
+  --on-accent:#fff; --line:#e6e6e3; --line-strong:#d8d8d4; --line-soft:#efefec;
+  --accent:#171a1c; --accent-soft:#f5f5f3; --accent-fg:#171a1c;
+  --danger:#c4362b; --danger-soft:#f8eae8; --danger-fg:#c4362b;
+  --warn:#a9761d; --warn-soft:#f8f1e3; --ok:#2c8a5e; --ok-fg:#2c8a5e;
+  --badge:#c4362b; --disabled:#b9bec3; --avatar:#171a1c;
+  --hover:#f5f5f3; --selected:#ececea; --well:#f5f5f3; --tool:#4a4f53; --code:#f5f5f3;
+  --tb:#fff; --overlay:#fff; --shadow:0 1px 2px rgba(0,0,0,.06);
+  border-color:#d8d8d4; border-radius: 3px;
+}
+.shell[data-skin="cyber"] {
+  --rail:#2a2d30; --rail-hover:#34383b; --rail-idle:#8a9095;
+  --list:#303336; --chat:#232628; --panel:#34373a; --panel-alt:#2d3033; --surface:#3b3e42;
+  --me:#3d4145; --other:#34373a; --text:#e8eaec; --text2:#b0b4b8; --muted:#83888d; --faint:#5c6166;
+  --on-accent:#1a0f06; --line:#454a4e; --line-strong:#575d62; --line-soft:#393d40;
+  --accent:#ff6b1a; --accent-soft:#3d2a1c; --accent-fg:#ff8a4d;
+  --danger:#ff4d3d; --danger-soft:#3a1d1a; --danger-fg:#ff7a6a;
+  --warn:#ffb020; --warn-soft:#3a2e14; --ok:#4dd08a; --ok-fg:#6ee0a0;
+  --badge:#ff4d3d; --disabled:#5c6166; --avatar:#4a4f54;
+  --hover:#383c3f; --selected:#40454a; --well:#1f2224; --tool:#b0b4b8; --code:#3b3e42;
+  --tb:#2d3033; --overlay:#35383c; --shadow:0 1px 3px rgba(0,0,0,.3);
+  border-color:#575d62; border-radius: 0;
+}
+.shell[data-skin="amber"] {
+  --rail:#090806; --rail-hover:#17150f; --rail-idle:#6f6656;
+  --list:#0d0c0a; --chat:#0d0c0a; --panel:#12110e; --panel-alt:#17150f; --surface:#17150f;
+  --me:#241f14; --other:#17150f; --text:#f0e9dc; --text2:#d6c9ae; --muted:#b4a88e; --faint:#968c78;
+  --on-accent:#14110c; --line:#251f18; --line-strong:#322a1f; --line-soft:#1c1712;
+  --accent:#e8a33d; --accent-soft:#2a2113; --accent-fg:#e8a33d;
+  --danger:#d8705f; --danger-soft:#2a1712; --danger-fg:#d8705f;
+  --warn:#e8a33d; --warn-soft:#2a2113; --ok:#7fb489; --ok-fg:#7fb489;
+  --badge:#d8705f; --disabled:#6b6354; --avatar:#e8a33d;
+  --hover:#17150f; --selected:#211d15; --well:#0a0908; --tool:#d6c9ae; --code:#17150f;
+  --tb:#0a0908; --overlay:#12110e; --shadow:0 1px 3px rgba(0,0,0,.5);
+  border-color:#322a1f; border-radius: 0;
+}
+
+/* 顶栏 / 四栏 */
+.shell .tb {
+  height: 34px; flex: none; display: flex; align-items: center; gap: 9px; padding: 0 11px;
+  background: var(--tb); border-bottom: 1px solid var(--line); font-size: 11.5px; color: var(--text);
+}
+.shell .tb .brand { font-weight: 600; letter-spacing: .03em; }
+.shell .tb .sess { color: var(--muted); display: flex; align-items: center; gap: 5px; }
+.shell .tb .grow { flex: 1; }
+.shell .tb .wbtns { display: flex; height: 34px; }
+.shell .tb .wbtns span { width: 32px; display: grid; place-items: center; color: var(--muted); font-size: 11px; }
+.shell .tb .wbtns span:hover { background: var(--hover); color: var(--text); }
+.shell .tb .wbtns span.x:hover { background: #e81123; color: #fff; }
+.shell .app { flex: 1; display: flex; min-height: 0; }
+.i { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.55;
+  stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.i.sm { width: 13px; height: 13px; }
+.i.xs { width: 11px; height: 11px; }
+
+/* 图标条 56 */
+.shell .rail { width: 56px; flex: none; background: var(--rail); display: flex; flex-direction: column;
+  align-items: center; padding: 8px 0; gap: 2px; }
+.shell .rail .av { width: 30px; height: 30px; border-radius: 7px; background: var(--rail-hover);
+  color: #fff; display: grid; place-items: center; font-size: 11px; font-weight: 600; margin-bottom: 6px; }
+.shell .rail .ic { width: 34px; height: 32px; display: grid; place-items: center; border-radius: 7px;
+  color: var(--rail-idle); cursor: default; }
+.shell .rail .ic:hover { background: var(--rail-hover); color: #fff; }
+.shell .rail .ic[aria-current="true"] { background: var(--rail-hover); color: #fff; }
+.shell .rail .split { height: 1px; width: 20px; background: var(--rail-hover); margin: 3px 0; }
+
+/* 会话列表 253 */
+.shell .rlist { width: 253px; flex: none; background: var(--list); border-right: 1px solid var(--line);
+  display: flex; flex-direction: column; min-height: 0; }
+.shell .list-h { padding: 10px 10px 7px; display: flex; align-items: center; gap: 7px; }
+.shell .search { flex: 1; height: 28px; border-radius: 6px; background: var(--surface); color: var(--faint);
+  font-size: 12px; display: flex; align-items: center; gap: 6px; padding: 0 8px; }
+.shell .list-h .plus { width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--line-strong);
+  display: grid; place-items: center; color: var(--text2); background: var(--panel); }
+.shell .lrows { padding: 0 6px; overflow: hidden; }
+.shell .lrow { display: flex; gap: 8px; align-items: center; padding: 7px; border-radius: 7px; cursor: pointer; }
+.shell .lrow:hover { background: var(--hover); }
+.shell .lrow[aria-current="true"] { background: var(--selected); }
+.shell .lrow .av { width: 30px; height: 30px; border-radius: 6px; flex: none; display: grid;
+  place-items: center; color: #fff; font-size: 11px; font-weight: 600; background: var(--avatar); }
+.shell .lrow .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.shell .lrow .nm { font-size: 12.5px; color: var(--text); white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; display: flex; align-items: center; gap: 4px; }
+.shell .lrow .nm .pin { color: var(--faint); }
+.shell .lrow .pv { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shell .lrow .mt { display: flex; flex-direction: column; align-items: flex-end; gap: 3px;
+  font-size: 9.5px; color: var(--faint); flex: none; }
+.shell .badge { min-width: 15px; height: 15px; border-radius: 8px; background: var(--badge); color: #fff;
+  font-size: 9.5px; font-weight: 600; display: grid; place-items: center; padding: 0 4px; }
+.shell .list-f { margin-top: auto; border-top: 1px solid var(--line-soft); padding: 6px 12px;
+  font-size: 9.5px; color: var(--faint); display: flex; justify-content: space-between;
+  font-family: MonoFallback, monospace; }
+
+/* 目录列 240 */
+.shell .navcol { width: 240px; flex: none; background: var(--panel-alt); border-right: 1px solid var(--line-soft);
+  display: flex; flex-direction: column; min-height: 0; }
+.shell .nav-head { display: flex; align-items: center; gap: 6px; padding: 9px 12px;
+  border-bottom: 1px solid var(--line-soft); }
+.shell .nav-head .t { font-size: 11.5px; color: var(--text2); }
+.shell .nav-head .c { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.shell .nav-toggles { display: flex; flex-wrap: wrap; gap: 4px; padding: 5px 8px;
+  border-bottom: 1px solid var(--line-soft); }
+.shell .nav-toggles span { font-size: 10px; border: 1px solid var(--line-soft); border-radius: 10px;
+  padding: 1px 6px; color: var(--muted); background: var(--panel); white-space: nowrap; }
+.shell .nav-toggles span.on { background: var(--accent-soft); border-color: var(--accent-soft); color: var(--accent-fg); }
+.shell .nav-body { flex: 1; min-height: 0; overflow: hidden; padding: 6px 6px 10px; }
+.shell .nav-day { margin-bottom: 3px; }
+.shell .nav-day-h { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 4px;
+  font-size: 11.5px; color: var(--muted); }
+.shell .nav-day-h .cv { font-size: 8px; color: var(--faint); }
+.shell .nav-day-h .cnt { margin-left: auto; font-size: 10px; color: var(--faint);
+  font-variant-numeric: tabular-nums; }
+.shell .nav-row { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 4px;
+  min-height: 28px; cursor: pointer; }
+.shell .nav-row:hover { background: var(--hover); }
+.shell .nav-row.on { background: var(--accent-soft); }
+.shell .nav-row .no { width: 17px; flex: none; font-size: 10.5px; color: var(--faint);
+  font-variant-numeric: tabular-nums; }
+.shell .nav-row.on .no { color: var(--accent); }
+.shell .nav-row .tx { flex: 1; min-width: 0; font-size: 12px; color: var(--text2);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shell .nav-row.old .tx { color: var(--faint); }
+.shell .nav-mark { flex: none; font-size: 9.5px; line-height: 1.3; background: var(--code);
+  color: var(--muted); border-radius: 3px; padding: 1px 3px; }
+.shell .nav-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--badge); flex: none; }
+
+/* 聊天区 */
+.shell .chat { flex: 1; min-width: 0; display: flex; flex-direction: column;
+  background: var(--chat); position: relative; }
+.shell .chat-head { height: 44px; flex: none; display: flex; align-items: center; gap: 9px;
+  padding: 0 12px; background: var(--list); border-bottom: 1px solid var(--line); }
+.shell .chat-head .title { font-size: 13px; color: var(--text); white-space: nowrap; font-weight: 500; }
+.shell .chat-head .brief { font-size: 11px; color: var(--muted); padding: 2px 6px; border-radius: 5px;
+  white-space: nowrap; }
+.shell .chat-head .sub { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.shell .chat-head .grow { flex: 1; }
+.shell .chat-head .stat { font-size: 11px; color: var(--warn); white-space: nowrap; }
+.shell .hbtn { height: 24px; flex: none; display: inline-flex; align-items: center; gap: 5px;
+  padding: 0 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel);
+  color: var(--text2); font-size: 11px; white-space: nowrap; cursor: pointer; }
+.shell .hbtn:hover { background: var(--hover); }
+.shell .hbtn .n { color: var(--warn); }
+.shell .hbtn.open { background: var(--surface); border-color: var(--line-strong); }
+.shell .cbody { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 46px 6px 14px;
+  display: flex; flex-direction: column; gap: 8px; position: relative; }
+.shell .cbody::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 14px;
+  background: linear-gradient(transparent, var(--chat)); pointer-events: none; }
+.shell .row { display: flex; gap: 8px; max-width: 88%; align-items: flex-start; flex: none; }
+.shell .row.me { align-self: flex-end; flex-direction: row-reverse; }
+.shell .row .av { width: 28px; height: 28px; border-radius: 6px; flex: none; display: grid;
+  place-items: center; font-size: 10.5px; font-weight: 600; color: #fff; background: var(--avatar); }
+.shell .row .col { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.shell .row.me .col { align-items: flex-end; }
+.shell .bub { background: var(--other); color: var(--text); border: 1px solid var(--line-soft);
+  border-radius: 8px; padding: 6px 9px; font-size: 13px; line-height: 1.55; }
+.shell .row.me .bub { background: var(--me); border-color: transparent; }
+.shell .meta-line { font-size: 10px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.shell .cursor { display: inline-block; width: 2px; height: 13px; background: var(--accent);
+  vertical-align: -2px; margin-left: 2px; animation: blink 1.05s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+.shell .hintline { font-size: 10.5px; color: var(--muted); margin: 0 0 1px; line-height: 1.5; }
+.shell .sysline { font-size: 10.5px; color: var(--muted); background: var(--surface); border-radius: 5px;
+  padding: 4px 8px; line-height: 1.55; }
+.shell .sysline.warn { color: var(--warn); background: var(--warn-soft); }
+.shell .sysline.bad { color: var(--danger-fg); background: var(--danger-soft); }
+.shell .sysline.ok { color: var(--ok-fg); background: var(--accent-soft); }
+
+/* 输入区 */
+.shell .well { flex: none; padding: 8px 10px 10px; background: var(--well); position: relative; }
+.shell .composer { background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: var(--shadow); padding: 9px 11px 4px; }
+.shell .composer.locked { opacity: .82; }
+.shell .composer .input { font-size: 13.5px; line-height: 20px; min-height: 30px; color: var(--text);
+  display: flex; align-items: center; }
+.shell .composer .input.ph { color: var(--muted); }
+.shell .composer .bar { display: flex; align-items: center; gap: 2px; padding: 1px 0 5px; }
+.shell .composer .tools { display: flex; align-items: center; gap: 1px; color: var(--tool); }
+.shell .composer .tools .ti { width: 27px; height: 27px; display: grid; place-items: center; border-radius: 5px; }
+.shell .composer .tools .ti.off { color: var(--disabled); }
+.shell .composer .grow { flex: 1; }
+.shell .send { height: 26px; padding: 0 13px; border-radius: 4px; background: var(--accent);
+  color: var(--on-accent); font-size: 12.5px; display: grid; place-items: center; font-weight: 500;
+  white-space: nowrap; border: 1px solid transparent; cursor: pointer; }
+.shell .stopkey { height: 26px; min-width: 104px; padding: 0 11px; border-radius: 4px;
+  background: var(--surface); color: var(--danger); font-size: 12.5px; display: inline-flex;
+  align-items: center; justify-content: center; gap: 5px; border: 1px solid var(--line);
+  white-space: nowrap; cursor: pointer; }
+.shell .stopkey.warn { background: var(--panel); color: var(--warn); border-color: var(--warn); }
+.shell .stopkey.ok { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.shell .stopkey.bad { background: var(--danger); color: #fff; border-color: var(--danger); }
+.shell .stopkey[disabled] { cursor: default; opacity: .9; }
+.shell .kbd { font-family: MonoFallback, monospace; font-size: 10px; border: 1px solid var(--line-strong);
+  border-bottom-width: 2px; border-radius: 4px; padding: 0 3px; color: var(--text2); background: var(--panel); }
+.shell .spin { width: 9px; height: 9px; border: 1.4px solid currentColor; border-right-color: transparent;
+  border-radius: 50%; animation: spin .7s linear infinite; flex: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.shell .tiny { font-size: 9.5px; color: var(--faint); font-family: MonoFallback, monospace; }
+.shell .chip { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; border-radius: 99px;
+  padding: 1px 7px; border: 1px solid var(--line-strong); color: var(--text2); white-space: nowrap;
+  background: var(--panel); }
+.shell .chip.acc { background: var(--accent-soft); border-color: transparent; color: var(--accent-fg); }
+.shell .chip.gray { background: var(--hover); border-color: transparent; color: var(--muted); }
+.shell .chip.bad { background: var(--danger-soft); border-color: transparent; color: var(--danger-fg); }
+.shell .chip.warn { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
+.shell .sdot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
+.shell .sdot.warn { background: var(--warn); }
+.shell .sdot.bad { background: var(--danger); }
+.shell .sdot.ok { background: var(--ok); }
+.shell .sdot.gray { background: var(--disabled); }
+.shell .kv { font-family: MonoFallback, monospace; font-size: 10px; color: var(--muted); }
+/* ══════════ 工具卡 · #81 方案 12（聚合卡 ⇄ 时间轴） ══════════ */
+.shell .toolcard { flex: none; margin-left: 36px; max-width: 660px; min-width: 0; }
+.shell .toolcard .agg { background: var(--panel); border: 1px solid var(--line-soft); border-radius: 10px;
+  padding: 10px 12px; box-shadow: var(--shadow); }
+.shell .agg-h { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.shell .agg-h b { font-size: 13px; color: var(--text); }
+.shell .agg-h .sub { font-family: MonoFallback, monospace; font-size: 9.5px; color: var(--faint); white-space: nowrap; }
+.shell .agg-h .xbtn { margin-left: auto; border: 0; background: none; color: var(--accent-fg);
+  font: inherit; font-size: 10.5px; padding: 2px 4px; border-radius: 4px; cursor: pointer; }
+.shell .agg-h .xbtn:hover { background: var(--accent-soft); }
+.shell .agg .bar { height: 5px; border-radius: 3px; background: var(--surface); display: flex;
+  overflow: hidden; margin: 9px 0 5px; }
+.shell .agg .bar i { display: block; height: 100%; }
+.shell .agg .bar .d { background: var(--ok); } .shell .agg .bar .r { background: var(--accent); }
+.shell .agg .bar .p { background: #e0b062; } .shell .agg .bar .b { background: var(--danger); }
+.shell .agg .legend { font-size: 9.5px; color: var(--muted); display: flex; gap: 11px; flex-wrap: wrap; }
+.shell .agg .legend span { display: inline-flex; align-items: center; gap: 4px; }
+.shell .agg .legend i { width: 5px; height: 5px; border-radius: 50%; }
+.shell .agg .chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+.shell .agg .chip { font-size: 10px; padding: 1px 7px; gap: 4px; }
+.shell .agg .chip i { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); flex: none; }
+.shell .agg .chip.done i { background: var(--ok); } .shell .agg .chip.park i { background: var(--warn); }
+.shell .agg .chip.bad i { background: var(--danger); }
+.shell .agg .chip.bad { border-color: var(--danger-soft); background: var(--danger-soft); color: var(--danger-fg); }
+.shell .agg .chip.sub { border-style: dashed; font-size: 9.5px; color: var(--muted); }
+.shell .agg .park-line { margin-top: 8px; font-size: 10px; color: var(--warn); display: flex;
+  gap: 12px; flex-wrap: wrap; line-height: 1.5; }
+.shell .tlwrap { display: none; }
+.shell .toolcard.open .agg { display: none; }
+.shell .toolcard.open .tlwrap { display: block; }
+.shell .v12bar { display: flex; align-items: center; gap: 7px; border: 1px solid var(--line);
+  background: var(--panel); padding: 4px 8px; margin-bottom: 7px; font-family: MonoFallback, monospace;
+  font-size: 8.5px; color: var(--muted); flex-wrap: wrap; }
+.shell .v12bar .sq { width: 5px; height: 5px; background: var(--text); flex: none; }
+.shell .v12bar b { font-size: 9px; color: var(--text); letter-spacing: .06em; text-transform: uppercase; }
+.shell .v12bar .vbtn { margin-left: auto; border: 1px solid var(--line); background: transparent;
+  color: var(--text); font: inherit; font-size: 8.5px; letter-spacing: .05em; padding: 2px 6px;
+  cursor: pointer; white-space: nowrap; }
+.shell .tl { position: relative; padding: 0 0 0 1px; max-width: 660px; }
+.shell .tl-line { position: absolute; left: 65px; top: 3px; bottom: 8px; width: 1px; background: var(--faint); }
+.shell .tl-item { display: grid; grid-template-columns: 50px 18px minmax(0,1fr); gap: 0 6px;
+  margin-bottom: 6px; align-items: start; position: relative; }
+.shell .tl-time { grid-column: 1; font-family: MonoFallback, monospace; font-size: 8.5px; line-height: 1.4;
+  color: var(--muted); text-align: right; padding-top: 7px; white-space: nowrap; }
+.shell .tl-dot { grid-column: 2; width: 7px; height: 7px; margin: 8px auto 0; background: var(--text);
+  position: relative; z-index: 1; box-shadow: 0 0 0 2px var(--chat); }
+.shell .tl-dot::after { content: ""; position: absolute; left: 7px; top: 2.5px; width: 12px; height: 1px; background: var(--faint); }
+.shell .tl-dot.done { background: var(--ok); }
+.shell .tl-dot.park { background: var(--panel); border: 1.5px solid var(--warn); width: 6px; height: 6px; margin-top: 8.5px; }
+.shell .tl-dot.bad { background: var(--danger); }
+.shell .tl-dot.run { background: var(--accent); animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .4; } }
+.shell .plate { display: grid; grid-template-columns: 22px minmax(0,1fr) 112px;
+  grid-template-areas: "strip main read" "strip kids kids"; border: 1px solid var(--line);
+  background: var(--panel); border-radius: 0; min-width: 0; }
+.shell .plate .strip { grid-area: strip; border-right: 1px solid var(--line); background: var(--text);
+  color: var(--panel); writing-mode: vertical-rl; text-orientation: mixed; display: flex;
+  align-items: center; justify-content: center; font-family: MonoFallback, monospace; font-weight: 600;
+  font-size: 7.5px; letter-spacing: .14em; text-transform: uppercase; padding: 4px 0; }
+.shell .plate.done .strip { background: var(--ok); }
+.shell .plate.park .strip { background: var(--warn); }
+.shell .plate.bad .strip { background: var(--danger); }
+.shell .plate .p-main { grid-area: main; padding: 5px 9px 6px; min-width: 0; }
+.shell .p-h { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.shell .p-h b { font-size: 10.5px; letter-spacing: .04em; text-transform: uppercase;
+  white-space: nowrap; color: var(--text); }
+.shell .p-h .tt { font-family: MonoFallback, monospace; font-size: 8px; letter-spacing: .08em;
+  border: 1px solid var(--line); padding: 0 3px; color: var(--muted); white-space: nowrap; }
+.shell .p-h .ci { margin-left: auto; font-family: MonoFallback, monospace; font-size: 8.5px;
+  color: var(--faint); white-space: nowrap; flex: none; }
+.shell .p-args { font-family: MonoFallback, monospace; font-size: 9.5px; color: var(--text2);
+  margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shell .p-note { font-size: 9.5px; color: var(--muted); margin-top: 1px; line-height: 1.45;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shell .p-out { font-family: MonoFallback, monospace; font-size: 9.5px; line-height: 1.55;
+  background: var(--code); border: 1px solid var(--line-soft); padding: 4px 7px; margin-top: 4px;
+  white-space: pre-wrap; max-height: 52px; overflow: hidden; word-break: break-word; }
+.shell .plate .p-out.scroll { max-height: 118px; overflow-y: auto; }
+.shell .p-read { grid-area: read; border-left: 1px solid var(--line); display: flex; flex-direction: column;
+  font-family: MonoFallback, monospace; font-size: 8.5px; line-height: 1.65; justify-content: center; }
+.shell .p-read div { display: flex; justify-content: space-between; gap: 5px; padding: 0 6px;
+  border-bottom: 1px solid var(--line-soft); }
+.shell .p-read div:last-child { border-bottom: 0; }
+.shell .p-read span { color: var(--muted); letter-spacing: .06em; font-size: 7px; text-transform: uppercase; }
+.shell .p-read em { font-style: normal; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shell .plate .kids { grid-area: kids; padding: 0 0 6px 14px; position: relative; border-top: 1px solid var(--line-soft); }
+.shell .plate .kids::before { content: ""; position: absolute; left: 6px; top: 0; bottom: 6px; width: 1px; background: var(--line); }
+.shell .skid { display: grid; grid-template-columns: 42px 16px minmax(0,1fr); align-items: start;
+  margin-top: 5px; position: relative; }
+.shell .sk-time { grid-column: 1; font-family: MonoFallback, monospace; font-size: 8px; line-height: 1.4;
+  color: var(--faint); text-align: right; padding: 10px 3px 0 0; white-space: nowrap; }
+.shell .sk-dot { grid-column: 2; width: 5px; height: 5px; margin: 12px auto 0; background: var(--text);
+  position: relative; z-index: 1; box-shadow: 0 0 0 2px var(--chat); }
+.shell .sk-dot::after { content: ""; position: absolute; left: 5px; top: 2px; width: 5px; height: 1px; background: var(--faint); }
+.shell .sk-dot.done { background: var(--ok); } .shell .sk-dot.run { background: var(--accent); }
+.shell .skid .kid { grid-column: 3; border: 1px solid var(--line-soft); background: var(--panel);
+  display: grid; grid-template-columns: 20px minmax(0,1fr) 96px; grid-template-areas: "strip main read"; min-width: 0; }
+.shell .skid .kid .strip { font-size: 6.5px; letter-spacing: .1em; }
+.shell .skid .kid .p-main { padding: 4px 8px 5px; }
+.shell .skid .kid .p-h b { font-size: 10px; }
+.shell .skid .kid .p-read { font-size: 8px; }
+.shell .toolcard.plain .agg { box-shadow: none; }
+.shell .toolcard.narrowable { max-width: 100%; }
+.shell .narrowchat .plate { grid-template-columns: 22px minmax(0,1fr); grid-template-areas: "strip main" "strip kids"; }
+.shell .narrowchat .p-read { display: none; }
+.shell .narrowchat .p-out { display: none; }
+.shell .narrowchat .skid { grid-template-columns: 36px 14px minmax(0,1fr); }
+.shell .narrowchat .tl-item { grid-template-columns: 44px 16px minmax(0,1fr); }
+.shell .narrowchat .tl-line { left: 53px; }
+.shell .narrowchat .toolcard { max-width: 100%; }
+.shell .plate .p-h .tagmin { font-size: 8px; color: var(--muted); border: 1px solid var(--line-soft);
+  border-radius: 2px; padding: 0 2px; }
+.shell .call-strip { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.shell .call-strip .c { font-family: MonoFallback, monospace; font-size: 9px; color: var(--text2);
+  border: 1px solid var(--line-soft); border-radius: 3px; padding: 1px 5px; }
+.shell .call-strip .c.bad { color: var(--danger-fg); border-color: var(--danger-soft); background: var(--danger-soft); }
+
+/* ══════════ A1：状态机 ══════════ */
+.shell .a1-acts { display: flex; gap: 6px; flex-wrap: wrap; margin: 2px 0 4px 36px; }
+.shell .a1-btn { height: 25px; padding: 0 9px; border: 1px solid var(--line); background: var(--panel);
+  border-radius: 5px; font-size: 10.5px; color: var(--text2); cursor: pointer; }
+.shell .a1-btn:hover { background: var(--hover); }
+.shell .a1-btn.pri { background: var(--text); border-color: var(--text); color: var(--panel); }
+.shell .a1-meter { margin: 2px 0 2px 36px; display: flex; gap: 12px; flex-wrap: wrap;
+  font-family: MonoFallback, monospace; font-size: 9.5px; color: var(--muted); }
+.shell .a1-meter b { color: var(--text2); font-weight: 600; }
+.shell .afterrun { margin-left: 36px; border: 1px dashed var(--line-strong); border-radius: 6px;
+  padding: 5px 8px; font-size: 10.5px; color: var(--text2); background: var(--panel); display: flex;
+  align-items: center; gap: 7px; max-width: 560px; }
+.shell .afterrun .id { font-family: MonoFallback, monospace; font-size: 9.5px; color: var(--muted); }
+.shell .afterrun.bad { border-color: var(--line-strong); background: var(--surface); color: var(--muted); }
+.shell .afterrun .why { margin-left: auto; font-size: 9px; color: var(--faint); }
+.shell .redbar { margin-left: 36px; background: var(--danger-soft); border-left: 3px solid var(--danger);
+  color: var(--danger-fg); border-radius: 4px; padding: 5px 8px; font-size: 11px; max-width: 560px; }
+.shell .chime { margin-left: 36px; display: inline-flex; align-items: center; gap: 6px; font-size: 11px;
+  color: var(--text2); }
+.shell .chime b { font-size: 13px; color: var(--warn); }
+.shell .phase-pick { display: flex; gap: 5px; margin-left: 36px; flex-wrap: wrap; }
+.shell .phase-pick button { height: 23px; padding: 0 8px; border: 1px solid var(--line);
+  background: var(--panel); border-radius: 4px; font-size: 10px; color: var(--text2); cursor: pointer; }
+.shell .phase-pick button.on { background: var(--accent-soft); border-color: var(--accent-soft); color: var(--accent-fg); }
+
+/* ══════════ A4：忙时投递 / 发件箱 ══════════ */
+.shell .a4-scrim { position: absolute; inset: 44px 0 0 0; background: rgba(20,22,25,.36); z-index: 5; }
+.shell .a4-panel { position: absolute; z-index: 6; left: 22px; right: 22px; bottom: 104px;
+  background: var(--panel); border: 1px solid var(--line-strong); border-radius: 10px;
+  box-shadow: 0 16px 44px rgba(0,0,0,.28); overflow: hidden; }
+.shell .a4-ph { display: flex; align-items: center; gap: 8px; padding: 9px 12px;
+  border-bottom: 1px solid var(--line-soft); }
+.shell .a4-ph b { font-size: 12.5px; }
+.shell .a4-ph .sub { font-size: 10px; color: var(--muted); }
+.shell .a4-ph .grow { flex: 1; }
+.shell .a4-pbody { display: grid; grid-template-columns: 1fr 250px; gap: 0; }
+.shell .a4-opts { padding: 7px 8px 9px; display: flex; flex-direction: column; gap: 4px; }
+.shell .a4-opt { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px;
+  border: 1px solid transparent; cursor: pointer; text-align: left; background: transparent; }
+.shell .a4-opt:hover { background: var(--hover); border-color: var(--line-soft); }
+.shell .a4-opt .k { width: 38px; flex: none; font-family: MonoFallback, monospace; font-size: 9px;
+  border: 1px solid var(--line-strong); border-radius: 4px; padding: 1px 0; text-align: center; color: var(--text2); }
+.shell .a4-opt .t { font-size: 11.5px; color: var(--text); }
+.shell .a4-opt .d { font-size: 9.5px; color: var(--muted); margin-left: auto; text-align: right; }
+.shell .a4-opt.off { opacity: .62; cursor: not-allowed; }
+.shell .a4-opt.off:hover { background: transparent; border-color: transparent; }
+.shell .a4-opt.off .t { color: var(--muted); }
+.shell .a4-ledger { border-left: 1px solid var(--line-soft); background: var(--panel-alt); padding: 7px 9px; }
+.shell .a4-ledger .lh { font-size: 9.5px; letter-spacing: .05em; color: var(--faint); display: flex; }
+.shell .a4-ledger .lh span:last-child { margin-left: auto; }
+.shell .a4-li { display: flex; align-items: baseline; gap: 6px; padding: 4px 0; border-top: 1px solid var(--line-soft);
+  font-size: 10px; color: var(--text2); }
+.shell .a4-li .w { font-family: MonoFallback, monospace; font-size: 8.5px; color: var(--muted); }
+.shell .a4-li .r { margin-left: auto; font-family: MonoFallback, monospace; font-size: 8.5px; color: var(--accent-fg); }
+.shell .a4-empty { font-size: 9.5px; color: var(--faint); padding: 4px 0; }
+.shell .a4-ft { display: flex; align-items: center; gap: 7px; padding: 6px 12px; border-top: 1px solid var(--line-soft);
+  font-size: 9.5px; color: var(--muted); }
+.shell .a4-ft .grow { flex: 1; }
+.shell .a4-drawer { position: absolute; z-index: 7; top: 44px; right: 0; bottom: 0; width: 340px;
+  background: var(--panel); border-left: 1px solid var(--line); box-shadow: -10px 0 30px rgba(0,0,0,.16);
+  display: flex; flex-direction: column; }
+.shell .a4-dh { padding: 9px 12px; border-bottom: 1px solid var(--line-soft); display: flex; align-items: center; gap: 8px; }
+.shell .a4-dh b { font-size: 12.5px; }
+.shell .a4-dh .grow { flex: 1; }
+.shell .a4-dh button { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 14px; }
+.shell .a4-tabs { display: flex; gap: 2px; padding: 6px 10px; border-bottom: 1px solid var(--line-soft); }
+.shell .a4-tabs button { flex: 1; height: 24px; border: 1px solid var(--line); background: var(--panel);
+  border-radius: 5px; font-size: 10.5px; color: var(--muted); cursor: pointer; }
+.shell .a4-tabs button.on { background: var(--text); color: var(--panel); border-color: var(--text); }
+.shell .a4-dbody { flex: 1; overflow-y: auto; padding: 7px 10px; }
+.shell .a4-item { border: 1px solid var(--line-soft); border-radius: 7px; padding: 7px 8px; margin-bottom: 6px;
+  background: var(--panel); }
+.shell .a4-item .top { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.shell .a4-item .tx { font-size: 11px; color: var(--text); line-height: 1.45; margin-top: 3px; }
+.shell .a4-item .low { display: flex; gap: 5px; align-items: center; margin-top: 4px; font-family: MonoFallback, monospace;
+  font-size: 8.5px; color: var(--faint); flex-wrap: wrap; }
+.shell .a4-item .acts { display: flex; gap: 4px; margin-top: 5px; }
+.shell .a4-item .acts button { border: 1px solid var(--line); background: var(--panel); border-radius: 4px;
+  font-size: 9.5px; padding: 1px 6px; color: var(--text2); cursor: pointer; }
+.shell .a4-item .acts button:hover { background: var(--hover); }
+.shell .a4-item .acts button.dgr { color: var(--danger-fg); border-color: var(--danger-soft); }
+.shell .a4-item.rej { border-color: var(--danger-soft); background: var(--danger-soft); }
+.shell .a4-item.rej .tx { color: var(--danger-fg); }
+.shell .a4-item textarea { width: 100%; border: 1px solid var(--line); border-radius: 4px;
+  font-size: 10.5px; padding: 4px; resize: vertical; min-height: 44px; background: var(--panel); color: var(--text); }
+.shell .a4-toast { position: absolute; z-index: 12; left: 50%; bottom: 110px; transform: translateX(-50%);
+  background: #17181b; color: #fff; border-radius: 6px; padding: 5px 11px; font-size: 10.5px;
+  box-shadow: 0 6px 20px rgba(0,0,0,.3); white-space: nowrap; }
+.shell .a4-inputline { display: flex; align-items: center; width: 100%; gap: 8px; }
+.shell .a4-inputline input { flex: 1; border: 0; outline: 0; background: transparent; font-size: 13.5px;
+  color: var(--text); font-family: inherit; min-width: 0; }
+.shell .a4-idlelog { margin-left: 36px; font-size: 10px; color: var(--faint); font-family: MonoFallback, monospace; }
+
+/* ══════════ A5：停止（方案 11） ══════════ */
+.shell .a5-scope { flex: none; padding: 0 10px; background: var(--well); }
+.shell .a5-sum { width: 100%; display: flex; align-items: center; gap: 6px; border: 0; background: transparent;
+  font: inherit; font-size: 10.5px; color: var(--text2); padding: 5px 4px; cursor: pointer; text-align: left; }
+.shell .a5-sum .tx { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shell .a5-sum .chev { margin-left: auto; color: var(--muted); flex: none; }
+.shell .a5-groups { max-height: 296px; overflow-y: auto; border: 1px solid var(--line); border-radius: 7px;
+  background: var(--panel); margin-bottom: 6px; }
+.shell .a5-g { border-bottom: 1px solid var(--line-soft); }
+.shell .a5-g:last-child { border-bottom: 0; }
+.shell .a5-gh { display: flex; align-items: center; gap: 6px; padding: 5px 8px; font-size: 10px; color: var(--text2); }
+.shell .a5-gh .t { font-weight: 600; color: var(--text); }
+.shell .a5-gh .id { font-family: MonoFallback, monospace; font-size: 9px; color: var(--muted); }
+.shell .a5-gh .grow { flex: 1; }
+.shell .a5-gh .st { display: flex; align-items: center; gap: 4px; font-size: 9.5px; color: var(--muted); }
+.shell .a5-gh .act { font-size: 9px; border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; color: var(--muted); }
+.shell .a5-gh .act.off { color: var(--disabled); border-color: var(--line-soft); }
+.shell .a5-gh .lock { color: var(--muted); font-size: 10px; }
+.shell .a5-gb { padding: 0 8px 6px 18px; }
+.shell .a5-row { display: flex; gap: 6px; font-size: 9.5px; color: var(--text2); line-height: 1.5; }
+.shell .a5-row .k { width: 30px; flex: none; color: var(--muted); font-family: MonoFallback, monospace; font-size: 8.5px; }
+.shell .a5-row.gray { color: var(--muted); }
+.shell .a5-note { font-size: 9px; color: var(--faint); margin-top: 2px; line-height: 1.45; }
+.shell .a5-why { margin-top: 3px; font-size: 9px; color: var(--text2); background: var(--surface);
+  border-radius: 4px; padding: 3px 6px; line-height: 1.45; }
+.shell .a5-why code { font-size: 8.5px; }
+.shell .a5-ev { margin-left: 36px; display: flex; align-items: center; gap: 6px; font-size: 10px; color: var(--ok-fg); }
+.shell .a5-part { color: var(--muted); border-top: 1px dashed var(--line-strong); margin-top: 5px; padding-top: 4px;
+  font-size: 9.5px; display: block; }
+.shell .a5-sheet { position: absolute; z-index: 9; top: 51px; right: 10px; bottom: 100px; width: 424px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 9px;
+  box-shadow: 0 16px 44px rgba(0,0,0,.22); display: flex; flex-direction: column; }
+.shell .a5-sh { display: flex; align-items: flex-start; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--line-soft); }
+.shell .a5-sh .t { font-size: 12.5px; font-weight: 600; }
+.shell .a5-sh .s { font-size: 9.5px; color: var(--muted); margin-top: 2px; }
+.shell .a5-sh button { margin-left: auto; border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 14px; }
+.shell .a5-sb { flex: 1; overflow-y: auto; padding: 6px 12px 8px; }
+.shell .a5-lh, .shell .a5-lr { display: grid; grid-template-columns: 92px 1fr auto; gap: 8px; align-items: center; }
+.shell .a5-lh { font-size: 8.5px; letter-spacing: .08em; color: var(--faint); padding: 3px 0 5px; }
+.shell .a5-lr { padding: 5px 0; border-top: 1px solid var(--line-soft); font-size: 9.5px; color: var(--text2); }
+.shell .a5-lr .id { font-family: MonoFallback, monospace; font-size: 9px; color: var(--text); }
+.shell .a5-lr .st { display: flex; align-items: center; gap: 5px; color: var(--muted); }
+.shell .a5-lr .op { text-align: right; color: var(--muted); white-space: nowrap; }
+.shell .a5-lr.gray .id, .shell .a5-lr.gray .st, .shell .a5-lr.gray .op { color: var(--muted); }
+.shell .a5-lsep { font-size: 8.5px; letter-spacing: .08em; color: var(--faint); padding: 10px 0 3px; }
+.shell .a5-sf { padding: 6px 12px 8px; border-top: 1px solid var(--line-soft); font-size: 9px;
+  color: var(--muted); line-height: 1.5; }
+.shell .a5-freeze { position: absolute; z-index: 10; inset: 44px 0 0; background: rgba(0,0,0,.7);
+  display: grid; place-items: center; }
+.shell .a5-fcard { width: 540px; max-width: calc(100% - 24px); background: var(--panel); border-radius: 9px;
+  padding: 14px 16px 13px; position: relative; box-shadow: 0 18px 50px rgba(0,0,0,.4); }
+.shell .a5-fcard::before { content: ""; position: absolute; left: 0; top: 0; right: 0; height: 3px;
+  background: var(--danger); border-radius: 9px 9px 0 0; }
+.shell .a5-kick { display: flex; align-items: center; gap: 7px; font-family: MonoFallback, monospace;
+  font-size: 8px; letter-spacing: .08em; color: var(--muted); }
+.shell .a5-kick .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--danger); }
+.shell .a5-ftitle { font-size: 20px; font-weight: 700; letter-spacing: -.02em; margin: 6px 0 3px; }
+.shell .a5-fsub { font-size: 10.5px; color: var(--muted); line-height: 1.5; }
+.shell .a5-ferr { margin: 10px 0 9px; background: var(--surface); border: 1px solid var(--line); border-radius: 5px;
+  padding: 7px 8px; font-family: MonoFallback, monospace; font-size: 9px; color: var(--text2); line-height: 1.5; }
+.shell .a5-ferr .p { color: var(--muted); }
+.shell .a5-ferr .why { color: var(--text2); font-family: InterFallback, sans-serif; font-size: 9px; margin-top: 2px; }
+.shell .a5-fscope { border: 1px solid var(--line); border-radius: 5px; padding: 7px 8px; margin-bottom: 10px;
+  font-size: 9.5px; color: var(--text2); }
+.shell .a5-fscope .sct { font-size: 8px; letter-spacing: .08em; color: var(--faint); display: block; margin-bottom: 3px; }
+.shell .a5-fscope > div { display: flex; align-items: center; gap: 6px; line-height: 1.6; }
+.shell .a5-fscope > div.gray { color: var(--muted); }
+.shell .a5-fscope .bx { width: 11px; height: 11px; flex: none; border: 1px solid var(--line-strong); border-radius: 2px; }
+.shell .a5-fscope .bx.on { background: var(--text2); border-color: var(--text2); }
+.shell .a5-fscope .id { font-family: MonoFallback, monospace; }
+.shell .a5-facts { display: grid; grid-template-columns: 1.35fr 1fr; gap: 7px; }
+.shell .a5-fbtn { font: inherit; font-size: 10px; font-weight: 600; padding: 8px; border-radius: 5px;
+  border: 1px solid var(--line-strong); background: var(--panel); color: var(--text2); cursor: pointer; }
+.shell .a5-fbtn small { display: block; font-size: 8.5px; font-weight: 400; opacity: .7; margin-top: 1px; }
+.shell .a5-fbtn.red { background: var(--danger); color: #fff; border-color: var(--danger); }
+.shell .a5-ffoot { margin-top: 8px; font-family: MonoFallback, monospace; font-size: 8px; color: var(--faint); }
+.shell .a5-log { margin-left: 36px; font-family: MonoFallback, monospace; font-size: 8.5px; color: var(--faint); }
+.shell .a5-chip { display: inline-flex; flex: none; align-items: center; gap: 4px; font-size: 10px; color: var(--warn);
+  border: 1px solid var(--warn-soft); background: var(--warn-soft); border-radius: 99px; padding: 1px 7px; }
+.shell .a5-chip.ok { color: var(--ok-fg); background: var(--accent-soft); border-color: transparent; }
+.shell .a5-chip.gray { color: var(--muted); background: var(--hover); border-color: transparent; }
+/* ══════════ A7：压缩（方案 20 底部圆角卡） ══════════ */
+.shell .cgroup { position: relative; display: flex; flex-direction: column; gap: 6px; }
+.shell .p20 { width: 100%; text-align: left; border: 1px solid var(--line); background: var(--panel);
+  border-radius: 8px; padding: 6px 10px; display: flex; align-items: center; gap: 7px; cursor: pointer;
+  font: inherit; font-size: 10.5px; color: var(--text2); box-shadow: var(--shadow); }
+.shell .p20:hover { background: var(--panel-alt); }
+.shell .p20[data-tone="warn"] { border-color: #edd6b4; background: var(--warn-soft); }
+.shell .p20[data-tone="bad"] { border-color: var(--danger-soft); background: var(--danger-soft); }
+.shell .p20[data-tone="ok"] { border-color: #bfe6cf; background: var(--accent-soft); }
+.shell .p20 .ic { font-family: MonoFallback, monospace; font-size: 11px; }
+.shell .p20 b { font-size: 10.5px; color: var(--text); }
+.shell .p20 .sub { font-family: MonoFallback, monospace; font-size: 9px; color: var(--muted); }
+.shell .p20 .ub { margin-left: auto; width: 150px; height: 4px; border-radius: 3px; background: var(--surface);
+  position: relative; overflow: visible; flex: none; }
+.shell .p20 .ub i { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
+.shell .p20 .ub .mk { position: absolute; top: -2px; width: 1px; height: 8px; background: var(--text2); }
+.shell .p20 .num { font-family: MonoFallback, monospace; font-size: 9px; color: var(--text2); }
+.shell .p20 .note { font-size: 9px; color: var(--muted); }
+.shell .p20 .cfg { margin-left: auto; font-size: 9px; color: var(--muted); }
+.shell .p20 .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--warn); animation: pulse 1.4s infinite; }
+.shell .cfgpop { position: absolute; z-index: 8; left: 0; right: 0; bottom: 74px; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 16px 44px rgba(0,0,0,.24);
+  max-height: 430px; overflow-y: auto; }
+.shell .cfgpop .ch { display: flex; align-items: center; gap: 7px; padding: 8px 11px; border-bottom: 1px solid var(--line-soft);
+  font-size: 11.5px; }
+.shell .cfgpop .ch b { font-size: 11.5px; }
+.shell .cfgpop .ch .mono { font-size: 8.5px; color: var(--muted); }
+.shell .cfgpop .ch .x { margin-left: auto; border: 0; background: transparent; font-size: 14px; color: var(--muted); cursor: pointer; }
+.shell .cfgpop .cb { padding: 7px 11px 9px; }
+.shell .cfg-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 10px; color: var(--text2); }
+.shell .cfg-row .k { width: 66px; flex: none; color: var(--muted); }
+.shell .cfg-hint { font-size: 8.5px; color: var(--faint); line-height: 1.4; }
+.shell .seg2 { display: flex; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
+.shell .seg2 button { border: 0; background: transparent; padding: 2px 7px; font-size: 9px; color: var(--muted); cursor: pointer; }
+.shell .seg2 button + button { border-left: 1px solid var(--line); }
+.shell .seg2 button.on { background: var(--text); color: var(--panel); }
+.shell .tgl { display: inline-flex; align-items: center; gap: 5px; font-size: 9.5px; cursor: pointer; }
+.shell .tgl input { accent-color: var(--accent); }
+.shell .usebar { height: 5px; border-radius: 3px; background: var(--surface); position: relative; margin: 8px 0 3px; }
+.shell .usebar i { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
+.shell .usebar .mk { position: absolute; top: -2px; width: 1px; height: 9px; background: var(--danger); }
+.shell .uselabel { display: flex; justify-content: space-between; font-family: MonoFallback, monospace; font-size: 8.5px; color: var(--muted); }
+.shell .cfgp { display: flex; align-items: center; gap: 8px; padding: 5px 11px; border-top: 1px solid var(--line-soft);
+  font-size: 8.5px; color: var(--muted); }
+.shell .cfgp kbd { font-family: MonoFallback, monospace; border: 1px solid var(--line-strong); border-radius: 3px; padding: 0 3px; }
+.shell .cfgp .r { margin-left: auto; color: var(--faint); }
+.shell .cfgp .bad { color: var(--danger-fg); font-family: MonoFallback, monospace; }
+.shell .cmdpal { position: absolute; z-index: 9; left: 0; right: 0; bottom: 74px; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 16px 44px rgba(0,0,0,.24); overflow: hidden; }
+.shell .cmdpal .hd { padding: 6px 10px; font-size: 8.5px; color: var(--faint); border-bottom: 1px solid var(--line-soft);
+  font-family: MonoFallback, monospace; }
+.shell .cmdrow { display: flex; align-items: center; gap: 8px; padding: 5px 10px; cursor: pointer; }
+.shell .cmdrow:hover, .shell .cmdrow.on { background: var(--hover); }
+.shell .cmdrow .n { font-family: MonoFallback, monospace; font-size: 10px; color: var(--text); width: 128px; flex: none; }
+.shell .cmdrow .d { font-size: 9.5px; color: var(--muted); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shell .cmdrow .a { font-size: 8.5px; color: var(--faint); flex: none; }
+.shell .a7-inputline { display: flex; align-items: center; gap: 8px; }
+.shell .a7-inputline input { flex: 1; border: 0; outline: 0; background: transparent; font-size: 13.5px; color: var(--text);
+  font-family: inherit; min-width: 0; }
+.shell .a7-commandlog { margin-left: 36px; border-left: 3px solid var(--line-strong); background: var(--surface);
+  border-radius: 4px; padding: 5px 8px; font-size: 10px; color: var(--text2); line-height: 1.55; max-width: 560px;
+  white-space: pre-wrap; font-family: MonoFallback, monospace; }
+.shell .a7-commandlog.bad { border-left-color: var(--danger); color: var(--danger-fg); background: var(--danger-soft); }
+.shell .a7-commandlog.ok { border-left-color: var(--ok); color: var(--ok-fg); background: var(--accent-soft); }
+.shell .fontcheck { margin-left: 36px; border: 1px solid var(--line); background: var(--panel); border-radius: 8px;
+  padding: 9px 11px; max-width: 560px; }
+.shell .fontcheck h4 { margin: 0 0 5px; font-size: 11px; }
+.shell .fontcheck .fr { display: flex; align-items: baseline; gap: 10px; font-size: 11px; color: var(--text2);
+  border-top: 1px solid var(--line-soft); padding: 4px 0; }
+.shell .fontcheck .fr .w { width: 72px; flex: none; font-family: MonoFallback, monospace; font-size: 8.5px; color: var(--muted); }
+.shell .fontcheck .fr .s { font-size: 15px; color: var(--text); }
+.shell .fontcheck .fr .c { margin-left: auto; font-size: 9px; color: var(--faint); }
+.shell .fontcheck .ime { margin-top: 5px; border-top: 1px dashed var(--line-strong); padding-top: 5px; font-size: 14px; }
+.shell .fontcheck .ime u { text-decoration-color: var(--accent); text-underline-offset: 3px; }
+.shell .a7-samples { display: flex; gap: 6px; flex-wrap: wrap; margin-left: 36px; }
+.shell .a7-sample { border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font-size: 9.5px;
+  background: var(--panel); color: var(--text2); display: flex; gap: 5px; align-items: center; }
+.shell .a7-sample[data-tone="warn"] { background: var(--warn-soft); border-color: #edd6b4; }
+.shell .a7-sample[data-tone="bad"] { background: var(--danger-soft); border-color: var(--danger-soft); }
+.shell .a7-sample[data-tone="ok"] { background: var(--accent-soft); border-color: #bfe6cf; }
+
+/* ══════════ A8：用量 / 数据监控 ══════════ */
+.shell .a8-page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.shell .a8-tabs { display: flex; gap: 4px; padding: 7px 14px; border-bottom: 1px solid var(--line-soft); }
+.shell .a8-tabs button { height: 25px; padding: 0 9px; border: 1px solid var(--line); border-radius: 5px;
+  background: var(--panel); font-size: 10.5px; color: var(--muted); cursor: pointer; }
+.shell .a8-tabs button.on { background: var(--text); color: var(--panel); border-color: var(--text); }
+.shell .a8-body { flex: 1; overflow-y: auto; padding: 12px 16px; }
+.shell .a8-body h3 { margin: 0 0 3px; font-size: 14px; }
+.shell .a8-body .lede { font-size: 10.5px; color: var(--muted); margin-bottom: 10px; line-height: 1.55; }
+.shell .a8-card { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 10px 12px;
+  margin-bottom: 10px; max-width: 660px; }
+.shell .a8-card h4 { margin: 0 0 6px; font-size: 11.5px; }
+.shell .a8-kv { display: grid; grid-template-columns: 120px 1fr; gap: 4px 10px; font-size: 10.5px; color: var(--text2); }
+.shell .a8-kv .k { color: var(--muted); font-family: MonoFallback, monospace; font-size: 9.5px; }
+.shell .a8-kv .v b { font-family: MonoFallback, monospace; }
+.shell .a8-zero { display: flex; align-items: center; gap: 7px; background: var(--warn-soft); border: 1px solid #edd6b4;
+  color: var(--warn); border-radius: 6px; padding: 6px 9px; font-size: 10.5px; margin-bottom: 8px; }
+.shell .a8-zero b { font-weight: 600; }
+.shell .a8-chart { display: flex; align-items: flex-end; gap: 3px; height: 52px; margin: 8px 0 3px;
+  border-bottom: 1px solid var(--line); }
+.shell .a8-chart i { flex: 1; background: var(--accent-soft); border-top: 2px solid var(--accent); min-width: 3px; }
+.shell .a8-table { width: 100%; border-collapse: collapse; font-size: 10px; }
+.shell .a8-table th { text-align: left; color: var(--muted); font-weight: 500; font-size: 8.5px;
+  letter-spacing: .06em; border-bottom: 1px solid var(--line); padding: 3px 5px; }
+.shell .a8-table td { border-bottom: 1px solid var(--line-soft); padding: 4px 5px; color: var(--text2); }
+.shell .a8-table td.mono { font-family: MonoFallback, monospace; font-size: 9.5px; }
+.shell .a8-note { font-size: 9px; color: var(--faint); line-height: 1.5; margin-top: 5px; }
+
+/* ══════════ A9：扩展注册表（参考版） ══════════ */
+.shell .registry { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--panel); }
+.shell .rg-head { display: flex; align-items: center; gap: 7px; padding: 7px 12px; border-bottom: 1px solid var(--line);
+  background: var(--list); }
+.shell .rg-head .t { font-size: 12.5px; font-weight: 600; }
+.shell .rg-head .sp { flex: 1; }
+.shell .rg-head button { height: 23px; padding: 0 8px; border: 1px solid var(--line); border-radius: 5px;
+  background: var(--panel); font-size: 10px; color: var(--text2); cursor: pointer; }
+.shell .rg-head button:hover { background: var(--hover); }
+.shell .rg-head button.pri { background: var(--accent); border-color: var(--accent); color: #04160c; font-weight: 600; }
+.shell .registry { position: relative; }
+.shell .registry > .menu { position: absolute; z-index: 12; top: 36px; right: 12px; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 7px; box-shadow: 0 12px 34px rgba(0,0,0,.2); padding: 4px; width: 170px; }
+.shell .registry > .menu button { display: block; width: 100%; text-align: left; border: 0; border-radius: 4px;
+  background: transparent; padding: 5px 7px; font-size: 10.5px; cursor: pointer; }
+.shell .registry > .menu button:hover { background: var(--hover); }
+.shell .rg-cols { flex: 1; min-height: 0; display: flex; }
+.shell .rg-tree { width: 148px; flex: none; border-right: 1px solid var(--line); overflow-y: auto; padding: 6px 5px; }
+.shell .rg-tg { font-size: 8.5px; letter-spacing: .08em; color: var(--faint); padding: 7px 7px 2px; }
+.shell .rg-tr { display: flex; align-items: center; gap: 5px; padding: 4px 7px; border-radius: 4px;
+  font-size: 10.5px; color: var(--text2); cursor: pointer; }
+.shell .rg-tr:hover { background: var(--hover); }
+.shell .rg-tr.on { background: var(--accent-soft); color: var(--accent-fg); font-weight: 600; }
+.shell .rg-tr .n2 { margin-left: auto; font-size: 9px; color: var(--faint); }
+.shell .rg-tr .sdot { width: 5px; height: 5px; }
+.shell .rg-listwrap { width: 238px; flex: none; border-right: 1px solid var(--line); display: flex; flex-direction: column; }
+.shell .rg-filter { display: flex; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--line-soft); flex-wrap: wrap; }
+.shell .rg-filter button { border: 1px solid var(--line); background: var(--panel); border-radius: 9px;
+  font-size: 9px; padding: 1px 6px; color: var(--muted); cursor: pointer; }
+.shell .rg-filter button.on { background: var(--text); border-color: var(--text); color: var(--panel); }
+.shell .rg-list { flex: 1; overflow-y: auto; }
+.shell .rg-row { display: flex; gap: 6px; padding: 6px 9px; border-bottom: 1px solid var(--line-soft);
+  cursor: pointer; align-items: flex-start; }
+.shell .rg-row:hover { background: var(--hover); }
+.shell .rg-row.on { background: var(--accent-soft); }
+.shell .rg-row .pick { width: 12px; height: 12px; border: 1px solid var(--line-strong); border-radius: 3px;
+  flex: none; margin-top: 2px; display: grid; place-items: center; font-size: 8px; color: var(--panel); }
+.shell .rg-row .pick.on { background: var(--text); border-color: var(--text); }
+.shell .rg-row .txt { min-width: 0; flex: 1; }
+.shell .rg-row .nm { font-size: 11px; color: var(--text); display: flex; align-items: center; gap: 5px; }
+.shell .rg-row .nm .id { font-family: MonoFallback, monospace; font-size: 9px; color: var(--faint); }
+.shell .rg-row .sum { font-size: 9.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shell .rg-row .chipss { display: flex; gap: 4px; margin-top: 2px; flex-wrap: wrap; }
+.shell .rg-chip { font-size: 8px; border-radius: 3px; padding: 0 4px; border: 1px solid var(--line-soft);
+  color: var(--muted); background: var(--panel); }
+.shell .rg-chip.amber { color: #b06a00; background: #fdf6e9; border-color: #f0e0c4; }
+.shell .rg-chip.gray { color: var(--muted); background: var(--hover); border-color: transparent; }
+.shell .rg-chip.red { color: var(--danger-fg); background: var(--danger-soft); border-color: var(--danger-soft); }
+.shell .rg-chip.ok { color: var(--accent-fg); background: var(--accent-soft); border-color: transparent; }
+.shell .rg-batch { display: none; padding: 5px 9px; border-top: 1px solid var(--line); background: var(--panel-alt);
+  font-size: 9.5px; color: var(--text2); align-items: center; gap: 6px; }
+.shell .rg-batch.show { display: flex; }
+.shell .rg-batch button { border: 1px solid var(--line); background: var(--panel); border-radius: 4px;
+  font-size: 9px; padding: 1px 6px; cursor: pointer; }
+.shell .rg-detail { flex: 1; min-width: 0; overflow-y: auto; padding: 10px 13px; }
+.shell .rg-detail h3 { margin: 0 0 2px; font-size: 15px; font-weight: 650; }
+.shell .rg-detail .idline { font-family: MonoFallback, monospace; font-size: 9px; color: var(--muted); }
+.shell .rg-detail .acts { display: flex; gap: 5px; flex-wrap: wrap; margin: 7px 0 9px; }
+.shell .rg-detail .acts button { border: 1px solid var(--line); background: var(--panel); border-radius: 4px;
+  font-size: 9.5px; padding: 2px 7px; color: var(--text2); cursor: pointer; }
+.shell .rg-detail .acts button:hover { background: var(--hover); }
+.shell .rg-detail .acts button.pri { background: var(--accent); border-color: var(--accent); color: #04160c; font-weight: 600; }
+.shell .rg-sec { border-top: 1px solid var(--line-soft); padding: 7px 0; }
+.shell .rg-sec h4 { margin: 0 0 4px; font-size: 9px; letter-spacing: .08em; color: var(--faint); font-weight: 600;
+  text-transform: uppercase; display: flex; align-items: center; gap: 6px; }
+.shell .rg-sec h4 .r { margin-left: auto; font-size: 8.5px; color: var(--muted); font-weight: 400; letter-spacing: 0; text-transform: none; }
+.shell .rg-kv { display: grid; grid-template-columns: 76px 1fr; gap: 3px 8px; font-size: 10px; color: var(--text2); }
+.shell .rg-kv .k { color: var(--muted); font-size: 9px; }
+.shell .rg-kv .v.m { font-family: MonoFallback, monospace; font-size: 9.5px; }
+.shell .rg-concl { border-radius: 5px; padding: 6px 8px; font-size: 10px; line-height: 1.55; margin-top: 5px;
+  background: var(--surface); color: var(--text2); border-left: 3px solid var(--line-strong); }
+.shell .rg-concl.amber { background: #fdf6e9; color: #8f5600; border-left-color: #c77700; }
+.shell .rg-concl.gray { background: var(--hover); color: var(--muted); border-left-color: var(--disabled); }
+.shell .rg-concl.red { background: var(--danger-soft); color: var(--danger-fg); border-left-color: var(--danger); }
+.shell .rg-err { margin-top: 5px; background: var(--surface); border: 1px solid var(--line-soft); border-radius: 4px;
+  padding: 5px 7px; font-family: MonoFallback, monospace; font-size: 8.5px; color: var(--text2);
+  line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+.shell .rg-err b { font-family: InterFallback, sans-serif; color: var(--text); font-weight: 600; }
+.shell .rg-hrow { display: flex; align-items: baseline; gap: 6px; padding: 3px 0; border-top: 1px solid var(--line-soft);
+  font-size: 9.5px; color: var(--text2); }
+.shell .rg-hrow .v { font-family: MonoFallback, monospace; font-size: 9px; color: var(--text); width: 42px; flex: none; }
+.shell .rg-hrow .w { margin-left: auto; font-size: 8.5px; color: var(--faint); }
+.shell .rg-toast { position: absolute; z-index: 11; left: 50%; bottom: 54px; transform: translateX(-50%);
+  background: #17181b; color: #fff; border-radius: 6px; padding: 5px 11px; font-size: 10.5px;
+  box-shadow: 0 6px 20px rgba(0,0,0,.3); white-space: nowrap; }
+
+/* ══════════ A10：目录 / 搜索 / 未读 ══════════ */
+.shell .a10-boundary { margin: 2px 0; border: 1px dashed var(--line-strong); border-radius: 5px;
+  padding: 4px 8px; font-size: 9.5px; color: var(--muted); display: flex; align-items: center; gap: 6px;
+  background: var(--surface); }
+.shell .a10-boundary b { color: var(--text2); font-weight: 600; }
+.shell .a10-search { margin-left: 36px; border: 1px solid var(--line); background: var(--panel); border-radius: 8px;
+  max-width: 560px; overflow: hidden; }
+.shell .a10-search .sh { display: flex; align-items: center; gap: 7px; padding: 6px 9px; border-bottom: 1px solid var(--line-soft);
+  font-size: 10.5px; color: var(--muted); }
+.shell .a10-search .sh input { flex: 1; border: 0; outline: 0; background: transparent; font-size: 11px; color: var(--text); }
+.shell .a10-res { padding: 4px 0; }
+.shell .a10-r { display: flex; gap: 7px; padding: 5px 9px; border-bottom: 1px solid var(--line-soft); font-size: 10px;
+  color: var(--text2); }
+.shell .a10-r:last-child { border-bottom: 0; }
+.shell .a10-r .who { font-family: MonoFallback, monospace; font-size: 8.5px; color: var(--faint); width: 52px; flex: none; }
+.shell .a10-r .hit { background: rgba(7,193,96,.18); border-radius: 2px; }
+.shell .a10-r .why { margin-left: auto; font-size: 8.5px; color: var(--faint); white-space: nowrap; }
+.shell .a10-r.excl { color: var(--faint); background: var(--surface); }
+.shell .a10-note { margin-left: 36px; font-size: 9.5px; color: var(--muted); line-height: 1.5; }
+.shell .a10-watermark { display: flex; align-items: center; gap: 6px; margin-left: 36px; font-size: 10px;
+  color: var(--text2); background: var(--panel); border: 1px solid var(--line-soft); border-radius: 6px;
+  padding: 5px 8px; max-width: 560px; }
+.shell .a10-watermark b { font-family: MonoFallback, monospace; color: var(--accent-fg); }
+
+/* ══════════ A11：断流重连 / PERF ══════════ */
+.shell .a11-prefix { margin-left: 36px; border: 1px solid var(--line); background: var(--panel); border-radius: 6px;
+  padding: 7px 9px; font-size: 10.5px; line-height: 1.55; color: var(--text2); max-width: 560px; }
+.shell .a11-prefix .seg1 { background: #e8f7ee; border-radius: 2px; }
+.shell .a11-prefix .seg2 { background: #fff8ee; border-radius: 2px; }
+.shell .a11-lock { margin-left: 36px; display: flex; gap: 12px; flex-wrap: wrap; font-family: MonoFallback, monospace;
+  font-size: 9px; color: var(--muted); }
+.shell .a11-lock b { color: var(--ok-fg); }
+.shell .a11-perf { margin-left: 36px; border: 1px solid var(--line); background: var(--code); border-radius: 6px;
+  padding: 7px 9px; font-family: MonoFallback, monospace; font-size: 9px; line-height: 1.7; color: var(--text2);
+  max-width: 620px; white-space: pre-wrap; }
+.shell .a11-perf .ok { color: var(--ok-fg); }
+.shell .a11-perf .warn { color: var(--warn); }
+.shell .a11-kv { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; margin-left: 36px; max-width: 620px; }
+.shell .a11-kv div { background: var(--panel); border: 1px solid var(--line-soft); border-radius: 5px; padding: 5px 7px;
+  font-size: 9px; color: var(--muted); }
+.shell .a11-kv b { display: block; font-size: 13px; color: var(--text); font-family: MonoFallback, monospace; }
+
+/* 注册表是主内容区的一页：按参考版收起会话列表与目录列，rail + 树 / 列表 / 详情 */
+.shell.regmode .rlist, .shell.regmode .navcol { display: none; }
+.shell.regmode .registry { flex: 1; }
+
+/* A5 台账的遮罩不盖输入区（台账要求不压输入） */
+.shell .a5-scrim { position: absolute; z-index: 8; inset: 44px 0 96px 0; background: rgba(20,22,25,.34); }
+.shell.narrow .chat-head .brief, .shell.narrow .chat-head .sub, .shell.narrow .chat-head .stat { display: none; }
+.shell.narrow .chat-head .hbtn { padding: 0 6px; font-size: 9.5px; }
+.shell.narrow .chat-head .a5-chip { padding: 1px 5px; font-size: 9px; }
+
+/* 窄窗 / 高密度 */
+.shell.narrow .navcol { display: none; }
+.shell.narrow .p20 .note, .shell.narrow .p20 .sub { display: none; }
+.shell.narrow .p20 .ub { width: 76px; }
+.shell.narrow .a5-sheet { width: calc(100% - 16px); right: 8px; }
+.shell.narrow .a4-pbody { grid-template-columns: 1fr; }
+.shell.narrow .a4-ledger { border-left: 0; border-top: 1px solid var(--line-soft); max-height: 118px; overflow-y: auto; }
+.shell.narrow .a4-panel { left: 10px; right: 10px; bottom: 96px; }
+.shell.narrow .a4-drawer { width: 300px; }
+.shell.narrow .rlist { width: 210px; }
+.shell.narrow .narrowchat .p-out { display: none; }
+.shell.narrow .toolcard { max-width: 100%; }
+.shell.narrow .row { max-width: 100%; }
+.shell .scrollhint { font-size: 8.5px; color: var(--faint); margin-top: 2px; }
+@media (max-width: 1500px) {
+  .probes { width: 336px; }
+  .tab { padding: 0 9px; font-size: 11.5px; }
+  .tab .cnt { display: none; }
+}
+@media (max-width: 1320px) {
+  .probes { width: 310px; }
+  .brand span { display: none; }
+  .progress { min-width: 220px; }
+}
+@media (max-width: 1180px) {
+  .probes { width: 300px; }
+}
+@media (max-width: 900px) {
+  .workspace { flex-direction: column; height: auto; }
+  .probes { width: 100%; max-height: 38vh; border-right: 0; border-bottom: 1px solid #dfe2e6; }
+  .stage { height: 60vh; }
+  body { overflow: auto; }
+}
+</style>
+</head>
+<body>
+<svg style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true"><defs>
+<symbol id="i-chat" viewBox="0 0 20 20"><path d="M3 4.2h14v9.2H8.4L5 16.5v-3.1H3z"/></symbol>
+<symbol id="i-grid" viewBox="0 0 20 20"><path d="M3 3h6v6H3zM11 3h6v6h-6zM3 11h6v6H3zM11 11h6v6h-6z"/></symbol>
+<symbol id="i-bolt" viewBox="0 0 20 20"><path d="M11 2 4 11h6l-1 7 7-9.5h-5z"/></symbol>
+<symbol id="i-folder" viewBox="0 0 20 20"><path d="M2 5h6l2 2h8v9H2z"/></symbol>
+<symbol id="i-cube" viewBox="0 0 20 20"><path d="M10 2 2 6.5v7L10 18l8-4.5v-7zM2 6.5 10 11l8-4.5M10 11v7"/></symbol>
+<symbol id="i-db" viewBox="0 0 20 20"><ellipse cx="10" cy="4.5" rx="6.5" ry="2.6"/><path d="M3.5 4.5v11c0 1.4 2.9 2.6 6.5 2.6s6.5-1.2 6.5-2.6v-11"/></symbol>
+<symbol id="i-gear" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3"/><path d="M10 2v2.4M10 15.6V18M2 10h2.4M15.6 10H18M4.4 4.4l1.7 1.7M13.9 13.9l1.7 1.7M15.6 4.4l-1.7 1.7M6.1 13.9l-1.7 1.7"/></symbol>
+<symbol id="i-info" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M10 9.2v5M10 6.2v.1"/></symbol>
+<symbol id="i-search" viewBox="0 0 20 20"><circle cx="8.8" cy="8.8" r="5.3"/><path d="M12.8 12.8 17 17"/></symbol>
+<symbol id="i-plus" viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></symbol>
+<symbol id="i-pin" viewBox="0 0 20 20"><path d="M10 2v9.5M6.2 6h7.6M8.2 11.5h3.6L10 17z"/></symbol>
+<symbol id="i-history" viewBox="0 0 20 20"><path d="M3 10a7 7 0 1 1 2 5"/><path d="M3 4.5V8h3.5M10 6.5V10l2.6 1.6"/></symbol>
+<symbol id="i-queue" viewBox="0 0 20 20"><path d="M3 5h14M3 10h10M3 15h5"/></symbol>
+<symbol id="i-chev" viewBox="0 0 20 20"><path d="M5.2 7.6 10 12.4l4.8-4.8"/></symbol>
+<symbol id="i-check" viewBox="0 0 20 20"><path d="M4 10.6 8.1 14.6 16 5.4"/></symbol>
+<symbol id="i-x" viewBox="0 0 20 20"><path d="M5 5l10 10M15 5 5 15"/></symbol>
+<symbol id="i-warn" viewBox="0 0 20 20"><path d="M10 3 2.6 16.4h14.8z"/><path d="M10 8.2v3.6M10 14.2v.1"/></symbol>
+<symbol id="i-arrow" viewBox="0 0 20 20"><path d="M3 10h13M11 5l5 5-5 5"/></symbol>
+</defs></svg>
+
+<header class="topbar">
+  <div class="brand"><b>NousDesk · 真机验收走查</b><span>Agent 对齐 8 票 + A11 半项（#80…#90）</span><em>#97</em></div>
+  <div class="progress">
+    <span class="sub">已勾</span>
+    <div class="bar"><i id="progFill"></i></div>
+    <b id="progTx">0 / 51</b>
+    <span class="sub" id="progPct">0%</span>
+  </div>
+  <button class="tb-btn" id="btnClear">清空勾选</button>
+  <button class="tb-btn" id="btnLegend">怎么看</button>
+</header>
+
+<nav class="tabs" id="tabs" role="tablist" aria-label="票"></nav>
+
+<div class="workspace">
+  <aside class="probes">
+    <div class="probe-head">
+      <h2 id="tabTitle">A1 · 会话实时状态机</h2>
+      <div class="meta" id="tabMeta"></div>
+      <p id="tabIntro"></p>
+    </div>
+    <div id="probeList"></div>
+  </aside>
+  <main class="stage">
+    <div class="stagebar">
+      <span class="scenario" id="scenario">场景 nested</span>
+      <span class="grow"></span>
+      <label>皮 <select id="skinSel" title="theme.rs 的 Palette；A2 换主题探针也用它">
+        <option value="default">默认</option>
+        <option value="models">ModelS</option>
+        <option value="paper">Paper / Editorial</option>
+        <option value="cyber">Cyber / Mcu</option>
+        <option value="amber">Amber / NightDrive</option>
+      </select></label>
+      <button class="sbtn" id="narrowBtn" title="在 1280 / 960 / 640 之间切换真壳宽度">窄窗 1280</button>
+      <button class="sbtn" id="btnResetTab">↺ 重置本票</button>
+    </div>
+    <div class="stageinner" id="stageinner">
+      <div class="shell" id="shell" data-skin="default">
+        <div class="tb">
+          <span class="brand">NousDesk</span>
+          <span class="sess"><svg class="i sm"><use href="#i-chat"/></svg><span id="tbSess">Agent 对齐周会</span></span>
+          <span class="grow"></span>
+          <span class="chip gray" style="font-size:9px">contract 2 · engine 0.1.50</span>
+          <span class="chip gray" style="font-size:9px">FAUX</span>
+          <span class="wbtns"><span>—</span><span>□</span><span class="x">×</span></span>
+        </div>
+        <div class="app">
+          <div class="rail">
+            <div class="av">J</div>
+            <div class="ic" aria-current="true"><svg class="i"><use href="#i-chat"/></svg></div>
+            <div class="ic"><svg class="i"><use href="#i-grid"/></svg></div>
+            <div class="ic"><svg class="i"><use href="#i-bolt"/></svg></div>
+            <div class="ic"><svg class="i"><use href="#i-folder"/></svg></div>
+            <div class="ic"><svg class="i"><use href="#i-cube"/></svg></div>
+            <div class="ic"><svg class="i"><use href="#i-db"/></svg></div>
+            <div class="split"></div>
+            <div class="ic"><svg class="i"><use href="#i-gear"/></svg></div>
+            <div class="ic"><svg class="i"><use href="#i-info"/></svg></div>
+          </div>
+          <div class="rlist" id="rlist"></div>
+          <nav class="navcol" id="navcol"></nav>
+          <section class="chat" id="chat"></section>
+        </div>
+      </div>
+    </div>
+    <div class="hintbar" id="hintbar"><span class="dot"></span><span id="hintTx">点左侧任意探针的「现场」开始。</span><span class="right" id="hintRight"></span></div>
+  </main>
+</div>
+
+<script>
+/* ══════════════════════════════════════════════════════════════════
+   探针清单：逐条对应根目录 真机验收-checklist.md。
+   q = checklist 原文；j = 一句判据；tip = 现场怎么点。
+   ══════════════════════════════════════════════════════════════════ */
+const PROBES = {
+A1: [
+  { t:'多段回答', q:'用 slow-stream / 多 yield 场景发一句 → 第一段回答不提前清掉、第二段不提前结束，各成一条气泡（不吞并、不重复）。',
+    j:'聊天里两条独立气泡；第一段没被第二段覆盖，结束时不重复。', tip:'点「接第二段」，再点「结束 run」。' },
+  { t:'afterRun 期间可发', q:'一轮 assistant 答完但后台任务还在跑 → 输入区能发下一句，run 收场前不提前 settle。',
+    j:'答案已落库、task 701 还在收尾；输入框可用，发出去后 run.phase 仍是 afterRun。', tip:'直接点「发下一句」。' },
+  { t:'杀引擎重连', q:'任意 phase（生成中 / 工具执行 / sleeping）直接 kill 引擎再起 → 重连后状态等于最新快照、无重复气泡、无错乱完成音。',
+    j:'断线横幅出现 → 重连后气泡数不变、重复 0、响铃 0；当前 phase 取自 GET snapshot。', tip:'选一个 phase，点「kill 引擎」，等 1.2s 自动重连。' },
+  { t:'后台任务失败不红', q:'后台任务挂掉 → 不出红条（只有前台 run 失败才红）。',
+    j:'afterRun 失败只变灰 + 理由；红条计数 0。点「让前台失败一次」才出现红条。', tip:'点「让后台任务失败」，再点「让前台失败一次」对照。' },
+  { t:'完成音一次', q:'一轮结束只响一次（不因 message_end 多响）。',
+    j:'message_end ×3，提示音计数仍为 ×1；不会第二次响。', tip:'点「跑完这一轮（message_end ×3）」。' }
+],
+A2: [
+  { t:'聚合卡', q:'一轮含顶层+嵌套调用 → 聊天里只有一张卡：「本轮执行」+「N 次调用 · M 嵌套」+ 四色分段条 + 图例 + 调用 chip（嵌套带 ↳）。',
+    j:'只出现一张卡；标题、计数、四色条、图例、带 ↳ 的嵌套 chip 全在。', tip:'默认就是聚合卡，数一数聊天里几张卡。' },
+  { t:'展开时间轴', q:'点「展开全部调用 ›」→ 左序号列 / 状态方点 / 竖排钢印（RUN/SLEEP/BLOCK…）/ 实参 / 说明 / 读数栏（TASK/CALL/DUR/BYTES）；嵌套在父铭牌下带子刻度。',
+    j:'展开后能看到左侧时间列、竖排 RUN/SLEEP/BLOCK 钢印、实参与 TASK/CALL/DUR/BYTES 读数。', tip:'点卡右上「展开全部调用 ›」。' },
+  { t:'折叠回原路', q:'点「▾ 折叠成聚合卡」→ 收回折叠态。',
+    j:'时间轴消失，聚合卡原样回来；再展开内容不丢。', tip:'展开后点「▾ 折叠成聚合卡」。' },
+  { t:'默认展开', q:'运行中 / 失败的卡默认展开，正文卡内滚不顶穿聊天区；点抬头单独收起/展开，点正文不触发折叠，正文可选中复制。',
+    j:'运行/失败卡一进来就是展开的；正文在自己的框里滚；点抬头才折叠，正文可选中。', tip:'点「运行中卡」的抬头与正文分别试；正文拖选一段。' },
+  { t:'park 三文案', q:'sleeping = until HH:MM:SS + signals …；waiting = waiting on #74 · policy=any；approval = checkpoint {"phase":"approval"} · 等审批表单；无输出不显示成失败。',
+    j:'三种 park 的文案各不相同；无输出的 sleeping 卡是合法态，不是红色失败。', tip:'看三张 park 卡的副标题与钢印。' },
+  { t:'失败分型', q:'blocked 带 [gate_unavailable]+钢印 BLOCK；中断/中止/违规 park 各有钢印，不被并成「被拦」。',
+    j:'BLOCK / INTERRUPTED / ABORTED / INVALID 四种钢印都在，blocked 正文带 gate_unavailable。', tip:'看四张失败卡，钢印别混。' },
+  { t:'超长截断', q:'卡内滚 + 「正文封顶 256KB」+ dropped 字节/行 + entry 号。',
+    j:'长输出卡里出现「正文封顶 256KB」、dropped 字节/行和 entry 号；滚动条只在卡内。', tip:'看最后一张长输出卡。' },
+  { t:'换会话/新一轮', q:'时间线回折叠态；抽屉打开时不重复出现这一轮的卡。',
+    j:'点「换会话 / 新一轮」后卡回到折叠态；打开抽屉，本轮卡只有 1 张。', tip:'点两个按钮，看折叠态与抽屉计数。' },
+  { t:'换主题', q:'ModelS/Mcu/Editorial/NightDrive → 颜色全来自 theme，无硬编码绿红；深色皮上钢印可读。',
+    j:'四套皮切换后卡的颜色跟着 theme 变；深色皮上竖排钢印仍清晰。', tip:'点卡里的皮按钮，或顶栏「皮」下拉。' },
+  { t:'窄窗', q:'拉到抽屉模式，聚合卡不撑横向滚动条（长实参/长 entry id 截断）。',
+    j:'壳宽 960 时工具卡仍不横向溢出；长实参被省略号截断。', tip:'点顶栏「窄窗」切到 960，看聊天区没有横向滚动条。' }
+],
+A4: [
+  { t:'忙时回车弹面板', q:'发一句慢答的，再敲第二句按 ⏎ → 弹面板（左图标条/会话列表/目录列仍亮着，只聊天区变暗）。',
+    j:'面板只在聊天区上；图标条、会话列表、目录列没被遮罩盖住；输入内容还在。', tip:'在输入框按 Enter（或点「忙时回车」）。' },
+  { t:'四个去向', q:'面板里 ⏎（随后追问）/ Alt ⏎（插话，部署引擎应灰行+理由）/ Tab（落本机）/ Del（留在输入框）各点一次，看右侧账（queue #1 / 第 3 条）。',
+    j:'四个键各走一条账；Alt⏎ 是灰行并给「steer 未声明」理由，不进队列。', tip:'面板开着时分别按 Enter / Alt+Enter / Tab / Delete。' },
+  { t:'esc 收面板', q:'输入框一个字不少，光标回输入框。',
+    j:'按 Esc 后面板消失，输入框原文完整，焦点回到输入框。', tip:'面板开着按 Esc。' },
+  { t:'停止旁「追问」', q:'点它直接发（不弹面板）；Ctrl ⏎ 同效。',
+    j:'点「追问」或按 Ctrl+Enter 都不弹面板，直接出一条 queue 账。', tip:'点输入区右侧「追问」，再按 Ctrl+Enter。' },
+  { t:'发件箱 tab（Ctrl 2）', q:'本机条目带「离线/本地/发不出去」徽章 + 锚前 6 位 + 钟点；「编辑」跳右侧抽屉、「撤回」当场消失；409 行「同锚重试」不落第二条。',
+    j:'发件箱里徽章、锚前 6 位、钟点都在；撤回少一条；同锚重试条数不变。', tip:'按 Ctrl+2 打开发件箱，点「撤回」和 409 的「同锚重试」。' },
+  { t:'Ctrl K 开/收', q:'忙时开；闲时不弹（日志「没有在生成」）；409 后（不在生成）能开且停在「发件箱」tab，⏎ 即同锚重试。',
+    j:'忙时 Ctrl+K 弹面板；闲时只写日志；409 后 Ctrl+K 停在发件箱，Enter 重试同锚。', tip:'点「模拟闲时」按 Ctrl+K；再点「模拟 409 后」按 Ctrl+K。' },
+  { t:'遮罩只盖聊天区', q:'点会话列表能切走，切走后自动收面板。',
+    j:'点左侧会话行能切换；面板自己收起，遮罩没盖住列表。', tip:'面板开着时点左侧任意会话行。' }
+],
+A5: [
+  { t:'五态键', q:'键「■ 停止」宽约 104；点→「停止中」+转圈，再点无第二个请求（日志无第二条 abort）。',
+    j:'键宽 104；请求中再点，abort 请求数仍为 1。', tip:'点一次「■ 停止」，请求中再点一次，看底部日志。' },
+  { t:'收尾计时', q:'回执后键变「收尾 0:12」每秒涨，输入区锁、键下小字 warn，收尾期间点键无反应。',
+    j:'计时每秒 +1；输入锁；键下小字是 warn；点键不产生新请求。', tip:'点「■ 停止」，等 1.2s 回执后观察计时。' },
+  { t:'已停止', q:'引擎 durable 终态后键变「发送」，键下小字「半截 N 字已留」，末尾证据行，半截正文没被清。',
+    j:'键回「发送」；「半截 184 字已留」+ durable 证据行在；正文仍留在聊天里。', tip:'点「快进到已停止」。' },
+  { t:'摘要行展开', q:'常驻一行；点开四组（这一轮 / 跑完之后 / 后台常驻灰+abort=false / 排队 withdraw·keep）；上限 296 内滚；Esc/点聊天/点输入都能收。',
+    j:'四组都在；灰组带 abort=false；展开高度 296 内滚；Esc 或点聊天能收。', tip:'点摘要行展开，拖到底，再按 Esc。' },
+  { t:'台账 Ctrl+.', q:'424 宽、贴右侧、不压输入区；遮罩/Esc/点输入收；台账里没有第二颗停止键。',
+    j:'台账宽 424、右侧贴边、输入区仍露出；整张表里只有「随 run / 等终态」，没有停止键。', tip:'按 Ctrl+. 或点顶栏「运行台账」。' },
+  { t:'页头 chip', q:'随相位变（可停止/请求中/收尾 m:ss/已停止），滚动时可见。',
+    j:'页头 chip 文案随键一起变；聊天滚动后 chip 仍在固定页头。', tip:'看聊天页头右侧 chip 的相位文案。' },
+  { t:'窄窗 960/640', q:'摘要行/台账/失败卡不横向溢出。',
+    j:'壳宽 640 时摘要行、台账、失败卡都在框内，没有横向滚动条。', tip:'点顶栏「窄窗」切到 640，展开摘要与台账。' },
+  { t:'失败 502', q:'需代理让 abort 回 502：冻结卡两选择 + 重遮罩、键变「↻ 重试停止」，红条不叠加；「原样再发」回请求中；「让它跑完」键回「■ 停止」、run 继续。',
+    j:'502 冻结卡只有两个选择，键变「↻ 重试停止」；原样再发回请求中；让它跑完键回「■ 停止」。', tip:'点「下一次 abort 502」再点停止；在冻结卡里选两个分支。' }
+],
+A7: [
+  { t:'字体 / HiDPI', q:'Inter/Manrope 真 Wayland 字重观感；中文输入法下面板与输入框互动正常。',
+    j:'真机看 400/500/600 三档字重、12.5/13/14px 与中文/组字下划线；输入法候选框贴着输入框。', tip:'点「字体检查卡」，再在输入框敲拼音对照。' },
+  { t:'窄窗 ~640', q:'卡与浮层按卡宽夹宽、max_h 撑不住时出滚动条。',
+    j:'壳宽 640 时压缩卡与设置浮层不横溢；浮层高度到顶后内部滚动。', tip:'点「窄窗」切 640，再点压缩卡开设置。' },
+  { t:'四种底色', q:'待触发 / 阻塞（琥珀）/ 失败（红）/ 已压缩（绿勾）配色（用 /compact 触发成功/失败各一次看）。',
+    j:'四种底色各不相同；成功卡有绿勾，失败卡红、阻塞卡琥珀、待触发中性。', tip:'点卡内「成功路径 / 失败路径 / 阻塞」样本，再敲 /compact。' },
+  { t:'写失败红字', q:'断网或让引擎对 patch 回 400 → 浮层里红字提示。',
+    j:'失败浮层里出现红色 patch 400 原文；不是只把卡片变红。', tip:'点「下一次写失败」，再敲 /compact 回车。' }
+],
+A8: [
+  { t:'账单屏迁移边界', q:'有会话 entry 但用量全零 → 显示「用量数据从迁移起算」而非「消费为 0」（需引擎有旧数据 + 无 pi.usage）。',
+    j:'账单屏出现「用量数据从迁移起算」；没有「消费为 0」这种结论。', tip:'切到「账单屏」。' },
+  { t:'回放屏用量区块', q:'带 pi.usage 文档的会话 → 用量在回放屏正确显示。',
+    j:'回放屏显示 input/output/total/cost，并注明来自 pi.usage。', tip:'切到「回放屏」。' },
+  { t:'sleeping 读数', q:'有 sleeping 任务的引擎 → 拉片显示「睡着的任务」读数。',
+    j:'拉片/回放里有「睡着的任务」读数：条数、最近唤醒、signals。', tip:'切到「睡着的任务」。' }
+],
+A9: [
+  { t:'需重编 amber', q:'protocol 旧于内核的扩展 → 树「需重编」/行尾 chip/详情结论三处同色 amber（非红）。',
+    j:'树行、列表 chip、详情结论三处都是 amber（#c77700 一路），不是 red。', tip:'选 nameplate，对照树 / 列表 / 详情三处颜色。' },
+  { t:'已停止灰', q:'手动停一条 → 树「已停止」+chip 灰 + 详情「不是故障」。',
+    j:'handle-demo 三处都灰；详情写「不是故障」。', tip:'选 handle-demo。' },
+  { t:'崩溃原文照登', q:'弄崩一条 → 详情「引擎原话：…」+ 结论「进程已崩溃」。',
+    j:'weather 详情有「引擎原话」原文和「进程已崩溃」结论；不是「加载失败」一句糊过去。', tip:'选 weather。' },
+  { t:'pid 对齐', q:'运行中「状态 运行中」+「进程 pid N（活着）」；没跑「无 pid（没跑起来）」。',
+    j:'运行中显示 pid N（活着）；已停止/崩溃显示无 pid（没跑起来）。', tip:'选 tool-journal 再选 handle-demo。' },
+  { t:'发布历史', q:'需重编/已停止两档也有版本行（不是「不在私库」）。',
+    j:'nameplate 与 handle-demo 的发布历史都有版本行，不是「不在私库」。', tip:'分别看两条的「发布历史」。' },
+  { t:'⋯→重载注册表', q:'toast「重载完成：N 条」；能力横幅不弹、按钮开关不重启就对齐。',
+    j:'toast 出现「重载完成：12 条」；没有能力横幅，Desk 没重启。', tip:'点右上「⋯」→「重载注册表」。' },
+  { t:'批量恢复', q:'选择模式→两档行有勾选框、勾得上；归档/换类别正常。',
+    j:'选择模式下每行有勾选框；勾上后底部批量条能归档 / 换类别。', tip:'点「选择」，勾 nameplate 与 handle-demo，再点批量条。' },
+  { t:'中文字形/长错误串', q:'结论与「引擎原话」在详情栏折行、不撑破竖线。',
+    j:'长错误串在详情右栏折行；中文字形正常，没有撑破树/列表的竖线。', tip:'选 weather，把壳拉窄到 960 再看。' }
+],
+A10: [
+  { t:'目录计数', q:'多 assistant + 工具 + afterRun 的 run → 目录轮次的计数/工具数按真实 entry 关联，不错位。',
+    j:'目录第 1 条显示「助手 2 · 工具 7 · afterRun 1」，与聊天里的 entry 数一致。', tip:'看目录列与聊天里的计数标签。' },
+  { t:'边界', q:'reset/compaction → 目录与聊天里的边界一致，不冒充用户/assistant。',
+    j:'目录和聊天各有一条边界行，标 reset / compaction，不是用户气泡也不是 assistant 气泡。', tip:'点「边界」探针，看两侧边界行。' },
+  { t:'未读形态', q:'其他客户端写入/工具结果到达 → 未读角标只跟引擎水位，本端不手动刷新也只涨一次。',
+    j:'点两次「引擎写入 1 条」，角标只从 3 涨到 4；第二次不再涨。', tip:'点两次「引擎写入 1 条」。' },
+  { t:'搜索结果', q:'搜出来的是用户看得见的那句话（预览同源），不含内部 state。',
+    j:'结果只列聊天里可见的句子；`pi.usage` / `checkpoint` 这类内部 state 被排除。', tip:'看搜索结果，最后一条是排除样本。' }
+],
+A11: [
+  { t:'正文接上', q:'断流重连时聊天正文从前缀接上（不重复、不跳变、不甩到底部）。',
+    j:'重连后绿色前缀一字未变，黄色后缀接上；重复 0、跳变 0，滚动位置不跳到底部。', tip:'点「断开 → 重连」。' },
+  { t:'PERF 日志', q:'长工具输出下 PERF 日志读数合理（帧数/去重命中/工具卡内存）。',
+    j:'PERF 行有帧数、去重命中、工具卡内存，且没有每帧重建造成的暴涨。', tip:'看 PERF 日志卡。' }
+]
+};
+
+const TABS = [
+  { id:'A1', no:'#80', name:'A1 会话状态机', short:'会话实时状态机',
+    intro:'多段回答、afterRun、杀引擎重连、后台失败不红、完成音一次。场景：slow-stream / 多 yield。' },
+  { id:'A2', no:'#81', name:'A2 工具时间线', short:'工具时间线 / 嵌套树',
+    intro:'已敲定的 #81 方案 12：聚合卡 ⇄ 左侧刻度时间轴；park 三文案、失败分型、截断、换皮、窄窗。场景：nested。' },
+  { id:'A4', no:'#83', name:'A4 忙时投递', short:'忙时投递面板 / 发件箱',
+    intro:'已敲定 #83 方案 07：忙时回车弹意图面板，四去向走右侧账；Ctrl K、Ctrl 2、409 同锚重试。场景：slow-stream。' },
+  { id:'A5', no:'#84', name:'A5 停止 UI', short:'停止 / 收尾 / 台账',
+    intro:'用户亲定 #84 方案 11：五态键 + 范围摘要 + 失败冻结卡 + ⌘. 二级台账。场景：能让 run 跑一阵。' },
+  { id:'A7', no:'#86', name:'A7 压缩', short:'压缩卡 + /compact',
+    intro:'已敲定 #86 方案 20：压缩状态只在输入区底部圆角卡；点卡开配置，输入 /compact 手动压缩。场景：compaction。' },
+  { id:'A8', no:'#87', name:'A8 Usage', short:'用量 / 数据监控',
+    intro:'账单屏迁移边界、回放屏 pi.usage、拉片里的 sleeping 读数。数据面，不猜。' },
+  { id:'A9', no:'#88', name:'A9 扩展注册表', short:'扩展注册表「参考」版',
+    intro:'按 #88 参考版（ext-registry data-p=7）：需重编 amber、已停止灰、崩溃原文、pid、发布历史、重载、批量、折行。' },
+  { id:'A10', no:'#89', name:'A10 目录 / 搜索', short:'目录 / 搜索 / 未读一致性',
+    intro:'#89 先按现状验：目录计数、reset/compaction 边界、未读只跟水位、搜索结果同源。' },
+  { id:'A11', no:'#90', name:'A11 断流重连 · 半', short:'断流重连（半项）',
+    intro:'checklist 里的半个 #90：正文从前缀接上、PERF 日志读数。' }
+];
+
+const TABMAP = Object.fromEntries(TABS.map(t => [t.id, t]));
+const STORE_KEY = 'nousdesk.verify97.v1';
+let store = { votes: {}, tab: 'A1', width: 1280 };
+try {
+  const raw = localStorage.getItem(STORE_KEY);
+  if (raw) store = Object.assign(store, JSON.parse(raw));
+} catch (e) {}
+if (!store.votes) store.votes = {};
+let tab = TABMAP[store.tab] ? store.tab : 'A1';
+let active = 0;
+const votes = store.votes;
+
+const $ = s => document.querySelector(s);
+const $$ = s => Array.from(document.querySelectorAll(s));
+const esc = s => String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const svg = (n, cls) => `<svg class="${cls || 'i'}"><use href="#i-${n}"/></svg>`;
+const totalCount = Object.values(PROBES).reduce((a, x) => a + x.length, 0);
+function save() { try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch (e) {} }
+function voteKey(t, i) { return t + ':' + i; }
+function voted(t, i) { return votes[voteKey(t, i)] || ''; }
+function progress() {
+  let pass = 0, bad = 0, done = 0;
+  for (const t in PROBES) PROBES[t].forEach((_, i) => {
+    const v = voted(t, i); if (v) done++; if (v === 'pass') pass++; if (v === 'bad') bad++;
+  });
+  return { pass, bad, done, total: totalCount };
+}
+function paintProgress() {
+  const p = progress();
+  const pct = Math.round(p.done / p.total * 100);
+  $('#progFill').style.width = pct + '%';
+  $('#progTx').textContent = p.done + ' / ' + p.total;
+  $('#progPct').textContent = pct + '%';
+  $('#progTx').title = '通过 ' + p.pass + ' · 有问题 ' + p.bad;
+}
+
+/* ── 每票的现场状态 ── */
+const S = {};
+const timers = {};
+function clearTimer(k) { if (timers[k]) { clearInterval(timers[k]); clearTimeout(timers[k]); delete timers[k]; } }
+function clearAllTimers() { Object.keys(timers).forEach(clearTimer); }
+
+S.A1 = { mode:'multi', seg:1, run:'streaming', phase:'生成中', net:'up', bgFail:false, fgFail:false,
+  chime:0, msgEnds:0, sent:0, aborted:0, duplicate:0, reconnected:false, nextId:8 };
+S.A2 = { expanded:false, variant:'normal', drawer:false, themeChips:false, session:1, round:1 };
+S.A4 = { busy:true, panel:false, ledger:[], outbox:[], outboxOpen:false, outTab:'outbox', conflict:false,
+  toast:'', session:'Agent 对齐周会', idleLog:false, retry:0, edit:null, input:'再补一条：收尾期间能不能发下一句？',
+  gen:0 };
+S.A5 = { phase:'idle', elapsed:0, scope:false, ledger:false, failNext:false, abortReqs:0, dup:0,
+  partial:true, log:[], freezeRetry:false, width:1280 };
+S.A7 = { card:'idle', used:96400, trig:150000, popover:false, palette:false, input:'', failNext:false,
+  fail:null, fontcheck:false, samples:false, run:false, status:null, history:0 };
+S.A8 = { screen:'billing' };
+S.A9 = { sel:'nameplate', filter:'all', selectMode:false, checked:[], menu:false, toast:'', reloaded:false,
+  batchNote:'' };
+S.A10 = { mode:'counts', unread:3, watermark:3, search:'abort', boundary:false, searched:true, wrote:false };
+S.A11 = { mode:'prefix', split:false, scrollJump:false };
+
+function resetTab(t) {
+  clearAllTimers();
+  if (t === 'A1') S.A1 = { mode:'multi', seg:1, run:'streaming', phase:'生成中', net:'up', bgFail:false,
+    fgFail:false, chime:0, msgEnds:0, sent:0, aborted:0, duplicate:0, reconnected:false, nextId:8 };
+  if (t === 'A2') S.A2 = { expanded:false, variant:'normal', drawer:false, themeChips:false, session:1, round:1, openRun:true, openFail:true };
+  if (t === 'A4') S.A4 = { busy:true, panel:false, ledger:[], outbox:[
+      { id:'o1', tx:'把 check-desk 的负向哨兵再跑一遍', badge:'离线', anchor:'a3f9c2', time:'14:26', kind:'local' },
+      { id:'o2', tx:'收尾期间发的这句先落本机', badge:'本地', anchor:'b71e04', time:'14:29', kind:'local' }
+    ], outboxOpen:false, outTab:'outbox', conflict:false, toast:'', session:'Agent 对齐周会',
+    idleLog:false, retry:0, edit:null, input:'再补一条：收尾期间能不能发下一句？', gen:0 };
+  if (t === 'A5') S.A5 = { phase:'idle', elapsed:0, scope:false, ledger:false, failNext:false, abortReqs:0,
+    dup:0, partial:true, log:[], freezeRetry:false, width:1280 };
+  if (t === 'A7') S.A7 = { card:'idle', used:96400, trig:150000, popover:false, palette:false, input:'',
+    failNext:false, fail:null, fontcheck:false, samples:false, run:false, status:null, history:0 };
+  if (t === 'A8') S.A8 = { screen:'billing' };
+  if (t === 'A9') S.A9 = { sel:'nameplate', filter:'all', selectMode:false, checked:[], menu:false, toast:'',
+    reloaded:false, batchNote:'' };
+  if (t === 'A10') S.A10 = { mode:'counts', unread:3, watermark:3, search:'abort', boundary:false, searched:true, wrote:false };
+  if (t === 'A11') S.A11 = { mode:'prefix', split:false, scrollJump:false };
+}
+
+/* ── 通用渲染 ── */
+function renderTabs() {
+  $('#tabs').innerHTML = TABS.map(t => {
+    let d = 0; PROBES[t.id].forEach((_, i) => { if (voted(t.id, i)) d++; });
+    const n = PROBES[t.id].length;
+    return `<button class="tab ${t.id === tab ? 'on' : ''}" role="tab" aria-selected="${t.id === tab}" data-tab="${t.id}">
+      <span class="no">${t.no}</span><span>${t.name}</span><span class="cnt ${d === n ? 'all' : ''}">${d}/${n}</span></button>`;
+  }).join('');
+}
+function renderProbes() {
+  const t = TABMAP[tab];
+  $('#tabTitle').textContent = t.name + ' · ' + t.short;
+  let done = 0; PROBES[tab].forEach((_, i) => { if (voted(tab, i)) done++; });
+  $('#tabMeta').innerHTML = `<span>${t.no}</span><span>${PROBES[tab].length} 个探针</span>
+    <span class="${done === PROBES[tab].length ? 'ok' : ''}">已勾 ${done}/${PROBES[tab].length}</span>`;
+  $('#tabIntro').textContent = t.intro;
+  $('#probeList').innerHTML = PROBES[tab].map((p, i) => {
+    const v = voted(tab, i);
+    return `<article class="probe ${i === active ? 'on' : ''} ${v === 'pass' ? 'pass' : v === 'bad' ? 'bad' : ''}" data-pi="${i}">
+      <div class="probe-h" data-go="${i}">
+        <span class="num">${String(i + 1).padStart(2, '0')}</span>
+        <h3>${esc(p.t)}</h3>
+        <button class="go" data-go="${i}">现场 ›</button>
+      </div>
+      <p class="quote">${esc(p.q)}</p>
+      <p class="judge"><b>判据：</b>${esc(p.j)}</p>
+      <div class="vote">
+        <button class="${v === 'pass' ? 'on-pass' : ''}" data-vote="pass" data-pi="${i}">✓ 通过</button>
+        <button class="${v === 'bad' ? 'on-bad' : ''}" data-vote="bad" data-pi="${i}">！有问题</button>
+        <span class="st ${v}">${v === 'pass' ? '已记通过' : v === 'bad' ? '已记问题' : '未勾'}</span>
+      </div>
+    </article>`;
+  }).join('');
+  paintProgress();
+}
+function listRows() {
+  const a10 = tab === 'A10';
+  return [
+    { av:'A', color:'#7ba7d7', name:'Agent 对齐周会', pv:'正在核对 inbox 契约…', time:'14:32', unread:3, pin:true },
+    { av:'J', color:'#c9a227', name:'j1900 部署清单', pv:'我：先把 outbox v2 的迁移跑了', time:'14:12', unread:2 },
+    { av:'D', color:'#6b8e6f', name:'Desk-A4 抽屉评审', pv:'12 条待办已拆', time:'昨天' },
+    { av:'W', color:'#9a7fb0', name:'写作 · 周报', pv:'稿子周四发你', time:'昨天' },
+    { av:'N', color:'#5e93c9', name:'Nous 内核 · D1', pv:'steer 还没接线', time:'周一' },
+    { av:'R', color:'#b08a7f', name:'发布 0.3.0', pv:'打包脚本过了', time:'周一' }
+  ].map((r, i) => {
+    const sel = (i === 0 && !a10) || (a10 && i === 0);
+    const unread = (i === 0 && a10) ? S.A10.unread : (r.unread || 0);
+    return `<div class="lrow" aria-current="${sel}" data-sess="${esc(r.name)}">
+      <div class="av" style="background:${r.color}">${r.av}</div>
+      <div class="txt"><div class="nm">${r.pin ? `<span class="pin">${svg('pin','i xs')}</span>` : ''}${esc(r.name)}</div>
+      <div class="pv">${esc(r.pv)}</div></div>
+      <div class="mt"><span>${r.time}</span>${unread ? `<span class="badge">${unread}</span>` : ''}</div>
+    </div>`;
+  }).join('');
+}
+function renderList() {
+  $('#rlist').innerHTML = `<div class="list-h"><div class="search">${svg('search','i sm')}搜索</div>
+      <div class="plus">${svg('plus','i sm')}</div></div>
+    <div class="lrows">${listRows()}</div>
+    <div class="list-f"><span>6 个会话</span><span>置顶 1</span></div>`;
+  $('#tbSess').textContent = S.A4.session || 'Agent 对齐周会';
+}
+function navDefault() {
+  return `<div class="nav-head"><span class="t">你问过的</span><span class="c">按天 · 7 条</span></div>
+    <div class="nav-toggles"><span>折叠旧组</span><span class="on">自动展开</span><span class="on">悬停预览</span></div>
+    <div class="nav-body"><div class="nav-day">
+      <div class="nav-day-h"><span class="cv">▾</span>今天<span class="cnt">3</span></div>
+      <div class="nav-row"><span class="no">1</span><span class="tx">帮我跑一下构建流水线：先 checkout，装依赖，跑测试</span><span class="nav-mark">7</span><span class="nav-mark">{}</span></div>
+      <div class="nav-row on"><span class="no">2</span><span class="tx">sleeping 的那个 CI 好了叫我</span><span class="nav-mark">2</span><span class="nav-dot"></span></div>
+      <div class="nav-row"><span class="no">3</span><span class="tx">忙时发送为什么不能回车？</span><span class="nav-mark">5</span><span class="nav-mark">{}</span></div>
+    </div><div class="nav-day">
+      <div class="nav-day-h"><span class="cv">▾</span>昨天<span class="cnt">2</span></div>
+      <div class="nav-row old"><span class="no">4</span><span class="tx">outbox v2 的锚什么时候换？</span><span class="nav-mark">3</span><span class="nav-dot"></span></div>
+      <div class="nav-row old"><span class="no">5</span><span class="tx">409 拒收之后正文去哪了？</span><span class="nav-mark">1</span></div>
+    </div><div class="nav-day"><div class="nav-day-h"><span class="cv">▸</span>12-08<span class="cnt">2</span></div></div></div>`;
+}
+function navA10() {
+  const b = S.A10.boundary;
+  return `<div class="nav-head"><span class="t">你问过的</span><span class="c">按天 · ${b ? 4 : 3} 条</span></div>
+    <div class="nav-toggles"><span class="on">跟随正文</span><span>悬停预览</span><span>目录不是清单</span></div>
+    <div class="nav-body">
+      <div class="nav-day"><div class="nav-day-h"><span class="cv">▾</span>今天<span class="cnt">${b ? 4 : 3}</span></div>
+        <div class="nav-row on"><span class="no">1</span><span class="tx">跑 check-desk，把 abort 收尾也验了</span><span class="nav-mark">助手 2</span><span class="nav-mark">工具 7</span><span class="nav-mark">↳1</span></div>
+        ${b ? `<div class="nav-row"><span class="no">·</span><span class="tx" style="color:var(--muted)">边界 · reset（不是用户 / 助手）</span><span class="nav-mark">reset</span></div>` : ''}
+        <div class="nav-row"><span class="no">2</span><span class="tx">sleeping 的那个 CI 好了叫我</span><span class="nav-mark">助手 1</span><span class="nav-dot"></span></div>
+        ${b ? `<div class="nav-row"><span class="no">·</span><span class="tx" style="color:var(--muted)">边界 · compaction #128</span><span class="nav-mark">压</span></div>` : ''}
+        <div class="nav-row"><span class="no">3</span><span class="tx">忙时发送为什么不能回车？</span><span class="nav-mark">助手 1</span><span class="nav-mark">工具 2</span></div>
+      </div>
+      <div class="nav-day"><div class="nav-day-h"><span class="cv">▾</span>昨天<span class="cnt">2</span></div>
+        <div class="nav-row old"><span class="no">4</span><span class="tx">outbox v2 的锚什么时候换？</span><span class="nav-mark">3</span><span class="nav-dot"></span></div>
+        <div class="nav-row old"><span class="no">5</span><span class="tx">409 拒收之后正文去哪了？</span><span class="nav-mark">1</span></div>
+      </div>
+    </div>`;
+}
+function renderNav() {
+  if (tab === 'A10') { $('#navcol').innerHTML = navA10(); return; }
+  if (tab === 'A9') {
+    $('#navcol').innerHTML = `<div class="nav-head"><span class="t">扩展</span><span class="c">按类别</span></div>
+      <div class="nav-body">
+        <div class="nav-row on"><span class="no">1</span><span class="tx">注册表 · 全部 14 条</span></div>
+        <div class="nav-row"><span class="no">2</span><span class="tx">需重编 2</span><span class="nav-mark">amber</span></div>
+        <div class="nav-row"><span class="no">3</span><span class="tx">已停止 1</span><span class="nav-mark">灰</span></div>
+        <div class="nav-row"><span class="no">4</span><span class="tx">崩溃 2</span><span class="nav-mark">red</span></div>
+      </div>`;
+    return;
+  }
+  $('#navcol').innerHTML = navDefault();
+}
+
+/* ── 舞台尺寸 / 皮 ── */
+function fit() {
+  const inner = $('#stageinner'), shell = $('#shell');
+  if (!inner || !shell) return;
+  const sw = parseFloat(shell.dataset.w || '1280');
+  const availW = inner.clientWidth - 16;
+  const availH = inner.clientHeight - 16;
+  const s = Math.max(.42, Math.min(availW / sw, availH / 800, 1));
+  shell.style.transform = 'scale(' + s + ')';
+  shell.style.left = Math.max(8, (inner.clientWidth - sw * s) / 2) + 'px';
+  shell.style.top = Math.max(8, (inner.clientHeight - 800 * s) / 2) + 'px';
+  const nb = $('#narrowBtn');
+  nb.textContent = sw === 1280 ? '窄窗 1280' : '窄窗 ' + sw;
+  nb.classList.toggle('on', sw !== 1280);
+}
+function setWidth(w) {
+  store.width = w;
+  $('#shell').dataset.w = String(w);
+  $('#shell').style.width = w + 'px';
+  $('#shell').classList.toggle('narrow', w < 1000);
+  $('#shell').classList.toggle('narrowchat', w < 1000);
+  save();
+  fit();
+}
+function applySkin(name) { $('#shell').dataset.skin = name; $('#skinSel').value = name; }
+
+/* ── 提示 / 场景 ── */
+function scenarioText() {
+  return ({
+    A1:'场景 slow-stream / 多 yield · faux', A2:'场景 nested · faux',
+    A4:'场景 slow-stream · faux（引擎忙）', A5:'场景 慢 run + afterRun · faux',
+    A7:'场景 compaction · faux', A8:'数据面 · 旧 entry + pi.usage + sleeping',
+    A9:'扩展注册表 · 参考版 data-p=7', A10:'目录 / 搜索 / 未读 · 现状', A11:'断流重连 · 半项'
+  })[tab] || '';
+}
+function setHint(t, i) {
+  const p = PROBES[t][i];
+  $('#hintTx').innerHTML = `<b>${esc(p.t)}</b> · ${esc(p.tip)}`;
+  $('#hintRight').textContent = t + ' · 探针 ' + (i + 1) + '/' + PROBES[t].length;
+  $('#scenario').textContent = scenarioText();
+}
+function renderAll() {
+  renderTabs();
+  renderList();
+  renderNav();
+  $('#shell').classList.toggle('regmode', tab === 'A9');
+  renderChat();
+  setHint(tab, active);
+  paintProgress();
+  requestAnimationFrame(fit);
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   每票的聊天区 / 输入区 / 浮层
+   ══════════════════════════════════════════════════════════════════ */
+function chatHead(title, sub, right) {
+  return `<div class="chat-head"><span class="title">${esc(title)}</span>
+    <span class="brief">配置 ›</span><span class="sub">${esc(sub || '')}</span>
+    <span class="grow"></span>${right || ''}</div>`;
+}
+function bubble(who, text, me, extra) {
+  return `<div class="row ${me ? 'me' : ''}"><div class="av">${me ? '我' : 'AI'}</div>
+    <div class="col"><div class="bub">${text}</div>${extra || `<div class="meta-line">${who}</div>`}</div></div>`;
+}
+function composerSimple(text, sendLabel, act, sendAct, placeholder) {
+  return `<div class="well"><div class="composer">
+    <div class="input ${placeholder ? 'ph' : ''}">${esc(text)}</div>
+    <div class="bar"><div class="tools"><span class="ti">${svg('plus','i sm')}</span>
+      <span class="ti off">${svg('folder','i sm')}</span></div><span class="grow"></span>
+      <button class="send" data-act="${sendAct}">${sendLabel}</button></div>
+  </div></div>`;
+}
+
+/* ── A1 ── */
+function renderA1() {
+  const s = S.A1;
+  let body = bubble('14:28', '把 check-desk 的收尾用例逐段讲一遍（slow-stream）', true);
+  if (s.mode === 'multi') {
+    body += bubble('14:28', '第一段：先把 pin 的 12 条跑一遍，确认写进去、重放、404 三条都是绿的。' +
+      (s.seg === 1 && s.run === 'streaming' ? '<span class="cursor"></span>' : ''), false, `<div class="meta-line">14:28 · 第一段</div>`);
+    if (s.seg >= 2) body += bubble('14:28', '第二段：再跑 abort 的收尾，回执 200 不等于终态，等 run 离场。' +
+      (s.run === 'streaming' ? '<span class="cursor"></span>' : ''), false, `<div class="meta-line">14:28 · 第二段</div>`);
+    body += `<div class="a1-acts">
+      <button class="a1-btn pri" data-act="a1-next">${s.seg === 1 ? '接第二段 →' : '结束 run →'}</button>
+      <span class="a1-btn" style="border:0;background:transparent;color:var(--muted)">slow-stream · 每段一个 message_end</span></div>
+      <div class="a1-meter"><span>气泡 <b>${s.seg}</b></span><span>吞并 <b>0</b></span><span>重复 <b>0</b></span>
+      <span>run <b>${s.run}</b></span></div>`;
+  } else if (s.mode === 'afterrun') {
+    body += bubble('14:28', '跑完了：pin 12 条全绿，abort 回执 200，慢 afterRun 还在收尾。', false);
+    body += `<div class="afterrun"><span class="sdot warn"></span><span class="id">↳ task 701 · pi.afterRun</span>
+      <span class="chip warn">收尾中</span><span class="why">答案已落库 · run 70 未 settle</span></div>
+      <div class="a1-acts"><button class="a1-btn pri" data-act="a1-send">发下一句 →</button>
+      <span class="a1-btn" style="border:0;background:transparent;color:var(--muted)">输入区保持可用 = 不提前锁</span></div>
+      ${s.sent ? `<div class="sysline ok">已发第 ${s.sent} 句 · 引擎受理；run 仍 afterRun，没有提前 settle。</div>` : ''}
+      <div class="a1-meter"><span>phase <b>afterRun</b></span><span>已发 <b>${s.sent}</b></span><span>settle <b>false</b></span></div>`;
+  } else if (s.mode === 'reconnect') {
+    body += bubble('14:28', '我先跑工具，再继续生成。', false);
+    body += `<div class="phase-pick">${['生成中','工具执行','sleeping'].map(p =>
+      `<button class="${s.phase === p ? 'on' : ''}" data-act="a1-phase" data-p="${p}">${p}</button>`).join('')}
+      <button class="a1-btn" data-act="a1-kill">kill 引擎</button></div>`;
+    if (s.net === 'down') body += `<div class="sysline warn">连接断开 · 引擎已 kill · 正在重连…</div>`;
+    if (s.reconnected) body += `<div class="sysline ok">重连完成 · GET snapshot seq 1483 · 当前 phase = ${s.phase}</div>`;
+    body += `<div class="a1-meter"><span>气泡 <b>2</b></span><span>重复 <b>0</b></span>
+      <span>错乱完成音 <b>0</b></span><span>快照 seq <b>${s.reconnected ? '1483' : '—'}</b></span></div>`;
+  } else if (s.mode === 'bgfail') {
+    body += bubble('14:28', '主回答已完成：check-desk 全绿。', false);
+    body += `<div class="afterrun ${s.bgFail ? 'bad' : ''}"><span class="sdot ${s.bgFail ? 'gray' : 'warn'}"></span>
+      <span class="id">↳ task 701 · pi.afterRun</span>
+      <span class="chip ${s.bgFail ? 'gray' : 'warn'}">${s.bgFail ? '后台失败 · 不进红条' : '收尾中'}</span>
+      <span class="why">${s.bgFail ? 'hooks exit 1 · 只写日志与灰态' : 'run 70 未 settle'}</span></div>`;
+    if (s.fgFail) body += `<div class="redbar"><b>前台 run 失败</b> · 只有这一种才出红条：HTTP 500 / run error。</div>`;
+    body += `<div class="a1-acts"><button class="a1-btn" data-act="a1-bgfail">让后台任务失败</button>
+      <button class="a1-btn" data-act="a1-fgfail">让前台失败一次</button></div>
+      <div class="a1-meter"><span>红条 <b>${s.fgFail ? 1 : 0}</b></span><span>后台失败 <b>${s.bgFail ? 1 : 0}</b></span></div>`;
+  } else if (s.mode === 'chime') {
+    body += bubble('14:28', '这一轮已经答完；引擎会发三次 message_end（分段 / 收尾 / 完成）。', false);
+    body += `<div class="a1-acts"><button class="a1-btn pri" data-act="a1-finish">跑完这一轮（message_end ×3）</button></div>
+      <div class="a1-meter"><span>message_end <b>${s.msgEnds}</b></span><span>提示音 <b>${s.chime}</b></span>
+      <span>${s.chime === 1 ? '✓ 只响一次' : '—'}</span></div>
+      <div class="chime">🔔 提示音 <b>×${s.chime}</b> <span class="tiny">WebAudio 只在用户点这一下时响</span></div>`;
+  }
+  let right = '';
+  if (s.mode === 'afterrun') right = `<span class="hbtn open">run 70 · afterRun</span>`;
+  if (s.mode === 'multi') right = `<span class="hbtn">${s.run === 'streaming' ? '生成中' : '已完成'}</span>`;
+  const well = s.mode === 'multi'
+    ? composerSimple('接着问…（发送会排队）', '发送', '', 'a1-noop')
+    : composerSimple(s.mode === 'afterrun' ? '好，那第二段讲什么？' : '发给 Nous 的下一句…',
+        s.mode === 'afterrun' ? '发送' : '发送', '', s.mode === 'afterrun' ? 'a1-send' : 'a1-noop');
+  return chatHead('Agent 对齐周会', '#80 · 会话实时状态机', right) +
+    `<div class="cbody">${body}</div>${well}`;
+}
+
+/* ── A2 ── */
+function toolAgg() {
+  const s = S.A2;
+  return `<section class="agg">
+    <div class="agg-h"><b>本轮执行</b><span class="sub">task 70 · 7 次调用 · 2 嵌套</span>
+      <button class="xbtn" data-act="a2-expand">展开全部调用 ›</button></div>
+    <div class="bar"><i class="d" style="width:28.6%"></i><i class="r" style="width:28.6%"></i>
+      <i class="p" style="width:28.6%"></i><i class="b" style="width:14.2%"></i></div>
+    <div class="legend"><span><i style="background:var(--ok)"></i>✓ 2 完成</span>
+      <span><i style="background:var(--accent)"></i>▸ 2 运行</span>
+      <span><i style="background:#e0b062"></i>等待：2 等待</span>
+      <span><i style="background:var(--danger)"></i>✕ 1 需处理</span></div>
+    <div class="chips">
+      <span class="chip run"><i></i>script <em style="font-style:normal;color:var(--faint)">3:28</em></span>
+      <span class="chip done sub"><i></i>└ search <em style="font-style:normal;color:var(--faint)">3.0 s</em></span>
+      <span class="chip run sub"><i></i>└ read <em style="font-style:normal;color:var(--faint)">8 s</em></span>
+      <span class="chip park"><i></i>wait <em style="font-style:normal;color:var(--faint)">14:32</em></span>
+      <span class="chip park"><i></i>join <em style="font-style:normal;color:var(--faint)">1 子</em></span>
+      <span class="chip done"><i></i>bash <em style="font-style:normal;color:var(--faint)">1:02</em></span>
+      <span class="chip bad"><i></i>gate <em style="font-style:normal;color:var(--faint)">blocked</em></span>
+    </div>
+    <div class="park-line"><span>等待：wait 睡到 14:32:00 · 等 ci.done=ci-1</span><span>等待：join 等 1 个子任务（any）</span></div>
+  </section>`;
+}
+function plate(strip, tone, name, tag, args, note, read, out, kids) {
+  return `<div class="plate ${tone}"><div class="strip">${strip}</div>
+    <div class="p-main"><div class="p-h"><b>${name}</b>${tag ? `<span class="tt">${tag}</span>` : ''}
+      <span class="ci">${strip === 'RUN' ? 'running' : strip === 'SLEEP' ? 'sleeping' : strip === 'WAIT' ? 'waiting' : strip === 'BLOCK' ? 'blocked' : 'done'}</span></div>
+      ${args ? `<div class="p-args">${args}</div>` : ''}
+      ${note ? `<div class="p-note">${note}</div>` : ''}
+      ${out ? `<div class="p-out ${strip === 'RUN' || strip === 'BLOCK' ? 'scroll' : ''}">${out}</div>` : ''}
+    </div>
+    <div class="p-read"><div><span>TASK</span><em>70</em></div><div><span>CALL</span><em>c_${name}</em></div>
+      <div><span>DUR</span><em>${strip === 'RUN' ? '3:28' : strip === 'SLEEP' ? '—' : '3.0s'}</em></div>
+      <div><span>BYTES</span><em>${strip === 'BLOCK' ? '0' : '217'}</em></div></div>
+    ${kids ? `<div class="kids">${kids}</div>` : ''}</div>`;
+}
+function timelineFull() {
+  const kid = `<div class="skid"><div class="sk-time">14:28:15</div><div class="sk-dot done"></div>
+    <div class="kid"><div class="strip">DONE</div><div class="p-main"><div class="p-h"><b>search</b><span class="tt">nested</span>
+      <span class="ci">done</span></div><div class="p-args">{ "q": "release-engine", "limit": 5 }</div></div>
+      <div class="p-read"><div><span>TASK</span><em>70</em></div><div><span>CALL</span><em>c_se</em></div>
+      <div><span>DUR</span><em>3.0s</em></div><div><span>BYTES</span><em>42</em></div></div></div></div>`;
+  const kid2 = `<div class="skid"><div class="sk-time">14:28:18</div><div class="sk-dot run"></div>
+    <div class="kid"><div class="strip">RUN</div><div class="p-main"><div class="p-h"><b>read</b><span class="tt">nested</span>
+      <span class="ci">running</span></div><div class="p-args">{ "path": "scripts/check-desk.sh" }</div></div>
+      <div class="p-read"><div><span>TASK</span><em>70</em></div><div><span>CALL</span><em>c_re</em></div>
+      <div><span>DUR</span><em>8s</em></div><div><span>BYTES</span><em>1.2k</em></div></div></div></div>`;
+  return `<div class="tlwrap"><div class="v12bar"><span class="sq"></span><b>12 · 05 聚合卡</b>
+      <span>已展开为 11 的完整时间轴</span><button class="vbtn" data-act="a2-collapse">▾ 折叠成聚合卡</button></div>
+    <div class="tl"><div class="tl-line"></div>
+      <div class="tl-item"><div class="tl-time">14:28:12</div><div class="tl-dot run"></div>
+        ${plate('RUN','', 'script','bash','{ "cmd": "scripts/check-desk.sh", "timeout": 600000, "note": "顶层调用" }',
+          '跑动中 · 输出按提交节奏增长','','step 1: checkout main\nstep 2: install deps\nstep 3: run tests…\nstep 4: pin.write / pin.replay\nstep 5: abort.settling · 等 task 701…', kid + kid2)}</div>
+      <div class="tl-item"><div class="tl-time">14:28:34</div><div class="tl-dot park"></div>
+        ${plate('SLEEP','park', 'wait','park','{ "sleep": { "until": "2026-12-10T14:32:00+08:00", "signals": ["ci.done"] } }',
+          'until 14:32:00 + signals ci.done=ci-1','','（睡眠中，没有输出 —— 合法态，不是失败）')}</div>
+      <div class="tl-item"><div class="tl-time">14:28:36</div><div class="tl-dot park"></div>
+        ${plate('WAIT','park', 'join','park','{ "wait": { "on": "#74", "policy": "any" } }',
+          'waiting on #74 · policy=any','','（等待中，无输出）')}</div>
+      <div class="tl-item"><div class="tl-time">14:28:41</div><div class="tl-dot bad"></div>
+        ${plate('BLOCK','bad', 'bash','gate','{ "cmd": "rm -rf build" }',
+          '[gate_unavailable] 审批扩展不可用（fail-closed）—— 该工具本次未执行','','[gate_unavailable] 审批扩展不可用（fail-closed）\n该工具本次未执行')}</div>
+      <div class="tl-item"><div class="tl-time">14:28:48</div><div class="tl-dot done"></div>
+        ${plate('DONE','done', 'read','','{ "path": "Cargo.toml" }','done · 1.2 s · 88 B','','workspace = true\nmembers = ["crates/*"]')}</div>
+    </div></div>`;
+}
+function a2SimpleCard(kind, open) {
+  if (kind === 'run') return `<div style="margin-left:36px;max-width:660px">
+    <div class="toolcard plain">
+      <div class="agg" data-act="a2-trun" style="cursor:pointer"><div class="agg-h"><b>${open ? '▾' : '▸'} 本轮执行</b>
+        <span class="sub">运行中 · 点抬头收起 / 展开</span><span class="xbtn">${open ? '点抬头收起' : '点抬头展开'}</span></div>
+        <div class="bar"><i class="r" style="width:60%"></i><i class="p" style="width:40%"></i></div>
+        <div class="legend"><span><i style="background:var(--accent)"></i>运行 2</span><span><i style="background:#e0b062"></i>等待 1</span></div></div>
+      <div class="tlwrap" style="display:${open ? 'block' : 'none'}"><div class="v12bar"><span class="sq"></span><b>默认展开</b><span>点正文不折叠 · 正文可选中</span></div>
+        <div class="plate"><div class="strip">RUN</div><div class="p-main"><div class="p-h"><b>bash</b><span class="tt">运行中</span><span class="ci">running</span></div>
+          <div class="p-args">{ "cmd": "cargo test --workspace" }</div>
+          <div class="p-out scroll">${Array.from({length: 14}, (_, i) => 'line ' + (i + 1) + ': test result ok · crates/nousdesk/src/session_state.rs').join('\n')}</div></div>
+          <div class="p-read"><div><span>TASK</span><em>70</em></div><div><span>CALL</span><em>c_ru</em></div><div><span>DUR</span><em>0:41</em></div><div><span>BYTES</span><em>2.1k</em></div></div></div>
+      </div></div>
+    <div class="scrollhint">正文在自己的框里滚（118px）· 点正文只选中文字，不折叠</div></div>`;
+  return `<div style="margin-left:36px;max-width:660px">
+    <div class="toolcard plain">
+      <div class="agg" data-act="a2-tfail" style="cursor:pointer"><div class="agg-h"><b>${open ? '▾' : '▸'} 本轮执行</b>
+        <span class="sub">失败 · 点抬头收起 / 展开</span><span class="xbtn">${open ? '点抬头收起' : '点抬头展开'}</span></div>
+        <div class="bar"><i class="d" style="width:50%"></i><i class="b" style="width:50%"></i></div>
+        <div class="legend"><span><i style="background:var(--ok)"></i>完成 1</span><span><i style="background:var(--danger)"></i>失败 1</span></div></div>
+      <div class="tlwrap" style="display:${open ? 'block' : 'none'}"><div class="v12bar"><span class="sq"></span><b>默认展开</b><span>失败卡一进来就展开</span></div>
+        <div class="plate bad"><div class="strip">BLOCK</div><div class="p-main"><div class="p-h"><b>bash</b><span class="tt">blocked</span><span class="ci">blocked</span></div>
+          <div class="p-args">{ "cmd": "rm -rf build" }</div>
+          <div class="p-out">[gate_unavailable] 审批扩展不可用（fail-closed）</div></div>
+          <div class="p-read"><div><span>TASK</span><em>70</em></div><div><span>CALL</span><em>c_bl</em></div><div><span>DUR</span><em>—</em></div><div><span>BYTES</span><em>0</em></div></div></div>
+      </div></div></div>`;
+}
+function renderA2() {
+  const s = S.A2;
+  let body = bubble('14:28', '帮我跑一下构建流水线，bash 和 search 都可以调', true);
+  body += bubble('14:28', '好，先看仓库状态，再串起来跑', false);
+  if (s.variant === 'defaultopen') {
+    body += a2SimpleCard('run', s.openRun !== false) + a2SimpleCard('fail', s.openFail !== false);
+  } else if (s.variant === 'park') {
+    body += `<div class="tl" style="margin-left:36px"><div class="tl-line"></div>
+      <div class="tl-item"><div class="tl-time">14:32:00</div><div class="tl-dot park"></div>
+        ${plate('SLEEP','park','wait','park','{ "sleep": { "until": "14:32:00", "signals": ["ci.done"] } }','until 14:32:00 + signals ci.done','','（睡眠中，没有输出 —— 合法态）')}</div>
+      <div class="tl-item"><div class="tl-time">14:32:01</div><div class="tl-dot park"></div>
+        ${plate('WAIT','park','join','park','{ "wait": { "on": "#74", "policy": "any" } }','waiting on #74 · policy=any','','（等待中，无输出）')}</div>
+      <div class="tl-item"><div class="tl-time">14:32:02</div><div class="tl-dot park"></div>
+        ${plate('WAIT','park','approval','approval','{ "checkpoint": { "phase": "approval" } }','checkpoint {"phase":"approval"} · 等审批表单','','（等审批表单，不算失败）')}</div>
+    </div>`;
+  } else if (s.variant === 'fail') {
+    body += `<div class="tl" style="margin-left:36px"><div class="tl-line"></div>
+      <div class="tl-item"><div class="tl-time">14:28:41</div><div class="tl-dot bad"></div>
+        ${plate('BLOCK','bad','bash','blocked','{ "cmd": "rm -rf build" }','[gate_unavailable] · fail-closed','','[gate_unavailable] 审批扩展不可用（fail-closed）')}</div>
+      <div class="tl-item"><div class="tl-time">14:28:44</div><div class="tl-dot bad"></div>
+        ${plate('INTERRUPTED','bad','bash','interrupted','{ "cmd": "cargo publish" }','replay=unsafe · 没有重跑','','工具在执行中被中断；replay=unsafe，没有重跑')}</div>
+      <div class="tl-item"><div class="tl-time">14:28:47</div><div class="tl-dot bad"></div>
+        ${plate('ABORTED','bad','bash','aborted','{ "cmd": "sleep 600" }','用户中止','','这一调用被用户中止')}</div>
+      <div class="tl-item"><div class="tl-time">14:28:50</div><div class="tl-dot bad"></div>
+        ${plate('INVALID','bad','bash','invalid_park','{ "sleep": {}, "wait": {} }','违规 park · 终态','','[invalid_park] 同时声明 sleep 与 wait 的 park 非法')}</div>
+    </div>`;
+  } else if (s.variant === 'trunc') {
+    body += `<div style="margin-left:36px;max-width:660px"><div class="plate done"><div class="strip">DONE</div>
+      <div class="p-main"><div class="p-h"><b>bash</b><span class="tt">长输出</span><span class="ci">done</span></div>
+        <div class="p-args">{ "cmd": "cargo test --workspace -- --nocapture" }</div>
+        <div class="p-note">done · 62.4 s · 262 KB · <span style="color:var(--warn)">已截断</span></div>
+        <div class="p-out scroll">${Array.from({length: 18}, (_, i) => 'thread test ' + i + ' ... ok · ...').join('\n')}</div>
+        <div class="scrollhint">正文封顶 256KB · dropped 5,812 B / 63 行 · entry #1,284</div></div>
+      <div class="p-read"><div><span>TASK</span><em>70</em></div><div><span>CALL</span><em>c_ba</em></div><div><span>DUR</span><em>62.4s</em></div><div><span>BYTES</span><em>262K</em></div></div></div></div>`;
+  } else if (s.drawer) {
+    body += `<div style="position:absolute;z-index:8;top:0;right:0;bottom:0;width:390px;background:var(--panel);
+      border-left:1px solid var(--line);box-shadow:-12px 0 30px rgba(0,0,0,.16);padding:10px 12px">
+      <div style="display:flex;align-items:center;gap:7px;margin-bottom:8px"><b style="font-size:12.5px">历史与目录</b>
+        <span class="chip gray">本轮卡 1 张</span><span style="flex:1"></span>
+        <button class="a1-btn" data-act="a2-drawer">×</button></div>
+      <div class="hintline">抽屉打开时只显示这一轮的卡一次，不重复。</div>
+      <div class="toolcard plain" style="margin-left:0"><div class="agg"><div class="agg-h"><b>本轮执行</b>
+        <span class="sub">抽屉里的同一张卡 · 1/1</span></div><div class="bar"><i class="d" style="width:70%"></i><i class="b" style="width:30%"></i></div></div></div>
+      <div class="sysline ok" style="margin-top:8px">计数：本轮聚合卡 1 · 抽屉 1 · 重复 0</div></div>`;
+    body += `<div class="hintline">点「换会话 / 新一轮」→ 时间线回折叠态；再开抽屉，本轮卡仍然只出现一次。</div>`;
+  } else {
+    body += `<div class="toolcard ${s.expanded ? 'open' : ''}">
+      <div style="display:${s.expanded ? 'none' : 'block'}">${toolAgg()}</div>${s.expanded ? timelineFull() : ''}</div>`;
+  }
+  if (s.themeChips) {
+    body += `<div class="a7-samples" style="margin-left:36px">${[['default','默认'],['models','ModelS'],['paper','Editorial'],['cyber','Mcu'],['amber','NightDrive']].map(([k, n]) =>
+      `<button class="a7-sample" data-act="a2-skin" data-skin="${k}">${n}</button>`).join('')}</div>
+      <div class="hintline" style="margin-left:36px">四套皮只换 theme token；竖排钢印用 --text/--panel，深色皮上仍可读。</div>`;
+  }
+  if (s.variant === 'switch') {
+    body += `<div class="a1-acts"><button class="a1-btn pri" data-act="a2-newsession">换会话 / 新一轮</button>
+      <button class="a1-btn" data-act="a2-drawer">打开历史抽屉</button></div>
+      <div class="a1-meter"><span>会话 <b>#${s.session}</b></span><span>轮次 <b>${s.round}</b></span>
+      <span>时间线 <b>${s.expanded ? '展开' : '折叠'}</b></span><span>抽屉 <b>${s.drawer ? '开' : '关'}</b></span></div>`;
+  }
+  body += bubble('14:28', 'sleeping 的那个 CI 好了叫我', true);
+  const well = composerSimple('输入消息…（工具跑动中，发送会排队）', '发送', '', 'a2-noop', true);
+  let right = `<span class="hbtn">${s.expanded ? '时间轴' : '聚合卡'}</span>`;
+  if (s.variant === 'switch') right = `<span class="hbtn open">历史与目录</span>`;
+  return chatHead('跑构建流水线', '#81 · 工具时间线 / 嵌套树' + (s.session > 1 ? ' · 会话 #' + s.session : ''), right) +
+    `<div class="cbody">${body}</div>${well}`;
+}
+
+/* ── A4 ── */
+function a4LedgerHtml() {
+  const rows = S.A4.ledger.slice(-8);
+  if (!rows.length) return `<div class="a4-empty">还没有账。四个去向各走一条，右侧实时加行。</div>`;
+  return rows.map((r, i) => `<div class="a4-li"><span class="w">${String(i + 1).padStart(2, '0')}</span>
+    <span>${esc(r.what)}</span><span class="r">${esc(r.to)}</span></div>`).join('');
+}
+function a4Panel() {
+  const s = S.A4;
+  return `<div class="a4-scrim" data-act="a4-close"></div>
+    <div class="a4-panel" role="dialog" aria-label="忙时投递">
+      <div class="a4-ph"><b>引擎正在生成</b><span class="sub">这条消息怎么走？</span><span class="grow"></span>
+        <span class="chip gray">不是丢失 · 先选去向</span><button class="a1-btn" data-act="a4-close">Esc</button></div>
+      <div class="a4-pbody">
+        <div class="a4-opts">
+          <button class="a4-opt" data-act="a4-follow"><span class="k">⏎</span><span class="t">随后追问（followUp）</span><span class="d">进引擎队列 · queue #N</span></button>
+          <button class="a4-opt off" data-act="a4-steer" title="部署引擎未声明 steer"><span class="k">Alt ⏎</span><span class="t">插话（steer）</span><span class="d">部署引擎灰行 · steer 未声明</span></button>
+          <button class="a4-opt" data-act="a4-local"><span class="k">Tab</span><span class="t">落本机发件箱</span><span class="d">离线也能写 · 第 N 条</span></button>
+          <button class="a4-opt" data-act="a4-keep"><span class="k">Del</span><span class="t">留在输入框</span><span class="d">不改道 · 继续编辑</span></button>
+        </div>
+        <div class="a4-ledger"><div class="lh"><span>右侧账 · 实时</span><span>${s.ledger.length} 条</span></div>${a4LedgerHtml()}</div>
+      </div>
+      <div class="a4-ft"><span>${esc(s.input)}</span><span class="grow"></span>
+        <span class="tiny">Enter 随后追问 · Alt+Enter 插话 · Tab 本机 · Del 留下</span></div>
+    </div>`;
+}
+function a4Outbox() {
+  const s = S.A4;
+  const items = s.outbox.map(o => `<div class="a4-item">
+    <div class="top"><span class="chip gray">${esc(o.badge)}</span><span class="chip gray">${esc(o.anchor)}</span>
+      <span class="tiny">${esc(o.time)}</span></div>
+    ${s.edit === o.id ? `<textarea>${esc(o.tx)}</textarea>` : `<div class="tx">${esc(o.tx)}</div>`}
+    <div class="low"><span>锚 ${esc(o.anchor)}</span><span>·</span><span>${esc(o.time)}</span>
+      <span>·</span><span>${o.kind === 'local' ? '发不出去（引擎未受理）' : '引擎已受理'}</span></div>
+    <div class="acts">${s.edit === o.id
+      ? `<button data-act="a4-save" data-id="${o.id}">保存</button><button data-act="a4-edit" data-id="${o.id}">取消</button>`
+      : `<button data-act="a4-edit" data-id="${o.id}">编辑</button>`}
+      <button class="dgr" data-act="a4-withdraw" data-id="${o.id}">撤回</button></div></div>`).join('');
+  const conflict = s.conflict ? `<div class="a4-item rej">
+    <div class="top"><span class="chip bad">409 拒收</span><span class="chip gray">同锚 ${esc(s.lastAnchor || 'a3f9c2')}</span></div>
+    <div class="tx">queue #1 已存在；正文回填，不落第二条。</div>
+    <div class="low"><span>重试 ${s.retry} 次</span><span>·</span><span>落库新条 0</span></div>
+    <div class="acts"><button data-act="a4-retry">同锚重试</button></div></div>` : '';
+  return `<div class="a4-drawer">
+    <div class="a4-dh"><b>发件箱</b><span class="chip gray">${s.outbox.length} 条</span><span class="grow"></span>
+      <button data-act="a4-outbox">×</button></div>
+    <div class="a4-tabs"><button class="${s.outTab === 'outbox' ? 'on' : ''}" data-act="a4-tab" data-t="outbox">发件箱 ${s.outbox.length}</button>
+      <button class="${s.outTab === 'engine' ? 'on' : ''}" data-act="a4-tab" data-t="engine">引擎队列 ${s.ledger.filter(x => x.to.startsWith('queue')).length}</button></div>
+    <div class="a4-dbody">${s.outTab === 'engine'
+      ? (s.ledger.filter(x => x.to.startsWith('queue')).length
+          ? s.ledger.filter(x => x.to.startsWith('queue')).map(x => `<div class="a4-item"><div class="top"><span class="chip acc">${esc(x.to)}</span></div><div class="tx">${esc(x.what)}</div></div>`).join('')
+          : `<div class="a4-empty">引擎队列为空。忙时按 Enter 走 followUp 才会进这里。</div>`)
+      : items}
+      ${s.outTab === 'outbox' ? conflict : ''}
+      ${s.outTab === 'outbox' && !s.outbox.length && !s.conflict ? `<div class="a4-empty">发件箱清空（撤回就是当场消失）。</div>` : ''}
+      ${s.outTab === 'outbox' ? `<div class="hintline" style="margin-top:6px">本机条目 = 离线/本地/发不出去；锚前 6 位 + 钟点。编辑进抽屉，撤回当场消失。</div>` : ''}
+    </div></div>`;
+}
+function renderA4() {
+  const s = S.A4;
+  let body = bubble('14:28', '发一句慢答的：把 check-desk 的收尾用例逐段讲。', true);
+  body += bubble('14:28', '第一段正在生成…<span class="cursor"></span>', false);
+  body += `<div class="hintline">引擎忙 · 输入框里的这句还没交出去。<b>Enter</b> 先弹面板，不会静默丢。</div>`;
+  body += `<div class="a1-acts"><button class="a1-btn" data-act="a4-open">忙时回车（弹面板）</button>
+    <button class="a1-btn" data-act="a4-idle">模拟闲时</button>
+    <button class="a1-btn" data-act="a4-409">模拟 409 后</button>
+    <button class="a1-btn" data-act="a4-outbox">发件箱 Ctrl+2</button></div>`;
+  if (s.idleLog) body += `<div class="a4-idlelog">[ctrl+k] 没有在生成 · 不弹面板</div>`;
+  if (s.conflict) body += `<div class="sysline bad">409 拒收 · 正文已回填输入框 · 同锚重试不落第二条</div>`;
+  const composer = `<div class="well"><div class="composer">
+    <div class="input"><div class="a4-inputline"><input id="a4-input" value="${esc(s.input)}" autocomplete="off"
+      spellcheck="false" placeholder="忙时也先写，Enter 再选去向"></div></div>
+    <div class="bar"><div class="tools"><span class="ti">${svg('plus','i sm')}</span><span class="ti off">${svg('folder','i sm')}</span></div>
+      <span class="grow"></span>
+      <button class="stopkey" data-act="a4-stop" style="margin-right:5px">■ 停止</button>
+      <button class="send" data-act="a4-ask">追问 <span class="kbd" style="font-size:8px">Ctrl⏎</span></button></div>
+    <div class="hintline" style="font-size:9px;margin-bottom:2px">忙时：Enter 弹面板 · Ctrl+2 发件箱 · Ctrl+K 面板/日志</div>
+  </div></div>`;
+  let right = `<span class="stat">生成中 · 忙</span>
+    <button class="hbtn open" data-act="a4-outbox">发件箱 <b class="n">${s.outbox.length}</b></button>`;
+  return chatHead('Agent 对齐周会', '#83 · 忙时投递 / 本地发件箱', right) +
+    `<div class="cbody">${body}</div>${composer}${s.panel ? a4Panel() : ''}${s.outboxOpen ? a4Outbox() : ''}
+     ${s.toast ? `<div class="a4-toast">${esc(s.toast)}</div>` : ''}`;
+}
+
+/* ── A5 ── */
+function mmss(sec) { return '0:' + String(Math.max(0, sec)).padStart(2, '0'); }
+function a5Key() {
+  const p = S.A5.phase;
+  if (p === 'requesting') return { t:'停止中', cls:'warn', dis:true, spin:true };
+  if (p === 'settling') return { t:'收尾 ' + mmss(S.A5.elapsed), cls:'warn', dis:true, spin:false };
+  if (p === 'stopped') return { t:'发送', cls:'ok', dis:false, spin:false };
+  if (p === 'failed') return { t:'↻ 重试停止', cls:'bad', dis:false, spin:false };
+  return { t:'■ 停止', cls:'', dis:false, spin:false };
+}
+function a5Chip() {
+  const p = S.A5.phase;
+  if (p === 'requesting') return `<span class="a5-chip"><span class="sdot warn"></span>请求中 · 等回执</span>`;
+  if (p === 'settling') return `<span class="a5-chip"><span class="sdot warn"></span>收尾中 ${mmss(S.A5.elapsed)}</span>`;
+  if (p === 'stopped') return `<span class="a5-chip ok"><span class="sdot ok"></span>已停止 · run 离场</span>`;
+  if (p === 'failed') return `<span class="a5-chip"><span class="sdot bad"></span>停止失败 · 502</span>`;
+  if (p === 'continuing') return `<span class="a5-chip"><span class="sdot warn"></span>继续跑 · 可停止</span>`;
+  return `<span class="a5-chip"><span class="sdot warn"></span>可停止 · 0:52</span>`;
+}
+function a5Scope() {
+  const s = S.A5;
+  const settled = ['requesting','settling','stopped'].includes(s.phase);
+  const g1 = s.phase === 'stopped' ? '已停止 · run 离场' : s.phase === 'requesting' ? '请求已发出'
+    : s.phase === 'failed' ? '502 · 没送达' : s.phase === 'settling' ? '收尾中 ' + mmss(s.elapsed) : '可停止 · 0:52';
+  const g1cls = s.phase === 'stopped' ? 'ok' : s.phase === 'failed' ? 'bad' : 'warn';
+  const sum = s.phase === 'stopped' ? 'run 70 已停止 · 半截 184 字已留 · 排队 2 条已结算'
+    : s.phase === 'failed' ? 'abort 502 · 范围没变 · 先决定重试还是让它跑'
+    : '会停 run 70 + task 701 · 停不了 task 88 · 排队 2 条';
+  return `<div class="a5-scope"><button class="a5-sum" data-act="a5-scope" aria-expanded="${s.scope}">
+      <span class="sdot ${g1cls}"></span><span class="tx">${sum}</span><span class="chev">${s.scope ? '▾' : '▸'}</span></button>
+    ${s.scope ? `<div class="a5-groups">
+      <div class="a5-g"><div class="a5-gh"><span>▾</span><span class="t">这一轮</span><span class="id">run 70</span><span class="grow"></span>
+        <span class="st"><span class="sdot ${g1cls}"></span>${g1}</span><span class="act">${s.phase === 'stopped' ? '—' : '停止'}</span></div>
+        <div class="a5-gb"><div class="a5-row"><span class="k">范围</span><span>run 70 + 它的 <code>run.afterRun</code> 列；范围由引擎回答，Desk 不遍历父子。</span></div>
+        <div class="a5-note">半截 184 字已落库 · 停止不清聊天 · 重复点击不产生新语义。</div></div></div>
+      <div class="a5-g"><div class="a5-gh"><span>▾</span><span class="t">跑完之后</span><span class="id">task 701 · pi.afterRun</span><span class="grow"></span>
+        <span class="st"><span class="sdot warn"></span>随这一轮</span><span class="act">随 run</span></div>
+        <div class="a5-gb"><div class="a5-row"><span class="k">701</span><span>hooks 还在收尾；答已落库、会话仍忙。same Stop 会连它一起停，不单独发一次 abort。</span></div></div></div>
+      <div class="a5-g"><div class="a5-gh"><span class="lock">⌑</span><span class="t">后台常驻</span><span class="id">task 88</span><span class="grow"></span>
+        <span class="st gray">停不了</span><span class="act off">—</span></div>
+        <div class="a5-gb"><div class="a5-row gray"><span class="k">88</span><span>巡检脚本 · background · running</span></div>
+        <div class="a5-why"><span class="sdot gray"></span><span><b>灰的判据：</b><code>backgroundTasks.abort = false</code> —— 看得见、投得进，不等于停得掉。</span></div></div></div>
+      <div class="a5-g"><div class="a5-gh"><span>▾</span><span class="t">排队输入</span><span class="id">pi.inbox · 2</span><span class="grow"></span>
+        <span class="st"><span class="sdot ${settled ? 'ok' : 'warn'}"></span>${settled ? '2 条已结算' : '等这一轮'}</span><span class="act">${settled ? '撤回 / 保留' : '按 onAbort'}</span></div>
+        <div class="a5-gb"><div class="a5-row"><span class="k">#1</span><span>followUp「再跑一次 --only pin」· <code>onAbort: withdraw</code> → ${settled ? '已撤回，不进下一轮' : '停止时撤回'}</span></div>
+        <div class="a5-row"><span class="k">#2</span><span>steer「顺便看一眼 409 那条」· <code>onAbort: keep</code> → ${settled ? '保留，下一轮作答' : '停止时保留'}</span></div>
+        <div class="a5-note">两条结果不同，所以停止前就能看见它们分别去哪；撤回的不留气泡、不产生第二次回答。</div></div></div>
+    </div>` : ''}</div>`;
+}
+function a5Ledger() {
+  const s = S.A5;
+  const run = s.phase === 'requesting' ? '运行中 · abort 在飞' : s.phase === 'settling' ? '收尾中 · abortRequested'
+    : s.phase === 'stopped' ? '已离场' : s.phase === 'failed' ? '运行中 · abort 失败' : '运行中 · 0:52';
+  return `<div class="a5-scrim" data-act="a5-closeledger"></div>
+    <div class="a5-sheet"><div class="a5-sh"><div><div class="t">运行台账</div>
+      <div class="s">#84 当前会话 · 只读 · seq 1483 · 点外面或 Esc 收起</div></div>
+      <button data-act="a5-ledger">×</button></div>
+    <div class="a5-sb"><div class="a5-lh"><span>对象</span><span>状态</span><span style="text-align:right">操作</span></div>
+      <div class="a5-lr"><span class="id">run 70</span><span class="st"><span class="sdot warn"></span>${run}</span><span class="op">等终态</span></div>
+      <div class="a5-lr"><span class="id">task 701</span><span class="st">pi.afterRun · hooks</span><span class="op">随 run</span></div>
+      <div class="a5-lr"><span class="id">task 71</span><span class="st">pi.tool · wait ci.done</span><span class="op">随 run</span></div>
+      <div class="a5-lr gray"><span class="id">task 88</span><span class="st">background · running</span><span class="op">停不了</span></div>
+      <div class="a5-why"><b>task 88 灰：</b><code>backgroundTasks.abort=false</code> · observe / signal 亮 ≠ abort 亮</div>
+      ${s.phase === 'failed' ? `<div class="a5-lr"><span class="id">abort</span><span class="st" style="color:var(--danger)">失败 · 502 network</span><span class="op">重试（见卡片）</span></div>` : ''}
+      <div class="a5-lsep">SUBMISSIONS / PI.INBOX</div>
+      <div class="a5-lr"><span class="id">#1 followUp</span><span class="st">${['requesting','settling','stopped'].includes(s.phase) ? '已撤回 · onAbort withdraw' : '队列中 · onAbort withdraw'}</span><span class="op">${['requesting','settling','stopped'].includes(s.phase) ? '不再排队' : '随停止撤回'}</span></div>
+      <div class="a5-lr"><span class="id">#2 steer</span><span class="st">${['requesting','settling','stopped'].includes(s.phase) ? '保留 · 下一轮答' : '队列中 · onAbort keep'}</span><span class="op">${['requesting','settling','stopped'].includes(s.phase) ? 'keep' : '留下'}</span></div>
+    </div>
+    <div class="a5-sf"><div>停止只有一个入口（输入区右下那颗键）；这里只有「恢复同一次 abort」。</div>
+      <div style="color:var(--faint)">跨会话只到 busy 粒度：GET /v1/sessions 给 busy，live 只在 per-session snapshot 里。</div></div></div>`;
+}
+function a5Freeze() {
+  return `<div class="a5-freeze"><div class="a5-fcard" role="alertdialog" aria-label="停止失败">
+    <div class="a5-kick"><span class="dot"></span>ABORT · FAILED · ATTEMPT 1</div>
+    <div class="a5-ftitle">停止没送达</div>
+    <div class="a5-fsub">引擎没收到这次 abort；这一轮还在跑，半截正文还在长。下面的范围是刚才那一下本来会停的东西。</div>
+    <div class="a5-ferr">POST /v1/sessions/84/abort → 502<div class="p">{"error":"upstream reset"}</div>
+      <div class="why">引擎原话，不翻译。</div></div>
+    <div class="a5-fscope"><span class="sct">这一下会停什么</span>
+      <div><span class="bx on">✓</span><span class="id">run 70</span><span>半截 184 字保留</span></div>
+      <div><span class="bx on">✓</span><span class="id">task 701</span><span>pi.afterRun · 随 run</span></div>
+      <div class="gray"><span class="bx"></span><span class="id">task 88</span><span>background · abort=false</span></div></div>
+    <div class="a5-facts"><button class="a5-fbtn red" data-act="a5-retry">原样再发一次<small>同一个 abort · 不带新字段</small></button>
+      <button class="a5-fbtn" data-act="a5-letrun">让它跑完<small>放弃停止 · 保留 running</small></button></div>
+    <div class="a5-ffoot">重放幂等 · 引擎回第一次的回执 · 不是「网络异常，请稍后再试」</div>
+  </div></div>`;
+}
+function renderA5() {
+  const s = S.A5, k = a5Key();
+  let body = bubble('12:03', '跑一遍 check-desk，把 abort 那几条也验了。慢 afterRun 也算上。', true);
+  body += `<div class="toolcard plain" style="margin-left:36px"><div class="agg"><div class="agg-h"><b>bash</b>
+    <span class="sub">scripts/check-desk.sh · ${s.phase === 'stopped' ? 'done' : 'running'}</span></div>
+    <div class="p-out" style="max-height:44px">OK pin.write / pin.replay
+RUN abort.settling · 等 task 701 hooks…</div></div></div>`;
+  const partial = s.phase === 'settling' || s.phase === 'stopped' || s.partial;
+  body += bubble('12:04', '跑 check-desk：pin 那 12 条过了，abort 的收尾用例正在跑。' +
+    (partial ? `<span class="a5-part">半截 184 字 · 已落库为 <code>pi.assistant</code> / <code>user_cancel</code></span>` : ''), false);
+  body += `<div class="afterrun"><span class="sdot warn"></span><span class="id">↳ task 701 · pi.afterRun</span>
+    <span class="chip warn">${s.phase === 'stopped' ? '已随 run 离场' : '收尾中'}</span>
+    <span class="why">答已落库 · 会话仍忙</span></div>`;
+  body += `<div class="a5-log">[abort] POST count = ${s.abortReqs} · 重复点击 ${s.dup} 次 · 第二个请求 ${s.dup} 条${s.phase === 'failed' ? ' · retry=同锚' : ''}</div>`;
+  body += `<div class="a1-acts"><button class="a1-btn ${s.failNext ? 'pri' : ''}" data-act="a5-502">${s.failNext ? '已武装：下一次 abort 回 502' : '下一次 abort 502'}</button>
+    <button class="a1-btn" data-act="a5-fast">快进到终态</button></div>`;
+  if (s.phase === 'stopped') body += `<div class="a5-ev"><span class="sdot ok"></span>
+    <span>run 70 离场 · <code>pi.assistant</code> 已落库（<code>user_cancel</code>）· 回执 200 只代表送达</span></div>`;
+  let right = `<span class="hbtn" data-act="a5-ledger">运行台账 <span class="kbd">⌘.</span></span>`;
+  const well = `<div class="well"><div class="composer ${k.dis ? 'locked' : ''}">
+    <div class="input ph">${k.dis ? '停止在飞 / 收尾中，输入暂存（Enter 先锁着）' : '发给 Nous 的下一句…'}</div>
+    <div class="bar"><div class="tools"><span class="ti">${svg('plus','i sm')}</span><span class="ti off">${svg('folder','i sm')}</span></div>
+      <span class="grow"></span><button class="stopkey ${k.cls}" data-act="a5-stop" ${k.dis ? 'disabled' : ''}>
+      ${k.spin ? '<span class="spin"></span>' : ''}${k.t}</button></div>
+    <div class="hintline" style="font-size:9px;color:${k.cls === 'warn' ? 'var(--warn)' : 'var(--faint)'}">
+      ${s.phase === 'settling' ? '回执 ≠ 终态 · 收尾期间点键无反应' : s.phase === 'stopped' ? '半截 184 字已留 · 可发下一句' : '回执 ≠ 终态 · 终态看 live.run 离场'}
+      · <span data-act="a5-fast" style="cursor:pointer;text-decoration:underline">快进</span></div>
+  </div></div>`;
+  return chatHead('#84 停止与后台任务', '#84 · run 70 · seq 1483', a5Chip() + right) +
+    `<div class="cbody">${body}</div>${a5Scope()}${well}
+     ${s.ledger ? a5Ledger() : ''}${s.phase === 'failed' ? a5Freeze() : ''}`;
+}
+
+/* ── A7 ── */
+function a7CardHtml() {
+  const s = S.A7;
+  let tone = '', ic = '⟳', title = '自动压缩', sub = '触发点 150k', note = '还差 53.6k', num = '96.4k / 150k', pct = 64;
+  if (s.card === 'running') { tone = ''; ic = '<span class="dot"></span>'; title = '压缩中'; sub = 'task 741 · attempt 1'; note = '摘要中 62%'; num = '96.4k → ?'; pct = 62; }
+  else if (s.card === 'failed') { tone = 'bad'; ic = '✕'; title = '压缩失败'; sub = s.fail ? s.fail.code : 'context too long'; note = '保留到下一次成功摘要 · 自动已暂停'; num = '96.4k / 150k'; pct = 100; }
+  else if (s.card === 'done') { tone = 'ok'; ic = '✓'; title = '上下文已压缩'; sub = '摘要 #1284 · firstKept #1290'; note = '边界 #1283 → #1284'; num = '24.3k / 150k'; pct = 16; }
+  else if (s.card === 'blocked') { tone = 'warn'; ic = '‖'; title = '压缩阻塞（blocking）'; sub = '引擎判定 · blocking=true'; note = '这一轮生成在等它'; num = '96.4k / 150k'; pct = 100; }
+  else if (s.card === 'pending') { title = '自动压缩'; sub = '待触发 · 触发点 150k'; note = '还差 53.6k · 引擎判定'; num = '96.4k / 150k'; pct = 64; }
+  return `<button class="p20" data-tone="${tone}" data-act="a7-card" aria-expanded="${s.popover}">
+    <span class="ic">${ic}</span><b>${title}</b><span class="sub">${sub}</span>
+    <span class="ub"><i style="width:${pct}%"></i><span class="mk" style="left:100%"></span></span>
+    <span class="num">${num}</span><span class="note">${note}</span>
+    <span class="cfg">${s.popover ? '▾' : '▸'} 配置</span></button>`;
+}
+function a7Cfg() {
+  const s = S.A7;
+  return `<div class="cfgpop"><div class="ch">${svg('gear','i xs')}<b>自动压缩设置</b>
+    <span class="mono">session #86</span><button class="x" data-act="a7-card">×</button></div>
+    <div class="cb">
+      <div class="cfg-row"><span class="k">自动压缩</span><label class="tgl"><input type="checkbox" checked disabled>
+        <span>开</span></label><span class="cfg-hint">到点自动跑；失败后暂停，等一次成功摘要</span></div>
+      <div class="cfg-row"><span class="k">触发方式</span><div class="seg2"><button class="on">Token 阈值</button><button>轮数阈值</button></div>
+        <span class="cfg-hint">按上下文 token 数</span></div>
+      <div class="cfg-row"><span class="k">触发点</span><span class="mono" style="font-size:10px">150k</span>
+        <span class="cfg-hint">滑到 150k · 全局设置无端点，只改会话值</span></div>
+      <div class="usebar"><i style="width:64%"></i><span class="mk" style="left:100%"></span></div>
+      <div class="uselabel"><span>当前 96.4k</span><span>窗口 200k</span></div>
+      <div class="cfg-hint">还差 53.6k 到触发点 · 引擎判定，Desk 只观察</div>
+      ${s.fail ? `<div class="rg-err" style="margin-top:7px;border-color:var(--danger-soft)">
+        <b style="color:var(--danger-fg)">写入失败 · patch 400</b>
+        {"error":"context too long","code":"patch_write_failed","status":400}</div>` : ''}
+      <div style="margin-top:7px;border-top:1px solid var(--line-soft);padding-top:5px">
+        <div class="cfg-row"><span class="k">最近压缩</span><span class="cfg-hint">${s.history ? s.history + ' 条 · 最近成功 #1284' : '还没有压缩记录'}</span></div>
+        <div class="cfg-hint">到触发点或 /compact 后会出现</div></div>
+    </div>
+    <div class="cfgp"><kbd>/compact</kbd><span>手动压缩（没有按钮）</span><span class="r">${s.fail ? '<span class="bad">失败保留到成功摘要</span>' : '会话级'}</span></div></div>`;
+}
+function a7Palette() {
+  const cmds = [
+    ['/compact','立即压缩当前上下文（手动触发，走引擎）','手动 · 不阻塞'],
+    ['/compact status','打印用量、触发点、运行、边界与 firstKept','只读'],
+    ['/compact config','打开自动压缩设置（触发点 / 模式 / 开关）','会话级'],
+    ['/compact retry','有失败记录时再试一次；成功摘要才清失败','需失败记录'],
+    ['/compact help','列出这几个命令','—']
+  ];
+  return cmds.map(([n, d, a]) => `<div class="cmdrow" data-act="a7-cmd" data-cmd="${n}">
+    <span class="n">${n}</span><span class="d">${d}</span><span class="a">${a}</span></div>`).join('');
+}
+function a7Status() {
+  const s = S.A7;
+  if (!s.status) return '';
+  return `<div class="a7-commandlog ${s.status.tone || ''}">${esc(s.status.text)}</div>`;
+}
+function renderA7() {
+  const s = S.A7;
+  let body = bubble('14:28', '把 compaction 的观察面收一下，别把压缩写进标题栏。', true);
+  body += bubble('14:28', '好，压缩状态只留在输入区那张卡里。', false);
+  body += `<div class="toolcard plain" style="margin-left:36px"><div class="agg"><div class="agg-h"><b>本轮执行</b>
+    <span class="sub">task 70 · 3 次调用 · 0 嵌套</span><span class="xbtn">展开全部调用 ›</span></div>
+    <div class="bar"><i class="d" style="width:66%"></i><i class="r" style="width:34%"></i></div>
+    <div class="chips"><span class="chip done"><i></i>search</span><span class="chip done"><i></i>read</span><span class="chip run"><i></i>bash</span></div></div></div>`;
+  if (s.fontcheck) {
+    body += `<div class="fontcheck"><h4>字体 / HiDPI 检查（真机肉眼）</h4>
+      <div class="fr"><span class="w">Inter 400 · 13</span><span class="s" style="font-weight:400">上下文压缩摘要 · NousDesk</span><span class="c">正文</span></div>
+      <div class="fr"><span class="w">Inter 500 · 14</span><span class="s" style="font-weight:500">上下文压缩摘要 · NousDesk</span><span class="c">标题</span></div>
+      <div class="fr"><span class="w">Inter 600 · 12.5</span><span class="s" style="font-weight:600;font-size:12.5px">上下文压缩摘要 · NousDesk</span><span class="c">强调</span></div>
+      <div class="fr"><span class="w">CJK 13</span><span class="s" style="font-size:13px">压缩不删 entry · 边界 #1283 → #1284</span><span class="c">中文</span></div>
+      <div class="ime">shōu wěi <u>shouwei</u> · 组字下划线贴着基线</div>
+      <div class="cfg-hint" style="margin-top:4px">真机再看：输入法候选框是否贴着输入框、HiDPI 下 1px 分隔线是否糊。</div></div>`;
+  }
+  if (s.samples) {
+    body += `<div class="a7-samples">
+      <span class="a7-sample">◌ 待触发 · 中性</span>
+      <span class="a7-sample" data-tone="warn">‖ 阻塞 · 琥珀</span>
+      <span class="a7-sample" data-tone="bad">✕ 失败 · 红</span>
+      <span class="a7-sample" data-tone="ok">✓ 已压缩 · 绿勾</span></div>
+      <div class="a1-acts"><button class="a1-btn pri" data-act="a7-path" data-p="ok">成功路径 /compact</button>
+        <button class="a1-btn" data-act="a7-path" data-p="fail">失败路径 /compact</button>
+        <button class="a1-btn" data-act="a7-path" data-p="block">阻塞（琥珀）</button>
+        <button class="a1-btn" data-act="a7-path" data-p="pending">待触发</button></div>
+      <div class="hintline" style="margin-left:36px">点这些按钮或直接敲 /compact，看实际卡片跟着换底色。</div>`;
+  }
+  body += a7Status();
+  const well = `<div class="well"><div class="cgroup">
+    ${s.popover ? a7Cfg() : ''}
+    <div class="cmdpal" id="a7-pal" ${s.palette ? '' : 'hidden'}>${a7Palette()}</div>
+    ${a7CardHtml()}
+    <div class="composer"><div class="a7-inputline"><input id="a7-input" value="${esc(s.input)}" autocomplete="off" spellcheck="false"
+      placeholder="接着问 · 敲 / 看命令"></div>
+      <div class="bar"><div class="tools"><span class="ti">${svg('plus','i sm')}</span><span class="ti off">${svg('folder','i sm')}</span></div>
+        <span class="grow"></span><span class="send" data-act="a7-send">发送</span></div>
+      <div class="hintline" style="font-size:9px">手动压缩：<span class="mono">/compact</span> · <span class="kbd">Ctrl+↵</span> · 点卡开设置</div>
+    </div></div></div>`;
+  return chatHead('Desk-A7 · 压缩观察面', '#86 · 用量 96.4k / 200k', `<span class="hbtn">历史 74</span>`) +
+    `<div class="cbody">${body}</div>${well}`;
+}
+
+/* ── A8 ── */
+function renderA8() {
+  const s = S.A8;
+  const tabs = `<div class="a8-tabs">${[['billing','账单屏'],['replay','回放屏'],['sleep','睡着的任务']].map(([k, n]) =>
+    `<button class="${s.screen === k ? 'on' : ''}" data-act="a8-screen" data-s="${k}">${n}</button>`).join('')}</div>`;
+  let body = '';
+  if (s.screen === 'billing') {
+    body = `<h3>用量 / 账单</h3><p class="lede">有会话 entry 但整段用量为零时，不能写成「消费为 0」—— 那是旧数据迁移过来的。</p>
+      <div class="a8-zero"><b>用量数据从迁移起算</b><span>· 旧 entry 42 条 · 没有 pi.usage 文档</span></div>
+      <div class="a8-card"><h4>Agent 对齐周会</h4><div class="a8-kv">
+        <span class="k">entries</span><span class="v"><b>42</b> 条（迁移前 38 · 迁移后 4）</span>
+        <span class="k">input tokens</span><span class="v"><b>0</b> · 无 pi.usage</span>
+        <span class="k">output tokens</span><span class="v"><b>0</b> · 无 pi.usage</span>
+        <span class="k">cost</span><span class="v"><b>—</b>（不猜）</span>
+        <span class="k">起算点</span><span class="v"><b>2026-11-18 迁移</b> · 之后的 run 才开始记</span></div>
+        <div class="a8-note">判据：屏幕出现「用量数据从迁移起算」，不是「消费为 0」。</div></div>`;
+  } else if (s.screen === 'replay') {
+    body = `<h3>回放屏 · 用量区块</h3><p class="lede">带 pi.usage 文档的会话，回放时用量应原样显示，不从 entry 反推。</p>
+      <div class="a8-card"><h4>跑构建流水线 · run 70</h4><div class="a8-kv">
+        <span class="k">source</span><span class="v"><b>pi.usage</b> · entry #1284</span>
+        <span class="k">input</span><span class="v"><b>18,420</b> tokens</span>
+        <span class="k">output</span><span class="v"><b>3,816</b> tokens</span>
+        <span class="k">total</span><span class="v"><b>22,236</b> tokens</span>
+        <span class="k">cost</span><span class="v"><b>$0.0142</b> · 按 pi.usage 的计价字段</span></div>
+        <div class="a8-chart">${[22, 48, 31, 64, 41, 72, 55, 83, 62, 91, 74, 96].map(h => `<i style="height:${h}%"></i>`).join('')}</div>
+        <div class="a8-note">判据：回放屏有 input/output/total/cost 四项，且注明来自 pi.usage。</div></div>`;
+  } else {
+    body = `<h3>拉片 · 睡着的任务</h3><p class="lede">有 sleeping 任务的引擎，拉片要给「睡着的任务」读数，而不是只画一条空闲。</p>
+      <div class="a8-card"><h4>睡着的任务 · 2</h4>
+        <table class="a8-table"><thead><tr><th>task</th><th>kind</th><th>until</th><th>signals</th><th>状态</th></tr></thead><tbody>
+          <tr><td class="mono">task 71</td><td>pi.tool</td><td class="mono">14:32:00</td><td class="mono">ci.done=ci-1</td><td>sleeping</td></tr>
+          <tr><td class="mono">task 74</td><td>pi.afterRun</td><td class="mono">14:36:12</td><td class="mono">hooks</td><td>sleeping</td></tr>
+        </tbody></table>
+        <div class="a8-kv" style="margin-top:7px"><span class="k">最近唤醒</span><span class="v"><b>14:32:00</b> · 还在等 ci.done</span>
+          <span class="k">readings</span><span class="v"><b>2 睡着 / 1 运行 / 0 失败</b></span></div>
+        <div class="a8-note">判据：拉片里能看到「睡着的任务」这个读数区，不是把 sleeping 当空闲。</div></div>`;
+  }
+  return chatHead('数据 · 用量与拉片', '#87 · Usage / 数据监控', `<span class="hbtn">${s.screen === 'billing' ? '账单' : s.screen === 'replay' ? '回放' : '拉片'}</span>`) +
+    `<div class="a8-page">${tabs}<div class="a8-body">${body}</div></div>`;
+}
+
+/* ── A9 ── */
+const KERNEL_PROTO = 4;
+const EXT = [
+  { n:'nameplate', cat:'界面', p:3, st:'running', pid:4844, loaded:true, sum:'按会话标题自动起名牌',
+    err:'handshake rejected: extension declares PROTOCOL 3, kernel speaks 4 — rebuild required', hist:['v0.4.1','v0.4.0','v0.3.9'] },
+  { n:'metrics', cat:'工具', p:3, st:'running', pid:4852, loaded:true, sum:'把 run 的耗时画成读数',
+    err:'handshake rejected: extension declares PROTOCOL 3, kernel speaks 4 — rebuild required', hist:['v0.2.6','v0.2.5'] },
+  { n:'handle-demo', cat:'示例', p:4, st:'disabled', pid:null, loaded:true, sum:'示例段 · 手动停止', hist:['v1.0.2','v1.0.1'] },
+  { n:'weather', cat:'工具', p:4, st:'crashed', pid:null, loaded:true, sum:'按需查天气并画趋势',
+    err:'spawn: read /var/lib/nous/artifacts/weather.json: No such file or directory；随后 retry 3 次都失败，进程退出码 1（这是引擎原话，不做翻译，也不折成一句「加载失败」）' },
+  { n:'tool-journal', cat:'工具', p:4, st:'running', pid:4821, loaded:true, sum:'按工具调用追加 JSONL 日志', hist:['v0.4.1','v0.4.0'] },
+  { n:'combo-panel', cat:'工具', p:4, st:'running', pid:4830, loaded:true, sum:'多条工具一次调用，结果并排' },
+  { n:'section-demo', cat:'段', p:4, st:'running', pid:4834, loaded:true, sum:'会话尾部的午后摘要段' },
+  { n:'silent-one', cat:'工具', p:null, st:'running', pid:4847, loaded:true, sum:'清单里没写 protocol 的那条' },
+  { n:'legacy-js', cat:'旧插件', p:null, st:'crashed', pid:null, loaded:false, legacy:true, sum:'TS 时代的 JS 插件 · index.js',
+    err:'批量装载不了：新运行时只 spawn 原生进程扩展，需按 nous-ext-sdk 重写' },
+  { n:'nous', cat:'核心', p:4, st:'running', pid:4801, loaded:true, core:true, sum:'内核自己的会话与工具面' },
+  { n:'skills', cat:'核心', p:4, st:'running', pid:4802, loaded:true, core:true, sum:'技能库装载与提示词注入' },
+  { n:'prompts', cat:'核心', p:4, st:'running', pid:4803, loaded:true, core:true, sum:'提示词仓库与默认值' },
+  { n:'demo-tool', cat:'工具', p:4, st:null, pid:null, loaded:false, absent:true, sum:'仓库里有、本机没装' },
+  { n:'old-scraper', cat:'工具', p:4, st:'disabled', pid:null, loaded:false, archived:true, sum:'旧抓取器 · 在 .archive/ 里' }
+];
+function extKind(e) {
+  if (e.archived) return 'archived';
+  if (e.core) return 'builtin';
+  if (e.legacy) return 'legacy';
+  if (e.absent) return 'off';
+  if (e.p != null && e.p !== KERNEL_PROTO) return 'rebuild';
+  if (e.st === 'running') return 'on';
+  if (e.st === 'disabled') return 'stopped';
+  if (e.st === 'crashed') return 'crashed';
+  return 'failed';
+}
+const KIND = {
+  rebuild:{ label:'需重编', cls:'amber', color:'#b06a00', concl:'协议不兼容：这条扩展声明 PROTOCOL 3、内核只支持 4 —— hooks / tasks / sections 不会生效，装得再好也跑不了。按 nous-ext-sdk 重编后重载注册表（capabilities 重探，不重启 Desk）。' },
+  stopped:{ label:'已停止', cls:'gray', color:'#999999', concl:'已停止（手动）：不是故障，点「启动」就回来。' },
+  crashed:{ label:'已崩溃', cls:'red', color:'#c0392b', concl:'进程已崩溃：定义已发布且协议兼容，但这一轮没跑起来 —— gate 类扩展 fail-closed 拦工具，section 类只影响段，不拖死整轮。错误原文见下方「引擎原话」。' },
+  on:{ label:'启用中', cls:'ok', color:'#07a152', concl:'定义已发布且兼容：进程运行中 —— hooks / sections 按声明生效。' },
+  builtin:{ label:'内置', cls:'gray', color:'#999999', concl:'核心扩展（nous / skills / prompts）引擎自己要跑 —— 卸载会被 403 挡回来。' },
+  legacy:{ label:'待重写', cls:'red', color:'#c0392b', concl:'TS 时代的 JS 插件（index.js + defineExtension）—— 新运行时只装载原生进程扩展，改清单也跑不起来；需按 nous-ext-sdk 重写。' },
+  off:{ label:'本机没装', cls:'gray', color:'#999999', concl:'仓库里有、本机没装；装与不装是两件事。' },
+  archived:{ label:'已归档', cls:'gray', color:'#999999', concl:'在 .archive/ 里 —— 别人也看不见。「恢复」把它搬回仓库并提交。' }
+};
+function extFind(n) { return EXT.find(e => e.n === n) || EXT[0]; }
+function a9Chip(e) { const k = extKind(e); return `<span class="rg-chip ${KIND[k].cls}">${KIND[k].label}</span>`; }
+function a9Tree() {
+  const groups = [
+    ['all','全部', EXT.length],
+    ['rebuild','需重编', EXT.filter(e => extKind(e) === 'rebuild').length],
+    ['stopped','已停止', EXT.filter(e => extKind(e) === 'stopped').length],
+    ['crashed','崩溃', EXT.filter(e => extKind(e) === 'crashed' || extKind(e) === 'legacy').length],
+    ['archived','已归档', EXT.filter(e => extKind(e) === 'archived').length]
+  ];
+  return `<div class="rg-tg">类别</div>
+    ${groups.map(([f, n, c]) => `<div class="rg-tr ${S.A9.filter === f ? 'on' : ''}" data-act="a9-filter" data-f="${f}">
+      <span class="sdot ${f === 'rebuild' ? 'warn' : f === 'crashed' ? 'bad' : f === 'stopped' || f === 'archived' ? 'gray' : 'ok'}"></span>
+      <span>${n}</span><span class="n2">${c}</span></div>`).join('')}
+    <div class="rg-tg">需重编</div>
+    ${EXT.filter(e => extKind(e) === 'rebuild').map(e => `<div class="rg-tr ${S.A9.sel === e.n ? 'on' : ''}" data-act="a9-sel" data-n="${e.n}">
+      <span>${e.n}</span><span class="n2" style="color:#b06a00">需重编</span></div>`).join('')}
+    <div class="rg-tg">已停止</div>
+    ${EXT.filter(e => extKind(e) === 'stopped').map(e => `<div class="rg-tr ${S.A9.sel === e.n ? 'on' : ''}" data-act="a9-sel" data-n="${e.n}">
+      <span>${e.n}</span><span class="n2">已停止</span></div>`).join('')}`;
+}
+function a9Rows() {
+  let arr = EXT.slice();
+  if (S.A9.filter === 'rebuild') arr = arr.filter(e => extKind(e) === 'rebuild');
+  else if (S.A9.filter === 'stopped') arr = arr.filter(e => extKind(e) === 'stopped');
+  else if (S.A9.filter === 'crashed') arr = arr.filter(e => extKind(e) === 'crashed' || extKind(e) === 'legacy');
+  else if (S.A9.filter === 'archived') arr = arr.filter(e => extKind(e) === 'archived');
+  return arr.map(e => {
+    const k = extKind(e);
+    return `<div class="rg-row ${S.A9.sel === e.n ? 'on' : ''}" data-act="a9-sel" data-n="${e.n}">
+      ${S.A9.selectMode ? `<span class="pick ${S.A9.checked.includes(e.n) ? 'on' : ''}" data-act="a9-check" data-n="${e.n}">${S.A9.checked.includes(e.n) ? '✓' : ''}</span>` : ''}
+      <div class="txt"><div class="nm"><span>${e.n}</span><span class="id">${e.cat}</span></div>
+        <div class="sum">${esc(e.sum)}</div>
+        <div class="chipss">${a9Chip(e)}<span class="rg-chip">${e.p == null ? 'PROTOCOL —' : 'PROTOCOL ' + e.p}</span>
+          ${e.pid ? `<span class="rg-chip">pid ${e.pid}</span>` : `<span class="rg-chip">无 pid</span>`}</div></div></div>`;
+  }).join('');
+}
+function a9Detail() {
+  const e = extFind(S.A9.sel), k = extKind(e), K = KIND[k];
+  const isRun = k === 'on' || k === 'rebuild' || k === 'builtin';
+  const pidTxt = isRun ? (e.pid ? `pid ${e.pid}（活着）` : '无 pid（没跑起来）') : '无 pid（没跑起来）';
+  const hist = (k === 'rebuild' || k === 'stopped') ? `<div class="rg-sec"><h4>发布历史<span class="r">全部 ${e.hist ? e.hist.length : 2} 版 ›</span></h4>
+      ${(e.hist || ['v0.4.1','v0.4.0']).map((v, i) => `<div class="rg-hrow"><span class="v">${v}</span>
+        <span>${i === 0 ? (k === 'rebuild' ? '加 pid 观测' : '示例段拆出来') : '修握手超时'}</span><span class="w">${i === 0 ? '12-03' : '11-28'}</span></div>`).join('')}
+      <div class="cfg-hint" style="margin-top:3px">发布是一次 git commit —— 这两档也有版本行，不是「不在私库」。</div></div>`
+    : `<div class="rg-sec"><h4>发布历史</h4><div class="cfg-hint">这条没有版本行（内置 / 本机没装 / 加载失败）。</div></div>`;
+  return `<div class="rg-detail">
+    <h3>${e.n}</h3><div class="idline">扩展:${e.n} · ${e.cat}</div>
+    <div class="acts">${k === 'archived' ? `<button class="pri" data-act="a9-batch" data-do="restore">恢复</button><button>真删</button>`
+      : k === 'stopped' ? `<button class="pri" data-act="a9-batch" data-do="start">启动</button><button>改类别</button><button>卸载</button>`
+      : k === 'crashed' ? `<button data-act="a9-reload">重载注册表</button><button>看日志</button>`
+      : `<button class="pri">编辑</button><button>改类别</button><button>${k === 'off' ? '安装' : '卸载'}</button>${k === 'on' ? '<button>归档</button>' : ''}`}
+    </div>
+    <div class="rg-sec"><h4>类别 / 归属 / 摘要</h4><div class="rg-kv">
+      <span class="k">类别</span><span class="v">${e.cat}</span>
+      <span class="k">归属</span><span class="v">${e.core ? '内核内置' : '本机扩展'}</span>
+      <span class="k">摘要</span><span class="v">${esc(e.sum)}</span></div></div>
+    <div class="rg-sec"><h4>能力 / 协议</h4><div class="rg-kv">
+      <span class="k">协议</span><span class="v m">${e.p == null ? '未声明' : 'PROTOCOL ' + e.p + '（内核 PROTOCOL ' + KERNEL_PROTO + '）'}</span>
+      <span class="k">兼容</span><span class="v">${e.p == null ? '—（引擎没声明，不猜）' : e.p === KERNEL_PROTO ? '同代' : '不兼容 —— 需重编'}</span>
+      <span class="k">状态</span><span class="v">${e.st === 'running' ? '运行中' : e.st === 'disabled' ? '已停止' : e.st === 'crashed' ? '已崩溃' : '—'}</span>
+      <span class="k">进程</span><span class="v m">${pidTxt}</span>
+      <span class="k">装载</span><span class="v">${e.loaded ? '清单已装载' : '没装载'}</span></div></div>
+    <div class="rg-sec"><h4>结论</h4>
+      <div class="rg-concl ${K.cls === 'amber' ? 'amber' : K.cls === 'gray' ? 'gray' : K.cls === 'red' ? 'red' : ''}">${esc(K.concl)}</div>
+      ${(k === 'crashed' || k === 'legacy') ? `<div class="rg-err"><b>引擎原话：</b>${esc(e.err || '')}</div>` : ''}
+      ${k === 'rebuild' && e.err ? `<div class="rg-err">handshake: ${esc(e.err)}</div>` : ''}</div>
+    ${hist}
+    <div class="rg-sec"><h4>引用</h4><div class="cfg-hint">${e.n === 'tool-journal' ? '3 处：触发器「每日 09:00 汇总」「盘满告警」、会话「11-30 修触发器」' : '没有会话或触发器在用它'}</div></div>
+    <div class="rg-sec"><h4>探针</h4><div class="cfg-hint">ext-probe · 只读 · 起不来就不用猜为什么：${k === 'crashed' ? '挂在 spawn 第 1 步' : k === 'rebuild' ? '握手第 1 步就拒绝（PROTOCOL 3 ≠ 4）' : '全绿 · 620ms'}</div></div>
+  </div>`;
+}
+function renderA9() {
+  const s = S.A9;
+  return chatHead('扩展注册表', '#88 · 参考版 data-p=7', `<span class="hbtn">14 条 · 3 档异常</span>`) +
+    `<div class="registry">
+      <div class="rg-head"><span class="t">扩展</span><span class="sp"></span>
+        <button class="${s.selectMode ? 'pri' : ''}" data-act="a9-mode">${s.selectMode ? '退出选择' : '选择'}</button>
+        <button data-act="a9-menu">⋯</button></div>
+      ${s.menu ? `<div class="menu"><button data-act="a9-reload">重载注册表</button><button>重新探针</button><button>打开私库</button></div>` : ''}
+      <div class="rg-cols">
+        <div class="rg-tree">${a9Tree()}</div>
+        <div class="rg-listwrap"><div class="rg-filter">
+          ${[['all','全部'],['rebuild','需重编'],['stopped','已停止'],['crashed','崩溃'],['archived','归档']].map(([f, n]) =>
+            `<button class="${s.filter === f ? 'on' : ''}" data-act="a9-filter" data-f="${f}">${n}</button>`).join('')}
+        </div><div class="rg-list">${a9Rows()}</div>
+        <div class="rg-batch ${s.selectMode ? 'show' : ''}"><span>已选 ${s.checked.length}</span>
+          <button data-act="a9-batch" data-do="archive">归档</button><button data-act="a9-batch" data-do="category">换类别</button>
+          <span style="margin-left:auto;color:var(--faint)">${esc(s.batchNote || '')}</span></div></div>
+        ${a9Detail()}
+      </div></div>
+      ${s.toast ? `<div class="rg-toast">${esc(s.toast)}</div>` : ''}`;
+}
+
+/* ── A10 ── */
+function a10Results() {
+  const q = (S.A10.search || '').toLowerCase();
+  const rows = [
+    { who:'用户', text:'跑 check-desk，把 abort 收尾也验了', why:'用户看得见' },
+    { who:'助手', text:'abort 回 200 了，但还不能算停 —— 慢 afterRun 还在收尾。', why:'预览同源' },
+    { who:'目录', text:'边界 · reset（不是用户 / 助手）', why:'可见标签' },
+    { who:'内部', text:'abort 内部 state · pi.usage input 18420 · checkpoint {"phase":"approval"}', why:'内部 state · 排除', excl:true }
+  ].filter(r => r.excl || !q || r.text.toLowerCase().includes(q) || r.who.toLowerCase().includes(q));
+  return rows.map(r => `<div class="a10-r ${r.excl ? 'excl' : ''}"><span class="who">${r.who}</span>
+    <span>${esc(r.text)}</span><span class="why">${r.why}</span></div>`).join('') ||
+    `<div class="a10-r"><span class="who">—</span><span>没有匹配</span></div>`;
+}
+function renderA10() {
+  const s = S.A10;
+  let body = bubble('14:28', '跑 check-desk，把 abort 收尾也验了。', true);
+  body += bubble('14:28', '第一段：pin 12 条全绿。', false);
+  body += `<div class="toolcard plain" style="margin-left:36px"><div class="agg"><div class="agg-h"><b>本轮执行</b>
+    <span class="sub">助手 2 · 工具 7 · afterRun 1</span></div>
+    <div class="bar"><i class="d" style="width:70%"></i><i class="r" style="width:20%"></i><i class="b" style="width:10%"></i></div>
+    <div class="chips"><span class="chip done"><i></i>search</span><span class="chip done"><i></i>read</span><span class="chip done"><i></i>bash</span>
+      <span class="chip park"><i></i>wait</span><span class="chip bad"><i></i>gate</span></div></div></div>`;
+  body += bubble('14:28', '第二段：abort 回执 200，等 durable 终态。', false);
+  body += `<div class="afterrun"><span class="sdot warn"></span><span class="id">↳ task 701 · pi.afterRun</span>
+    <span class="chip warn">收尾中</span><span class="why">目录计数含 afterRun 1</span></div>`;
+  if (s.boundary) {
+    body += `<div class="a10-boundary"><b>边界 · reset</b><span>reset 前的 entry 原样保留；目录与聊天都不冒充用户 / 助手。</span></div>`;
+    body += `<div class="a10-boundary"><b>边界 · compaction #128</b><span>压缩不删 entry；firstKept #1290，边界行只做分隔。</span></div>`;
+  }
+  if (s.mode === 'counts') {
+    body += `<div class="a10-note">目录第 1 条 = 助手 2 · 工具 7 · afterRun 1；和聊天里的 entry 一一对得上（不是按消息条数估算）。</div>
+      <div class="a1-meter"><span>助手 <b>2</b></span><span>工具 <b>7</b></span><span>afterRun <b>1</b></span><span>错位 <b>0</b></span></div>`;
+  } else if (s.mode === 'boundary') {
+    body += `<div class="a10-note">reset / compaction 两侧各一条边界行；目录里的边界与聊天里的边界同源，不冒充用户 / assistant。</div>`;
+  } else if (s.mode === 'unread') {
+    body += `<div class="a10-watermark"><span class="sdot ok"></span><span>未读水位 <b>${s.watermark}</b> · 本端不手动刷新 · 角标 <b>${s.unread}</b></span>
+      <span style="margin-left:auto;font-size:9px;color:var(--faint)">引擎写一条 → 只涨一次</span></div>
+      <div class="a1-acts"><button class="a1-btn pri" data-act="a10-write">引擎写入 1 条</button>
+        <span class="a1-btn" style="border:0;background:transparent;color:var(--muted)">再点一次：水位不变，角标不涨</span></div>
+      <div class="a10-note">判据：点两次，角标只从 3 涨到 4；第二次不再涨（本端不自己刷新）。</div>`;
+  } else {
+    body += `<div class="a10-search"><div class="sh">${svg('search','i sm')}
+      <input id="a10-q" value="${esc(s.search)}" placeholder="搜用户看得见的那句话">
+      <span class="tiny">${s.searched ? '同源预览' : ''}</span></div>
+      <div class="a10-res" id="a10-res">${a10Results()}</div></div>
+      <div class="a10-note">结果只来自用户可见正文与目录标签；<code>pi.usage</code> / <code>checkpoint</code> 这类内部 state 被排除。</div>`;
+  }
+  return chatHead('Agent 对齐周会', '#89 · 目录 / 搜索 / 导出 / 未读', `<span class="hbtn open">目录 ${s.mode === 'counts' ? '3' : '4'}</span>`) +
+    `<div class="cbody">${body}</div>${composerSimple('接着问…', '发送', '', 'a10-noop', true)}`;
+}
+
+/* ── A11 ── */
+function renderA11() {
+  const s = S.A11;
+  let body = bubble('14:28', '长工具输出时把正文接上，别甩到底部。', true);
+  if (s.mode === 'prefix') {
+    body += `<div class="a11-prefix"><span class="${s.split ? 'seg1' : ''}">前缀：第一段已经落库，重连后不能重复、不能跳变。</span>${s.split ? '<span class="seg2">后缀：断流后补上的第二段，从这里接。</span>' : '<span class="cursor"></span>'}</div>
+      <div class="a1-acts"><button class="a1-btn pri" data-act="a11-split">断开 → 重连</button>
+        <button class="a1-btn" data-act="a11-reset">重置</button></div>
+      <div class="a11-lock"><span>前缀变化 <b>${s.split ? '0' : '—'}</b></span><span>重复 <b>0</b></span><span>跳变 <b>0</b></span>
+        <span>滚动到底 <b>${s.scrollJump ? '是' : '否'}</b></span></div>
+      <div class="a10-note">判据：绿色前缀一字不变，黄色后缀接上；重复 0、跳变 0，滚动位置不跳到底部。</div>`;
+  } else {
+    body += `<div class="a11-kv"><div>帧数<b>58.7 fps</b></div><div>去重命中<b>92.4%</b></div>
+      <div>工具卡内存<b>3.2 MB</b></div><div>重建次数<b>0</b></div></div>
+      <div class="a11-perf"><span class="ok">PERF</span> frame=58.7fps dropped=3 · stream.dedup hit=924/1000 · toolcard.mem=3.2MB · cards=2 · rebuild=0
+<span class="ok">PERF</span> long-output 262KB · capped=256KB · dropped=5812B/63L · scroll=0 (卡内)
+<span class="warn">PERF</span> 若每帧重建整棵元素树，cards 会随输出线性涨；这里 rebuild=0。</div>
+      <div class="a10-note">判据：帧数、去重命中、工具卡内存都有读数；长输出下没有每帧重建造成的暴涨。</div>`;
+  }
+  return chatHead('Agent 对齐周会', '#90 · 断流重连（半项）', `<span class="hbtn">${s.mode === 'prefix' ? '正文' : 'PERF'}</span>`) +
+    `<div class="cbody">${body}</div>${composerSimple('接着问…', '发送', '', 'a11-noop', true)}`;
+}
+
+function renderChat() {
+  const fn = ({ A1:renderA1, A2:renderA2, A4:renderA4, A5:renderA5, A7:renderA7,
+    A8:renderA8, A9:renderA9, A10:renderA10, A11:renderA11 })[tab];
+  $('#chat').innerHTML = fn ? fn() : '';
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   现场切换 / 交互
+   ══════════════════════════════════════════════════════════════════ */
+function applyProbe(t, i) {
+  if (!PROBES[t] || !PROBES[t][i]) return;
+  tab = t;
+  active = i;
+  if (!store.activeMap) store.activeMap = {};
+  store.activeMap[t] = i;
+  resetTab(t);
+  let width = 1280;
+  if (t === 'A1') {
+    if (i === 0) { S.A1.mode = 'multi'; S.A1.seg = 1; S.A1.run = 'streaming'; }
+    if (i === 1) { S.A1.mode = 'afterrun'; S.A1.run = 'afterrun'; }
+    if (i === 2) { S.A1.mode = 'reconnect'; S.A1.phase = '生成中'; }
+    if (i === 3) { S.A1.mode = 'bgfail'; }
+    if (i === 4) { S.A1.mode = 'chime'; }
+  }
+  if (t === 'A2') {
+    S.A2.expanded = i === 1 || i === 2;
+    if (i === 3) { S.A2.variant = 'defaultopen'; S.A2.openRun = true; S.A2.openFail = true; }
+    if (i === 4) S.A2.variant = 'park';
+    if (i === 5) S.A2.variant = 'fail';
+    if (i === 6) S.A2.variant = 'trunc';
+    if (i === 7) S.A2.variant = 'switch';
+    if (i === 8) S.A2.themeChips = true;
+    if (i === 9) width = 960;
+  }
+  if (t === 'A4') {
+    if (i === 1 || i === 2 || i === 6) S.A4.panel = true;
+    if (i === 4) { S.A4.outboxOpen = true; S.A4.outTab = 'outbox'; }
+    if (i === 5) { S.A4.idleLog = false; }
+  }
+  if (t === 'A5') {
+    if (i === 1 || i === 4 || i === 5) { S.A5.phase = 'settling'; S.A5.elapsed = 12; a5StartTimer(); }
+    if (i === 2) { S.A5.phase = 'stopped'; S.A5.elapsed = 12; S.A5.partial = true; }
+    if (i === 3) { S.A5.scope = true; }
+    if (i === 6) { width = 640; S.A5.scope = true; S.A5.ledger = true; S.A5.phase = 'settling'; S.A5.elapsed = 12; a5StartTimer(); }
+    if (i === 7) { S.A5.phase = 'failed'; }
+  }
+  if (t === 'A7') {
+    if (i === 0) S.A7.fontcheck = true;
+    if (i === 1) { width = 640; S.A7.popover = true; }
+    if (i === 2) { S.A7.samples = true; S.A7.card = 'pending'; }
+    if (i === 3) { S.A7.card = 'failed'; S.A7.fail = { code:'patch_write_failed' }; S.A7.popover = true; S.A7.failNext = true;
+      S.A7.status = { tone:'bad', text:'POST /v1/sessions/86/compact → 400\n{"error":"patch write failed","code":"patch_write_failed"}' }; }
+  }
+  if (t === 'A8') S.A8.screen = ['billing','replay','sleep'][i] || 'billing';
+  if (t === 'A9') {
+    if (i === 1) S.A9.sel = 'handle-demo';
+    if (i === 2) S.A9.sel = 'weather';
+    if (i === 3) S.A9.sel = 'tool-journal';
+    if (i === 5) { S.A9.menu = true; }
+    if (i === 6) { S.A9.selectMode = true; S.A9.checked = ['nameplate','handle-demo']; }
+    if (i === 7) { S.A9.sel = 'weather'; width = 960; }
+  }
+  if (t === 'A10') {
+    S.A10.mode = ['counts','boundary','unread','search'][i] || 'counts';
+    S.A10.boundary = S.A10.mode === 'boundary';
+  }
+  if (t === 'A11') S.A11.mode = i === 1 ? 'perf' : 'prefix';
+  setWidth(width);
+  store.tab = t;
+  save();
+  renderProbes();
+  renderAll();
+  drawHintForProbe(t, i);
+}
+function drawHintForProbe(t, i) {
+  const p = PROBES[t][i];
+  $('#hintTx').innerHTML = `<b>${esc(p.t)}</b> · ${esc(p.tip)}`;
+}
+function setTab(t, keepActive) {
+  if (!TABMAP[t]) return;
+  clearAllTimers();
+  tab = t;
+  store.tab = t;
+  if (!store.activeMap) store.activeMap = {};
+  const idx = keepActive ? (store.activeMap[t] || 0) : 0;
+  active = idx;
+  save();
+  applyProbe(t, idx);
+  renderTabs();
+}
+function a4LedgerAdd(what, to) {
+  S.A4.ledger.push({ what: what, to: to });
+}
+function a4Toast(msg) {
+  S.A4.toast = msg;
+  clearTimer('a4toast');
+  timers.a4toast = setTimeout(() => { S.A4.toast = ''; if (tab === 'A4') renderAll(); }, 2200);
+}
+function a4Follow() {
+  const n = S.A4.ledger.filter(x => x.to.startsWith('queue')).length + 1;
+  const txt = (S.A4.input || '（空）').trim();
+  a4LedgerAdd(txt, 'queue #' + n);
+  S.A4.input = '';
+  S.A4.panel = false;
+  a4Toast('随后追问 · queue #' + n);
+  renderAll();
+}
+function a4Local() {
+  const n = S.A4.outbox.length;
+  const anchors = ['c4d1e8','9b2f71','5e8a03','d17c46'];
+  S.A4.outbox.push({ id:'o' + Date.now(), tx:S.A4.input || '（空）', badge:'本地', anchor:anchors[n % anchors.length],
+    time: new Date().toTimeString().slice(0,5), kind:'local' });
+  a4LedgerAdd('落本机 · ' + (S.A4.input || '（空）'), '第 ' + (n + 1) + ' 条');
+  S.A4.input = '';
+  S.A4.panel = false;
+  a4Toast('已落本机发件箱 · 第 ' + (n + 1) + ' 条');
+  renderAll();
+}
+function a4Keep() {
+  a4LedgerAdd(S.A4.input || '（空）', '留在输入框');
+  S.A4.panel = false;
+  a4Toast('留在输入框 · 继续编辑');
+  renderAll();
+}
+function a4Steer() {
+  a4LedgerAdd(S.A4.input || '（空）', '灰行 · steer 未声明');
+  S.A4.panel = false;
+  a4Toast('插话未接线 · 部署引擎灰行');
+  renderAll();
+}
+function a4Ask() {
+  const n = S.A4.ledger.filter(x => x.to.startsWith('queue')).length + 1;
+  a4LedgerAdd(S.A4.input || '（空）', 'queue #' + n + ' · 追问');
+  S.A4.input = '';
+  S.A4.panel = false;
+  a4Toast('追问直接发 · queue #' + n);
+  renderAll();
+}
+function a4ConflictRetry() {
+  S.A4.retry++;
+  a4Toast('同锚重试 · 没有落第二条');
+  renderAll();
+}
+function a5StartTimer() {
+  clearTimer('a5');
+  timers.a5 = setInterval(() => {
+    if (S.A5.phase !== 'settling') { clearTimer('a5'); return; }
+    S.A5.elapsed++;
+    if (S.A5.elapsed >= 24) { S.A5.phase = 'stopped'; S.A5.partial = true; clearTimer('a5'); }
+    if (tab === 'A5') renderAll();
+  }, 1000);
+}
+function a5Settle(sec) {
+  clearTimer('a5');
+  S.A5.phase = 'settling';
+  S.A5.elapsed = sec;
+  S.A5.partial = true;
+  a5StartTimer();
+  renderAll();
+}
+function a5Stop() {
+  const s = S.A5;
+  if (s.phase === 'requesting' || s.phase === 'settling') { s.dup++; renderAll(); return; }
+  if (s.phase === 'stopped') { a4Toast('已停止 · 发下一句'); renderAll(); return; }
+  if (s.phase === 'failed') {
+    s.phase = 'requesting';
+    s.log.push('retry same abort');
+    renderAll();
+    clearTimer('a5');
+    timers.a5 = setTimeout(() => { if (tab === 'A5') a5Settle(12); }, 1100);
+    return;
+  }
+  s.abortReqs++;
+  s.phase = 'requesting';
+  renderAll();
+  clearTimer('a5');
+  timers.a5 = setTimeout(() => {
+    if (tab !== 'A5') return;
+    if (s.failNext) { s.failNext = false; s.phase = 'failed'; renderAll(); }
+    else a5Settle(12);
+  }, 1100);
+}
+function a5Fast() {
+  const s = S.A5;
+  if (s.phase === 'requesting') { clearTimer('a5'); a5Settle(12); return; }
+  if (s.phase === 'settling') { clearTimer('a5'); s.phase = 'stopped'; s.elapsed = 12; s.partial = true; renderAll(); }
+}
+function a7Exec(cmd) {
+  const s = S.A7;
+  s.status = null;
+  s.palette = false;
+  if (cmd === '/compact') {
+    s.popover = false;
+    s.card = 'running';
+    s.run = true;
+    s.status = { tone:'', text:'POST /v1/sessions/86/compact · 等摘要落地…' };
+    renderAll();
+    clearTimer('a7');
+    timers.a7 = setTimeout(() => {
+      if (tab !== 'A7') return;
+      s.run = false;
+      if (s.failNext) {
+        s.failNext = false;
+        s.card = 'failed';
+        s.fail = { code:'patch_write_failed' };
+        s.popover = true;
+        s.input = '';
+        s.status = { tone:'bad', text:'压缩失败 · 引擎原话：patch write failed（400）\n失败保留到下一次成功摘要' };
+      } else {
+        s.card = 'done';
+        s.used = 24300;
+        s.history++;
+        s.status = { tone:'ok', text:'✓ 上下文已压缩 · 摘要 #1284 · firstKept #1290\n用量 96.4k → 24.3k · 失败记录清掉' };
+      }
+      renderAll();
+    }, 950);
+    return;
+  }
+  if (cmd === '/compact status') {
+    s.status = { tone:'', text:'用量 96.4k / 窗口 200k · 触发点 150k（token）\n运行：' + (s.run ? '是' : '否') + ' · 边界 #1283 → #1284 · firstKept #1290\n失败：' + (s.fail ? s.fail.code : '无') };
+  } else if (cmd === '/compact config') {
+    s.popover = true;
+  } else if (cmd === '/compact retry') {
+    if (s.fail) { s.popover = false; a7Exec('/compact'); return; }
+    s.status = { tone:'', text:'当前没有 compactionFailure；直接 /compact 就是一次新的压缩。' };
+  } else if (cmd === '/compact help') {
+    s.status = { tone:'', text:'/compact · /compact status · /compact config · /compact retry · /compact help' };
+  } else {
+    s.status = { tone:'bad', text:'未知命令：' + cmd };
+  }
+  s.palette = false;
+  s.input = '';
+  renderAll();
+}
+function handleAct(name, el, e) {
+  const t = tab;
+  if (name === 'a1-next') {
+    if (S.A1.seg === 1) S.A1.seg = 2;
+    else S.A1.run = 'done';
+    renderAll(); return;
+  }
+  if (name === 'a1-send') { S.A1.sent++; renderAll(); return; }
+  if (name === 'a1-phase') { S.A1.phase = el.dataset.p; renderAll(); return; }
+  if (name === 'a1-kill') {
+    S.A1.net = 'down'; S.A1.reconnected = false; renderAll();
+    setTimeout(() => { S.A1.net = 'up'; S.A1.reconnected = true; if (tab === 'A1') renderAll(); }, 1200);
+    return;
+  }
+  if (name === 'a1-bgfail') { S.A1.bgFail = true; renderAll(); return; }
+  if (name === 'a1-fgfail') { S.A1.fgFail = true; renderAll(); return; }
+  if (name === 'a1-finish') {
+    S.A1.msgEnds = 3;
+    if (S.A1.chime === 0) {
+      S.A1.chime = 1;
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) { const ac = new AC(); const o = ac.createOscillator(); const g = ac.createGain();
+          o.frequency.value = 660; g.gain.value = .05; o.connect(g); g.connect(ac.destination);
+          o.start(); o.stop(ac.currentTime + .12); }
+      } catch (err) {}
+    }
+    renderAll(); return;
+  }
+  if (name === 'a2-expand') { S.A2.expanded = true; renderAll(); return; }
+  if (name === 'a2-collapse') { S.A2.expanded = false; renderAll(); return; }
+  if (name === 'a2-trun') { S.A2.openRun = !S.A2.openRun; renderAll(); return; }
+  if (name === 'a2-tfail') { S.A2.openFail = !S.A2.openFail; renderAll(); return; }
+  if (name === 'a2-newsession') { S.A2.session++; S.A2.round++; S.A2.expanded = false; S.A2.drawer = false; renderAll(); return; }
+  if (name === 'a2-drawer') { S.A2.drawer = !S.A2.drawer; renderAll(); return; }
+  if (name === 'a2-skin') { applySkin(el.dataset.skin); return; }
+  if (name === 'a4-open') { S.A4.panel = true; renderAll(); return; }
+  if (name === 'a4-close') { S.A4.panel = false; renderAll(); return; }
+  if (name === 'a4-follow') { a4Follow(); return; }
+  if (name === 'a4-steer') { a4Steer(); return; }
+  if (name === 'a4-local') { a4Local(); return; }
+  if (name === 'a4-keep') { a4Keep(); return; }
+  if (name === 'a4-ask') { a4Ask(); return; }
+  if (name === 'a4-outbox') { S.A4.outboxOpen = !S.A4.outboxOpen; renderAll(); return; }
+  if (name === 'a4-tab') { S.A4.outTab = el.dataset.t; renderAll(); return; }
+  if (name === 'a4-withdraw') {
+    S.A4.outbox = S.A4.outbox.filter(o => o.id !== el.dataset.id);
+    a4Toast('已撤回 · 当场消失');
+    renderAll(); return;
+  }
+  if (name === 'a4-edit') { S.A4.edit = S.A4.edit === el.dataset.id ? null : el.dataset.id; renderAll(); return; }
+  if (name === 'a4-save') { S.A4.edit = null; a4Toast('已保存到本机'); renderAll(); return; }
+  if (name === 'a4-retry') { a4ConflictRetry(); return; }
+  if (name === 'a4-idle') { S.A4.busy = false; S.A4.idleLog = true; renderAll(); return; }
+  if (name === 'a4-409') { S.A4.busy = false; S.A4.conflict = true; S.A4.outboxOpen = true; S.A4.outTab = 'outbox'; renderAll(); return; }
+  if (name === 'a4-stop') { a4Toast('已发 abort · 投递面板先不动'); renderAll(); return; }
+  if (name === 'a5-502') { S.A5.failNext = !S.A5.failNext; renderAll(); return; }
+  if (name === 'a5-stop') { a5Stop(); return; }
+  if (name === 'a5-fast') { a5Fast(); return; }
+  if (name === 'a5-scope') { S.A5.scope = !S.A5.scope; renderAll(); return; }
+  if (name === 'a5-ledger') { S.A5.ledger = !S.A5.ledger; renderAll(); return; }
+  if (name === 'a5-closeledger') { S.A5.ledger = false; renderAll(); return; }
+  if (name === 'a5-retry') { a5Stop(); return; }
+  if (name === 'a5-letrun') { S.A5.phase = 'continuing'; clearTimer('a5'); renderAll(); return; }
+  if (name === 'a7-path') {
+    const p = el.dataset.p;
+    if (p === 'block') { S.A7.card = 'blocked'; S.A7.popover = false; S.A7.samples = true; renderAll(); return; }
+    if (p === 'pending') { S.A7.card = 'pending'; S.A7.popover = false; S.A7.samples = true; renderAll(); return; }
+    S.A7.failNext = p === 'fail';
+    S.A7.fail = null;
+    S.A7.input = '/compact';
+    a7Exec('/compact');
+    return;
+  }
+  if (name === 'a7-card') { S.A7.popover = !S.A7.popover; S.A7.palette = false; renderAll(); return; }
+  if (name === 'a7-cmd') { S.A7.input = el.dataset.cmd; a7Exec(el.dataset.cmd); return; }
+  if (name === 'a7-send') { const v = (S.A7.input || '').trim(); if (v) a7Exec(v); return; }
+  if (name === 'a8-screen') { S.A8.screen = el.dataset.s; renderAll(); return; }
+  if (name === 'a9-sel') {
+    if (S.A9.selectMode && e && e.target.closest('[data-act="a9-check"]')) return;
+    S.A9.sel = el.dataset.n; S.A9.menu = false; renderAll(); return;
+  }
+  if (name === 'a9-check') {
+    const n = el.dataset.n;
+    S.A9.checked = S.A9.checked.includes(n) ? S.A9.checked.filter(x => x !== n) : S.A9.checked.concat(n);
+    renderAll(); return;
+  }
+  if (name === 'a9-filter') { S.A9.filter = el.dataset.f; S.A9.menu = false; renderAll(); return; }
+  if (name === 'a9-mode') { S.A9.selectMode = !S.A9.selectMode; S.A9.checked = []; S.A9.batchNote = ''; renderAll(); return; }
+  if (name === 'a9-menu') { S.A9.menu = !S.A9.menu; renderAll(); return; }
+  if (name === 'a9-reload') {
+    S.A9.menu = false;
+    S.A9.reloaded = true;
+    S.A9.toast = '重载完成：12 条';
+    clearTimer('a9toast');
+    timers.a9toast = setTimeout(() => { S.A9.toast = ''; if (tab === 'A9') renderAll(); }, 2600);
+    renderAll(); return;
+  }
+  if (name === 'a9-batch') {
+    const what = el.dataset.do;
+    if (what === 'archive') {
+      S.A9.checked.forEach(n => { const x = extFind(n); if (x) x.archived = true; });
+      S.A9.batchNote = '已归档 ' + S.A9.checked.length + ' 条';
+      S.A9.toast = '已归档 ' + S.A9.checked.length + ' 条 · 可恢复';
+      S.A9.checked = [];
+    } else if (what === 'category') {
+      S.A9.checked.forEach(n => { const x = extFind(n); if (x) x.cat = '工具'; });
+      S.A9.batchNote = '已换类别 → 工具';
+      S.A9.toast = '已换类别 → 工具';
+    } else if (what === 'restore') {
+      const x = extFind(S.A9.sel); if (x) x.archived = false;
+      S.A9.toast = '已恢复 · 回到仓库';
+    } else if (what === 'start') {
+      const x = extFind(S.A9.sel); if (x) { x.st = 'running'; x.pid = 4850; }
+      S.A9.toast = '已启动 · pid 4850';
+    }
+    clearTimer('a9toast');
+    timers.a9toast = setTimeout(() => { S.A9.toast = ''; if (tab === 'A9') renderAll(); }, 2600);
+    renderAll(); return;
+  }
+  if (name === 'a10-write') {
+    if (!S.A10.wrote) { S.A10.unread = 4; S.A10.watermark = 4; S.A10.wrote = true; }
+    renderAll(); return;
+  }
+  if (name === 'a11-split') { S.A11.split = true; renderAll(); return; }
+  if (name === 'a11-reset') { S.A11.split = false; S.A11.scrollJump = false; renderAll(); return; }
+  if (name.endsWith('-noop') || name === 'a1-noop' || name === 'a2-noop' || name === 'a10-noop' || name === 'a11-noop') return;
+}
+
+/* ── 事件 ── */
+document.addEventListener('click', e => {
+  const tabBtn = e.target.closest('[data-tab]');
+  if (tabBtn) { setTab(tabBtn.dataset.tab, false); return; }
+
+  const voteBtn = e.target.closest('[data-vote]');
+  if (voteBtn) {
+    const i = +voteBtn.dataset.pi, k = voteKey(tab, i), v = voteBtn.dataset.vote;
+    if (votes[k] === v) delete votes[k]; else votes[k] = v;
+    save();
+    renderProbes();
+    renderTabs();
+    return;
+  }
+  const goBtn = e.target.closest('[data-go]');
+  if (goBtn) { applyProbe(tab, +goBtn.dataset.go); return; }
+
+  const sess = e.target.closest('[data-sess]');
+  if (sess && tab === 'A4') {
+    S.A4.session = sess.dataset.sess;
+    if (S.A4.panel) { S.A4.panel = false; S.A4.toast = '已切到「' + S.A4.session + '」· 投递面板自动收起'; }
+    renderAll();
+    return;
+  }
+
+  const actEl = e.target.closest('[data-act]');
+  if (actEl) {
+    const a = actEl.dataset.act;
+    if (a === 'a4-close' && e.target.closest('.a4-scrim')) { S.A4.panel = false; renderAll(); return; }
+    if (a === 'a5-closeledger') { S.A5.ledger = false; renderAll(); return; }
+    handleAct(a, actEl, e);
+    return;
+  }
+
+  /* 点栏外收起 A5 台账 / 摘要 / A9 菜单 */
+  if (tab === 'A5' && S.A5.ledger && !e.target.closest('.a5-sheet') && !e.target.closest('[data-act="a5-ledger"]')) {
+    S.A5.ledger = false; renderAll(); return;
+  }
+  if (tab === 'A5' && S.A5.scope && !e.target.closest('.a5-scope')) {
+    S.A5.scope = false; renderAll(); return;
+  }
+  if (tab === 'A9' && S.A9.menu && !e.target.closest('[data-act="a9-menu"]') && !e.target.closest('.menu')) {
+    S.A9.menu = false; renderAll(); return;
+  }
+  if (tab === 'A7' && (S.A7.popover || S.A7.palette) && !e.target.closest('.cgroup')) {
+    S.A7.popover = false; S.A7.palette = false; renderAll(); return;
+  }
+});
+
+document.addEventListener('input', e => {
+  if (e.target.id === 'a4-input') { S.A4.input = e.target.value; return; }
+  if (e.target.id === 'a7-input') {
+    S.A7.input = e.target.value;
+    if (e.target.value.startsWith('/')) S.A7.palette = true; else S.A7.palette = false;
+    const pal = $('#a7-pal');
+    if (pal) { pal.hidden = !S.A7.palette; if (S.A7.palette) pal.innerHTML = a7Palette(); }
+    return;
+  }
+  if (e.target.id === 'a10-q') {
+    S.A10.search = e.target.value;
+    const res = $('#a10-res');
+    if (res) res.innerHTML = a10Results();
+    return;
+  }
+});
+
+document.addEventListener('keydown', e => {
+  /* A4 输入框 */
+  if (e.target && e.target.id === 'a4-input') {
+    const s = S.A4;
+    if (e.key === 'Enter') {
+      if (e.ctrlKey || e.metaKey) { e.preventDefault(); a4Ask(); return; }
+      if (e.altKey) { e.preventDefault(); a4Steer(); return; }
+      if (s.panel) { e.preventDefault(); a4Follow(); }
+      else { e.preventDefault(); s.panel = true; renderAll(); setTimeout(() => { const el = $('#a4-input'); if (el) el.focus(); }, 0); }
+      return;
+    }
+    if (e.key === 'Tab' && s.panel) { e.preventDefault(); a4Local(); return; }
+    if (e.key === 'Delete' && s.panel) { e.preventDefault(); a4Keep(); return; }
+    if (e.key === 'Escape' && s.panel) { e.preventDefault(); s.panel = false; renderAll(); setTimeout(() => { const el = $('#a4-input'); if (el) el.focus(); }, 0); return; }
+    if ((e.ctrlKey || e.metaKey) && e.key === '2') { e.preventDefault(); s.outboxOpen = true; s.outTab = 'outbox'; renderAll(); return; }
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); a4CtrlK(); return; }
+  }
+  if (e.target && e.target.id === 'a7-input') {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const v = (S.A7.input || '').trim();
+      if (v) a7Exec(v); else renderAll();
+      return;
+    }
+    if (e.key === 'Escape') { S.A7.palette = false; S.A7.popover = false; renderAll(); return; }
+    if (e.key === '/') { S.A7.palette = true; }
+  }
+  if (e.target && e.target.id === 'a10-q' && e.key === 'Escape') {
+    S.A10.search = ''; renderAll(); return;
+  }
+  const inInput = e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA');
+  if (tab === 'A4' && !inInput) {
+    if ((e.ctrlKey || e.metaKey) && e.key === '2') { e.preventDefault(); S.A4.outboxOpen = true; S.A4.outTab = 'outbox'; renderAll(); return; }
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); a4CtrlK(); return; }
+    if (e.key === 'Escape' && S.A4.panel) { S.A4.panel = false; renderAll(); return; }
+    if (e.key === 'Enter' && S.A4.conflict && S.A4.outboxOpen) { e.preventDefault(); a4ConflictRetry(); return; }
+  }
+  if (tab === 'A5') {
+    if ((e.ctrlKey || e.metaKey) && e.key === '.') { e.preventDefault(); S.A5.ledger = !S.A5.ledger; renderAll(); return; }
+    if (e.key === 'Escape') {
+      if (S.A5.ledger) { S.A5.ledger = false; renderAll(); return; }
+      if (S.A5.scope) { S.A5.scope = false; renderAll(); return; }
+    }
+  }
+  if (tab === 'A7' && e.key === 'Escape') {
+    if (S.A7.popover || S.A7.palette) { S.A7.popover = false; S.A7.palette = false; renderAll(); }
+  }
+});
+
+function a4CtrlK() {
+  const s = S.A4;
+  if (s.busy) { s.panel = !s.panel; s.idleLog = false; renderAll(); return; }
+  if (s.conflict) { s.outboxOpen = true; s.outTab = 'outbox'; s.panel = false; renderAll(); return; }
+  s.idleLog = true; s.panel = false;
+  renderAll();
+}
+
+/* ── 舞台栏 ── */
+$('#skinSel').addEventListener('change', e => {
+  store.skin = e.target.value; save(); applySkin(e.target.value);
+});
+$('#narrowBtn').addEventListener('click', () => {
+  const cur = parseFloat($('#shell').dataset.w || '1280');
+  setWidth(cur === 1280 ? 960 : cur === 960 ? 640 : 1280);
+});
+$('#btnResetTab').addEventListener('click', () => {
+  resetTab(tab); active = 0; applyProbe(tab, 0);
+});
+$('#btnClear').addEventListener('click', () => {
+  Object.keys(votes).forEach(k => delete votes[k]);
+  save(); renderProbes(); renderTabs();
+});
+$('#btnLegend').addEventListener('click', () => {
+  alert('怎么看这份走查：\n\n1. 顶部按票切；左侧每条 = checklist 一项。\n2. 点「现场 ›」，在右侧真壳里按提示点（按钮都在壳里，不是截图）。\n3. 对照「判据」那一行，决定 ✓ 通过 / ！有问题；勾选存在本机 localStorage，切票不丢。\n4. 顶部总进度 = 已勾 / 51（A11 半项也算 2 条）。\n5. 顶栏「皮」和「窄窗」是公共尺子；A2/A5/A7/A9 的探针会自动切到对应宽度。');
+});
+window.addEventListener('resize', fit);
+
+/* 启动 */
+store.skin = store.skin || 'default';
+applySkin(store.skin);
+if (!store.activeMap) store.activeMap = {};
+setWidth(store.width || 1280);
+setTab(tab, true);
+setTimeout(fit, 60);
+setTimeout(fit, 300);
+</script>
+</body>
+</html>

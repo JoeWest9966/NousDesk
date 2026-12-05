@@ -1,0 +1,1588 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NousDesk · Desk-A7 压缩（#86）· 十方案（真实四栏 · #81-12 工具卡）</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'Inter','Manrope','Noto Sans CJK SC','Source Han Sans SC','PingFang SC','Microsoft YaHei',sans-serif;
+  background:#e9e9e9;color:#1a1a1a;font-size:13px;line-height:1.5;padding:22px 22px 80px;-webkit-font-smoothing:antialiased}
+.page{width:1280px;margin:0 auto}
+h1{font-size:19px;font-weight:600;letter-spacing:-.01em}
+.lede{font-size:12.5px;color:#5f5f5f;margin-top:6px;line-height:1.7;max-width:1220px}
+.lede code{font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:11.5px;background:#dcdcdc;border-radius:3px;padding:1px 4px}
+.lede b{color:#1a1a1a}
+
+.switcher{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:15px 0 4px}
+.switcher button{text-align:left;font:inherit;cursor:pointer;border:1px solid #d3d3d3;background:#fff;border-radius:9px;
+  padding:8px 10px 9px;display:flex;flex-direction:column;gap:3px;transition:border-color .12s,transform .12s}
+.switcher button:hover{border-color:#9a9a9a;transform:translateY(-1px)}
+.switcher button[aria-selected="true"]{background:#1a1a1a;border-color:#1a1a1a;color:#fff}
+.switcher button[aria-selected="true"] .intent{color:#b9b9b9}
+.switcher .no{font-size:10.5px;font-weight:600;letter-spacing:.06em;color:#8a8a8a;font-variant-numeric:tabular-nums}
+.switcher button[aria-selected="true"] .no{color:#7ddca4}
+.switcher .name{font-size:12.5px;font-weight:600}
+.switcher .intent{font-size:10.5px;color:#6d6d6d;line-height:1.45}
+
+.stbar{display:flex;align-items:center;gap:6px;margin:14px 0 0;flex-wrap:wrap}
+.stbar .slabel{font-size:10.5px;color:#6b6b6b;letter-spacing:.06em;text-transform:uppercase;margin-right:3px}
+.stbar .sbtn{font:inherit;cursor:pointer;border:1px solid #d3d3d3;background:#fff;border-radius:7px;padding:4px 9px;display:flex;flex-direction:column;gap:0;line-height:1.35}
+.stbar .sbtn b{font-size:11.5px;font-weight:600}
+.stbar .sbtn small{font-size:9.5px;color:#8a8a8a;font-variant-numeric:tabular-nums}
+.stbar .sbtn[aria-pressed="true"]{background:#07c160;border-color:#07c160;color:#fff}
+.stbar .sbtn[aria-pressed="true"] small{color:rgba(255,255,255,.82)}
+.stbar .sright{margin-left:auto;font-size:10.5px;color:#6b6b6b;text-align:right;line-height:1.5}
+.stbar .sright b{color:#1a1a1a}
+
+.scene{display:none}
+.scene.on{display:block}
+.cap{margin:18px 0 3px;display:flex;flex-direction:column;gap:5px}
+.cap-h{display:flex;align-items:center;gap:10px}
+.cap-h .no{font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:.06em;background:#1a1a1a;color:#fff;border-radius:5px;padding:3px 7px}
+.cap-h h2{font-size:15px;font-weight:600;letter-spacing:-.01em}
+.cap-h .tag{font-size:10.5px;color:#5f5f5f;border:1px solid #c9c9c9;border-radius:99px;padding:2px 8px}
+.cap-p{font-size:12px;color:#444;line-height:1.7;max-width:1180px}
+.cap-p b{color:#1a1a1a;font-weight:600}
+.cap-where{font-size:11px;color:#6b6b6b;font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace}
+.stage{display:flex;justify-content:center;padding:10px 0 0}
+
+/* ══ 真实四栏 56 / 253 / 240 / 余下 ══ */
+:root{--rail:#2e2e2e;--rail-hover:#3a3a3a;--rail-idle:#9a9a9a;
+--list:#f7f7f7;--chat:#ededed;--panel:#fff;--panel-alt:#fafafa;--surface:#f6f6f6;--overlay:#fff;
+--me:#95ec69;--other:#fff;--text:#1a1a1a;--text2:#333;--muted:#8a8a8a;--faint:#b8b8b8;--on-accent:#fff;
+--line:#e6e6e6;--line-strong:#e2e2e2;--line-soft:#eee;--hairline:rgba(0,0,0,.05);
+--accent:#07c160;--accent-hover:#06ad56;--accent-soft:#e8f7ee;--accent-fg:#0a7a3f;--accent-tint:rgba(7,193,96,.13);
+--danger:#d32f2f;--danger-soft:#fff1f0;--danger-fg:#c0392b;--warn:#c77700;--warn-soft:#fff8ee;
+--ok:#079c50;--ok-fg:#2e7d32;--badge:#fa5151;--disabled:#b2b2b2;--avatar:#7ba7d7;
+--hover:#f2f2f2;--selected:#d9d9d9;--well:#f2f2f2;--tool:#4d5156;--code:#f4f4f4;
+--win-r:10px;--win-border:#dcdcdc;--win-shadow:0 18px 50px rgba(0,0,0,.16);--card-shadow:0 1px 3px rgba(0,0,0,.08);
+--tb:#f7f7f7;--r:8px;--toolcard-r:10px;--agg-shadow:0 1px 4px rgba(0,0,0,.04);}
+
+.win{width:1280px;height:800px;flex:none;display:flex;flex-direction:column;overflow:hidden;background:var(--panel);
+  border:1px solid var(--win-border);border-radius:var(--win-r);box-shadow:var(--win-shadow);position:relative}
+.tb{height:34px;flex:none;display:flex;align-items:center;gap:9px;padding-left:11px;background:var(--tb);border-bottom:1px solid var(--line);font-size:11.5px;color:var(--text)}
+.tb .brand{font-weight:600;letter-spacing:.03em}
+.tb .sess{color:var(--muted);display:flex;align-items:center;gap:5px}
+.tb .sp{flex:1}
+.tb .wbtns{display:flex;height:34px}
+.tb .wbtns span{width:32px;display:grid;place-items:center;color:var(--muted);font-size:11px}
+.tb .wbtns span:hover{background:var(--hover);color:var(--text)}
+.tb .wbtns span.x:hover{background:#e81123;color:#fff}
+.body{flex:1;display:flex;min-height:0}
+.grow{flex:1}
+
+.i{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.i.sm{width:13px;height:13px}
+.i.xs{width:11px;height:11px}
+.mono{font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
+
+/* 图标条 56 */
+.rail{width:56px;flex:none;background:var(--rail);display:flex;flex-direction:column;align-items:center;padding:8px 0;gap:2px}
+.rail .av{width:30px;height:30px;border-radius:7px;background:var(--rail-hover);color:#fff;display:grid;place-items:center;font-size:11px;font-weight:600;margin-bottom:6px}
+.rail .ic{width:34px;height:32px;display:grid;place-items:center;border-radius:7px;color:var(--rail-idle);position:relative}
+.rail .ic:hover{background:var(--rail-hover);color:#fff}
+.rail .ic[aria-current="true"]{background:var(--rail-hover);color:#fff}
+.rail .ic .rdot{position:absolute;top:5px;right:5px;width:5px;height:5px;border-radius:50%;background:var(--badge)}
+.rail .split{height:1px;width:20px;background:var(--rail-hover);margin:3px 0}
+.rail .foot{margin-top:auto}
+
+/* 会话列表 253 */
+.list{width:253px;flex:none;background:var(--list);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+.list-h{padding:10px 10px 7px;display:flex;align-items:center;gap:7px}
+.search{flex:1;height:28px;border-radius:6px;background:var(--surface);color:var(--faint);font-size:12px;display:flex;align-items:center;gap:6px;padding:0 8px}
+.list-h .plus{width:28px;height:28px;border-radius:6px;border:1px solid var(--line-strong);display:grid;place-items:center;color:var(--text2);background:var(--panel)}
+.lrows{padding:0 6px;overflow:hidden}
+.lrow{display:flex;gap:8px;align-items:center;padding:7px;border-radius:7px}
+.lrow[aria-current="true"]{background:var(--selected)}
+.lrow .av{width:30px;height:30px;border-radius:6px;flex:none;display:grid;place-items:center;color:#fff;font-size:11px;font-weight:600;background:var(--avatar)}
+.lrow .txt{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.lrow .nm{font-size:12.5px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:4px}
+.lrow .nm .pin{color:var(--faint)}
+.lrow .nm>span:not(.cpill){flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lrow .nm .cpill{flex:none}
+.lrow .pv{font-size:11px;color:var(--muted);display:flex;align-items:center;gap:4px}
+.lrow .pv .pvt{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lrow .mt{display:flex;flex-direction:column;align-items:flex-end;gap:3px;font-size:9.5px;color:var(--faint);flex:none}
+.badge{min-width:15px;height:15px;border-radius:8px;background:var(--badge);color:#fff;font-size:9.5px;font-weight:600;display:grid;place-items:center;padding:0 4px}
+.badge.dim{background:var(--disabled)}
+.list-f{margin-top:auto;border-top:1px solid var(--line-soft);padding:6px 12px;font-size:9.5px;color:var(--faint);display:flex;justify-content:space-between;font-family:ui-monospace,monospace}
+
+/* 你问过的 240 */
+.navcol{width:240px;flex:none;background:var(--panel-alt);border-right:1px solid var(--line-soft);display:flex;flex-direction:column;min-height:0}
+.nav-head{display:flex;align-items:center;gap:6px;padding:9px 12px;border-bottom:1px solid var(--line-soft)}
+.nav-head .t{font-size:11.5px;color:var(--text2)}
+.nav-head .c{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.nav-head .nfil{font-size:10px;color:var(--muted);border:1px solid var(--line-soft);border-radius:10px;padding:0 6px;background:var(--panel)}
+.nav-toggles{display:flex;flex-wrap:wrap;gap:4px;padding:5px 8px;border-bottom:1px solid var(--line-soft)}
+.nav-toggles span{font-size:10px;border:1px solid var(--line-soft);border-radius:10px;padding:1px 6px;color:var(--muted);background:var(--panel);white-space:nowrap}
+.nav-toggles span.on{background:var(--accent-soft);border-color:var(--accent-soft);color:var(--accent-fg)}
+.nav-body{flex:1;min-height:0;overflow:hidden;padding:6px 6px 10px}
+.nav-day{margin-bottom:3px}
+.nav-day-h{display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:4px;font-size:11.5px;color:var(--muted)}
+.nav-day-h .cv{font-size:8px;color:var(--faint)}
+.nav-day-h .cnt{margin-left:auto;font-size:10px;color:var(--faint);font-variant-numeric:tabular-nums}
+.nav-row{display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:4px;min-height:28px}
+.nav-row:hover{background:var(--hover)}
+.nav-row.on{background:var(--accent-soft)}
+.nav-row .no{width:17px;flex:none;font-size:10.5px;color:var(--faint);font-variant-numeric:tabular-nums}
+.nav-row.on .no{color:var(--accent)}
+.nav-row .tx{flex:1;min-width:0;font-size:12px;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nav-row.old .tx{color:var(--faint)}
+.nav-mark{flex:none;font-size:9.5px;line-height:1.3;background:var(--code);color:var(--muted);border-radius:3px;padding:1px 3px}
+.nav-dot{width:5px;height:5px;border-radius:50%;background:var(--badge);flex:none}
+
+/* 聊天区 */
+.chat{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--chat);position:relative}
+.chat-head{height:48px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px;background:var(--list);border-bottom:1px solid var(--line)}
+.chat-head .title{font-size:13px;color:var(--text);white-space:nowrap;font-weight:500}
+.chat-head .brief{font-size:11px;color:var(--muted);padding:2px 6px;border-radius:5px;white-space:nowrap}
+.chat-head .sub{font-size:11px;color:var(--muted);white-space:nowrap}
+.hbtn{height:24px;flex:none;display:inline-flex;align-items:center;gap:5px;padding:0 9px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--text2);font-size:11.5px;white-space:nowrap;cursor:default}
+.hbtn .n{color:var(--warn)}
+.hbtn[aria-pressed="true"]{background:var(--surface);border-color:var(--line-strong)}
+.msgs{flex:1;min-height:0;overflow:hidden;padding:10px 40px 4px 14px;display:flex;flex-direction:column;gap:9px;position:relative}
+.msgs::after{content:"";position:absolute;left:0;right:0;bottom:0;height:14px;background:linear-gradient(transparent,var(--chat));pointer-events:none}
+.morebar{flex:none;display:flex;align-items:center;gap:9px;padding:6px 10px;border-radius:5px;border:1px solid var(--accent-soft);background:var(--accent-soft);font-size:12px;color:var(--accent-fg)}
+.morebar .r{margin-left:auto;font-size:11px;color:var(--ok-fg)}
+.row{display:flex;gap:8px;max-width:78%;align-items:flex-start;flex:none}
+.row.me{align-self:flex-end;flex-direction:row-reverse}
+.row .av{width:28px;height:28px;border-radius:6px;flex:none;display:grid;place-items:center;font-size:10.5px;font-weight:600;color:#fff;background:var(--avatar)}
+.row .col{display:flex;flex-direction:column;gap:3px;min-width:0}
+.row.me .col{align-items:flex-end}
+.bub{background:var(--other);color:var(--text);border:1px solid var(--line-soft);border-radius:8px;padding:6px 9px;font-size:13px;line-height:1.5}
+.row.me .bub{background:var(--me);border-color:transparent}
+.meta-line{font-size:10px;color:var(--faint);font-variant-numeric:tabular-nums}
+.cursor{display:inline-block;width:2px;height:13px;background:var(--accent);vertical-align:-2px;margin-left:2px;animation:blink 1.05s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+
+/* 输入区 */
+.well{flex:none;padding:8px 10px 10px;background:var(--well)}
+.composer{background:var(--panel);border:1px solid var(--hairline);border-radius:12px;box-shadow:var(--card-shadow);padding:9px 11px 3px}
+.composer .input{font-size:13.5px;line-height:20px;min-height:38px;color:var(--text)}
+.composer .input .ph{color:var(--faint)}
+.composer .bar{display:flex;align-items:center;gap:2px;padding:1px 0 5px}
+.tools{display:flex;align-items:center;gap:1px;color:var(--tool)}
+.tools .ti{width:27px;height:27px;display:grid;place-items:center;border-radius:5px}
+.tools .ti.off{color:var(--disabled)}
+.send{height:26px;padding:0 13px;border-radius:4px;background:var(--accent);color:var(--on-accent);font-size:12.5px;display:grid;place-items:center;font-weight:500;white-space:nowrap}
+.stop{height:26px;padding:0 11px;border-radius:4px;background:var(--surface);color:var(--danger);font-size:12.5px;display:flex;align-items:center;gap:5px;border:1px solid var(--line);white-space:nowrap}
+.kbd{font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:10px;border:1px solid var(--line-strong);border-bottom-width:2px;border-radius:4px;padding:0 3px;color:var(--text2);background:var(--panel)}
+.busyline{display:flex;align-items:center;gap:5px;font-size:9.5px;color:var(--muted);padding:0 1px 3px;white-space:nowrap;overflow:hidden}
+.chip{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;border-radius:99px;padding:1px 7px;border:1px solid var(--line-strong);color:var(--text2);white-space:nowrap;background:var(--panel)}
+.chip.acc{background:var(--accent-soft);border-color:transparent;color:var(--accent-fg)}
+.chip.gray{background:var(--hover);border-color:transparent;color:var(--muted)}
+.chip.bad{background:var(--danger-soft);border-color:transparent;color:var(--danger-fg)}
+.chip.warn{background:var(--warn-soft);border-color:transparent;color:var(--warn)}
+.chip.dash{border-style:dashed;color:var(--disabled);border-color:var(--disabled);background:transparent}
+.chip .i{width:10px;height:10px}
+.mk{display:inline-grid;place-items:center;width:14px;height:14px;border-radius:50%;font-size:9.5px;font-style:normal;font-weight:600;background:var(--text);color:var(--panel);flex:none;line-height:1}
+.btn{font-size:11px;border-radius:5px;padding:2px 8px;border:1px solid var(--line-strong);background:var(--panel);color:var(--text2);display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.btn[disabled]{color:var(--disabled);border-color:var(--line);background:var(--surface)}
+.mbtn{font-size:10.5px;border-radius:5px;padding:2px 7px;border:1px dashed var(--disabled);background:transparent;color:var(--disabled);display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.mbtn .why{font-size:9px;letter-spacing:.02em;opacity:.9}
+
+/* 历史抽屉暗示 */
+.histab{position:absolute;right:0;top:56px;width:22px;height:74px;border:1px solid var(--line);border-right:0;border-radius:7px 0 0 7px;background:var(--panel);box-shadow:-2px 2px 10px var(--line-soft);z-index:3;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:var(--muted);font-size:9.5px;writing-mode:vertical-rl;letter-spacing:.1em}
+.histab .i{width:11px;height:11px;writing-mode:horizontal-tb}
+
+/* ══ #81 方案 12 工具卡（折叠聚合卡 ↔ 展开时间轴） ══ */
+.toolcard{flex:none;max-width:660px;min-width:0}
+.toolcard .agg{background:var(--panel);border:1px solid var(--line-soft);border-radius:var(--toolcard-r);padding:10px 12px;box-shadow:var(--agg-shadow)}
+.agg-h{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.agg-h b{font-size:13px;color:var(--text)}
+.agg-h .sub{font-family:ui-monospace,monospace;font-size:9.5px;color:var(--faint);white-space:nowrap}
+.agg-h .xbtn{margin-left:auto;border:0;background:none;color:var(--accent-fg);font:inherit;font-size:10.5px;padding:2px 4px;border-radius:4px;cursor:pointer}
+.agg-h .xbtn:hover{background:var(--accent-soft)}
+.agg .bar{height:5px;border-radius:3px;background:var(--surface);display:flex;overflow:hidden;margin:9px 0 5px}
+.agg .bar i{display:block;height:100%}
+.agg .bar .d{background:var(--ok)} .agg .bar .r{background:var(--accent)}
+.agg .bar .p{background:#e0b062} .agg .bar .b{background:var(--danger)}
+.agg .legend{font-size:9.5px;color:var(--muted);display:flex;gap:11px;flex-wrap:wrap}
+.agg .legend span{display:inline-flex;align-items:center;gap:4px}
+.agg .legend i{width:5px;height:5px;border-radius:50%}
+.agg .chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+.agg .chip{font-size:10px;padding:1px 7px;gap:4px}
+.agg .chip i{width:5px;height:5px;border-radius:50%;background:var(--accent);flex:none}
+.agg .chip.done i{background:var(--ok)} .agg .chip.park i{background:var(--warn)} .agg .chip.bad i{background:var(--danger)}
+.agg .chip.bad{border-color:var(--danger-soft);background:var(--danger-soft);color:var(--danger-fg)}
+.agg .chip.sub{border-style:dashed;font-size:9.5px;color:var(--muted)}
+.tlwrap{display:none}
+.toolcard.open .agg{display:none}
+.toolcard.open .tlwrap{display:block}
+.v12bar{display:flex;align-items:center;gap:7px;border:1px solid var(--line);background:var(--panel);padding:4px 8px;margin-bottom:7px;font-family:ui-monospace,monospace;font-size:8.5px;color:var(--muted);flex-wrap:wrap}
+.v12bar .sq{width:5px;height:5px;background:var(--text);flex:none}
+.v12bar b{font-size:9px;color:var(--text);letter-spacing:.06em;text-transform:uppercase}
+.v12bar .vbtn{margin-left:auto;border:1px solid var(--line);background:transparent;color:var(--text);font:inherit;font-size:8.5px;letter-spacing:.05em;padding:2px 6px;cursor:pointer;white-space:nowrap}
+.tl{position:relative;padding:0 0 0 1px;max-width:660px}
+.tl-line{position:absolute;left:65px;top:3px;bottom:8px;width:1px;background:var(--faint)}
+.tl-item{display:grid;grid-template-columns:50px 18px minmax(0,1fr);gap:0 6px;margin-bottom:6px;align-items:start;position:relative}
+.tl-time{grid-column:1;font-family:ui-monospace,monospace;font-size:8.5px;line-height:1.4;color:var(--muted);text-align:right;padding-top:7px;white-space:nowrap}
+.tl-dot{grid-column:2;width:7px;height:7px;margin:8px auto 0;background:var(--text);position:relative;z-index:1;box-shadow:0 0 0 2px var(--chat)}
+.tl-dot::after{content:"";position:absolute;left:7px;top:2.5px;width:12px;height:1px;background:var(--faint)}
+.tl-dot.done{background:var(--ok)} .tl-dot.park{background:var(--panel);border:1.5px solid var(--warn);width:6px;height:6px;margin-top:8.5px}
+.tl-dot.bad{background:var(--danger)} .tl-dot.run{background:var(--accent);animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.4}}
+.plate{display:grid;grid-template-columns:22px minmax(0,1fr) 112px;grid-template-areas:"strip main read" "strip kids kids";border:1px solid var(--line);background:var(--panel);border-radius:0;min-width:0}
+.plate .strip{grid-area:strip;border-right:1px solid var(--line);background:var(--text);color:var(--panel);writing-mode:vertical-rl;text-orientation:mixed;display:flex;align-items:center;justify-content:center;font-family:ui-monospace,monospace;font-weight:600;font-size:7.5px;letter-spacing:.14em;text-transform:uppercase;padding:4px 0}
+.plate.done .strip{background:var(--ok)} .plate.park .strip{background:var(--warn)} .plate.bad .strip{background:var(--danger)}
+.plate .p-main{grid-area:main;padding:5px 9px 6px;min-width:0}
+.p-h{display:flex;align-items:center;gap:6px;min-width:0}
+.p-h b{font-size:10.5px;letter-spacing:.04em;text-transform:uppercase;white-space:nowrap;color:var(--text)}
+.p-h .tt{font-family:ui-monospace,monospace;font-size:8px;letter-spacing:.08em;border:1px solid var(--line);padding:0 3px;color:var(--muted);white-space:nowrap}
+.p-h .ci{margin-left:auto;font-family:ui-monospace,monospace;font-size:8.5px;color:var(--faint);white-space:nowrap;flex:none}
+.p-args{font-family:ui-monospace,monospace;font-size:9.5px;color:var(--text2);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.p-note{font-size:9.5px;color:var(--muted);margin-top:1px;line-height:1.45;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.p-out{font-family:ui-monospace,monospace;font-size:9.5px;line-height:1.55;background:var(--code);border:1px solid var(--line-soft);padding:4px 7px;margin-top:4px;white-space:pre-wrap;max-height:52px;overflow:hidden;word-break:break-word}
+.p-read{grid-area:read;border-left:1px solid var(--line);display:flex;flex-direction:column;font-family:ui-monospace,monospace;font-size:8.5px;line-height:1.65;justify-content:center}
+.p-read div{display:flex;justify-content:space-between;gap:5px;padding:0 6px;border-bottom:1px solid var(--line-soft)}
+.p-read div:last-child{border-bottom:0}
+.p-read span{color:var(--muted);letter-spacing:.06em;font-size:7px;text-transform:uppercase}
+.p-read em{font-style:normal;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.plate .kids{grid-area:kids;padding:0 0 6px 14px;position:relative;border-top:1px solid var(--line-soft)}
+.plate .kids::before{content:"";position:absolute;left:6px;top:0;bottom:6px;width:1px;background:var(--line)}
+.skid{display:grid;grid-template-columns:42px 16px minmax(0,1fr);align-items:start;margin-top:5px;position:relative}
+.sk-time{grid-column:1;font-family:ui-monospace,monospace;font-size:8px;line-height:1.4;color:var(--faint);text-align:right;padding:10px 3px 0 0;white-space:nowrap}
+.sk-dot{grid-column:2;width:5px;height:5px;margin:12px auto 0;background:var(--text);position:relative;z-index:1;box-shadow:0 0 0 2px var(--chat)}
+.sk-dot::after{content:"";position:absolute;left:5px;top:2px;width:5px;height:1px;background:var(--faint)}
+.sk-dot.done{background:var(--ok)} .sk-dot.run{background:var(--accent)}
+.skid .kid{grid-column:3;border:1px solid var(--line-soft);background:var(--panel);display:grid;grid-template-columns:20px minmax(0,1fr) 96px;grid-template-areas:"strip main read";min-width:0}
+.skid .kid .strip{font-size:6.5px;letter-spacing:.1em}
+.skid .kid .p-main{padding:4px 8px 5px}
+.skid .kid .p-h b{font-size:10px}
+.skid .kid .p-read{font-size:8px}
+</style>
+</head>
+<body>
+<svg style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true"><defs>
+<symbol id="i-chat" viewBox="0 0 20 20"><path d="M3 4.2h14v9.2H8.4L5 16.5v-3.1H3z"/></symbol>
+<symbol id="i-grid" viewBox="0 0 20 20"><path d="M3 3h6v6H3zM11 3h6v6h-6zM3 11h6v6H3zM11 11h6v6h-6z"/></symbol>
+<symbol id="i-folder" viewBox="0 0 20 20"><path d="M2 5h6l2 2h8v9H2z"/></symbol>
+<symbol id="i-gear" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3"/><path d="M10 2v2.4M10 15.6V18M2 10h2.4M15.6 10H18M4.4 4.4l1.7 1.7M13.9 13.9l1.7 1.7M15.6 4.4l-1.7 1.7M6.1 13.9l-1.7 1.7"/></symbol>
+<symbol id="i-info" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M10 9.2v5M10 6.2v.1"/></symbol>
+<symbol id="i-scissors" viewBox="0 0 20 20"><circle cx="5.6" cy="14.4" r="2.1"/><circle cx="14.4" cy="14.4" r="2.1"/><path d="M7.1 12.9 15 3.2M12.9 12.9 5 3.2"/></symbol>
+<symbol id="i-clock" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M10 6v4.4l3 1.9"/></symbol>
+<symbol id="i-check" viewBox="0 0 20 20"><path d="M4 10.6 8.1 14.6 16 5.4"/></symbol>
+<symbol id="i-x" viewBox="0 0 20 20"><path d="M5 5l10 10M15 5 5 15"/></symbol>
+<symbol id="i-chev" viewBox="0 0 20 20"><path d="M5.2 7.6 10 12.4l4.8-4.8"/></symbol>
+<symbol id="i-warn" viewBox="0 0 20 20"><path d="M10 3 2.6 16.4h14.8z"/><path d="M10 8.2v3.6M10 14.2v.1"/></symbol>
+<symbol id="i-history" viewBox="0 0 20 20"><path d="M3 10a7 7 0 1 1 2 5"/><path d="M3 4.5V8h3.5M10 6.5V10l2.6 1.6"/></symbol>
+<symbol id="i-search" viewBox="0 0 20 20"><circle cx="8.8" cy="8.8" r="5.3"/><path d="M12.8 12.8 17 17"/></symbol>
+<symbol id="i-plus" viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></symbol>
+<symbol id="i-pin" viewBox="0 0 20 20"><path d="M10 2v9.5M6.2 6h7.6M8.2 11.5h3.6L10 17z"/></symbol>
+<symbol id="i-stack" viewBox="0 0 20 20"><path d="M10 2.8 17 6.4 10 10 3 6.4z"/><path d="M3 10.6 10 14.2l7-3.6M3 14.2 10 17.8l7-3.6"/></symbol>
+<symbol id="i-arrow" viewBox="0 0 20 20"><path d="M3 10h13M11 5l5 5-5 5"/></symbol>
+<symbol id="i-ban" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M5 5l10 10"/></symbol>
+<symbol id="i-refresh" viewBox="0 0 20 20"><path d="M16.2 6.2A6.6 6.6 0 1 0 17 11"/><path d="M16.6 2.6v4h-4"/></symbol>
+<symbol id="i-turn" viewBox="0 0 20 20"><path d="M6 3v7.4a3.2 3.2 0 0 0 3.2 3.2H15"/><path d="M11.4 10.4 15 13.6l-3.6 3.2"/></symbol>
+</defs></svg>
+
+<div class="page">
+  <h1>Desk-A7 · 压缩（#86）· 十方案</h1>
+  <p class="lede">
+    骨架是现在这版 Desk 的<b>真实四栏</b>：图标条 <code>56</code> →「会话列表 <code>253</code>」→「你问过的 <code>240</code>」→ 聊天区 <code>余下 731</code>（1280×800 默认窗口）。
+    聊天区是 <code>session_nav::KEEP = 12</code> 的短主视图：顶上一条「更早的 41 条 · 第 41 条起原样保留」，右缘一枚历史竖标签，旧的都在抽屉里。
+    工具卡一律是已敲定的 <b>#81 方案 12</b>：折叠是聚合卡（内容摘要 / 状态 / 耗时），点「展开全部调用」变成左侧时间刻度的完整工具树。
+  </p>
+  <p class="lede">
+    本票六件事实在每个方案里都要能指认：<b>三触发器进行中</b>（手动 / 阈值 / 溢出，含 blocking 与 retry 退避）、<b>失败保留到摘要落地</b>、
+    <b>成功摘要 entry</b>（<code>pi.compaction</code>，脚注 <code>firstKept</code>）、<b>取消 / stale 不分辨</b>、<b>手动入口灰态</b>（引擎今天 <code>manual=false</code>）、
+    <b>设置面板的会话生效值 + modelOverrides 表</b>（全局区块无端点、灰）。十个方案的差别在<b>这些事实摆在哪儿、用什么形态</b>，不是换皮。
+  </p>
+
+  <nav id="plans" class="switcher" aria-label="方案切换"></nav>
+
+  <div class="stbar" id="states" aria-label="状态切换">
+    <span class="slabel">状态</span>
+  </div>
+
+  <div id="scenes"></div>
+</div>
+<style>
+/* ══════════════ 01 · 常驻状态条（ribbon，非模态） ══════════════ */
+#s01 .rib{flex:none;display:flex;align-items:center;gap:8px;height:30px;padding:0 12px;font-size:11px;white-space:nowrap;overflow:hidden;
+  background:var(--accent-soft);color:var(--accent-fg);border-bottom:1px solid #d7ecdf}
+#s01 .rib .ric{font-size:12px;line-height:1}
+#s01 .rib b{font-size:11.5px;font-weight:600}
+#s01 .rib .mono{font-size:9.5px;color:var(--accent-fg);opacity:.75}
+#s01 .rib .phase{font-size:10.5px}
+#s01 .rib .prog{width:86px;height:3px;border-radius:2px;background:#cfe7d8;overflow:hidden;flex:none}
+#s01 .rib .prog i{display:block;height:100%;background:var(--accent)}
+#s01 .rib .tok{font-size:9.5px;font-family:ui-monospace,monospace;opacity:.8}
+#s01 .rib .sep{width:1px;height:12px;background:#cfe7d8}
+#s01 .rib .r{margin-left:auto;display:flex;align-items:center;gap:7px}
+#s01 .rib .note{font-size:10px;opacity:.8}
+#s01 .rib.warn{background:var(--warn-soft);color:var(--warn);border-bottom-color:#f0e0c6}
+#s01 .rib.warn .prog{background:#f0e0c6} #s01 .rib.warn .prog i{background:var(--warn)}
+#s01 .rib.warn .sep{background:#f0e0c6}
+#s01 .rib.fail{background:var(--danger-soft);color:var(--danger-fg);border-bottom-color:#f6d9d6}
+#s01 .rib.fail .sep{background:#f6d9d6}
+#s01 .rib.gray{background:var(--hover);color:var(--muted);border-bottom-color:var(--line)}
+#s01 .rib.gray .sep{background:var(--line-strong)}
+#s01 .rib.ok{background:var(--panel);color:var(--text2);border-bottom-color:var(--line)}
+#s01 .sumcard{flex:none;max-width:660px;background:var(--panel);border:1px solid var(--line-soft);border-left:3px solid var(--accent);
+  border-radius:6px;padding:8px 11px;box-shadow:var(--agg-shadow)}
+#s01 .sumcard .sh{display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--text)}
+#s01 .sumcard .sh b{font-weight:600}
+#s01 .sumcard .sh .mono{font-size:9.5px;color:var(--faint)}
+#s01 .sumcard .sh .r{margin-left:auto;font-size:10px;color:var(--accent-fg)}
+#s01 .sumcard .sb{font-size:11.5px;color:var(--text2);line-height:1.55;margin-top:4px}
+#s01 .sumcard .sf{margin-top:5px;padding-top:5px;border-top:1px dashed var(--line);font-family:ui-monospace,monospace;
+  font-size:9.5px;color:var(--muted);display:flex;gap:12px;flex-wrap:wrap}
+#s01 .sumcard .sf b{color:var(--text2);font-weight:500}
+#s01 .rib .why{font-size:9px;font-family:ui-monospace,monospace;opacity:.85}
+
+/* ══════════════ 02 · 上下文尺（右侧竖尺） ══════════════ */
+#s02 .cbody{flex:1;min-height:0;display:flex}
+#s02 .cbody .msgs{flex:1}
+#s02 .ruler{width:142px;flex:none;background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;
+  padding:8px 8px 10px;box-shadow:-4px 0 12px rgba(0,0,0,.03);z-index:2}
+#s02 .ruler .rh{font-size:10px;color:var(--muted);letter-spacing:.04em;display:flex;justify-content:space-between;align-items:baseline}
+#s02 .ruler .rh b{font-size:10.5px;color:var(--text);letter-spacing:0;font-weight:600}
+#s02 .ruler .rtrackwrap{flex:1;min-height:0;display:flex;justify-content:center;padding:8px 0}
+#s02 .rtrack{position:relative;width:44px;border:1px solid var(--line-strong);border-radius:2px;background:var(--surface);
+  display:flex;flex-direction:column-reverse;overflow:visible}
+#s02 .rtrack .seg{position:relative;display:flex;align-items:center;justify-content:center;font-family:ui-monospace,monospace;
+  font-size:8px;color:#fff;overflow:hidden;flex:none}
+#s02 .rtrack .seg.sys{background:#5c6672}
+#s02 .rtrack .seg.old{background:#b9c2cb}
+#s02 .rtrack .seg.sum{background:var(--accent)}
+#s02 .rtrack .seg.keep{background:#2e7d32}
+#s02 .rtrack .seg.res{background:repeating-linear-gradient(135deg,#f0f0f0 0 3px,#e2e2e2 3px 6px);color:var(--muted)}
+#s02 .rtrack .seg.free{background:transparent;color:var(--faint)}
+#s02 .rtrack .seg.working{background:repeating-linear-gradient(135deg,rgba(7,193,96,.55) 0 4px,rgba(7,193,96,.22) 4px 8px);color:var(--accent-fg)}
+#s02 .rtrack .seg.bad{background:repeating-linear-gradient(135deg,#fff1f0 0 4px,#f6d9d6 4px 8px);color:var(--danger-fg)}
+#s02 .rtrack .cut{position:absolute;left:-6px;right:-6px;height:0;border-top:1.5px dashed var(--text);z-index:3}
+#s02 .rtrack .cut::after{content:attr(data-l);position:absolute;left:calc(100% + 5px);top:-7px;font-family:ui-monospace,monospace;
+  font-size:8px;color:var(--text);background:var(--panel);padding:0 1px;white-space:nowrap}
+#s02 .rlegend{margin-top:6px;display:flex;flex-direction:column;gap:3px}
+#s02 .rlegend div{display:flex;align-items:center;gap:5px;font-size:9px;color:var(--muted);line-height:1.3}
+#s02 .rlegend i{width:6px;height:6px;border-radius:1px;flex:none}
+#s02 .rlegend b{margin-left:auto;font-family:ui-monospace,monospace;font-size:9px;color:var(--text2);font-weight:500}
+#s02 .sumline{flex:none;display:flex;align-items:center;gap:7px;padding:5px 9px;background:var(--panel);
+  border:1px solid var(--line-soft);border-left:3px solid var(--accent);border-radius:5px;font-size:11px;color:var(--text2)}
+#s02 .sumline b{font-size:11.5px;font-weight:600;color:var(--text)}
+#s02 .sumline .mono{font-size:9.5px;color:var(--muted)}
+#s02 .sumline .r{margin-left:auto;font-size:9.5px;color:var(--faint)}
+#s02 .rstate{margin-top:7px;border-top:1px solid var(--line-soft);padding-top:6px;font-size:9.5px;line-height:1.5;color:var(--text2)}
+#s02 .rtrack .seg{font-size:7.5px}
+#s02 .rstate .tag{display:block;width:fit-content;font-family:ui-monospace,monospace;font-size:8.5px;border:1px solid var(--line-strong);
+  padding:0 4px;margin-bottom:3px;color:var(--muted)}
+#s02 .rstate.fail{color:var(--danger-fg)} #s02 .rstate.fail .tag{border-color:#e8c4c0;color:var(--danger-fg)}
+#s02 .rstate.run .tag{border-color:var(--accent-soft);background:var(--accent-soft);color:var(--accent-fg)}
+#s02 .rstate .foot{display:block;margin-top:4px;font-size:8.5px;color:var(--faint);line-height:1.4}
+#s02 .chat-head .rk{font-family:ui-monospace,monospace;font-size:10px;color:var(--text2);border:1px solid var(--line);
+  border-radius:4px;padding:1px 5px;background:var(--panel)}
+
+/* ══════════════ 03 · 目录切点（折在「你问过的」列里） ══════════════ */
+#s03 .navfold{display:flex;align-items:center;gap:5px;margin:3px 2px;padding:4px 6px;background:var(--panel);
+  border-top:1px dashed var(--line-strong);border-bottom:1px dashed var(--line-strong);border-radius:2px;
+  font-size:10px;color:var(--muted);line-height:1.35}
+#s03 .navfold .tick{font-family:ui-monospace,monospace;font-size:10px;color:var(--accent-fg)}
+#s03 .navfold .tx{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text2)}
+#s03 .navfold .n{font-family:ui-monospace,monospace;font-size:8.5px;color:var(--faint);flex:none}
+#s03 .navfold.run{border-color:#cfe7d8;background:var(--accent-soft);color:var(--accent-fg)}
+#s03 .navfold.run .tx{color:var(--accent-fg)}
+#s03 .navfold.fail{border-color:#f0d3cf;background:var(--danger-soft);color:var(--danger-fg)}
+#s03 .navfold.fail .tx{color:var(--danger-fg)}
+#s03 .navfold.gray .tick{color:var(--faint)}
+#s03 .foldblk{flex:none;max-width:660px;border:1px solid var(--line-soft);background:var(--panel);border-radius:6px;overflow:hidden}
+#s03 .foldblk .fh{display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--panel-alt);border-bottom:1px solid var(--line-soft);font-size:11.5px;color:var(--text2)}
+#s03 .foldblk .fh .ico{width:18px;height:18px;border:1px solid var(--line-strong);display:grid;place-items:center;font-size:10px;color:var(--text2);background:var(--panel);border-radius:3px}
+#s03 .foldblk .fh b{font-weight:600;color:var(--text)}
+#s03 .foldblk .fh .mono{font-size:9.5px;color:var(--faint)}
+#s03 .foldblk .fh .r{margin-left:auto;font-size:10px;color:var(--accent-fg)}
+#s03 .foldblk .fs{padding:7px 10px 8px;font-size:11.5px;line-height:1.6;color:var(--text2)}
+#s03 .foldblk .fs .dim{color:var(--muted)}
+#s03 .foldblk .ff{padding:5px 10px 6px;border-top:1px dashed var(--line);font-family:ui-monospace,monospace;font-size:9.5px;color:var(--muted);display:flex;gap:12px;flex-wrap:wrap}
+#s03 .foldblk .ff b{color:var(--text2);font-weight:500}
+#s03 .foldblk.run{border-color:#cfe7d8}
+#s03 .foldblk.run .fh{background:var(--accent-soft);border-bottom-color:#d7ecdf;color:var(--accent-fg)}
+#s03 .foldblk.run .fh b{color:var(--accent-fg)}
+#s03 .foldblk.fail{border-color:#f0d3cf}
+#s03 .foldblk.fail .fh{background:var(--danger-soft);border-bottom-color:#f6d9d6;color:var(--danger-fg)}
+#s03 .foldblk.fail .fh b{color:var(--danger-fg)}
+#s03 .foldblk.gray{background:var(--panel-alt)}
+#s03 .foldblk.gray .fh{background:var(--hover);color:var(--muted)}
+#s03 .foldblk.gray .fh .ico{border-style:dashed;color:var(--faint)}
+
+/* ══════════════ 04 · 压缩聚合卡（与工具卡同一套语汇） ══════════════ */
+#s04 .cagg{flex:none;max-width:660px;background:var(--panel);border:1px solid var(--line-soft);border-radius:var(--toolcard-r);
+  padding:9px 12px 10px;box-shadow:var(--agg-shadow)}
+#s04 .cagg .ch{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+#s04 .cagg .ch .ci{width:16px;height:16px;border:1.5px solid var(--text);display:grid;place-items:center;font-size:9px;
+  align-self:center;flex:none;border-radius:2px}
+#s04 .cagg .ch b{font-size:13px;font-weight:600}
+#s04 .cagg .ch .sub{font-family:ui-monospace,monospace;font-size:9.5px;color:var(--faint);white-space:nowrap}
+#s04 .cagg .ch .xbtn{margin-left:auto;border:0;background:none;color:var(--accent-fg);font:inherit;font-size:10.5px;padding:2px 4px;border-radius:4px;cursor:pointer}
+#s04 .cagg .ch .xbtn:hover{background:var(--accent-soft)}
+#s04 .cmetrics{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line-soft);margin-top:8px;background:var(--panel)}
+#s04 .cmetrics div{padding:4px 7px;border-right:1px solid var(--line-soft);min-width:0}
+#s04 .cmetrics div:last-child{border-right:0}
+#s04 .cmetrics span{display:block;font-family:ui-monospace,monospace;font-size:7.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--faint)}
+#s04 .cmetrics em{font-style:normal;font-family:ui-monospace,monospace;font-size:11px;color:var(--text);white-space:nowrap}
+#s04 .cagg .bar{height:6px;border-radius:0;background:var(--surface);display:flex;overflow:hidden;margin:8px 0 5px}
+#s04 .cagg .bar i{display:block;height:100%}
+#s04 .cagg .b1{background:var(--text)} #s04 .cagg .b2{background:var(--accent)} #s04 .cagg .b3{background:#b9c2cb}
+#s04 .cagg .legend{font-size:9.5px;color:var(--muted);display:flex;gap:11px;flex-wrap:wrap}
+#s04 .cagg .legend span{display:inline-flex;align-items:center;gap:4px}
+#s04 .cagg .legend i{width:5px;height:5px;border-radius:0}
+#s04 .cagg .chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}
+#s04 .cagg .chip{font-size:10px;padding:1px 7px}
+#s04 .cagg .foot{margin-top:7px;font-family:ui-monospace,monospace;font-size:9px;color:var(--muted);display:flex;gap:12px;flex-wrap:wrap}
+#s04 .cagg .foot b{color:var(--text2);font-weight:500}
+#s04 .cagg.cancel{background:var(--panel-alt);border-style:dashed}
+#s04 .cagg.fail{border-color:#f0d3cf}
+#s04 .ctree{display:none;max-width:660px}
+#s04 .caggwrap.open .cagg{display:none}
+#s04 .caggwrap.open .ctree{display:block}
+#s04 .ctree .v12bar b{text-transform:none;letter-spacing:0}
+#s04 .cstep{display:grid;grid-template-columns:56px 16px minmax(0,1fr);gap:0 7px;margin-bottom:7px;position:relative}
+#s04 .cstep .t{grid-column:1;font-family:ui-monospace,monospace;font-size:8.5px;color:var(--muted);text-align:right;padding-top:6px}
+#s04 .cstep .dot{grid-column:2;width:8px;height:8px;margin:6px auto 0;background:var(--panel);border:2px solid var(--text);
+  border-radius:50%;z-index:1;box-shadow:0 0 0 2px var(--chat)}
+#s04 .cstep .dot.done{background:var(--ok);border-color:var(--ok)}
+#s04 .cstep .dot.run{background:var(--accent);border-color:var(--accent);animation:pulse 1.6s ease-in-out infinite}
+#s04 .cstep .dot.bad{background:var(--danger);border-color:var(--danger)}
+#s04 .cstep .dot.idle{background:var(--panel);border-color:var(--faint);border-style:dashed}
+#s04 .cstep .k{grid-column:3;border:1px solid var(--line);background:var(--panel);padding:5px 9px 6px;min-width:0}
+#s04 .cstep .k .kh{display:flex;align-items:center;gap:7px}
+#s04 .cstep .k .kh b{font-size:10px;letter-spacing:.08em;text-transform:uppercase}
+#s04 .cstep .k .kh .mono{margin-left:auto;font-size:8.5px;color:var(--faint)}
+#s04 .cstep .k .kd{font-size:10px;color:var(--text2);margin-top:2px;line-height:1.5}
+#s04 .cstep .k .km{font-family:ui-monospace,monospace;font-size:9px;color:var(--muted);margin-top:3px;line-height:1.5}
+#s04 .ctree .cs-foot{border:1px solid var(--line-soft);background:var(--panel);padding:5px 9px;font-family:ui-monospace,monospace;
+  font-size:9.5px;color:var(--muted);display:flex;gap:14px;flex-wrap:wrap;margin-bottom:6px}
+#s04 .ctree .cs-foot b{color:var(--text2);font-weight:500}
+
+/* ══════════════ 05 · 会话压缩设置（右侧 sheet，表 + 生效值） ══════════════ */
+#s05 .sheet{position:absolute;top:0;right:0;bottom:0;width:452px;background:var(--panel);border-left:1px solid var(--line-strong);
+  box-shadow:-10px 0 28px rgba(0,0,0,.09);display:flex;flex-direction:column;z-index:4}
+#s05 .sheet .sh{height:42px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--line);background:var(--panel-alt)}
+#s05 .sheet .sh b{font-size:12.5px;font-weight:600}
+#s05 .sheet .sh .mono{font-size:9.5px;color:var(--faint)}
+#s05 .sheet .sh .x{margin-left:auto;color:var(--muted);font-size:13px}
+#s05 .sbody{flex:1;min-height:0;padding:10px 12px 6px;display:flex;flex-direction:column;gap:9px;overflow:hidden}
+#s05 .sect{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);display:flex;align-items:center;gap:7px}
+#s05 .sect .ln{flex:1;height:1px;background:var(--line-soft)}
+#s05 .eff{border:1px solid var(--line-soft);background:var(--panel-alt);border-radius:4px}
+#s05 .eff .er{display:grid;grid-template-columns:132px 1fr;gap:8px;padding:4px 9px;border-bottom:1px solid var(--line-soft);font-size:11px}
+#s05 .eff .er:last-child{border-bottom:0}
+#s05 .eff .er span{color:var(--muted)}
+#s05 .eff .er em{font-style:normal;font-family:ui-monospace,monospace;color:var(--text);font-size:10.5px}
+#s05 .eff .er em .hi{color:var(--accent-fg)}
+#s05 .mtab{border:1px solid var(--line-strong);border-radius:3px;overflow:hidden;font-size:10.5px}
+#s05 .mtab .mh,#s05 .mtab .mr{display:grid;grid-template-columns:1.1fr 38px 46px 46px 50px 78px;gap:0}
+#s05 .mtab .mh{background:var(--text);color:var(--panel);font-family:ui-monospace,monospace;font-size:8px;letter-spacing:.08em;text-transform:uppercase}
+#s05 .mtab .mh span,#s05 .mtab .mr span,#s05 .mtab .mr em{padding:3px 6px;border-right:1px solid var(--line-soft);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#s05 .mtab .mh span:last-child,#s05 .mtab .mr em:last-child{border-right:0}
+#s05 .mtab .mr{border-top:1px solid var(--line-soft);background:var(--panel)}
+#s05 .mtab .mr:nth-child(even){background:var(--panel-alt)}
+#s05 .mtab .mr em{font-style:normal;font-family:ui-monospace,monospace;font-size:10px;text-align:right}
+#s05 .mtab .mr .mdl{font-family:ui-monospace,monospace;font-size:9px;color:var(--text2)}
+#s05 .mtab .mr .src{font-size:9px;color:var(--muted)}
+#s05 .mtab .mr.on{box-shadow:inset 2px 0 0 var(--accent)}
+#s05 .mtab .mr.on .src{color:var(--accent-fg)}
+#s05 .glob{border:1px dashed var(--disabled);border-radius:4px;padding:7px 9px;background:repeating-linear-gradient(135deg,rgba(0,0,0,.018) 0 5px,transparent 5px 10px)}
+#s05 .glob .gh{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted)}
+#s05 .glob .gh b{font-weight:600;color:var(--disabled)}
+#s05 .glob .gwhy{font-family:ui-monospace,monospace;font-size:9px;color:var(--faint);line-height:1.6;margin-top:3px}
+#s05 .glob .grow{display:flex;gap:8px;margin-top:5px;opacity:.42}
+#s05 .glob .grow span{font-family:ui-monospace,monospace;font-size:9.5px;border:1px solid var(--line-strong);background:var(--panel);padding:1px 6px;border-radius:3px}
+#s05 .sfoot{flex:none;border-top:1px solid var(--line);padding:7px 12px;display:flex;align-items:center;gap:8px;background:var(--panel-alt)}
+#s05 .sfoot .note{font-size:9.5px;color:var(--muted);line-height:1.4}
+#s05 .sfoot .note b{color:var(--text2)}
+#s05 .dimmed{position:absolute;inset:0;right:452px;background:rgba(255,255,255,.35);z-index:3;pointer-events:none}
+#s05 .snote{font-size:9.5px;color:var(--muted);line-height:1.5;padding:5px 7px;border-left:2px solid var(--line-strong);background:var(--panel-alt)}
+#s05 .snote b{color:var(--text2)}
+#s05 .snote.bad{border-left-color:var(--danger);background:var(--danger-soft);color:var(--danger-fg)}
+#s05 .snote.run{border-left-color:var(--accent);background:var(--accent-soft);color:var(--accent-fg)}
+
+/* ══════════════ 06 · 失败收件箱（保留在左列 + 侧面板） ══════════════ */
+#s06 .cinbox{border-top:1px solid var(--line);background:var(--panel);flex:none;max-height:190px;display:flex;flex-direction:column}
+#s06 .cinbox .ih{display:flex;align-items:center;gap:6px;padding:6px 10px;font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);border-bottom:1px solid var(--line-soft)}
+#s06 .cinbox .ih b{font-size:10.5px;letter-spacing:0;text-transform:none;color:var(--text2);font-weight:600}
+#s06 .cinbox .ih .cnt{margin-left:auto;font-family:ui-monospace,monospace;font-size:9px;border:1px solid var(--line-strong);border-radius:8px;padding:0 5px}
+#s06 .cinbox .ih .cnt.hot{background:var(--danger-soft);border-color:transparent;color:var(--danger-fg)}
+#s06 .citem{display:flex;gap:6px;padding:7px 9px;border-bottom:1px solid var(--line-soft);background:var(--panel-alt);cursor:default}
+#s06 .citem.on{background:var(--danger-soft)}
+#s06 .citem .ci{width:16px;height:16px;flex:none;border:1px solid var(--danger);color:var(--danger-fg);display:grid;place-items:center;
+  font-size:9px;font-family:ui-monospace,monospace;border-radius:50%;margin-top:1px}
+#s06 .citem .cm{flex:1;min-width:0}
+#s06 .citem .t1{font-size:11px;color:var(--text);display:flex;gap:5px;align-items:baseline}
+#s06 .citem .t1 b{font-weight:600}
+#s06 .citem .t1 .mono{margin-left:auto;font-size:8.5px;color:var(--faint)}
+#s06 .citem .t2{font-family:ui-monospace,monospace;font-size:9px;color:var(--danger-fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#s06 .citem .t3{font-size:9px;color:var(--muted);margin-top:1px}
+#s06 .cempty{padding:10px;font-size:10px;color:var(--faint);line-height:1.5;display:flex;gap:6px;align-items:flex-start}
+#s06 .cempty .i{width:11px;height:11px;margin-top:2px;color:var(--faint)}
+#s06 .fpanel{position:absolute;top:0;right:0;bottom:0;width:396px;background:var(--panel);border-left:1px solid var(--line-strong);
+  box-shadow:-10px 0 28px rgba(0,0,0,.1);display:flex;flex-direction:column;z-index:4}
+#s06 .fpanel .ph{padding:10px 12px 8px;border-bottom:1px solid var(--line)}
+#s06 .fpanel .ph .k{font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--danger-fg);display:flex;align-items:center;gap:5px}
+#s06 .fpanel .ph .k .i{width:11px;height:11px}
+#s06 .fpanel .ph h3{font-size:13px;font-weight:600;margin-top:3px}
+#s06 .fpanel .ph .mono{font-size:9.5px;color:var(--muted)}
+#s06 .fpanel .pbody{flex:1;min-height:0;padding:9px 12px;display:flex;flex-direction:column;gap:9px;overflow:hidden}
+#s06 .fp-err{border:1px solid #f0d3cf;background:var(--danger-soft);border-radius:4px;padding:7px 9px}
+#s06 .fp-err .l{font-family:ui-monospace,monospace;font-size:8px;letter-spacing:.1em;text-transform:uppercase;color:var(--danger-fg);opacity:.8}
+#s06 .fp-err .v{font-family:ui-monospace,monospace;font-size:11px;color:var(--danger-fg);margin-top:2px;line-height:1.5}
+#s06 .fp-err .d{font-size:10px;color:var(--danger-fg);opacity:.9;margin-top:4px;line-height:1.5}
+#s06 .fp-grid{display:grid;grid-template-columns:88px 1fr;border:1px solid var(--line-soft);font-size:10.5px}
+#s06 .fp-grid span,#s06 .fp-grid em{padding:3px 8px;border-bottom:1px solid var(--line-soft)}
+#s06 .fp-grid span{color:var(--muted);border-right:1px solid var(--line-soft)}
+#s06 .fp-grid em{font-style:normal;font-family:ui-monospace,monospace;font-size:10px;color:var(--text)}
+#s06 .fp-grid em.bad{color:var(--danger-fg)}
+#s06 .fp-note{border-left:2px solid var(--line-strong);background:var(--panel-alt);padding:6px 8px;font-size:10px;color:var(--text2);line-height:1.55}
+#s06 .fp-note b{color:var(--text)}
+#s06 .fp-note .mono{font-size:9.5px;color:var(--muted)}
+#s06 .fpanel .pf{flex:none;border-top:1px solid var(--line);padding:7px 12px;display:flex;align-items:center;gap:7px;background:var(--panel-alt)}
+#s06 .fpanel .pf .mono{font-size:9px;color:var(--faint)}
+#s06 .fp-empty{font-size:11px;color:var(--muted);line-height:1.6;padding:4px 0}
+#s06 .fp-empty b{color:var(--text)}
+
+/* ══════════════ 07 · 阻塞闸门（横跨聊天区的一道门） ══════════════ */
+#s07 .gate{flex:none;max-width:660px;background:#1a1a1a;color:#fff;border-radius:6px;padding:9px 12px 10px;
+  box-shadow:0 6px 18px rgba(0,0,0,.18);position:relative}
+#s07 .gate .gh{display:flex;align-items:center;gap:8px}
+#s07 .gate .gh .gi{width:16px;height:16px;border:1.5px solid #fff;display:grid;place-items:center;font-size:9px;flex:none}
+#s07 .gate .gh b{font-size:12px;font-weight:600;letter-spacing:.02em}
+#s07 .gate .gh .mono{font-family:ui-monospace,monospace;font-size:9px;color:#b9b9b9;letter-spacing:.04em}
+#s07 .gate .gh .cd{margin-left:auto;font-family:ui-monospace,monospace;font-size:11px;color:#fff;border:1px solid #4a4a4a;padding:0 6px;border-radius:3px}
+#s07 .gate .track{height:3px;background:#3a3a3a;margin:8px 0 7px;overflow:hidden}
+#s07 .gate .track i{display:block;height:100%;background:var(--accent)}
+#s07 .gate .rows{display:flex;gap:16px;flex-wrap:wrap;font-family:ui-monospace,monospace;font-size:9px;color:#b9b9b9}
+#s07 .gate .rows b{color:#fff;font-weight:500}
+#s07 .gate .gnote{font-size:10px;color:#cfcfcf;margin-top:6px;line-height:1.5;border-top:1px solid #333;padding-top:6px;padding-right:86px}
+#s07 .gate .gnote b{color:#fff}
+#s07 .gate .gwhy{position:absolute;right:10px;bottom:8px;font-family:ui-monospace,monospace;font-size:8px;color:#8a8a8a}
+#s07 .gate.fail{background:#2a1211;box-shadow:0 6px 18px rgba(211,47,47,.22)}
+#s07 .gate.fail .track i{background:var(--danger)}
+#s07 .gate.fail .gh .gi{border-color:#ff8a80;color:#ff8a80}
+#s07 .gate.pass{background:#0f1a13}
+#s07 .gate.pass .track i{background:var(--ok)}
+#s07 .gate.pass .cd{color:#7ddca4;border-color:#2e7d32}
+#s07 .gate.stale{background:transparent;color:var(--muted);border:1px dashed var(--disabled);box-shadow:none}
+#s07 .gate.stale .gh b,#s07 .gate.stale .rows b{color:var(--muted)}
+#s07 .gate.stale .gh .gi{border-color:var(--faint);color:var(--faint)}
+#s07 .gate.stale .track{background:repeating-linear-gradient(135deg,#e6e6e6 0 4px,transparent 4px 8px)}
+#s07 .gate.stale .gnote{border-top-color:var(--line-strong);color:var(--muted)}
+#s07 .gate.stale .cd{display:none}
+#s07 .composer.blocked{position:relative;background:var(--surface);border-style:dashed;border-color:var(--disabled)}
+#s07 .composer.blocked .input{color:var(--faint)}
+#s07 .composer.blocked .bar{opacity:.5}
+#s07 .bwait{display:flex;align-items:center;gap:6px;font-size:10.5px;color:var(--warn);background:var(--warn-soft);
+  border-radius:4px;padding:3px 7px;margin:0 0 5px}
+#s07 .bwait .mono{font-family:ui-monospace,monospace;font-size:9.5px}
+
+/* ══════════════ 08 · 压缩审计（表 + 逐行展开） ══════════════ */
+#s08 .audit{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--panel);border-top:1px solid var(--line)}
+#s08 .audit .ah{flex:none;display:flex;align-items:center;gap:8px;padding:7px 12px;border-bottom:1px solid var(--line-strong);background:var(--panel-alt)}
+#s08 .audit .ah b{font-size:12px;font-weight:600;font-family:ui-monospace,monospace;letter-spacing:.02em}
+#s08 .audit .ah .mono{font-size:9px;color:var(--muted)}
+#s08 .audit .ah .r{margin-left:auto;display:flex;align-items:center;gap:8px}
+#s08 .atab{flex:none;display:flex;flex-direction:column;font-family:ui-monospace,monospace;font-size:10px}
+#s08 .atab .hr,#s08 .atab .tr{display:grid;grid-template-columns:78px 74px 44px 74px 1fr 88px;align-items:center}
+#s08 .atab .hr{background:var(--text);color:var(--panel);font-size:7.5px;letter-spacing:.1em;text-transform:uppercase;padding:3px 0;flex:none}
+#s08 .atab .hr span,#s08 .atab .tr span{padding:0 7px;border-right:1px solid var(--line-soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#s08 .atab .hr span:last-child,#s08 .atab .tr span:last-child{border-right:0}
+#s08 .atab .tr{padding:4px 0;border-bottom:1px solid var(--line-soft);color:var(--text2);position:relative;background:var(--panel)}
+#s08 .atab .tr:nth-child(odd){background:var(--panel-alt)}
+#s08 .atab .tr.cur{background:var(--accent-soft);box-shadow:inset 2px 0 0 var(--accent);color:var(--accent-fg)}
+#s08 .atab .tr.cur.bad{background:var(--danger-soft);box-shadow:inset 2px 0 0 var(--danger);color:var(--danger-fg)}
+#s08 .atab .tr.cur.gray{background:var(--hover);box-shadow:inset 2px 0 0 var(--disabled);color:var(--muted)}
+#s08 .atab .tr .res{font-weight:600}
+#s08 .atab .tr .res.ok{color:var(--ok-fg)} #s08 .atab .tr .res.bad{color:var(--danger-fg)} #s08 .atab .tr .res.run{color:var(--accent-fg)} #s08 .atab .tr .res.gray{color:var(--muted)}
+#s08 .atab .detrow{grid-column:1/-1;padding:5px 10px 7px 69px;font-family:ui-monospace,monospace;font-size:9px;line-height:1.65;color:var(--muted);background:var(--panel-alt);border-bottom:1px solid var(--line-soft)}
+#s08 .atab .detrow b{color:var(--text2);font-weight:500}
+#s08 .atab .detrow .bad{color:var(--danger-fg)}
+#s08 .rawbox{margin:8px 12px 0;border:1px solid var(--line);background:var(--panel-alt);border-radius:3px;overflow:hidden}
+#s08 .rawbox .rh{display:flex;align-items:center;gap:6px;padding:3px 8px;border-bottom:1px solid var(--line-soft);font-family:ui-monospace,monospace;font-size:8px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);background:var(--panel)}
+#s08 .rawbox pre{margin:0;padding:6px 9px;font-family:ui-monospace,monospace;font-size:9.5px;line-height:1.7;color:var(--text2);white-space:pre-wrap}
+#s08 .rawbox pre b{color:var(--accent-fg);font-weight:500}
+#s08 .afoot{flex:none;margin-top:auto;border-top:1px solid var(--line-strong);padding:6px 12px;font-size:9.5px;color:var(--muted);line-height:1.6;background:var(--panel-alt);font-family:ui-monospace,monospace}
+#s08 .afoot b{color:var(--text2);font-weight:500}
+
+/* ══════════════ 09 · token 账本（预算档 + 借贷分录） ══════════════ */
+#s09 .ledger{flex:1;min-height:0;display:flex;background:var(--panel);border-top:1px solid var(--line)}
+#s09 .lmods{width:232px;flex:none;border-right:1px solid var(--line);background:var(--panel-alt);display:flex;flex-direction:column}
+#s09 .lmods .mh{font-size:9px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);padding:6px 10px;border-bottom:1px solid var(--line-soft)}
+#s09 .lmod{display:grid;grid-template-columns:1fr auto;gap:2px 6px;padding:6px 10px;border-bottom:1px solid var(--line-soft)}
+#s09 .lmod .k{font-family:ui-monospace,monospace;font-size:9.5px;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#s09 .lmod .v{font-family:ui-monospace,monospace;font-size:10.5px;color:var(--text);text-align:right}
+#s09 .lmod .sub{grid-column:1/-1;font-size:9px;color:var(--faint);display:flex;gap:8px}
+#s09 .lmod.on{background:var(--panel);box-shadow:inset 2px 0 0 var(--accent)}
+#s09 .lmod.on .k{color:var(--accent-fg)}
+#s09 .lbook{flex:1;min-width:0;display:flex;flex-direction:column;padding:8px 12px 10px;gap:7px}
+#s09 .lbook .bh{display:flex;align-items:baseline;gap:8px;flex:none}
+#s09 .lbook .bh b{font-size:12px;font-weight:600}
+#s09 .lbook .bh .mono{font-size:9px;color:var(--muted)}
+#s09 .lbook .bh .r{margin-left:auto}
+#s09 .stack{flex:none;height:16px;display:flex;border:1px solid var(--line-strong);background:var(--surface);overflow:hidden}
+#s09 .stack i{display:block;height:100%;border-right:1px solid rgba(255,255,255,.5)}
+#s09 .stack .sys{background:#5c6672} #s09 .stack .old{background:#b9c2cb} #s09 .stack .sum{background:var(--accent)}
+#s09 .stack .keep{background:#2e7d32} #s09 .stack .res{background:repeating-linear-gradient(135deg,#ececec 0 3px,#dfdfdf 3px 6px)}
+#s09 .slabels{flex:none;display:flex;gap:12px;flex-wrap:wrap;font-size:9px;color:var(--muted)}
+#s09 .slabels span{display:inline-flex;align-items:center;gap:4px}
+#s09 .slabels i{width:6px;height:6px;border-radius:1px}
+#s09 .slabels b{font-family:ui-monospace,monospace;font-weight:500;color:var(--text2)}
+#s09 .jtab{flex:1;min-height:0;border-top:1px solid var(--line-strong);margin-top:2px;display:flex;flex-direction:column;font-family:ui-monospace,monospace;font-size:9.5px}
+#s09 .jtab .jhr,#s09 .jtab .jrow{display:grid;grid-template-columns:52px 74px 1fr 86px}
+#s09 .jtab .jhr{font-size:7.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);border-bottom:1px solid var(--line-soft);padding:4px 0}
+#s09 .jtab .jhr span,#s09 .jtab .jrow span{padding:0 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#s09 .jtab .jrow{padding:4px 0;border-bottom:1px solid var(--line-soft);color:var(--text2)}
+#s09 .jtab .jrow .am{text-align:right}
+#s09 .jtab .jrow .am.pos{color:var(--ok-fg)} #s09 .jtab .jrow .am.neg{color:var(--danger-fg)}
+#s09 .jtab .jrow.cur{background:var(--accent-soft);color:var(--accent-fg)}
+#s09 .jtab .jrow.cur .am{color:var(--accent-fg)}
+#s09 .jtab .jrow.bad{background:var(--danger-soft);color:var(--danger-fg)}
+#s09 .jtab .jrow.bad .am{color:var(--danger-fg)}
+#s09 .jtab .jrow.gray{color:var(--muted);background:var(--hover)}
+#s09 .lfoot{flex:none;margin-top:auto;border-top:1px solid var(--line-strong);padding-top:5px;display:grid;grid-template-columns:1fr 1fr;gap:3px 14px;font-size:9px;color:var(--muted);line-height:1.5}
+#s09 .lfoot b{color:var(--text2);font-weight:500}
+#s09 .lfoot .w{grid-column:1/-1;font-family:ui-monospace,monospace;font-size:8.5px;color:var(--faint)}
+#s09 .jnote{flex:none;font-size:9.5px;color:var(--muted);border-left:2px solid var(--line-strong);padding:4px 7px;background:var(--panel-alt);line-height:1.55}
+#s09 .jnote b{color:var(--text2)}
+
+/* ══════════════ 10 · 胶囊（状态压到列表行 + 标题栏，点开 popover） ══════════════ */
+#s10 .cpill{display:inline-flex;align-items:center;gap:3px;font-size:9px;line-height:1.4;border-radius:99px;padding:0 5px;
+  border:1px solid var(--accent-soft);background:var(--accent-soft);color:var(--accent-fg);flex:none;margin-left:2px}
+#s10 .cpill .sp{width:4px;height:4px;border-radius:50%;background:var(--accent);animation:pulse 1.4s ease-in-out infinite}
+#s10 .cpill.bad{border-color:transparent;background:var(--danger-soft);color:var(--danger-fg)}
+#s10 .cpill.bad .sp{background:var(--danger);animation:none}
+#s10 .cpill.ok{border-color:transparent;background:var(--hover);color:var(--muted)}
+#s10 .cpill.ok .sp{background:var(--ok);animation:none}
+#s10 .cpill.gray{border-color:var(--line);background:transparent;color:var(--faint)}
+#s10 .cpill.gray .sp{background:var(--disabled);animation:none}
+#s10 .tb .tcaps{margin-left:auto;margin-right:6px;display:flex;align-items:center;gap:6px;font-size:10px;color:var(--text2);
+  border:1px solid var(--line-strong);border-radius:99px;padding:1px 8px;background:var(--panel)}
+#s10 .tb .tcaps .i{width:10px;height:10px}
+#s10 .tb .tcaps.hot{border-color:#f0d3cf;background:var(--danger-soft);color:var(--danger-fg)}
+#s10 .tb .tcaps.gray{color:var(--muted);border-style:dashed}
+#s10 .pop{position:absolute;top:78px;right:12px;width:300px;background:var(--overlay);border:1px solid var(--line-strong);
+  border-radius:8px;box-shadow:0 14px 34px rgba(0,0,0,.18);z-index:6;overflow:hidden}
+#s10 .pop .ph{padding:7px 10px 6px;border-bottom:1px solid var(--line);background:var(--panel-alt);display:flex;align-items:center;gap:6px}
+#s10 .pop .ph b{font-size:11.5px;font-weight:600}
+#s10 .pop .ph .mono{margin-left:auto;font-family:ui-monospace,monospace;font-size:9px;color:var(--muted)}
+#s10 .pop .pb{padding:7px 10px 8px;display:flex;flex-direction:column;gap:5px}
+#s10 .pop .kv{display:grid;grid-template-columns:74px 1fr;font-size:10.5px;gap:2px 6px}
+#s10 .pop .kv span{color:var(--muted)}
+#s10 .pop .kv em{font-style:normal;font-family:ui-monospace,monospace;font-size:10px;color:var(--text)}
+#s10 .pop .kv em.bad{color:var(--danger-fg)}
+#s10 .pop .pf{border-top:1px solid var(--line);padding:6px 10px;display:flex;align-items:center;gap:6px;background:var(--panel-alt)}
+#s10 .pop .pf .mono{font-size:9px;color:var(--faint);margin-left:auto}
+#s10 .anchor{flex:none;display:flex;align-items:center;gap:7px;padding:0 2px}
+#s10 .anchor .ln{flex:1;height:1px;background:repeating-linear-gradient(90deg,var(--line-strong) 0 4px,transparent 4px 8px)}
+#s10 .anchor .lb{font-family:ui-monospace,monospace;font-size:9px;color:var(--muted);white-space:nowrap}
+#s10 .anchor .lb b{color:var(--text2);font-weight:500}
+#s10 .anchor.gray .lb{color:var(--faint)}
+#s10 .nav-row .dotrun{width:5px;height:5px;border-radius:50%;background:var(--accent);animation:pulse 1.4s ease-in-out infinite;flex:none}
+</style>
+<script>
+/* ═══════════════════════ 数据：真实事件（票面 #86 / fixtures/agent/compaction.json） ═══════════════════════ */
+const SESS = {
+  id: 86, name: 'Desk-A7 · 压缩观察面', model: 'anthropic/claude-sonnet-4.5', win: '200k',
+  branch: 'feat/desk-a7-compaction', prevSummary: 20, prevHead: 10
+};
+const SESSIONS = [
+  {av:'压', color:'#4a7c59', name:'Desk-A7 · 压缩观察面', prev:'阈值压缩在跑，摘要中 62%', time:'14:28', unread:2, pin:true},
+  {av:'#', color:'#7a6a4f', name:'#81 工具卡形态定案', prev:'方案 12 已并进 main：聚合卡 + 时间轴', time:'13:02'},
+  {av:'A', color:'#5a6b8c', name:'Desk-A4 发件箱｜真机验', prev:'撤销那条留锚，重启后还在', time:'12:41', unread:3},
+  {av:'坑', color:'#8c5a5a', name:'坑.md：旧结果不覆盖新切点', prev:'stale 别自己猜成取消', time:'昨天'},
+  {av:'W', color:'#6b6b6b', name:'wire.md · compaction 观察面', prev:'三样事实全在快照里（加法键）', time:'昨天'},
+  {av:'验', color:'#4f6f7a', name:'验证.md：真桌面那一眼待补', prev:'右键菜单立刻上浮 / 回落', time:'11-17'}
+];
+const NAV = [
+  {day:'今天 · 11月19日', rounds:[
+    {no:31, text:'压缩进行中，断线重连要原样恢复', on:true},
+    {no:32, text:'失败保留到摘要落地，别自己消失', dot:true},
+    {no:33, text:'firstKept 是第一条保留的 entry 吗', mark:'码'},
+    {no:34, text:'取消和 stale 为什么不在客户端分辨'}
+  ]},
+  {day:'昨天 · 11月18日', rounds:[
+    {no:25, text:'手动入口今天 manual=false，先灰着'},
+    {no:26, text:'modelOverrides 按 provider/modelId 精确匹配', unread:true},
+    {no:27, text:'整值替换还是逐键合并？'},
+    {no:28, text:'没有全局端点，全局区块怎么灰'},
+    {no:29, text:'阻塞压缩失败为什么不出红条'}
+  ]},
+  {day:'11月17日', rounds:[
+    {no:12, text:'溢出一压缩一自动重试，Desk 不插手'},
+    {no:13, text:'快照窗口没覆盖到摘要怎么办'}
+  ]}
+];
+
+/* 六种状态（票面六件事实各一面） */
+const S = {
+  run:   {key:'run',   name:'阈值压缩进行中', trig:'threshold', trigCn:'阈值', task:80, attempt:1, blocking:false,
+          phase:'summarize', pct:62, used:191.8, before:191.8, retry:null, failure:null, summaryId:null, head:41, run:true},
+  block: {key:'block', name:'溢出压缩 · 阻塞重试', trig:'overflow', trigCn:'溢出', task:81, attempt:2, blocking:true,
+          phase:'summarize', pct:88, used:199.8, before:199.8,
+          retry:{at:'14:32:08', in:'00:04', err:'context too long'}, failure:null, summaryId:null, head:41, run:true},
+  fail:  {key:'fail',  name:'失败保留（等摘要才清）', trig:'overflow', trigCn:'溢出', task:81, attempt:2, blocking:true,
+          phase:'summarize', pct:0, used:199.8, before:199.8, retry:null,
+          failure:{task:81, at:'14:31:52', err:'context too long'}, summaryId:null, head:41, run:false},
+  ok:    {key:'ok',    name:'成功摘要 entry #52', trig:'threshold', trigCn:'阈值', task:80, attempt:1, blocking:false,
+          phase:'done', pct:100, used:24.3, before:191.8, retry:null, failure:null, summaryId:52, head:41, run:false},
+  stale: {key:'stale', name:'取消 / stale（无摘要）', trig:'threshold', trigCn:'阈值', task:80, attempt:1, blocking:false,
+          phase:'gone', pct:0, used:191.8, before:191.8, retry:null, failure:null, summaryId:null, head:41, run:false},
+  set:   {key:'set',   name:'配置生效值', trig:'threshold', trigCn:'阈值', task:80, attempt:1, blocking:false,
+          phase:'summarize', pct:62, used:191.8, before:191.8, retry:null, failure:null, summaryId:null, head:41, run:true}
+};
+const ORDER = ['run','block','fail','ok','stale','set'];
+const isRun = s => s.key === 'run' || s.key === 'block';
+const isFail = s => !!s.failure;
+const isOk = s => !!s.summaryId;
+const gone = s => s.key === 'stale';
+const cfg = s => s.key === 'set';
+
+/* ═══════════════════════ 骨架零件（真实四栏） ═══════════════════════ */
+const I = (n, cls) => `<svg class="${cls || 'i'}"><use href="#i-${n}"/></svg>`;
+const mono = t => `<span class="mono">${t}</span>`;
+
+function tb(extra) {
+  return `<div class="tb"><span class="brand">NousDesk</span>
+    <span class="sess">${SESS.name}<span class="mono" style="font-size:9px;color:var(--faint)">#${SESS.id}</span></span>
+    <span class="sp"></span>${extra || ''}
+    <div class="wbtns"><span>—</span><span>□</span><span class="x">×</span></div></div>`;
+}
+function rail() {
+  return `<div class="rail">
+    <div class="av">J</div>
+    <div class="ic" aria-current="true" title="会话">${I('chat')}<i class="rdot"></i></div>
+    <div class="ic" title="模板">${I('folder')}</div>
+    <div class="ic" title="扩展">${I('grid')}</div>
+    <div class="ic" title="数据">${I('stack')}</div>
+    <div class="split"></div>
+    <div class="ic" title="信息">${I('info')}</div>
+    <div class="ic foot" title="设置">${I('gear')}</div>
+  </div>`;
+}
+function listCol(opts) {
+  opts = opts || {};
+  const rows = SESSIONS.map((s, i) => {
+    const cur = i === 0;
+    return `<div class="lrow" ${cur ? 'aria-current="true"' : ''}>
+      <div class="av" style="background:${s.color}">${s.av}</div>
+      <div class="txt">
+        <div class="nm">${s.pin ? `<span class="pin">${I('pin','i xs')}</span>` : ''}<span style="overflow:hidden;text-overflow:ellipsis">${s.name}</span></div>
+        <div class="pv"><span class="pvt">${s.prev}</span>${cur && opts.pill ? opts.pill : ''}</div>
+      </div>
+      <div class="mt"><span>${s.time}</span>${s.unread ? `<span class="badge">${s.unread}</span>` : ''}</div>
+    </div>`;
+  }).join('');
+  return `<div class="list">
+    <div class="list-h"><div class="search">${I('search','i sm')}<span>搜索</span></div><div class="plus">${I('plus','i sm')}</div></div>
+    <div class="lrows">${rows}</div>
+    ${opts.footer || ''}
+    <div class="list-f"><span>6 个会话</span><span>置顶 1</span></div>
+  </div>`;
+}
+function navRows(rounds) {
+  return rounds.map(r => `<div class="nav-row ${r.on ? 'on' : ''}">
+    <span class="no">${r.no}</span><span class="tx">${r.text}</span>
+    ${r.mark ? `<span class="nav-mark">${r.mark}</span>` : ''}
+    ${r.dot ? '<span class="nav-dot"></span>' : ''}
+    ${r.unread ? '<span class="nav-dot"></span>' : ''}
+  </div>`).join('');
+}
+function navCol(opts) {
+  opts = opts || {};
+  const days = NAV.map((g, i) => `<div class="nav-day">
+    <div class="nav-day-h"><span class="cv">▾</span>${g.day}<span class="cnt">${g.rounds.length}</span></div>
+    ${navRows(g.rounds)}
+  </div>${(opts.afterDay && opts.afterDay[i]) || ''}`).join('');
+  return `<div class="navcol">
+    <div class="nav-head"><span class="t">你问过的</span><span class="c">按天 · 14 条</span><span class="grow"></span><span class="nfil">全部</span></div>
+    <div class="nav-toggles"><span class="on">跟随正文</span><span>悬停预览</span><span>目录不是清单</span></div>
+    <div class="nav-body">${days}</div>
+    ${opts.bottom || ''}
+  </div>`;
+}
+function chatHead(opts) {
+  opts = opts || {};
+  const ctx = isOk(opts.s) ? '24.3k / 200k' : (opts.s && opts.s.used ? opts.s.used + 'k / 200k' : '191.8k / 200k');
+  return `<div class="chat-head">
+    <span class="title">${SESS.name}</span>
+    ${opts.brief ? `<span class="brief">${opts.brief}</span>` : ''}
+    <span class="sub">${SESS.model} · ${ctx}</span>
+    <span class="grow"></span>${opts.right || ''}
+    <span class="hbtn" aria-pressed="true">${I('history','i sm')} 历史 74</span>
+  </div>`;
+}
+function manualBtn(extra) {
+  return `<button class="mbtn" disabled title="capabilities.agent.features.compaction.manual = false">${I('scissors','i xs')}手动压缩<span class="why">manual=false</span></button>${extra || ''}`;
+}
+function moreBar(s) {
+  const right = isOk(s) ? `摘要 #${s.summaryId} 已落地` : `上次摘要 #${SESS.prevSummary} · 保留 ${SESS.prevHead} 之后`;
+  return `<div class="morebar"><span>更早的 40 条 · 第 ${s.head} 条起原样保留</span>
+    <span class="mono" style="font-size:10px;color:#5f9b77">firstKept=${s.head}</span>
+    <span class="r">${right} ${I('arrow','i xs')}</span></div>`;
+}
+function msgMe(text, time) {
+  return `<div class="row me"><div class="av">J</div><div class="col">
+    <div class="bub">${text}</div><div class="meta-line">${time || '14:28'}</div></div></div>`;
+}
+function msgBot(text, time) {
+  return `<div class="row"><div class="av" style="background:#4a7c59">N</div><div class="col">
+    <div class="bub">${text}</div><div class="meta-line">Nous · ${time || '14:28'}</div></div></div>`;
+}
+function composer(opts) {
+  opts = opts || {};
+  return `<div class="well"><div class="composer ${opts.blocked ? 'blocked' : ''}">
+    ${opts.before || ''}
+    <div class="input">${opts.blocked ? '<span class="ph">等这次压缩结束…（阻塞阈值：生成停在它后面）</span>' : '接着问 · Shift+Enter 换行'}<span class="cursor"></span></div>
+    <div class="bar"><div class="tools"><span class="ti">${I('plus','i sm')}</span><span class="ti">${I('scissors','i sm')}</span><span class="ti off">${I('folder','i sm')}</span></div>
+      <span class="grow"></span>
+      ${opts.blocked ? `<span class="stop">${I('ban','i sm')} 停止这一轮</span>` : `<span class="send">发送</span>`}
+    </div>
+    <div class="busyline"><span class="chip gray">上下文 ${ctxLine(opts.s)}</span><span class="chip ${opts.blocked ? 'warn' : 'gray'}">${opts.hint || '压缩 Desk 只观察'}</span><span class="kbd">Ctrl+↵</span></div>
+  </div></div>`;
+}
+const ctxLine = s => !s ? '' : (isOk(s) ? '24.3k / 200k · 摘要 #52' : s.used + 'k / 200k · 余 ' + (200 - s.used).toFixed(1) + 'k');
+
+/* #81 方案 12：折叠聚合卡 ↔ 展开时间轴（十案共用同一张工具卡） */
+function toolCard() {
+  return `<div class="toolcard" data-tool>
+  <section class="agg">
+    <div class="agg-h"><b>本轮执行</b><span class="sub">task 70 · 5 次调用 · 1 嵌套</span>
+      <button class="xbtn" data-tool-open>展开全部调用 ›</button></div>
+    <div class="bar"><i class="d" style="width:40%"></i><i class="r" style="width:20%"></i>
+      <i class="p" style="width:20%"></i><i class="b" style="width:20%"></i></div>
+    <div class="legend"><span><i style="background:var(--ok)"></i>✓ 2 完成</span>
+      <span><i style="background:var(--accent)"></i>▸ 1 运行</span>
+      <span><i style="background:#e0b062"></i>等待 1 等待</span>
+      <span><i style="background:var(--danger)"></i>✕ 1 需处理</span></div>
+    <div class="chips">
+      <span class="chip done"><i></i>search <em style="font-style:normal;color:var(--faint)">3.0 s</em></span>
+      <span class="chip run"><i></i>read <em style="font-style:normal;color:var(--faint)">8 s</em></span>
+      <span class="chip park"><i></i>wait <em style="font-style:normal;color:var(--faint)">14:32</em></span>
+      <span class="chip done"><i></i>bash <em style="font-style:normal;color:var(--faint)">1:02</em></span>
+      <span class="chip bad"><i></i>gate <em style="font-style:normal;opacity:.8">blocked</em></span>
+    </div>
+    <div class="park-line" style="margin-top:8px;font-size:10px;color:var(--warn);line-height:1.5">等待：wait 睡到 14:32:00 · 等 ci.done=ci-1</div>
+  </section>
+  <div class="tlwrap"><div class="v12bar"><span class="sq"></span><b>#81 · 12</b>
+      <span>聚合卡 → 时间轴（左侧刻度）</span><button class="vbtn" data-tool-close>▾ 折叠成聚合卡</button></div>
+    <div class="tl"><div class="tl-line"></div>
+      <div class="tl-item"><div class="tl-time">14:28:12</div><div class="tl-dot done"></div>
+        <div class="plate done"><div class="strip">DONE</div>
+          <div class="p-main"><div class="p-h"><b>search</b><span class="tt">glob</span><span class="ci">call-1/a</span></div>
+            <div class="p-args">{q:'compaction_state', limit:5}</div>
+            <div class="p-note">模型 {q} → 实参 {q, limit:5}</div>
+            <pre class="p-out">crates/nousdesk/src/compaction_state.rs
+crates/nous-engine/tests/fixtures/agent/compaction.json</pre></div>
+          <div class="p-read"><div><span>TASK</span><em>72</em></div><div><span>CALL</span><em>c1/a</em></div>
+            <div><span>DUR</span><em>3.0 s</em></div><div><span>BYTES</span><em>92 B</em></div></div></div></div>
+      <div class="tl-item"><div class="tl-time">14:28:34</div><div class="tl-dot run"></div>
+        <div class="plate"><div class="strip">RUN</div>
+          <div class="p-main"><div class="p-h"><b>read</b><span class="tt">fs</span><span class="ci">call-1/b</span></div>
+            <div class="p-args">{path:'compaction_state.rs', lines:'88-140'}</div>
+            <div class="p-note">输出增长中 · 8 s</div>
+            <pre class="p-out">pub fn apply_snapshot(&mut self, live: &[Compaction], ...)</pre></div>
+          <div class="p-read"><div><span>TASK</span><em>73</em></div><div><span>CALL</span><em>c1/b</em></div>
+            <div><span>DUR</span><em>8 s</em></div><div><span>BYTES</span><em>180 B</em></div></div></div></div>
+      <div class="tl-item"><div class="tl-time">14:29:00</div><div class="tl-dot park"></div>
+        <div class="plate park"><div class="strip">PARK</div>
+          <div class="p-main"><div class="p-h"><b>wait</b><span class="ci">call-sleep</span></div>
+            <div class="p-args">睡到 14:32:00</div><div class="p-note">等 ci.done=ci-1 · checkpoint phase=call</div></div>
+          <div class="p-read"><div><span>TASK</span><em>74</em></div><div><span>CALL</span><em>c2</em></div>
+            <div><span>DUR</span><em>2:40</em></div><div><span>BYTES</span><em>—</em></div></div></div></div>
+      <div class="tl-item"><div class="tl-time">14:29:05</div><div class="tl-dot done"></div>
+        <div class="plate done"><div class="strip">DONE</div>
+          <div class="p-main"><div class="p-h"><b>bash</b><span class="tt">bash</span><span class="ci">call-long</span></div>
+            <div class="p-args">{cmd:'cargo test -p nousdesk compaction'}</div>
+            <div class="p-note">12 KB · 全绿</div>
+            <pre class="p-out">test result: ok. 11 passed; 0 failed</pre></div>
+          <div class="p-read"><div><span>TASK</span><em>82</em></div><div><span>CALL</span><em>c4</em></div>
+            <div><span>DUR</span><em>1:02</em></div><div><span>BYTES</span><em>12 KB</em></div></div></div></div>
+      <div class="tl-item"><div class="tl-time">14:29:20</div><div class="tl-dot bad"></div>
+        <div class="plate bad"><div class="strip">BLOCK</div>
+          <div class="p-main"><div class="p-h"><b>gate</b><span class="ci">call-gate</span></div>
+            <div class="p-args">等人工确认（tool 被 policy 拦）</div>
+            <div class="p-note">不是这一轮失败：等审批，不算压缩失败</div></div>
+          <div class="p-read"><div><span>TASK</span><em>83</em></div><div><span>CALL</span><em>c5</em></div>
+            <div><span>DUR</span><em>—</em></div><div><span>BYTES</span><em>—</em></div></div></div></div>
+    </div></div>
+</div>`;
+}
+const HIST = `<div class="histab">${I('history','i xs')}<span>历史 74</span></div>`;
+const CHAT_TAIL = () => `${msgMe('压缩进行中状态条，断线重连后能原样恢复吗？','14:28')}
+  ${msgBot('能。<code style="font-family:ui-monospace,monospace;font-size:11px">live.compactions</code> 跟着快照整份换，<code style="font-family:ui-monospace,monospace;font-size:11px">last_summary_entry</code> 只增不减 —— 重放的旧帧不可能把已清的失败复活。','14:28')}
+  ${toolCard()}
+  ${msgMe('失败要保留到摘要落地，别自己消失。','14:29')}
+  ${msgBot('引擎契约：<code style="font-family:ui-monospace,monospace;font-size:11px">compactionFailure</code> 留到有一次成功摘要。Desk 只呈现，不自己定 TTL。','14:29')}
+  ${msgMe('firstKept 是第一条保留的 entry，不是摘要自己吧？','14:30')}`;
+const win = (inner, tbExtra) => `<div class="win">${tb(tbExtra)}<div class="body">${inner}</div></div>`;
+
+/* ═══════════════════════ 01 · 常驻状态条（ribbon，最轻的一笔） ═══════════════════════ */
+function p01(s) {
+  let rib = '';
+  if (isRun(s)) {
+    const warn = s.blocking;
+    rib = `<div class="rib ${warn ? 'warn' : ''}"><span class="ric">${warn ? '◫' : '⟳'}</span>
+      <b>${s.trigCn}压缩</b>${mono('task ' + s.task + ' · attempt ' + s.attempt + (s.blocking ? ' · blocking' : ''))}
+      <span class="phase">摘要中 ${s.pct}%</span>
+      <span class="prog"><i style="width:${s.pct}%"></i></span>
+      <span class="tok">${s.before}k → ?</span>${s.blocking ? `<span class="sep"></span><span class="note">下一次 ${s.retry.at}（${s.retry.err}）</span>` : ''}
+      <span class="r"></span></div>`;
+  } else if (isFail(s)) {
+    rib = `<div class="rib fail"><span class="ric">✕</span><b>${s.trigCn}压缩失败</b>${mono('task ' + s.task + ' · ' + s.failure.at)}
+      <span class="phase">${s.failure.err}</span><span class="sep"></span>
+      <span class="note">失败保留到成功摘要 · 原文在那条提交上</span></div>`;
+  } else if (isOk(s)) {
+    rib = `<div class="rib ok"><span class="ric" style="color:var(--ok)">✓</span><b>上下文已压缩</b>
+      ${mono('摘要 entry #' + s.summaryId + ' · head ' + s.head)}<span class="sep"></span>
+      <span class="phase" style="color:var(--muted)">摘要落地 → 失败记录清掉；边界从 #${SESS.prevSummary} 前移到 #${s.summaryId}</span>
+      <span class="r"><span class="note" style="color:var(--faint)">下面是摘要 entry，按上下文事件呈现</span></span></div>`;
+  } else if (gone(s)) {
+    rib = `<div class="rib gray"><span class="ric">—</span><b>压缩运行离场，没有摘要</b>
+      ${mono('task ' + s.task + ' · attempt ' + s.attempt)}<span class="sep"></span>
+      <span class="note">取消还是 stale？Desk 不猜（引擎判定，切得最远者生效）；边界不动</span>
+      <span class="r">${mono('boundary 仍 #' + SESS.prevSummary)}</span></div>`;
+  } else {
+    rib = `<div class="rib ok"><span class="ric" style="color:var(--accent)">⌸</span><b>生效值</b>
+      ${mono('reserve 8192 · keepRecent 2000 · background 50000')}<span class="sep"></span>
+      <span class="phase" style="color:var(--muted)">enabled=true · modelOverrides 2 档</span>
+      <span class="r"><span class="hbtn">${I('gear','i sm')} 会话压缩设置</span></span></div>`;
+  }
+  const sum = isOk(s) ? `<div class="sumcard"><div class="sh"><span>⤒</span><b>上下文压缩摘要</b>
+      ${mono('entry #' + s.summaryId + ' · data.reason=' + s.trig)}
+      <span class="r">边界前移到 #${s.summaryId}</span></div>
+      <div class="sb">更早的 40 条（#1–#40）已折成这一条摘要：Desk-A7 的观察面、快照整份替换、失败保留判据、取消/stale 不分辨、手动入口的能力门。</div>
+      <div class="sf"><span><b>firstKept</b> ${s.head}</span><span><b>kind</b> pi.compaction</span><span><b>head</b> ${s.head}（第 ${s.head} 条起原样保留）</span><span><b>不可变</b> 压缩不删 entry</span></div></div>` : '';
+  const chat = `<div class="chat">${chatHead({s, right: manualBtn() + `<span class="hbtn">${I('scissors','i sm')} 压缩</span>`})}
+    ${rib}<div class="msgs">${moreBar(s)}${sum}${CHAT_TAIL()}</div>${composer({s, hint: 'Observe only · 不发起、不结算'})}${HIST}</div>`;
+  return win(rail() + listCol() + navCol() + chat);
+}
+
+/* ═══════════════════════ 02 · 上下文尺（右侧竖尺，量出来的） ═══════════════════════ */
+function p02(s) {
+  // 200k 窗口：system 6.2 / 更早 / 保留最近 2.0 / reserve 8.2
+  const oldSeg = isOk(s) ? 16.1 : Math.max(0, Math.min(s.before - 6.2 - 2.0, 200 - 6.2 - 2.0 - 8.2));
+  const used = 6.2 + oldSeg + 2.0;   // 已用（不含 reserve）
+  const tot = used + 8.2;            // 已用 + reserve
+  const pct = v => (v / 200 * 100).toFixed(2);
+  const segs = [];
+  segs.push(`<div class="seg sys" style="height:${pct(6.2)}%" title="system 6.2k"></div>`);
+  if (isFail(s)) segs.push(`<div class="seg bad" style="height:${pct(oldSeg)}%" title="溢出：${s.failure.err}"></div>`);
+  else if (isRun(s)) segs.push(`<div class="seg ${s.blocking ? 'bad' : 'working'}" style="height:${pct(oldSeg)}%" title="更早 ${oldSeg.toFixed(1)}k · 正在压 ${s.pct}%"></div>`);
+  else if (isOk(s)) segs.push(`<div class="seg sum" style="height:${pct(oldSeg)}%" title="摘要 #52 · 16.1k"></div>`);
+  else segs.push(`<div class="seg old" style="height:${pct(oldSeg)}%" title="更早 ${oldSeg.toFixed(1)}k"></div>`);
+  segs.push(`<div class="seg keep" style="height:${pct(2)}%"></div>`);
+  segs.push(`<div class="seg res" style="height:${pct(8.2)}%"></div>`);
+  segs.push(`<div class="seg free" style="height:${pct(200 - tot)}%">${(200 - tot) >= 1 ? (200 - tot).toFixed(1) + 'k 余' : ''}</div>`);
+  const cut = isOk(s) ? `<div class="cut" style="bottom:${pct(6.2 + oldSeg)}%" data-l="#${s.summaryId}"></div>` : '';
+  let rstate = '';
+  if (isRun(s)) rstate = `<div class="rstate run"><span class="tag">${s.trig} · attempt ${s.attempt}${s.blocking ? ' · blocking' : ''}</span>
+    把更早 ${oldSeg.toFixed(1)}k 压成 1 条摘要；${s.blocking ? '下一次 ' + s.retry.at + '，一条生成在等' : 'phase ' + s.phase + '，生成照常'}。
+    <span class="foot">只读 context / compactions，不算阈值。</span></div>`;
+  else if (isFail(s)) rstate = `<div class="rstate fail"><span class="tag">overflow · 失败保留</span>
+    压不动：${s.failure.err}。切点仍在 #${SESS.prevSummary}，记录不消失。
+    <span class="foot">不另起红条：原文在那条 unanswered 提交上。</span></div>`;
+  else if (isOk(s)) rstate = `<div class="rstate"><span class="tag">threshold · 已落地</span>
+    更早 ${(s.before - 8.2).toFixed(1)}k → 16.1k；余量回到 ${(200 - tot).toFixed(1)}k，切点前移到 #${s.summaryId}。
+    <span class="foot">firstKept=${s.head}：第一条保留的 entry，不是摘要自己。</span></div>`;
+  else if (gone(s)) rstate = `<div class="rstate"><span class="tag">运行离场 · 无摘要</span>
+    斜纹没了，切点原地不动；取消还是 stale 不由尺子猜。
+    <span class="foot">边界仍 #${SESS.prevSummary}，余量 ${(200 - tot).toFixed(1)}k。</span></div>`;
+  else rstate = `<div class="rstate"><span class="tag">配置 · 生效值</span>
+    reserve 8192 · keep 2000 · bg 50000；四层取值由引擎算，尺子照回包画。
+    <span class="foot">更早那段高度 = 会话字段，不是 override 那一档。</span></div>`;
+  const chat = `<div class="chat">${chatHead({s, right: manualBtn()})}
+    <div class="cbody"><div class="msgs">${moreBar(s)}${isOk(s) ? `<div class="sumline"><span>⤒</span><b>摘要 entry #${s.summaryId}</b><span class="mono">head ${s.head} · data.reason=${s.trig}</span><span class="r">上下文事件，不是回答 · 不可变</span></div>` : (isFail(s) ? `<div class="sumline" style="border-left-color:var(--danger)"><span>✕</span><b>没有新摘要 entry</b><span class="mono">失败不写摘要 · 边界仍 #${SESS.prevSummary}</span><span class="r">保留到成功摘要</span></div>` : '')}${CHAT_TAIL()}</div>
+      <div class="ruler"><div class="rh"><b>上下文尺</b><span>${used.toFixed(1)}k</span></div>
+        <div class="rtrackwrap"><div class="rtrack">${segs.reverse().join('')}${cut}</div></div>
+        <div class="rlegend">
+          <div><i style="background:#5c6672"></i>system<b>6.2k</b></div>
+          <div><i style="background:${isOk(s) || isRun(s) ? 'var(--accent)' : (isFail(s) ? '#e8c4c0' : '#b9c2cb')}"></i>${isOk(s) ? '摘要 #52' : (isRun(s) ? '更早 · 压 ' + s.pct + '%' : '更早')}<b>${oldSeg.toFixed(1)}k</b></div>
+          <div><i style="background:#2e7d32"></i>保留最近<b>2.0k</b></div>
+          <div><i style="background:#e2e2e2"></i>reserve<b>8.2k</b></div>
+          <div><i style="background:transparent;border:1px solid var(--line-strong)"></i>余量<b>${(200 - tot).toFixed(1)}k</b></div>
+        </div>
+        ${rstate}
+      </div></div>${composer({s})}</div>`;
+  return win(rail() + listCol() + navCol() + chat);
+}
+
+/* ═══════════════════════ 03 · 目录切点（压缩画在「你问过的」列里） ═══════════════════════ */
+function p03(s) {
+  let foldCls = 'run', foldLine = '', navFold = '';
+  if (isRun(s)) {
+    foldLine = `<span class="tick">⟂</span><span class="tx">压缩中 ${s.pct}% · ${s.trigCn} task ${s.task}</span><span class="n">切点待定</span>`;
+    navFold = `<div class="navfold run"><span class="tick">⟂</span><span class="tx">正在压 #1–#40（${s.pct}%）</span><span class="n">#${s.head}</span></div>`;
+  } else if (isFail(s)) {
+    foldCls = 'fail';
+    navFold = `<div class="navfold fail"><span class="tick">⟂</span><span class="tx">压缩失败 · ${s.failure.err}</span><span class="n">#${s.head}</span></div>`;
+  } else if (isOk(s)) {
+    foldCls = 'sum';
+    navFold = `<div class="navfold"><span class="tick">⟂</span><span class="tx">压缩切点 #${s.summaryId} · 保留 ${s.head} 之后</span><span class="n">摘要</span></div>`;
+  } else if (gone(s)) {
+    foldCls = 'gray';
+    navFold = `<div class="navfold gray"><span class="tick">⟂</span><span class="tx">运行离场 · 无摘要（不猜取消/stale）</span><span class="n">#${SESS.prevSummary}</span></div>`;
+  } else {
+    navFold = `<div class="navfold"><span class="tick">⟂</span><span class="tx">切点 #${SESS.prevSummary} · 保留 ${SESS.prevHead} 之后</span><span class="n">上次</span></div>`;
+  }
+  let blk = '';
+  if (isRun(s)) {
+    blk = `<div class="foldblk run"><div class="fh"><span class="ico">⟳</span><b>更早的 40 条正在压成 1 条摘要</b>
+      ${mono('task ' + s.task + ' · attempt ' + s.attempt + ' · phase ' + s.phase)}
+      <span class="r">${s.pct}% · ${s.before}k → ?</span></div>
+      <div class="fs dim">摘要 entry 还没落地，所以目录里的切点还画在 #${SESS.prevSummary}；这一段是“待定”，不是“已完成”。</div>
+      <div class="ff"><span><b>blocking</b> ${s.blocking ? 'true' : 'false'}</span><span><b>next</b> ${s.blocking ? s.retry.at + '（' + s.retry.err + '）' : '失败保留到摘要'}</span><span><b>firstKept</b> 落地后才知道</span></div></div>`;
+  } else if (isFail(s)) {
+    blk = `<div class="foldblk fail"><div class="fh"><span class="ico">✕</span><b>压缩失败，切点原地不动</b>
+      ${mono('overflow · task ' + s.failure.task + ' · ' + s.failure.at)}
+      <span class="r">保留 1 条失败</span></div>
+      <div class="fs"><span style="font-family:ui-monospace,monospace;font-size:11px;color:var(--danger-fg)">${s.failure.err}</span>
+        <span class="dim"> —— 边界仍是 #${SESS.prevSummary}；摘要一出现这条才清掉（不是重试成功）。</span></div>
+      <div class="ff"><span><b>firstKept</b> 未产生</span><span><b>entry</b> 没有新的 pi.compaction</span></div></div>`;
+  } else if (isOk(s)) {
+    blk = `<div class="foldblk"><div class="fh"><span class="ico">⤒</span><b>更早的 40 条已折成 1 条摘要</b>
+      ${mono('entry #' + s.summaryId + ' · data.reason=' + s.trig)}
+      <span class="r">切点前移 #${SESS.prevSummary} → #${s.summaryId}</span></div>
+      <div class="fs">摘要正文（entry #${s.summaryId}，不可变）：Desk-A7 的 observe-only 观察面、快照整份替换、失败保留判据、取消/stale 不分辨、手动入口的能力门。</div>
+      <div class="ff"><span><b>firstKept</b> ${s.head}</span><span><b>head</b> ${s.head}</span><span>第 ${s.head} 条起原样保留（压缩不删 entry）</span></div></div>`;
+  } else if (gone(s)) {
+    blk = `<div class="foldblk gray"><div class="fh"><span class="ico">—</span><b>压缩运行离场，没有摘要</b>
+      ${mono('task ' + s.task + ' · attempt ' + s.attempt)}
+      <span class="r">目录不画新切点</span></div>
+      <div class="fs dim">取消还是 stale？引擎判定，Desk 只呈现“没了”。没有摘要 entry，就没有 firstKept 可写。</div>
+      <div class="ff"><span><b>boundary</b> 仍 #${SESS.prevSummary}</span><span><b>failure</b> 无（不是失败）</span></div></div>`;
+  } else {
+    blk = `<div class="foldblk"><div class="fh"><span class="ico">⌸</span><b>切点与预算</b>
+      ${mono('reserve 8192 · keepRecent 2000 · background 50000')}<span class="r">目录用它画分组</span></div>
+      <div class="fs">压缩设置改了，目录里的切点行不变 —— 切点是 entry 事实（#${SESS.prevSummary}），预算是设置。</div>
+      <div class="ff"><span><b>firstKept</b> ${s.head}</span><span><b>摘要</b> #${s.summaryId}</span></div></div>`;
+  }
+  const afterDay = {1: navFold};
+  const chat = `<div class="chat">${chatHead({s, right: manualBtn()})}
+    <div class="msgs">${moreBar(s)}${blk}${CHAT_TAIL()}</div>${composer({s, hint: '切点在目录里，不在聊天区'})}${HIST}</div>`;
+  return win(rail() + listCol() + navCol({afterDay}) + chat);
+}
+
+/* ═══════════════════════ 04 · 压缩聚合卡（与工具卡同一套语汇） ═══════════════════════ */
+function p04(s) {
+  if (cfg(s)) return `<div class="cagg"><div class="ch"><span class="ci">⌸</span><b>压缩配置</b>
+      <span class="sub">session 86 · 生效值</span><span class="xbtn" style="cursor:default">整值替换</span></div>
+    <div class="cmetrics"><div><span>reserve</span><em>8192</em></div><div><span>keepRecent</span><em>2000</em></div>
+      <div><span>background</span><em>50000</em></div><div><span>overrides</span><em>2 档</em></div></div>
+    <div class="chips"><span class="chip gray">预算是设置，不是事实</span><span class="chip warn">全局无端点 → 灰</span>
+      <span class="chip dash">手动 manual=false → 灰</span></div>
+    <div class="foot"><span><b>切点</b> 仍 #${SESS.prevSummary}</span><span><b>entry</b> 不新增</span><span>改设置不移动边界</span></div></div>`;
+  const toTok = isOk(s) ? '24.3k' : (isFail(s) || s.key === 'block' ? '未落账' : '?');
+  const dur = isOk(s) ? '4.2 s' : (isRun(s) ? s.pct + '%…' : '—');
+  const step2 = isRun(s)
+    ? {cls:'run', k:'生成摘要', d: s.blocking ? `退避到 ${s.retry.at} 再试（上一次 ${s.retry.err}）` : `phase=summarize，${s.pct}%`,
+       m: `attempt ${s.attempt} · ${s.blocking ? 'blocking=true（有一条生成在等）' : 'blocking=false'}`}
+    : isFail(s) ? {cls:'bad', k:'生成摘要', d:`失败：${s.failure.err}`, m:`attempt ${s.attempt} · 失败记录保留到摘要落地`}
+    : isOk(s) ? {cls:'done', k:'生成摘要', d:'摘要正文写完，4.2 s', m:'attempt 1 · 1 次成功'}
+    : {cls:'idle', k:'生成摘要', d:'运行离场，没有摘要落地', m:'Desk 不区分取消 / stale'};
+  const step3 = isOk(s)
+    ? {cls:'done', k:'写 entry', d:`pi.compaction #${s.summaryId} 落地`, m:`data.reason=${s.trig} · entry 不可变（不删旧 entry）`}
+    : {cls:'idle', k:'写 entry', d: isFail(s) ? '没有新 entry：失败不写摘要' : '等摘要落地才写', m:'entries 里没有 pi.compaction 新增'};
+  const step4 = isOk(s)
+    ? {cls:'done', k:'移边界', d:`head = ${s.head}（第一条原样保留的 entry）`, m:`context.startEntryId ${SESS.prevHead} → ${s.head} · Desk 不重排`}
+    : {cls:'idle', k:'移边界', d:`边界仍 #${SESS.prevSummary}（head ${SESS.prevHead}）`, m:'旧结果不覆盖新切点'};
+  const cardCls = isFail(s) ? 'fail' : (gone(s) ? 'cancel' : '');
+  return `<div class="caggwrap">
+    <section class="cagg ${cardCls}">
+      <div class="ch"><span class="ci">${isFail(s) ? '✕' : (isOk(s) ? '✓' : '⌸')}</span>
+        <b>上下文压缩</b><span class="sub">${s.trig} · task ${s.task} · attempt ${s.attempt}</span>
+        <button class="xbtn" data-cagg-open>展开 4 个刻度 ›</button></div>
+      <div class="cmetrics">
+        <div><span>trigger</span><em>${s.trig}</em></div>
+        <div><span>blocking</span><em>${s.blocking ? 'true' : 'false'}</em></div>
+        <div><span>tokens</span><em>${s.before}k → ${toTok}</em></div>
+        <div><span>elapsed</span><em>${dur}</em></div>
+      </div>
+      <div class="bar"><i class="b1" style="width:${isOk(s) ? 12 : 92}%"></i><i class="b2" style="width:${isOk(s) ? 6 : 0}%"></i><i class="b3" style="width:${isOk(s) ? 82 : 8}%"></i></div>
+      <div class="legend"><span><i style="background:var(--text)"></i>${isOk(s) ? '摘要 16.1k' : '更早 ' + (s.before - 8.2).toFixed(1) + 'k'}</span>
+        <span><i style="background:var(--accent)"></i>保留最近 2.0k</span>
+        <span><i style="background:#b9c2cb"></i>${isOk(s) ? '余量 167.5k' : 'reserve 8.2k'}</span></div>
+      <div class="chips">
+        <span class="chip gray">不是工具调用，是上下文事件</span>
+        <span class="chip ${isOk(s) ? 'acc' : ''}">边界 #${SESS.prevSummary}${isOk(s) ? ' → #' + s.summaryId : ' → 待定'}</span>
+        ${s.blocking ? '<span class="chip warn">阻塞这次生成</span>' : ''}
+        ${isFail(s) ? '<span class="chip bad">' + s.failure.err + '</span>' : ''}
+        ${gone(s) ? '<span class="chip dash">无摘要 · 不猜取消/stale</span>' : ''}
+      </div>
+      <div class="foot"><span><b>firstKept</b> ${isOk(s) ? s.head : '落地后才有'}</span><span><b>head</b> ${isOk(s) ? s.head : '不变'}</span><span>${isFail(s) ? '失败记录留到下一次成功摘要' : 'Desk 只观察，不发起、不结算'}</span></div>
+    </section>
+    <div class="ctree"><div class="v12bar"><span class="sq"></span><b>04 · 压缩刻度</b>
+        <span>和工具卡同一套展开语汇（左侧刻度）</span><button class="vbtn" data-cagg-close>▾ 折叠成聚合卡</button></div>
+      <div class="cs-foot"><span><b>task</b> ${s.task}</span><span><b>trigger</b> ${s.trig}</span><span><b>attempt</b> ${s.attempt}</span><span><b>boundary</b> ${isOk(s) ? '#' + s.summaryId : '#' + SESS.prevSummary}</span></div>
+      <div class="cstep"><div class="t">14:28:04</div><div class="dot done"></div>
+        <div class="k"><div class="kh"><b>触发</b><span class="mono">trigger</span></div>
+          <div class="kd">${s.trig === 'overflow' ? `溢出：上一轮请求越过窗口 200k（引擎随后自动重试一次）` : `阈值：已用 ${s.before}k ≥ 200k − reserve 8.2k = 191.8k`}</div>
+          <div class="km">compactions[0] = { taskId: ${s.task}, trigger: '${s.trig}', attempt: ${s.attempt}, blocking: ${s.blocking} }</div></div></div>
+      <div class="cstep"><div class="t">14:28:0${isOk(s) ? 9 : 5}</div><div class="dot ${step2.cls}"></div>
+        <div class="k"><div class="kh"><b>${step2.k}</b><span class="mono">summarize</span></div>
+          <div class="kd">${step2.d}</div><div class="km">${step2.m}</div></div></div>
+      <div class="cstep"><div class="t">${isOk(s) ? '14:28:09' : '—'}</div><div class="dot ${step3.cls}"></div>
+        <div class="k"><div class="kh"><b>${step3.k}</b><span class="mono">pi.compaction</span></div>
+          <div class="kd">${step3.d}</div><div class="km">${step3.m}</div></div></div>
+      <div class="cstep" style="margin-bottom:2px"><div class="t">${isOk(s) ? '14:28:09' : '—'}</div><div class="dot ${step4.cls}"></div>
+        <div class="k"><div class="kh"><b>${step4.k}</b><span class="mono">context</span></div>
+          <div class="kd">${step4.d}</div><div class="km">${step4.m}</div></div></div>
+    </div>
+  </div>`;
+}
+function p04chat(s) {
+  const chat = `<div class="chat">${chatHead({s, right: manualBtn()})}
+    <div class="msgs">${moreBar(s)}${p04(s)}${CHAT_TAIL()}</div>${composer({s, hint: '压缩也是一张卡，不是一条横幅'})}${HIST}</div>`;
+  return win(rail() + listCol() + navCol() + chat);
+}
+
+/* ═══════════════════════ 05 · 会话压缩设置（表 + 生效值 + 全局灰） ═══════════════════════ */
+function p05(s) {
+  const note = isFail(s)
+    ? {cls:'bad', html:`<b>上次压缩失败</b>（${s.failure.err}）—— 生效值没变，边界没动。失败记录保留到下一次摘要。`}
+    : isRun(s)
+    ? {cls:'run', html:`<b>${s.trigCn}压缩进行中</b>（attempt ${s.attempt}${s.blocking ? '，blocking' : ''}）—— 下面的值仍是从上次回包读的生效值，Desk 不自己算。`}
+    : isOk(s)
+    ? {cls:'run', html:`<b>摘要 #${s.summaryId} 已落地</b> —— 生效值不变；firstKept = ${s.head}。`}
+    : gone(s)
+    ? {cls:'', html:`<b>运行离场，无摘要</b> —— 生效值不变，边界仍 #${SESS.prevSummary}。`}
+    : {cls:'run', html:`<b>这里是唯一写压缩设置的地方</b>（会话级）。改一项也要把生效值整块带回：<span class="mono">整值替换，不是逐键合并</span>。`};
+  const rows = [
+    {k:'enabled', v:'true', hi:false},
+    {k:'reserveTokens', v:'8192', hi:cfg(s)},
+    {k:'keepRecentTokens', v:'2000', hi:cfg(s)},
+    {k:'backgroundTokens', v:'50000', hi:cfg(s)}
+  ].map(r => `<div class="er"><span>${r.k}</span><em class="${r.hi ? 'hi' : ''}">${r.v}</em></div>`).join('');
+  const orows = [
+    {m:'anthropic/claude-sonnet-4.5', en:'true', r:'8192', kr:'2000', bg:'50000', src:'会话（本次）', win:true},
+    {m:'anthropic/claude-haiku-4.5', en:'true', r:'4096', kr:'1200', bg:'0', src:'全局 override'},
+    {m:'faux/echo', en:'true', r:'4000', kr:'1000', bg:'20000', src:'全局 override'}
+  ].map(r => `<div class="mr ${r.win ? 'on' : ''}"><span class="mdl">${r.m}</span><em>${r.en}</em><em>${r.r}</em><em>${r.kr}</em><em>${r.bg}</em><span class="src">${r.src}</span></div>`).join('');
+  const sheet = `<div class="sheet">
+    <div class="sh">${I('scissors','i sm')}<b>会话压缩设置</b>${mono('session #86')}<span class="x">×</span></div>
+    <div class="sbody">
+      <div class="snote ${note.cls}">${note.html}</div>
+      <div class="sect">生效值 · 回包原样<span class="ln"></span><span class="mono" style="font-size:8.5px">四层：会话 override → 全局 override → 会话字段 → 全局</span></div>
+      <div class="eff">${rows}</div>
+      <div class="sect">modelOverrides · 精确匹配 provider/modelId<span class="ln"></span></div>
+      <div class="mtab"><div class="mh"><span>model</span><span>en</span><span>reserve</span><span>keep</span><span>bg</span><span>来源</span></div>${orows}</div>
+      <div class="sect">全局设置<span class="ln"></span><span class="mono" style="font-size:8.5px">无端点</span></div>
+      <div class="glob"><div class="gh">${I('ban','i xs')}<b>全局压缩设置</b><span>不可保存</span></div>
+        <div class="gwhy">/v1/_routes 复核：只有 <b>:id/config</b>，没有全局设置端点。这里灰掉，不假装已经保存。</div>
+        <div class="grow"><span>reserve 8192</span><span>keepRecent 2000</span><span>background 50000</span></div></div>
+      <div class="sect">写入语义<span class="ln"></span><span class="mono" style="font-size:8.5px">整值替换</span></div>
+      <div class="snote">只发 <b>modelOverrides</b> → 上一份 enabled / reserveTokens 会整块消失（真引擎验过）。改一项就把上一次回包的生效值整个带上；校验全在引擎（非整数 / 负数 → 400，Desk 不预校验）。</div>
+    </div>
+    <div class="sfoot">${manualBtn()}<span class="note"><b>手动入口今天灰</b>：capabilities.compaction.manual=false；端点归插件，Desk 不自己造。</span></div>
+  </div>`;
+  const chat = `<div class="chat">${chatHead({s, right: `<span class="hbtn" aria-pressed="true">${I('gear','i sm')} 压缩设置</span>`})}
+    <div class="msgs">${moreBar(s)}${CHAT_TAIL()}</div>${composer({s})}
+    <div class="dimmed"></div>${sheet}</div>`;
+  return win(rail() + listCol() + navCol() + chat);
+}
+
+/* ═══════════════════════ 06 · 失败收件箱（保留在左列，详情在侧面板） ═══════════════════════ */
+function p06(s) {
+  const hot = isFail(s);
+  const inbox = `<div class="cinbox">
+    <div class="ih">${I('scissors','i xs')}<b>压缩</b>收件箱<span class="cnt ${hot ? 'hot' : ''}">${hot ? 1 : 0}</span></div>
+    ${hot ? `<div class="citem on"><span class="ci">!</span><div class="cm">
+        <div class="t1"><b>${s.trigCn}压缩失败</b>${mono('task ' + s.failure.task)}<span class="mono">${s.failure.at}</span></div>
+        <div class="t2">${s.failure.err}</div>
+        <div class="t3">保留到下一次成功摘要 · 点开看原文</div></div></div>`
+      : `<div class="cempty">${I('info','i xs')}<span>没有失败。<br>失败会留在这儿，直到有一次成功摘要把它清掉。</span></div>`}
+  </div>`;
+  let body = '';
+  if (hot) {
+    body = `<div class="ph"><div class="k">${I('warn','i xs')} 失败保留 / failure</div>
+        <h3>${s.trigCn}压缩失败，切点未动</h3>
+        <div class="mono">entry 边界仍 #${SESS.prevSummary}（head ${SESS.prevHead}）</div></div>
+      <div class="pbody">
+        <div class="fp-err"><div class="l">error · 引擎原文，不重写</div><div class="v">${s.failure.err}</div>
+          <div class="d">阻塞失败时那条生成以 unanswered + model_error 结算，detail: Compaction failed: ${s.failure.err}</div></div>
+        <div class="fp-grid">
+          <span>taskId</span><em>${s.failure.task}</em>
+          <span>trigger</span><em>${s.trig}（${s.trigCn}）</em>
+          <span>blocking</span><em class="bad">true — 有一条生成在等</em>
+          <span>attempt</span><em>${s.attempt}</em>
+          <span>发生</span><em>${s.failure.at}</em>
+          <span>摘要 entry</span><em>无（没有 pi.compaction 新增）</em>
+          <span>清除条件</span><em>下一次成功摘要，不是重试成功</em>
+        </div>
+        <div class="fp-note"><b>为什么不出第二条红条：</b>阻塞失败的原文已经在这条提交上（unanswered + model_error）。
+          Desk 只在这里保留一份观察记录，聊天区不重复。</div>
+        <div class="fp-note"><b>重放 / 重连：</b>快照整份替换失败记录；<span class="mono">last_summary_entry</span> 只增不减 —— 迟到的旧帧不能把它复活。</div>
+      </div>
+      <div class="pf">${manualBtn()}<span class="mono">保留 ≠ 可重试</span></div>`;
+  } else {
+    const why = isOk(s) ? `摘要 #${s.summaryId} 落地，上一条失败（task 81）已被清掉。清掉的判据是“见过新摘要”，不是 changed=false。`
+      : isRun(s) ? `这次还在跑（attempt ${s.attempt}${s.blocking ? '，blocking' : ''}）。跑着不预占一行 —— 失败才进收件箱。`
+      : gone(s) ? `运行离场且没有摘要：不算失败，也不猜是取消还是 stale。收件箱保持空。`
+      : `配置生效值不影响收件箱；全局设置无端点，灰着。`;
+    body = `<div class="ph"><div class="k" style="color:var(--muted)">${I('scissors','i xs')} 失败保留 / empty</div>
+        <h3>收件箱空</h3><div class="mono">compactionFailure 缺席</div></div>
+      <div class="pbody"><div class="fp-empty">${why}</div>
+        <div class="fp-grid"><span>当前运行</span><em>${isRun(s) ? 'task ' + s.task + ' · ' + s.trig + ' · attempt ' + s.attempt : '无'}</em>
+          <span>边界</span><em>${isOk(s) ? '#' + s.summaryId + '（head ' + s.head + '）' : '#' + SESS.prevSummary}</em>
+          <span>下一次清理</span><em>成功摘要落地时</em></div>
+        <div class="fp-note"><b>保留规则：</b>失败留到有一次成功摘要；Desk 只观察，不自定 TTL、不在客户端结算 stale。</div>
+      </div>
+      <div class="pf">${manualBtn()}<span class="mono">收件箱只收失败</span></div>`;
+  }
+  const chat = `<div class="chat">${chatHead({s, right: `<span class="hbtn" aria-pressed="true">${I('scissors','i sm')} 压缩 · ${hot ? 1 : 0}</span>`})}
+    <div class="msgs">${moreBar(s)}${CHAT_TAIL()}</div>${composer({s, hint: '失败在左列，不在聊天区'})}
+    <div class="fpanel">${body}</div></div>`;
+  return win(rail() + listCol() + navCol({bottom: inbox}) + chat);
+}
+
+/* ═══════════════════════ 07 · 阻塞闸门（生成停在压缩后面） ═══════════════════════ */
+function p07(s) {
+  if (cfg(s)) return p07cfg(s);
+  const gateCls = isFail(s) ? 'fail' : (isOk(s) ? 'pass' : (gone(s) ? 'stale' : ''));
+  const gHead = isFail(s) ? '压缩失败，闸门没开' : isOk(s) ? '压缩完成，闸门放行' : gone(s) ? '闸门消失' : '压缩闸门 · 生成停在这里';
+  const cd = (isRun(s) && s.blocking) ? s.retry.in : (isOk(s) ? '✓' : '—');
+  const rows = isFail(s)
+    ? `<div><b>task</b> ${s.failure.task}</div><div><b>trigger</b> ${s.trig}</div><div><b>blocking</b> true</div><div><b>error</b> ${s.failure.err}</div>`
+    : isRun(s)
+    ? `<div><b>task</b> ${s.task}</div><div><b>trigger</b> ${s.trig}</div><div><b>attempt</b> ${s.attempt}/2</div><div><b>next</b> ${s.blocking ? s.retry.at + ' · ' + s.retry.err : 'phase ' + s.phase}</div>`
+    : isOk(s)
+    ? `<div><b>task</b> ${s.task}</div><div><b>trigger</b> ${s.trig}</div><div><b>摘要</b> entry #${s.summaryId}</div><div><b>firstKept</b> ${s.head}</div>`
+    : `<div><b>task</b> ${s.task}</div><div><b>trigger</b> ${s.trig}</div><div><b>result</b> 无摘要</div><div><b>boundary</b> #${SESS.prevSummary}</div>`;
+  const gnote = isFail(s)
+    ? `这一次生成不是“重试”：它以 <b>unanswered + model_error</b> 结算，detail 就是上面的原文。Desk 不把这串套进普通消息重试。`
+    : isRun(s)
+    ? (s.blocking ? `有一条生成停在这道门前：压缩失败 = 生成失败，<b>不发请求</b>。时间到就再试一次（引擎的唯一一次自动重试）。` : `阈值压缩不阻塞：聊天照常，闸门只是个状态位。`)
+    : isOk(s) ? `摘要落地，生成继续。左边那条“更早的 40 条”已经换成了摘要 entry。`
+    : `运行离场、没有摘要：闸门不留一个假的“完成”。取消还是 stale —— 引擎判定。`;
+  const gate = `<div class="gate ${gateCls}">
+    <div class="gh"><span class="gi">${isFail(s) ? '✕' : (isOk(s) ? '✓' : '◫')}</span><b>${gHead}</b>
+      ${mono(s.trig + ' · ' + (s.blocking ? 'blocking' : 'non-blocking'))}
+      <span class="cd mono">${cd}</span></div>
+    <div class="track"><i style="width:${isFail(s) ? 100 : (isOk(s) ? 100 : s.pct)}%"></i></div>
+    <div class="rows">${rows}</div>
+    <div class="gnote">${gnote}</div>
+    <span class="gwhy">${isOk(s) ? 'generation resumed' : (isFail(s) ? 'no request sent' : 'gate #' + s.task)}</span>
+  </div>`;
+  const chat = `<div class="chat">${chatHead({s, right: `<span class="hbtn">${I('ban','i sm')} 阻塞 ${s.blocking ? 1 : 0}</span>${manualBtn()}`})}
+    <div class="msgs">${moreBar(s)}${gate}${CHAT_TAIL()}</div>
+    ${composer({s, blocked: isRun(s) && s.blocking, hint: isFail(s) ? '失败原文在那条提交上' : '闸门在聊天区里', before: (isRun(s) && s.blocking) || isFail(s) ? `<div class="bwait">${I('clock','i xs')} ${isFail(s) ? '压缩失败，这一轮已按 unanswered 结算' : '等这次压缩（阻塞阈值）'} <span class="mono">${isFail(s) ? 'task ' + s.failure.task : 'attempt ' + s.attempt + ' / 2 · next ' + s.retry.at}</span></div>` : ''})}
+    ${HIST}</div>`;
+  return win(rail() + listCol() + navCol() + chat);
+}
+
+function p07cfg(s) {
+  const gate = `<div class="gate pass" style="background:transparent;border:1px solid var(--line-strong);color:var(--text2)">
+    <div class="gh"><span class="gi" style="border-color:var(--accent);color:var(--accent-fg)">⌸</span><b style="color:var(--text)">压缩配置 · 闸门不过问</b>
+      ${mono('session 86 · effective')}<span class="cd mono" style="color:var(--text2);border-color:var(--line-strong)">—</span></div>
+    <div class="track"><i style="width:100%;background:var(--accent-soft)"></i></div>
+    <div class="rows" style="color:var(--muted)"><div><b>reserve</b> 8192</div><div><b>keepRecent</b> 2000</div>
+      <div><b>background</b> 50000</div><div><b>next</b> 由引擎按 200k 窗口算</div></div>
+    <div class="gnote" style="color:var(--muted);border-top-color:var(--line-strong)">预算是设置，不是事实：改 reserve 不移动切点、不写 entry、不清失败。全局区块无端点，灰着。</div>
+    <span class="gwhy">no endpoint</span></div>`;
+  const chat = `<div class="chat">${chatHead({s, right: manualBtn() + `<span class="hbtn" aria-pressed="true">${I('gear','i sm')} 设置</span>`})}
+    <div class="msgs">${moreBar(s)}${gate}${CHAT_TAIL()}</div>${composer({s, hint: '闸门与预算无关'})}${HIST}</div>`;
+  return win(rail() + listCol() + navCol() + chat);
+}
+
+/* ═══════════════════════ 08 · 压缩审计（一张表，逐行展开） ═══════════════════════ */
+function p08(s) {
+  const base = [
+    {t:'14:28:04', trig:'threshold', task:80, phase:'summarize', tok:'191.8k → ?', res:'运行', rc:'run', key:'run'},
+    {t:'11-18 22:04', trig:'overflow', task:81, phase:'summarize', tok:'200.4k → —', res:'失败', rc:'bad', key:'fail'},
+    {t:'11-18 21:58', trig:'threshold', task:76, phase:'done', tok:'187.2k → 23.9k', res:'完成', rc:'ok', key:'prev'},
+    {t:'11-17 16:20', trig:'manual', task:61, phase:'summarize', tok:'140.1k → —', res:'离场', rc:'gray', key:'stale'},
+    {t:'11-17 10:02', trig:'threshold', task:55, phase:'done', tok:'192.0k → 24.1k', res:'完成', rc:'ok', key:'prev'},
+    {t:'11-16 09:41', trig:'overflow', task:44, phase:'done', tok:'200.7k → 25.0k', res:'完成', rc:'ok', key:'prev'}
+  ];
+  const curKey = isFail(s) || s.key === 'block' ? 'fail' : s.key === 'run' ? 'run' : s.key === 'ok' ? 'prev' : s.key === 'stale' ? 'stale' : '';
+  const curRow = isOk(s)
+    ? {t:'14:28:09', trig:'threshold', task:s.task, phase:'done', tok:s.before + 'k → 24.3k', res:'完成 #52', rc:'ok', key:'cur'}
+    : null;
+  const rows = (curRow ? [curRow].concat(base.filter(r => r.key !== 'run')) : base);
+  const det = {
+    run: `<b>compactions[0]</b> = { taskId: 80, trigger: 'threshold', attempt: 1, blocking: false } · phase=summarize · 62%<br><b>边界</b> 仍 #20（head 10）—— 摘要没落地就不动 · <b>Desk</b> 只抄快照，不算阈值`,
+    fail: `<b>compactionFailure</b> = { taskId: 81, trigger: 'overflow', error: 'context too long' }<br><b>保留到</b> 下一次成功摘要 · <b>阻塞失败</b> 以 unanswered + model_error 结算（detail: Compaction failed: context too long）· <b>不出红条</b>：原文在提交上`,
+    ok: `<b>pi.compaction #${s.summaryId}</b> · head = <b>${s.head}</b> = firstKept（第一条原样保留的 entry）· data.reason=threshold<br><b>失败清除</b> 判据是“见过新摘要”，不是 changed=false · <b>entries 不删</b>`,
+    stale: `<b>运行离场且没有摘要</b> · 取消与 stale 不由 Desk 区分（切得最远者生效，引擎判定）<br><b>边界</b> 仍 #20 · <b>没有</b> pi.compaction 新增 · 目录不画新切点`,
+    set: `<b>配置不产生压缩行</b> · 生效值 reserve 8192 / keepRecent 2000 / background 50000 · 改设置不移动切点<br><b>全局区块</b> 无端点（/v1/_routes 只有 :id/config）→ 灰，不假装已保存`
+  }[s.key];
+  const raw = isFail(s)
+    ? `live.compactions          = []
+live.compactionFailure   = { taskId: 81, trigger: "overflow", error: "context too long" }
+context                  = { startEntryId: 20, boundary: { entryId: 20, kind: "pi.compaction", head: 10 } }
+last_summary_entry       = 20   // 没见过更新的摘要 → failure 不许清掉`
+    : isOk(s)
+    ? `entries[?]               = { id: 52, kind: "pi.compaction", head: 41, data: { reason: "threshold" } }
+context                  = { startEntryId: 41, boundary: { entryId: 52, kind: "pi.compaction", head: 41 } }
+live.compactions         = []
+live.compactionFailure   = null  // 摘要落地 → 清掉
+last_summary_entry       = 52`
+    : isRun(s)
+    ? `live.compactions        = [ { taskId: ${s.task}, trigger: "${s.trig}", attempt: ${s.attempt}, blocking: ${s.blocking}${s.retry ? ', retry: { at: 1700000010000, error: "context too long" }' : ''} } ]
+live.compactionFailure   = null
+context                  = { startEntryId: 20, boundary: { entryId: 20, kind: "pi.compaction", head: 10 } }
+// 摘要 entry 还没落地 → 边界不动、不给假进度`
+    : gone(s)
+    ? `live.compactions         = []    // 运行离场
+live.compactionFailure   = null  // 不是失败
+context                  = { startEntryId: 20, boundary: { entryId: 20, kind: "pi.compaction", head: 10 } }
+// 没有新的 pi.compaction → 无法区分取消 / stale（引擎判定）`
+    : `POST /v1/sessions/86/config
+{ "compaction": { "enabled": true, "reserveTokens": 8192, "keepRecentTokens": 2000,
+                  "backgroundTokens": 50000,
+                  "modelOverrides": { "anthropic/claude-sonnet-4.5": { "reserveTokens": 8192 } } } }
+// 回包 = 生效值；整值替换，不是逐键合并`;
+
+  const table = rows.map(r => {
+    const on = r.key === curKey || r.key === 'cur';
+    return `<div class="tr ${on ? 'cur' : ''} ${on && (r.rc === 'bad') ? 'bad' : ''} ${on && r.rc === 'gray' ? 'gray' : ''}">
+      <span>${r.t}</span><span>${r.trig}</span><span>${r.task}</span><span>${r.phase}</span><span>${r.tok}</span>
+      <span class="res ${r.rc}">${r.res}</span></div>`;
+  }).join('');
+  const audit = `<div class="audit">
+    <div class="ah">${I('scissors','i sm')}<b>压缩审计</b><span class="mono">6 条 · 只抄快照</span>
+      <span class="r">${manualBtn()}<span class="hbtn">${I('history','i sm')} 导出 .log</span></span></div>
+    <div class="atab"><div class="hr"><span>时刻</span><span>trigger</span><span>task</span><span>phase</span><span>tokens</span><span>result</span></div>
+      ${table}${isFail(s) || isOk(s) || gone(s) ? '' : ''}
+      <div class="detrow">${det}</div>
+    </div>
+    <div class="rawbox"><div class="rh">${I('stack','i xs')} 快照原文 · 当前这一帧</div><pre>${raw}</pre></div>
+    <div class="afoot">纪律：<b>快照整份替换</b> · <b>失败留到摘要落地</b> · <b>取消/stale 不分辨</b> · <b>边界不重排</b> —— 表里没有任何一行是 Desk 算出来的。</div>
+  </div>`;
+  const chat = `<div class="chat">${chatHead({s, right: `<span class="hbtn" aria-pressed="true">${I('scissors','i sm')} 审计</span>`})}
+    ${audit}${composer({s, hint: '压缩看表，不看气泡'})}${HIST}</div>`;
+  return win(rail() + listCol() + navCol() + chat);
+}
+
+/* ═══════════════════════ 09 · token 账本（预算档 + 借贷分录） ═══════════════════════ */
+function p09(s) {
+  const sys = 6.2, keep = 2.0, res = 8.2;
+  const old = isOk(s) ? 16.1 : Math.max(0, 191.8 - sys - keep);
+  const free = Math.max(0, 200 - (sys + old + keep + res));
+  const w = v => (v / 200 * 100).toFixed(2);
+  const mods = [
+    {k:'会话字段', v:'8192', sub:['keepRecent 2000', 'background 50000'], on:true},
+    {k:'anthropic/claude-sonnet-4.5', v:'8192', sub:['200k 窗口', '会话 override']},
+    {k:'anthropic/claude-haiku-4.5', v:'4096', sub:['32k 窗口', '全局 override']},
+    {k:'faux/echo', v:'4000', sub:['32k 窗口', '全局 override']}
+  ].map(m => `<div class="lmod ${m.on ? 'on' : ''}"><span class="k">${m.k}</span><span class="v">${m.v}</span>
+      <span class="sub">${m.sub.map(x => `<span>${x}</span>`).join('')}</span></div>`).join('');
+  let jrows = '';
+  if (isOk(s)) {
+    jrows = `<div class="jrow cur"><span>14:28:04</span><span>trigger</span><span>threshold 191.8k ≥ 200k−8.2k</span><span class="am">—</span></div>
+      <div class="jrow cur"><span>14:28:09</span><span>write</span><span>pi.compaction #${s.summaryId} · head ${s.head}</span><span class="am">—</span></div>
+      <div class="jrow cur"><span>14:28:09</span><span>debit</span><span>更早 183.6k → 摘要 16.1k</span><span class="am pos">+167.5k</span></div>
+      <div class="jrow cur"><span>14:28:09</span><span>balance</span><span>已用 24.3k · 余量 167.5k</span><span class="am pos">24.3k</span></div>`;
+  } else if (isFail(s)) {
+    jrows = `<div class="jrow"><span>14:31:48</span><span>trigger</span><span>overflow 200.4k &gt; 200k</span><span class="am">—</span></div>
+      <div class="jrow bad"><span>14:31:52</span><span>failed</span><span>${s.failure.err} · 未落账（fail 保留）</span><span class="am neg">0</span></div>
+      <div class="jrow"><span>—</span><span>balance</span><span>已用 191.8k · 余量 8.2k（reserve 之内）</span><span class="am">191.8k</span></div>
+      <div class="jrow gray"><span>—</span><span>clear</span><span>等一次成功摘要才划掉这一笔</span><span class="am">—</span></div>`;
+  } else if (isRun(s)) {
+    jrows = `<div class="jrow cur"><span>14:28:04</span><span>trigger</span><span>${s.trig} · attempt ${s.attempt}${s.blocking ? ' · blocking' : ''}</span><span class="am">—</span></div>
+      <div class="jrow cur"><span>14:28:05</span><span>draft</span><span>summarize ${s.pct}% · 未落账</span><span class="am">—</span></div>
+      <div class="jrow"><span>—</span><span>debit</span><span>预计 183.6k → 16.1k</span><span class="am pos">+167.5k?</span></div>
+      <div class="jrow gray"><span>—</span><span>balance</span><span>已用 191.8k · 摘要 entry 还没落</span><span class="am">191.8k</span></div>`;
+  } else if (gone(s)) {
+    jrows = `<div class="jrow"><span>14:28:04</span><span>trigger</span><span>threshold · attempt 1</span><span class="am">—</span></div>
+      <div class="jrow gray"><span>14:28:31</span><span>gone</span><span>运行离场，无摘要 · 不猜取消/stale</span><span class="am">0</span></div>
+      <div class="jrow gray"><span>—</span><span>balance</span><span>已用 191.8k（没划走任何一笔）</span><span class="am">191.8k</span></div>
+      <div class="jrow gray"><span>—</span><span>note</span><span>不清失败、不移边界、不写 entry</span><span class="am">—</span></div>`;
+  } else {
+    jrows = `<div class="jrow cur"><span>—</span><span>budget</span><span>reserve 8192 → 8192（未改）</span><span class="am">—</span></div>
+      <div class="jrow cur"><span>—</span><span>budget</span><span>keepRecent 2000 · background 50000</span><span class="am">—</span></div>
+      <div class="jrow"><span>—</span><span>balance</span><span>已用 191.8k · 余量 8.2k（reserve）</span><span class="am">191.8k</span></div>
+      <div class="jrow gray"><span>—</span><span>note</span><span>预算是设置，不改已落账的切点 #${SESS.prevSummary}</span><span class="am">—</span></div>`;
+  }
+  const hist = `<div class="jrow gray"><span>11-18 21:58</span><span>done</span><span>entry #20 · head 10 · threshold</span><span class="am pos">+163.3k</span></div>
+      <div class="jrow gray"><span>11-17 16:20</span><span>gone</span><span>运行离场，无摘要（手动）</span><span class="am">0</span></div>
+      <div class="jrow gray"><span>11-16 09:41</span><span>done</span><span>entry #? · overflow 后自动重试 1 次</span><span class="am pos">+175.7k</span></div>
+      <div class="jrow gray"><span>11-15 18:04</span><span>done</span><span>entry #? · threshold</span><span class="am pos">+168.2k</span></div>`;
+  const note = isOk(s)
+    ? `<b>已落账</b>：摘要 entry #${s.summaryId} 落地、head=${s.head}；失败记录同帧清掉。借方 167.5k 是省出来的可写空间。`
+    : isFail(s) ? `<b>未落账</b>：失败不是“花掉 token”，而是“这一笔没发生”。账本不划、边界不动，记录留到成功摘要。`
+    : isRun(s) ? `<b>草稿</b>：分录先画成草稿（draft），摘要 entry 落地才转正 —— 客户端不预扣 token。`
+    : gone(s) ? `<b>空账</b>：运行离场，没有摘要就不是一笔账。Desk 不拿“取消”和“stale”编两种故事。`
+    : `<b>预算档</b>：32k 与 200k 窗口不共用一套数；每档一行，来源写清（会话 / 全局 override / 兜底）。`;
+  const chat = `<div class="chat">${chatHead({s, right: `<span class="hbtn" aria-pressed="true">${I('stack','i sm')} 账本</span>${manualBtn()}`})}
+    <div class="ledger">
+      <div class="lmods"><div class="mh">预算档 · modelOverrides</div>${mods}
+        <div style="padding:7px 10px;font-size:9px;color:var(--faint);line-height:1.5">全局设置无端点，这一列只有会话 + override 两档真值。</div></div>
+      <div class="lbook">
+        <div class="bh"><b>本次压缩 · 分录</b><span class="mono">session #86 · ledger</span>
+          <span class="r"><span class="chip ${isOk(s) ? 'acc' : (isFail(s) ? 'bad' : (gone(s) ? 'gray' : 'warn'))}">${isOk(s) ? '已落账' : (isFail(s) ? '未落账（失败）' : (gone(s) ? '空账' : (cfg(s) ? '预算' : '草稿')))}</span></span></div>
+        <div class="stack">
+          <i class="sys" style="width:${w(sys)}%"></i><i class="${isOk(s) ? 'sum' : 'old'}" style="width:${w(old)}%"></i><i class="keep" style="width:${w(keep)}%"></i><i class="res" style="width:${w(res)}%"></i><i style="width:${w(free)}%;background:transparent"></i>
+        </div>
+        <div class="slabels"><span><i style="background:#5c6672"></i>system <b>6.2k</b></span>
+          <span><i style="background:${isOk(s) ? 'var(--accent)' : '#b9c2cb'}"></i>${isOk(s) ? '摘要 #52' : '更早'} <b>${old.toFixed(1)}k</b></span>
+          <span><i style="background:#2e7d32"></i>保留 <b>${keep.toFixed(1)}k</b></span>
+          <span><i style="background:#e2e2e2"></i>reserve <b>${res.toFixed(1)}k</b></span>
+          <span><i style="background:transparent;border:1px solid var(--line-strong)"></i>余量 <b>${free.toFixed(1)}k</b></span></div>
+        <div class="jtab"><div class="jhr"><span>时刻</span><span>科目</span><span>摘要</span><span style="text-align:right">token</span></div>${jrows}${hist}</div>
+        <div class="jnote">${note}</div>
+        <div class="lfoot">
+          <div><b>四层取值</b> 会话 override → 全局 override → 会话字段 → 全局</div>
+          <div><b>enabled:false</b> 会话胜全局 override</div>
+          <div><b>写入</b> 整值替换（不是差集）</div>
+          <div><b>全局</b> 无端点 → 灰</div>
+          <div class="w">32k 与 1M 窗口不共用一套数 · 换模型后阈值只从引擎读 · modelOverrides 精确匹配</div>
+        </div>
+      </div>
+    </div>${composer({s})}</div>`;
+  return win(rail() + listCol() + navCol() + chat);
+}
+
+/* ═══════════════════════ 10 · 胶囊（压到列表行 + 标题栏，点开 popover） ═══════════════════════ */
+function p10(s) {
+  let pill, tcap, anchor, pcls = '';
+  if (isFail(s)) {
+    pill = `<span class="cpill bad"><span class="sp"></span>压 失败</span>`;
+    tcap = `<span class="tcaps hot">${I('warn','i xs')} 压缩 1 · 失败</span>`;
+    anchor = `<div class="anchor"><span class="ln"></span><span class="lb"><b>#${SESS.prevSummary}</b> 切点未动 · 上一条压缩失败</span><span class="ln"></span></div>`;
+    pcls = 'bad';
+  } else if (isOk(s)) {
+    pill = `<span class="cpill ok"><span class="sp"></span>压 #${s.summaryId}</span>`;
+    tcap = `<span class="tcaps">${I('scissors','i xs')} 压缩 #${s.summaryId}</span>`;
+    anchor = `<div class="anchor"><span class="ln"></span><span class="lb"><b>#${s.summaryId}</b> 压缩切点 · 保留 ${s.head} 之后（firstKept）</span><span class="ln"></span></div>`;
+  } else if (isRun(s)) {
+    pill = `<span class="cpill"><span class="sp"></span>压 ${s.pct}%</span>`;
+    tcap = `<span class="tcaps">${I('scissors','i xs')} 压缩中 · ${s.pct}%</span>`;
+    anchor = `<div class="anchor"><span class="ln"></span><span class="lb"><b>#${SESS.prevSummary}</b> 切点 · ${s.trigCn}压缩在跑，摘要还没落地</span><span class="ln"></span></div>`;
+  } else if (gone(s)) {
+    pill = `<span class="cpill gray"><span class="sp"></span>压 –</span>`;
+    tcap = `<span class="tcaps gray">${I('scissors','i xs')} 压缩 · 无摘要</span>`;
+    anchor = `<div class="anchor gray"><span class="ln"></span><span class="lb"><b>#${SESS.prevSummary}</b> 切点未动 · 运行离场（取消/stale 不分辨）</span><span class="ln"></span></div>`;
+  } else {
+    pill = `<span class="cpill gray"><span class="sp"></span>压 设置</span>`;
+    tcap = `<span class="tcaps gray">${I('scissors','i xs')} 压缩 · 生效值</span>`;
+    anchor = `<div class="anchor gray"><span class="ln"></span><span class="lb"><b>#${SESS.prevSummary}</b> 切点 · 预算是设置，不是事实</span><span class="ln"></span></div>`;
+  }
+  const kv = isFail(s)
+    ? `<div class="kv"><span>trigger</span><em>overflow（溢出）</em><span>task</span><em>81 · attempt 2</em>
+        <span>blocking</span><em class="bad">true</em><span>error</span><em class="bad">${s.failure.err}</em>
+        <span>保留</span><em>到下一次成功摘要</em><span>边界</span><em>#${SESS.prevSummary}（不动）</em></div>`
+    : isOk(s)
+    ? `<div class="kv"><span>trigger</span><em>threshold</em><span>entry</span><em>pi.compaction #${s.summaryId}</em>
+        <span>firstKept</span><em>${s.head}</em><span>head</span><em>${s.head}（原样保留）</em>
+        <span>失败记录</span><em>已清（见过摘要）</em><span>边界</span><em>#${SESS.prevSummary} → #${s.summaryId}</em></div>`
+    : isRun(s)
+    ? `<div class="kv"><span>trigger</span><em>${s.trig}（${s.trigCn}）</em><span>task</span><em>${s.task} · attempt ${s.attempt}</em>
+        <span>phase</span><em>${s.phase} · ${s.pct}%</em><span>blocking</span><em>${s.blocking ? 'true' : 'false'}</em>
+        <span>retry</span><em>${s.retry ? s.retry.at + ' · ' + s.retry.err : '—'}</em><span>边界</span><em>#${SESS.prevSummary}（待定）</em></div>`
+    : gone(s)
+    ? `<div class="kv"><span>trigger</span><em>threshold（上次）</em><span>task</span><em>80 · attempt 1</em>
+        <span>result</span><em>运行离场，无摘要</em><span>区分</span><em>取消 / stale 不由 Desk 猜</em>
+        <span>边界</span><em>#${SESS.prevSummary}（不动）</em><span>写入</span><em>无新 entry</em></div>`
+    : `<div class="kv"><span>生效值</span><em>reserve 8192 · keep 2000</em><span>background</span><em>50000</em>
+        <span>overrides</span><em>2 档（sonnet / haiku）</em><span>写入</span><em>整值替换</em>
+        <span>全局</span><em class="bad">无端点 → 灰</em><span>手动</span><em class="bad">manual=false → 灰</em></div>`;
+  const pop = `<div class="pop">
+    <div class="ph">${I('scissors','i xs')}<b>压缩</b><span class="mono">session #86</span></div>
+    <div class="pb">${kv}</div>
+    <div class="pf">${manualBtn()}<span class="mono">只观察</span></div>
+  </div>`;
+  const navOpts = {bottom: `<div style="border-top:1px solid var(--line);padding:6px 9px;font-size:9.5px;color:var(--faint);line-height:1.5">
+      状态压到会话行：<span style="color:var(--muted)">⟳ 跑 / ! 失败 / ✓ 摘要 / – 离场</span><br>点标题栏胶囊看细节，聊天区只留一条刻度。</div>`};
+  const chat = `<div class="chat">${chatHead({s, right: `<span class="hbtn" aria-pressed="true">${I('scissors','i sm')} 压缩</span>`})}
+    <div class="msgs">${moreBar(s)}${anchor}${CHAT_TAIL()}</div>${composer({s, hint: '状态在标题栏，不在正文'})}
+    ${pop}${HIST}</div>`;
+  return win(rail() + listCol({pill}) + navCol(opts0(navOpts)) + chat, tcap);
+}
+const opts0 = o => o;
+
+/* ═══════════════════════ 十方案注册表 ═══════════════════════ */
+const PLANS = [
+  {id:'s01', no:'01', name:'状态条', intent:'一条常驻细横幅，压缩状态最轻的一笔', render:p01,
+   cap:'压缩状态像同步提示：标题栏下一条 30px 的细带，永远在那儿。跑着是绿的进度、阻塞变琥珀、失败变红、离场变灰；成功时横幅退回中性，摘要 entry 落进聊天当上下文事件（带 firstKept 脚注）。不新开面板、不遮正文。',
+   where:'chat_head 下一条 / live.compactions[0] · compactionFailure · entries[pi.compaction]'},
+  {id:'s02', no:'02', name:'上下文尺', intent:'把「用了多少、切在哪」画成右侧竖尺', render:p02,
+   cap:'用一支 104px 宽的竖尺量上下文：system / 更早 / 保留最近 / reserve / 余量各一段，压缩就是把「更早」那段换成绿色「#52」。跑着是斜纹、失败是红段、离场是空段——尺子只读快照，不自己算阈值。',
+   where:'chat 右缘 / context.boundary + compactions[] + CompactionSettings'},
+  {id:'s03', no:'03', name:'目录切点', intent:'压缩是「你问过的」里的一条分隔', render:p03,
+   cap:'压缩不是聊天区的事，是目录的事：切点在「你问过的」列里画成一条 ⟂ 分隔（保留 #41 之后），聊天区只保留折成摘要的那一段 + firstKept 脚注。跑着时分隔线是虚线「切点待定」。',
+   where:'nav_ui.rs 目录列 / entries 里 pi.compaction 的 head'},
+  {id:'s04', no:'04', name:'聚合卡', intent:'压缩跟工具调用同构：折叠卡 ↔ 4 刻度', render:p04chat,
+   cap:'用已定案的 #81-12 语汇处理压缩：折叠是一张聚合卡（trigger / blocking / tokens / elapsed + 进度条 + chips），点开是四个左侧刻度：触发 → 生成摘要 → 写 entry → 移边界。它不叫工具卡，但长得像。',
+   where:'msgs 流内 / 与 #81-12 同一套卡与刻度'},
+  {id:'s05', no:'05', name:'设置表', intent:'配置面做成一整张 sheet，生效值 + 覆盖表', render:p05,
+   cap:'本票的配置面单独成屏：右边一张 452px 的 sheet，上半是引擎回包的生效值（reserve / keepRecent / background），中间是 modelOverrides 精确匹配表（会话行高亮），下半是灰掉的全局区块（没有端点，理由就写在灰块里）。聊天退到后面当背景。',
+   where:'POST /v1/sessions/:id/config 的 compaction 键 / capability.rs 的 configure'},
+  {id:'s06', no:'06', name:'失败收件箱', intent:'失败留在左列收件箱，点开出侧面板', render:p06,
+   cap:'失败不进聊天区，进「你问过的」列底部的压缩收件箱：一条红点，保留到下一次成功摘要。点开是侧面板——error 原文、blocking、谁在等、清除条件。成功时收件箱空掉并说明「是摘要清掉的，不是 changed=false」。',
+   where:'nav 列底部 / compactionFailure 的保留语义'},
+  {id:'s07', no:'07', name:'阻塞闸门', intent:'生成停在聊天区的一道门后面', render:p07,
+   cap:'阻塞阈值压缩画成横跨聊天区的一道深色闸门：生成停在门后、输入框灰、倒计时到下一次尝试（attempt 2/2）；失败时门变红，明确写「不发请求」，原文按 unanswered 结算。成功时闸门变绿放行，非阻塞时它只是个状态位。',
+   where:'msgs 流内 + composer 灰态 / blocking=true + retry{at,error}'},
+  {id:'s08', no:'08', name:'审计表', intent:'一件事一张表，6 行历史 + 当前行高亮', render:p08,
+   cap:'压缩不再有形态，只有一张 mono 表：时刻 / trigger / task / phase / tokens / result，6 条历史 + 当前行高亮，脚下永远是那四条纪律（快照整份替换 · 失败留到摘要 · 取消/stale 不分辨 · 边界不重排）。适合排查，不适合闲聊。',
+   where:'chat 区整块 / compactions[] + compactionFailure + boundary'},
+  {id:'s09', no:'09', name:'账本', intent:'上下文当账本：预算是档，压缩是一笔分录', render:p09,
+   cap:'把上下文当账看：左边是 modelOverrides 的预算档（32k 与 200k 不共用一套数），右边是本次压缩的分录——借方「更早 183.6k → 摘要 16.1k」、贷方「余量 +167.5k」。跑着是草稿、失败是未落账、离场是空账，摘要落地才转正。',
+   where:'chat 区 / CompactionSettings 四层 + context 边界'},
+  {id:'s10', no:'10', name:'胶囊', intent:'状态压到会话行 + 标题栏，聊天只留刻度', render:p10,
+   cap:'侵入最小：会话行一枚胶囊（⟳ 跑 / ! 失败 / ✓ #52 / – 离场），标题栏一枚 chip，聊天区只留一条虚线刻度写切点。点 chip 出 popover 看 trigger / attempt / retry / 边界 / 手动灰态。扫列表时最快，读细节最慢。',
+   where:'会话列表行 + 自绘标题栏 / compaction view 的一句话摘要'}
+];
+const STATE_META = {
+  run:  {label:'进行中', sub:'阈值 · attempt 1'},
+  block:{label:'阻塞重试', sub:'溢出 · retry 00:04'},
+  fail: {label:'失败保留', sub:'溢出 · 未清'},
+  ok:   {label:'成功摘要', sub:'entry #52'},
+  stale:{label:'取消 / stale', sub:'无摘要 · 边界不动'},
+  set:  {label:'配置', sub:'生效值 + 覆盖表'}
+};
+const STATE_HINT = {
+  run:'三触发器之一在跑：<b>live.compactions[]</b> 有值，phase=summarize、attempt=1、blocking=false。Desk 不自己算阈值。',
+  block:'<b>overflow</b>：blocking=true + retry{at, error}；引擎只自动重试一次，Desk 不把这串套进普通消息重试。',
+  fail:'<b>compactionFailure</b> 保留到成功摘要；阻塞失败的原文在那条 unanswered 提交上（unanswered + model_error）。',
+  ok:'<b>pi.compaction #52</b> 落地：head=41=firstKept；边界前移、失败清掉（判据是见过摘要，不是 changed）。',
+  stale:'运行离场且无摘要：<b>取消 / stale 不分辨</b>，边界不动，不给假进度、不猜是哪种。',
+  set:'会话生效值 + modelOverrides 表：<b>整值替换</b>；全局区块无端点，按「无端点」灰掉。'
+};
+
+function scene(p, s) {
+  return `<section class="scene" id="${p.id}">
+    <div class="cap"><div class="cap-h"><span class="no">${p.no}</span><h2>${p.name}</h2>
+      <span class="tag">${p.intent}</span><span class="tag">当前状态 · ${s.name}</span></div>
+      <p class="cap-p"><b>想干什么：</b>${p.cap}</p>
+      <div class="cap-where">落点：${p.where}</div></div>
+    <div class="stage">${p.render(s)}</div></section>`;
+}
+
+/* ═══════════════════════ 切换器 / 渲染 ═══════════════════════ */
+let curState = 'run', curPlan = 's01';
+
+function buildSwitchers() {
+  document.getElementById('plans').innerHTML = PLANS.map(p =>
+    `<button role="tab" data-go="${p.id}">
+      <span class="no">${p.no}</span><span class="name">${p.name}</span><span class="intent">${p.intent}</span>
+    </button>`).join('');
+  const bar = document.getElementById('states');
+  bar.innerHTML = `<span class="slabel">状态</span>` + ORDER.map(k =>
+    `<button class="sbtn" data-state="${k}" aria-pressed="${k === curState}">
+      <b>${STATE_META[k].label}</b><small>${STATE_META[k].sub}</small></button>`).join('') +
+    `<span class="sright" id="stateright"></span>`;
+}
+function paint() {
+  const s = S[curState];
+  document.getElementById('scenes').innerHTML = PLANS.map(p => scene(p, s)).join('');
+  PLANS.forEach(p => document.getElementById(p.id).classList.toggle('on', p.id === curPlan));
+  document.querySelectorAll('#plans button').forEach(b => b.setAttribute('aria-selected', b.dataset.go === curPlan));
+  document.querySelectorAll('#states .sbtn').forEach(b => b.setAttribute('aria-pressed', b.dataset.state === curState));
+  const h = document.getElementById('stateright');
+  if (h) h.innerHTML = STATE_HINT[curState];
+}
+document.addEventListener('click', e => {
+  const go = e.target.closest('#plans button');
+  if (go) { curPlan = go.dataset.go; paint(); return; }
+  const st = e.target.closest('#states .sbtn');
+  if (st) { curState = st.dataset.state; paint(); return; }
+  if (e.target.closest('[data-tool-open]')) { e.target.closest('[data-tool]').classList.add('open'); return; }
+  if (e.target.closest('[data-tool-close]')) { e.target.closest('[data-tool]').classList.remove('open'); return; }
+  if (e.target.closest('[data-cagg-open]')) { e.target.closest('.caggwrap').classList.add('open'); return; }
+  if (e.target.closest('[data-cagg-close]')) { e.target.closest('.caggwrap').classList.remove('open'); return; }
+});
+buildSwitchers();
+paint();
+</script>
+</body>
+</html>

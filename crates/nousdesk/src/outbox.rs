@@ -51,7 +51,10 @@ const DIR: &str = "nousdesk";
 const FILE: &str = "outbox.json";
 /// 盘上的格式版本。以后要改字段形状就认它，读到不认识的版本也尽量按认得的字段读
 /// （宁可多捞回几条消息，也不要因为版本号把用户的话吞掉）。
-pub(crate) const VERSION: u64 = 1;
+///
+/// Desk-A4（#83）：`2` = 条目多了忙时策略（`busy`）与 abort 策略（`abort`）。
+/// v1 的文件读进来按缺省策略（`queue` / `withdraw`），不升版本也能用。
+pub(crate) const VERSION: u64 = 2;
 
 /// 最多留多少条。离线一整天也就几十条，200 够用；再多说明出事了，得留个上限。
 pub(crate) const MAX_ITEMS: usize = 200;
@@ -64,10 +67,74 @@ const PANEL_W: f32 = 340.;
 
 // ── 条目 ─────────────────────────────────────────────────────────────
 
+/// 忙时发送策略（Desk-A4）：这条消息**被引擎受理时**带哪个 `whenBusy`。
+///
+/// 存进条目的原因：离线入队时用户选了什么，重启恢复后必须**同策略**补发
+/// （判据：离线两条 → Desk 重启 → 恢复，同锚、同会话、同策略、同顺序）。
+///
+/// 取值域照 Nous 契约（`capabilities.agent.whenBusy` 的封闭清单）：
+/// 部署引擎收 `queue` / `interrupt` / `followUp`（后者是 `queue` 的别名）；
+/// `steer` / `reject` 还没接线（`agent.features.steer = false`）—— 存着是为了
+/// 引擎接上后不用再升一次版本。
+#[derive(Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum BusyPolicy {
+    /// 忙时排队（引擎默认；v1 迁移的缺省）。
+    #[default]
+    Queue,
+    /// 忙时先打断当前轮再发（`interrupt`）。
+    Interrupt,
+    /// 忙时排到这一轮之后（`followUp`，部署引擎的 `queue` 别名）。
+    FollowUp,
+    /// 忙时插进当前 run 下一步（`steer`，引擎接线后可用）。
+    Steer,
+}
+
+impl BusyPolicy {
+    /// 发给引擎的 `whenBusy` 字面量（camelCase）。
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+            Self::Queue => "queue",
+            Self::Interrupt => "interrupt",
+            Self::FollowUp => "followUp",
+            Self::Steer => "steer",
+        }
+    }
+}
+
+/// abort 时这条排队输入怎么办（Desk-A4）：`onAbort` 契约的取值域。
+///
+/// `withdraw`（缺省）：abort 时撤掉排队输入；`keep`：留着下一轮答。
+/// 部署引擎的 HTTP 侧还没接这个字段（库面 `SubmissionDraft` 已有）——
+/// 存着是为了引擎接线后同策略恢复。
+#[derive(Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum AbortPolicy {
+    /// abort 时撤掉（缺省；v1 迁移的缺省）。
+    #[default]
+    Withdraw,
+    /// abort 时留着，答下一轮。
+    Keep,
+}
+
+impl AbortPolicy {
+    /// 发给引擎的 `onAbort` 字面量（camelCase）。
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+            Self::Withdraw => "withdraw",
+            Self::Keep => "keep",
+        }
+    }
+}
+
 /// 一条待发的消息。
 ///
 /// `id` 是**条目身份证**（抽屉的行 / 撤回 / 编辑都按它找），**编辑时不变**；
 /// `anchor` 是幂等锚，编辑（正文变了）时**必须换**。两者分开存就是为了这两条互不干扰。
+///
+/// Desk-A4（#83）起多了 `busy` / `abort`：这条消息被引擎受理时带什么策略。
+/// 两个字段都是 `#[serde(default)]` —— v1 文件（无这两个键）读进来就是
+/// `Queue` / `Withdraw`，迁移不丢条目。
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Item {
     pub id: String,
@@ -80,10 +147,24 @@ pub(crate) struct Item {
     /// 已经试过几次（第一次入队 = 1）。
     #[serde(default)]
     pub attempts: u32,
+    /// 忙时策略（v1 缺省 `Queue`）。
+    #[serde(default)]
+    pub busy: BusyPolicy,
+    /// abort 策略（v1 缺省 `Withdraw`）。
+    #[serde(default)]
+    pub abort: AbortPolicy,
 }
 
 impl Item {
-    pub(crate) fn new(session: i64, text: &str, anchor: String, now: u64) -> Self {
+    /// 带策略建一条（Desk-A4）：离线入队时用户选的忙时语义原样存下。
+    pub(crate) fn with_policy(
+        session: i64,
+        text: &str,
+        anchor: String,
+        now: u64,
+        busy: BusyPolicy,
+        abort: AbortPolicy,
+    ) -> Self {
         Self {
             id: new_id(),
             session,
@@ -91,6 +172,19 @@ impl Item {
             anchor,
             created_at: now,
             attempts: 0,
+            busy,
+            abort,
+        }
+    }
+
+    /// 发给引擎的 `onAbort` 字面量（`None` = 不带这个键，引擎缺省 withdraw）。
+    ///
+    /// 部署引擎的 HTTP `SubmitBody` 还没有这个字段 —— 协议层按契约发了会被
+    /// 当未知字段忽略；引擎接线后自然生效（见 `wire.md`「合同外调用」）。
+    pub(crate) fn on_abort(&self) -> Option<&str> {
+        match self.abort {
+            AbortPolicy::Withdraw => None,
+            AbortPolicy::Keep => Some("keep"),
         }
     }
 
@@ -230,6 +324,16 @@ impl Outbox {
         self.edit = None;
         self.fresh.set(false);
         true
+    }
+
+    /// 改一条的忙时 / abort 策略（Desk-A4）。策略跟着条目走：
+    /// 重启恢复时 pump 从条目读，UI 不另存一份。
+    #[cfg_attr(not(test), expect(dead_code, reason = "抽屉 UI 落地后消费（demo 定案）"))]
+    pub(crate) fn edit_policy(&mut self, id: &str, busy: BusyPolicy, abort: AbortPolicy) {
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+            item.busy = busy;
+            item.abort = abort;
+        }
     }
 
     /// 记一次尝试（发失败了、留在队列里等下一次）。
@@ -807,6 +911,7 @@ mod tests {
     // 别写 `use super::*;` —— 会把 `gpui_kit::*` 也带进来（`link_bar.rs` 的注释）。
     use super::{
         Item, MAX_BYTES, MAX_ITEMS, Outbox, Verdict, ago, status_text, summary, verdict,
+        BusyPolicy, AbortPolicy,
     };
     use nous_engine::EngineError;
     use std::path::PathBuf;
@@ -828,6 +933,8 @@ mod tests {
             anchor: format!("desk-{}-1", at),
             created_at: at,
             attempts: 1,
+            busy: super::BusyPolicy::Queue,
+            abort: super::AbortPolicy::Withdraw,
         }
     }
 
@@ -858,6 +965,55 @@ mod tests {
         assert_eq!(first.created_at, 1_700_000_000);
         assert_eq!(first.attempts, 1);
         assert_eq!(back.items()[1].session, 9);
+    }
+
+    /// Desk-A4（#83）：v2 条目带忙时策略（`busy`）与 abort 策略（`abort`），
+    /// 重启恢复后**同策略**补发 —— 离线时选了「随后追问」，重启后不能悄悄变成普通排队。
+    #[test]
+    fn v2_条目带着忙时与_abort_策略往返() {
+        let path = tmp("v2");
+        let mut out = Outbox::default();
+        out.enqueue(item(2, "追问一句", 1_700_000_000));
+        let id = out.items()[0].id.clone();
+        out.edit_policy(&id, BusyPolicy::FollowUp, AbortPolicy::Keep);
+        out.save_to(&path).unwrap();
+
+        let back = Outbox::load_from(&path);
+        assert_eq!(back.len(), 1);
+        assert_eq!(back.items()[0].busy, BusyPolicy::FollowUp);
+        assert_eq!(back.items()[0].abort, AbortPolicy::Keep);
+        // 策略要能跟着条目走（pump 从条目读，而不是从 UI 现猜）。
+        let job = back.next_step(true).unwrap();
+        assert_eq!(job.busy, BusyPolicy::FollowUp);
+        assert_eq!(job.on_abort(), Some("keep"));
+    }
+
+    /// v1 迁移：旧格式（没有 busy/abort 字段）读进来按默认策略 ——
+    /// 队列不能因为格式升级把用户的话吞掉（判据：离线两条 → 重启 → 恢复，
+    /// 同锚、同会话、同顺序）。
+    #[test]
+    fn v1_旧格式迁移成默认策略() {
+        let path = tmp("v1migrate");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"v":1,"items":[
+                {"id":"a","session":2,"text":"旧的一条","anchor":"desk-1-1","created_at":1,"attempts":0},
+                {"id":"b","session":3,"text":"另一条旧的","anchor":"desk-3-3","created_at":2,"attempts":2}
+            ]}"#,
+        )
+        .unwrap();
+        let back = Outbox::load_from(&path);
+        assert_eq!(back.len(), 2);
+        for item in back.items() {
+            assert_eq!(item.busy, BusyPolicy::Queue, "v1 缺省 = 普通排队");
+            assert_eq!(item.abort, AbortPolicy::Withdraw, "v1 缺省 = abort 撤掉");
+        }
+        assert_eq!(back.items()[1].attempts, 2, "老字段一字不动");
+        // 迁移后能照常存回 v2。
+        back.save_to(&path).unwrap();
+        let again = Outbox::load_from(&path);
+        assert_eq!(again.items()[0].busy, BusyPolicy::Queue);
     }
 
     /// 混进一条坏数据不能把整份队列读废（手改过 / 别的版本写的都可能）。
@@ -1093,10 +1249,10 @@ mod tests {
         assert!(crate::local_store::now_secs() > 1_600_000_000);
     }
 
-    /// `Item::new` 用当下时钟、次数从 0 起（第一次真正发出去才算一次尝试）。
+    /// `Item::with_policy` 用当下时钟、次数从 0 起（第一次真正发出去才算一次尝试）。
     #[test]
     fn 新建条目() {
-        let one = Item::new(7, "喂", "desk-1-1".into(), 42);
+        let one = Item::with_policy(7, "喂", "desk-1-1".into(), 42, BusyPolicy::Queue, AbortPolicy::Withdraw);
         assert_eq!(one.session, 7);
         assert_eq!(one.created_at, 42);
         assert_eq!(one.attempts, 0);

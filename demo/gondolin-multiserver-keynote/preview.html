@@ -1,0 +1,1377 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NousDesk · 多服务器与 Gondolin · 交互导览</title>
+<style>
+/* ════════ 真实 Desk 默认皮 token（crates/nousdesk/src/theme.rs · Palette::DEFAULT）════════
+   sidebar #2e2e2e · list #f7f7f7 · chat #ededed · panel #fff · bubble_me #95ec69
+   accent #07c160 · text #1a1a1a · muted #999 · line #e6e6e6 · selected #d9d9d9        */
+:root{
+  --rail:#2e2e2e; --rail-hover:#3a3a3a; --rail-open:#3f3f3f; --rail-idle:#9a9a9a;
+  --list:#f7f7f7; --chat:#ededed; --panel:#ffffff; --panel-alt:#fafafa; --surface:#f6f6f6;
+  --text:#1a1a1a; --text2:#333333; --muted:#999999; --faint:#aaaaaa;
+  --line:#e6e6e6; --line-soft:#eeeeee; --line-strong:#e2e2e2;
+  --accent:#07c160; --accent-hover:#06ad56; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
+  --sel:#d9d9d9; --hover:#f0f0f0; --badge:#fa5151;
+  --bubble-me:#95ec69; --bubble-other:#ffffff;
+  --danger:#d32f2f; --warn:#c77700; --ok:#079c50;
+  --concept:#b45309; --concept-bg:#fff8ee; --concept-line:#e8c98a;
+  --sans:"PingFang SC","Noto Sans CJK SC","Hiragino Sans GB","Microsoft YaHei",-apple-system,"Segoe UI",sans-serif;
+  --mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,"Noto Sans Mono CJK SC",monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden}
+body{background:#e9e9e9;font-family:var(--sans);color:var(--text);-webkit-font-smoothing:antialiased}
+
+/* ════════ 舞台布局：HUD / Desk 视口 / 字幕条 ════════ */
+#hud-top{
+  position:fixed;top:0;left:0;right:0;height:34px;z-index:40;
+  display:flex;align-items:center;gap:12px;padding:0 14px;
+  background:#dfdfdf;border-bottom:1px solid var(--line);user-select:none;
+}
+#hud-title{font-size:12.5px;color:var(--text2);font-weight:600}
+#hud-sub{font-size:11px;color:var(--muted)}
+#hud-btns{margin-left:auto;display:flex;gap:8px}
+.hbtn{
+  font-family:var(--sans);font-size:11px;color:var(--text2);background:#f7f7f7;
+  border:1px solid var(--line);border-radius:5px;padding:3px 10px;cursor:pointer;
+  transition:background .18s,border-color .18s;
+}
+.hbtn:hover{background:#efefef;border-color:#d5d5d5}
+
+#viewport{position:fixed;top:34px;left:0;right:0;bottom:56px;display:flex;align-items:center;justify-content:center;overflow:hidden}
+#scale{transform-origin:center center;transition:transform .2s ease}
+.scene-fade{animation:sfade .2s ease both}
+@keyframes sfade{from{opacity:.35;transform:translateY(4px)}to{opacity:1;transform:none}}
+
+#caption-bar{
+  position:fixed;left:0;right:0;bottom:0;height:56px;z-index:40;
+  background:#dfdfdf;border-top:1px solid var(--line);
+  display:flex;align-items:center;gap:14px;padding:0 14px;
+}
+#caption{font-size:12.5px;color:var(--text2);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#demo-controls{display:flex;gap:8px;flex:none}
+.dctl{
+  font-size:11px;color:var(--text2);background:#fff;border:1px solid var(--line);
+  border-radius:5px;padding:4px 10px;cursor:pointer;transition:background .18s;
+}
+.dctl:hover{background:var(--hover)}
+.dctl.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-fg);font-weight:600}
+
+/* 导航 */
+#nav{position:fixed;right:14px;bottom:64px;z-index:45;display:flex;align-items:center;gap:10px}
+.navbtn{
+  width:34px;height:34px;border-radius:50%;border:1px solid var(--line);background:#fff;
+  font-size:15px;color:var(--text2);cursor:pointer;transition:background .18s;
+  display:flex;align-items:center;justify-content:center;
+}
+.navbtn:hover{background:var(--hover)}
+#progress{
+  position:fixed;left:14px;bottom:64px;z-index:45;display:flex;align-items:center;gap:8px;
+  font-family:var(--mono);font-size:11px;color:var(--muted);user-select:none;
+}
+#dots{display:flex;gap:5px}
+.dot{width:7px;height:7px;border-radius:50%;background:#c9c9c9;transition:background .18s,transform .18s;cursor:pointer}
+.dot.cur{background:var(--accent);transform:scale(1.25)}
+.dot:hover{background:#a5a5a5}
+
+/* 提示胶囊：点击高亮区域体验 / 也可直接下一幕 */
+#hint-pill{
+  position:fixed;left:50%;bottom:118px;transform:translateX(-50%);z-index:46;
+  background:#1a1a1a;color:#fff;font-size:12px;padding:7px 16px;border-radius:20px;
+  display:none;align-items:center;gap:8px;white-space:nowrap;pointer-events:none;
+  box-shadow:0 4px 14px rgba(0,0,0,.25);
+}
+#hint-pill.on{display:flex;animation:sfade .25s ease both}
+#hint-pill b{color:#7ee2a8;font-weight:600}
+#hint-pill .arrow{display:inline-block;animation:bob 1.1s ease-in-out infinite}
+@keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}
+
+/* 高亮脉冲 */
+.pulse{position:relative;outline:2px solid var(--accent)!important;outline-offset:2px;border-radius:6px;animation:pulse 1.4s ease-in-out infinite;z-index:5}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(7,193,96,.35)}55%{box-shadow:0 0 0 9px rgba(7,193,96,0)}}
+
+/* toast */
+#toast{
+  position:fixed;left:50%;top:60px;transform:translateX(-50%) translateY(-8px);z-index:70;
+  background:#1a1a1a;color:#fff;font-size:12px;padding:7px 16px;border-radius:6px;
+  opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;
+}
+#toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+
+/* 总览 */
+#overview{
+  position:fixed;inset:0;z-index:80;background:rgba(30,30,30,.97);
+  display:none;overflow:auto;padding:48px 6vw;
+}
+#overview.on{display:block;animation:sfade .25s ease both}
+#overview h2{font-size:20px;font-weight:600;color:#fff;margin-bottom:4px}
+#overview .osub{font-size:12px;color:#bbb;margin-bottom:22px;font-family:var(--mono)}
+.ov-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;max-width:1180px}
+.ov{
+  border:1px solid #4a4a4a;background:#262626;padding:13px 15px;cursor:pointer;
+  transition:border-color .18s,background .18s;border-radius:8px;
+}
+.ov:hover{border-color:#777;background:#303030}
+.ov .oi{font-family:var(--mono);font-size:10px;color:#888;letter-spacing:.14em;margin-bottom:6px}
+.ov .ot{font-size:13.5px;font-weight:600;color:#eee;line-height:1.4}
+.ov .od{font-size:11px;color:#999;margin-top:5px;line-height:1.5}
+.ov.cur{border-color:var(--accent)}
+.ov.cur .oi{color:#7ee2a8}
+@media (max-width:900px){.ov-grid{grid-template-columns:repeat(2,1fr)}}
+@media (max-width:600px){.ov-grid{grid-template-columns:1fr}}
+
+/* ════════ Desk 窗口（base 1152×728，按真实比例）════════ */
+.desk{
+  width:1152px;height:728px;background:var(--list);border-radius:8px;overflow:hidden;
+  box-shadow:0 18px 50px rgba(0,0,0,.28),0 2px 8px rgba(0,0,0,.16);
+  display:flex;flex-direction:column;position:relative;font-size:13px;
+}
+.tbar{
+  height:34px;flex:none;background:var(--list);border-bottom:1px solid var(--line-soft);
+  display:flex;align-items:center;padding:0 12px;user-select:none;
+}
+.tbar-brand{font-size:12.5px;font-weight:600;color:var(--text2)}
+.tbar-right{margin-left:auto;display:flex;gap:16px}
+.tbar-btn{width:12px;height:12px;border-radius:50%;background:#c8c8c8;cursor:pointer}
+.tbar-btn:hover{background:#b0b0b0}
+
+.dbody{flex:1;display:flex;min-height:0}
+
+/* 窄图标条 */
+.rail{
+  width:60px;flex:none;background:var(--rail);
+  display:flex;flex-direction:column;align-items:center;padding:10px 0;gap:6px;
+}
+.rail-btn{
+  width:40px;height:40px;border-radius:8px;display:flex;align-items:center;justify-content:center;
+  color:var(--rail-idle);cursor:pointer;transition:background .18s,color .18s;
+}
+.rail-btn:hover{background:var(--rail-hover)}
+.rail-btn.on{color:var(--accent)}
+.rail-btn.off{opacity:.4;cursor:default}
+.rail-btn.off:hover{background:transparent}
+.rail-spacer{flex:1}
+
+/* 会话列表 */
+.list{
+  width:280px;flex:none;background:var(--list);display:flex;flex-direction:column;min-height:0;
+}
+.list-top{display:flex;align-items:center;gap:6px;padding:12px 12px 8px}
+.search{
+  flex:1;min-width:0;display:flex;align-items:center;gap:6px;background:var(--surface);
+  border:1px solid var(--line);border-radius:6px;padding:5px 9px;
+}
+.search svg{flex:none;opacity:.45}
+.search input{border:none;outline:none;background:transparent;font-size:12px;color:var(--text);width:100%;font-family:var(--sans)}
+.search input::placeholder{color:var(--faint)}
+.search .cnt{font-size:10.5px;color:var(--faint);flex:none}
+.newchat{
+  width:28px;height:28px;flex:none;border-radius:6px;background:var(--accent);color:#fff;
+  display:flex;align-items:center;justify-content:center;font-size:16px;cursor:pointer;
+  transition:background .18s;
+}
+.newchat:hover{background:var(--accent-hover)}
+.list-actions{display:flex;gap:4px;padding:0 12px 6px}
+.la-btn{
+  width:26px;height:24px;border-radius:5px;display:flex;align-items:center;justify-content:center;
+  color:var(--muted);cursor:pointer;transition:background .18s;
+}
+.la-btn:hover{background:var(--hover);color:var(--text2)}
+.list-status{padding:0 12px 6px;font-size:11px;color:var(--muted);display:flex;align-items:center;gap:6px}
+.list-status.bad{color:var(--danger)}
+.list-status .sdot{width:7px;height:7px;border-radius:50%;background:var(--ok);flex:none}
+.list-status.bad .sdot{background:var(--badge)}
+.rows{flex:1;overflow-y:auto;min-height:0}
+.rows::-webkit-scrollbar{width:0}
+
+.srow{
+  display:flex;flex-direction:column;justify-content:center;gap:2px;min-height:56px;
+  padding:6px 8px 6px 10px;border-left:2px solid transparent;cursor:pointer;
+  transition:background .15s;
+}
+.srow:hover{background:var(--hover)}
+.srow.sel{background:var(--sel)}
+.srow.dim{opacity:.45}
+.srow .r1{display:flex;align-items:center;gap:6px}
+.srow .pin{color:var(--ok);flex:none;font-size:12px}
+.srow .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px;font-weight:500}
+.srow .time{font-size:11px;color:var(--muted);flex:none}
+.srow .srvbadge{
+  font-size:10px;color:var(--accent-fg);background:var(--accent-soft);
+  border-radius:3px;padding:1px 4px;flex:none;max-width:74px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.srow .r2{display:flex;align-items:center;gap:6px}
+.srow .prev{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11.5px;color:var(--muted)}
+.srow .unread{width:8px;height:8px;border-radius:50%;background:var(--badge);flex:none}
+
+/* 主内容区 */
+.main{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--chat)}
+
+.chat-head{
+  height:48px;flex:none;display:flex;align-items:center;gap:9px;padding:0 12px;
+  background:var(--list);border-bottom:1px solid var(--line-soft);
+}
+.chat-title{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chat-brief{
+  max-width:300px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  font-size:11px;color:var(--muted);padding:2px 6px;border-radius:5px;background:var(--surface);
+}
+.env-chip{
+  margin-left:auto;display:flex;align-items:center;gap:5px;flex:none;
+  font-size:11px;color:var(--text2);border:1px solid var(--line);background:var(--panel);
+  border-radius:5px;padding:3px 9px;cursor:pointer;transition:background .18s;
+}
+.env-chip:hover{background:var(--hover)}
+.env-chip.gondo{color:var(--accent-fg);border-color:var(--accent);background:var(--accent-soft);font-weight:600}
+.offline-chip{
+  margin-left:auto;flex:none;font-size:11px;color:#fff;background:var(--badge);
+  border-radius:4px;padding:2px 8px;display:none;
+}
+.offline-chip.on{display:block}
+
+.msg-area{flex:1;overflow-y:auto;min-height:0;padding:10px 0}
+.msg-area::-webkit-scrollbar{width:0}
+.bubble-row{display:flex;padding:4px 12px}
+.bubble-row.me{justify-content:flex-end}
+.avatar{
+  width:34px;height:34px;border-radius:6px;flex:none;margin-top:2px;
+  display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:600;color:#fff;
+}
+.avatar.ai{background:#7ba7d7}
+.avatar.me{background:#5b6b7a}
+.bubble{max-width:480px;min-width:0;border-radius:8px;padding:8px 12px;font-size:13px;line-height:1.65;white-space:pre-wrap;word-break:break-word}
+.bubble.other{background:var(--bubble-other);border:1px solid var(--line-soft);color:var(--text)}
+.bubble.me{background:var(--bubble-me);color:#0d3d1e}
+.bubble .md-code{background:var(--panel-alt);border-radius:5px;padding:6px 8px;font-family:var(--mono);font-size:11.5px;color:var(--text2);margin:6px 0;display:block;white-space:pre-wrap}
+.typing{display:inline-block;width:2px;height:14px;background:var(--accent);vertical-align:-2px;animation:blink .8s step-end infinite;margin-left:1px}
+@keyframes blink{50%{opacity:0}}
+
+/* 工具卡片（真实形态） */
+.tool-card{margin:4px 12px 4px 46px}
+.tool-head{
+  display:flex;align-items:center;gap:7px;max-width:520px;padding:5px 10px;border-radius:5px;
+  border:1px solid var(--line-soft);background:var(--panel);cursor:pointer;transition:background .18s;
+}
+.tool-head:hover{background:var(--panel-alt)}
+.tool-arrow{font-size:10px;color:var(--muted);flex:none;width:10px}
+.tool-dot{width:6px;height:6px;border-radius:3px;background:var(--accent);flex:none}
+.tool-dot.fail{background:var(--badge)}
+.tool-name{font-size:12.5px;font-weight:500;flex:none}
+.tool-meta{font-size:11px;color:var(--muted);flex:none}
+.tool-copy{
+  margin-left:auto;flex:none;font-size:11px;color:var(--accent-fg);padding:1px 6px;
+  border-radius:4px;cursor:pointer;
+}
+.tool-copy:hover{background:var(--accent-soft)}
+.tool-body{
+  margin-top:2px;width:560px;max-height:190px;overflow-y:auto;background:var(--panel-alt);
+  border-left:2px solid var(--line-strong);padding:8px 10px;margin-left:10px;
+  font-family:var(--mono);font-size:11.5px;color:var(--text2);white-space:pre-wrap;line-height:1.55;
+}
+.tool-body::-webkit-scrollbar{width:0}
+
+/* 概念层：Gondolin microVM 面板（嵌在工具卡内） */
+.vm-panel{
+  margin:10px 12px 6px 46px;border:1px solid var(--accent);border-radius:8px;
+  background:linear-gradient(180deg,#f2fbf6,#fff);overflow:hidden;
+}
+.vm-head{
+  display:flex;align-items:center;gap:8px;padding:7px 12px;background:var(--accent-soft);
+  border-bottom:1px solid #cdeeda;font-size:11.5px;color:var(--accent-fg);font-weight:600;
+}
+.vm-head .tag{
+  font-size:9.5px;font-weight:500;color:var(--concept);background:var(--concept-bg);
+  border:1px solid var(--concept-line);border-radius:3px;padding:0 5px;letter-spacing:.05em;
+}
+.vm-body{padding:9px 12px;font-size:11.5px;color:var(--text2);display:flex;flex-direction:column;gap:6px}
+.vm-route{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.vm-node{border:1px solid var(--line);background:#fff;border-radius:5px;padding:3px 8px;font-size:11px;color:var(--text2)}
+.vm-node.host{border-color:#b9c6d4;background:#f4f7fa}
+.vm-node.gondo{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-fg);font-weight:600}
+.vm-arrow{color:var(--faint);font-size:11px}
+.vm-keep{font-size:10.5px;color:var(--muted);display:flex;gap:10px;flex-wrap:wrap;margin-top:2px}
+.vm-keep b{color:var(--text2);font-weight:500}
+
+/* djs Code Mode 沙箱（嵌在 VM 面板内） */
+.djs-box{margin-top:8px;border:1px dashed #b9c6d4;border-radius:6px;background:#fbfdff;padding:7px 10px;cursor:pointer;transition:background .18s}
+.djs-box:hover,.djs-box.hl{background:#eef4fb}
+.djs-box .djs-t{font-size:11px;font-weight:600;color:#3d5a80;display:flex;align-items:center;gap:6px}
+.djs-box .djs-s{font-size:10.5px;color:var(--muted);margin-top:3px;line-height:1.5}
+.layer-tag{font-size:9.5px;font-weight:500;color:var(--concept);background:var(--concept-bg);border:1px solid var(--concept-line);border-radius:3px;padding:0 5px}
+
+/* composer（真实形态） */
+.composer{flex:none;padding:8px 10px 10px;background:var(--chat)}
+.composer-card{
+  background:var(--panel);border:1px solid rgba(0,0,0,.05);border-radius:12px;
+  box-shadow:0 1px 3px rgba(0,0,0,.08);overflow:hidden;
+}
+.composer-input{
+  width:100%;border:none;outline:none;background:transparent;resize:none;
+  font-size:13px;font-family:var(--sans);color:var(--text);padding:10px 12px 4px;line-height:1.6;
+  min-height:22px;max-height:120px;
+}
+.composer-input::placeholder{color:var(--faint)}
+.composer-tools{display:flex;align-items:center;gap:2px;padding:2px 8px 8px}
+.ct-btn{
+  width:26px;height:24px;border-radius:5px;display:flex;align-items:center;justify-content:center;
+  color:var(--muted);cursor:pointer;transition:background .18s;
+}
+.ct-btn:hover{background:var(--hover);color:var(--text2)}
+.composer-hint{flex:1;min-width:0;font-size:10.5px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.send-btn{
+  width:30px;height:30px;border-radius:50%;background:var(--accent);color:#fff;flex:none;
+  display:flex;align-items:center;justify-content:center;cursor:pointer;transition:background .18s;
+}
+.send-btn:hover{background:var(--accent-hover)}
+
+/* 工具发起 chip（会话内） */
+.tool-chip{
+  display:inline-flex;align-items:center;gap:6px;margin-top:6px;
+  border:1px solid var(--line);background:var(--panel);border-radius:5px;
+  padding:3px 9px;font-size:11.5px;color:var(--text2);cursor:pointer;transition:background .18s;
+}
+.tool-chip:hover{background:var(--panel-alt)}
+.tool-chip .tc-dot{width:6px;height:6px;border-radius:3px;background:var(--accent)}
+
+/* 设置页 */
+.settings{flex:1;display:flex;flex-direction:column;min-height:0;background:var(--panel)}
+.set-head{
+  height:48px;flex:none;display:flex;align-items:center;gap:10px;padding:0 14px;
+  background:var(--list);border-bottom:1px solid var(--line-soft);
+}
+.set-back{
+  display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text2);
+  padding:4px 6px;border-radius:5px;cursor:pointer;
+}
+.set-back:hover{background:var(--line-soft)}
+.set-title{font-size:13px;font-weight:600}
+.set-body{flex:1;display:flex;min-height:0}
+.set-nav{width:150px;flex:none;background:var(--list);border-right:1px solid var(--line-soft);padding:10px 0}
+.set-nav-item{
+  padding:8px 16px;font-size:12.5px;color:var(--text2);cursor:pointer;border-left:2px solid transparent;
+}
+.set-nav-item:hover{background:var(--hover)}
+.set-nav-item.on{background:var(--panel);border-left-color:var(--accent);color:var(--text);font-weight:600}
+.set-pane{flex:1;overflow-y:auto;padding:18px 22px;min-width:0}
+.set-pane::-webkit-scrollbar{width:0}
+.set-h1{font-size:15px;font-weight:600;margin-bottom:4px}
+.set-note{font-size:11.5px;color:var(--muted);margin-bottom:16px}
+.field{margin-bottom:14px;max-width:460px}
+.field label{display:block;font-size:11.5px;color:var(--muted);margin-bottom:6px}
+.field input{
+  width:100%;border:1px solid var(--line);border-radius:6px;background:var(--surface);
+  padding:7px 10px;font-size:12.5px;color:var(--text);outline:none;font-family:var(--sans);
+}
+.field input:focus{border-color:var(--accent)}
+.readonly{padding:8px 0;max-width:460px}
+.readonly .k{font-size:11.5px;color:var(--muted);margin-bottom:4px}
+.readonly .v{font-size:12.5px;color:var(--text)}
+.readonly .v.mono{font-family:var(--mono);font-size:11.5px;color:var(--text2)}
+.readonly .h{font-size:10.5px;color:var(--faint);margin-top:3px}
+.set-actions{display:flex;gap:8px;margin-top:18px}
+.pill-btn{
+  font-size:12.5px;color:#fff;background:var(--accent);border:none;border-radius:6px;
+  padding:7px 16px;cursor:pointer;transition:background .18s;
+}
+.pill-btn:hover{background:var(--accent-hover)}
+.pill-btn.ghost{background:#fff;color:var(--text2);border:1px solid var(--line)}
+.pill-btn.ghost:hover{background:var(--hover)}
+.msg-line{font-size:11.5px;margin-top:12px}
+.msg-line.ok{color:var(--ok)}
+.msg-line.bad{color:var(--danger)}
+
+/* 概念卡：多服务器（连接页内） */
+.concept-card{
+  margin-top:20px;border:1px solid var(--concept-line);border-radius:10px;
+  background:var(--concept-bg);overflow:hidden;max-width:560px;
+}
+.cc-head{
+  display:flex;align-items:center;gap:8px;padding:10px 14px;cursor:pointer;
+  font-size:13.5px;font-weight:600;color:#7c4a03;user-select:none;
+}
+.cc-head:hover{background:#fdf3e3}
+.cc-head .chev{margin-left:auto;color:#a97b2f;transition:transform .18s;font-size:11px}
+.cc-head.open .chev{transform:rotate(90deg)}
+.cc-sub{padding:0 14px 10px;font-size:11.5px;color:#8a642b;line-height:1.6}
+.cc-body{display:none;padding:0 14px 12px}
+.cc-body.open{display:block}
+.srv-row{
+  display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--line);
+  border-radius:7px;background:#fff;margin-bottom:7px;cursor:pointer;transition:background .15s;
+}
+.srv-row:hover{background:#fbfbfb}
+.srv-row.on{border-color:var(--accent);background:var(--accent-soft)}
+.srv-row .radio{
+  width:14px;height:14px;border-radius:50%;border:2px solid #cfcfcf;flex:none;
+  display:flex;align-items:center;justify-content:center;
+}
+.srv-row.on .radio{border-color:var(--accent)}
+.srv-row.on .radio::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--accent)}
+.srv-row .sn{font-size:12.5px;font-weight:600}
+.srv-row .sh{font-family:var(--mono);font-size:10.5px;color:var(--faint);margin-top:2px}
+.srv-row .ss{margin-left:auto;font-size:10.5px;flex:none;text-align:right}
+.srv-row .ss.ok{color:var(--ok)}
+.srv-row .ss.bad{color:var(--badge)}
+.srv-row .ss.warn{color:var(--warn)}
+.add-srv{
+  width:100%;margin-top:4px;border:1px dashed var(--concept-line);background:#fff;
+  border-radius:7px;padding:8px;font-size:12px;color:#8a642b;cursor:pointer;transition:background .15s;
+}
+.add-srv:hover{background:#fdf3e3}
+
+/* 添加服务器表单（概念） */
+.add-form{
+  position:absolute;inset:0;background:rgba(0,0,0,.28);z-index:30;
+  display:none;align-items:center;justify-content:center;
+}
+.add-form.on{display:flex;animation:sfade .2s ease both}
+.add-form-card{
+  width:380px;background:var(--panel);border-radius:10px;padding:20px 22px;
+  box-shadow:0 12px 40px rgba(0,0,0,.22);
+}
+.add-form-card h3{font-size:14.5px;font-weight:600;margin-bottom:3px;color:#7c4a03}
+.add-form-card .f-note{font-size:11px;color:#8a642b;margin-bottom:14px}
+.add-form .field{margin-bottom:11px}
+.test-result{font-size:11.5px;margin:-4px 0 12px;display:none;line-height:1.5}
+.test-result.on{display:block}
+.test-result.ok{color:var(--ok)}
+.test-result.bad{color:var(--danger)}
+.token-note{font-size:10.5px;color:var(--faint);margin-top:4px}
+
+/* 更多菜单（真实形态） */
+.menu-overlay{position:absolute;inset:0;background:rgba(0,0,0,.18);z-index:30;display:none}
+.menu-overlay.on{display:block;animation:sfade .18s ease both}
+.menu-pop{
+  position:absolute;left:58px;bottom:14px;width:266px;background:var(--panel);
+  border:1px solid var(--line);border-radius:9px;box-shadow:0 10px 30px rgba(0,0,0,.18);
+  overflow:hidden;z-index:31;
+}
+.menu-mhead{
+  display:flex;align-items:center;gap:10px;padding:14px;background:var(--list);
+  border-bottom:1px solid var(--line-soft);
+}
+.menu-logo{
+  width:36px;height:36px;border-radius:6px;background:var(--rail);color:#fff;
+  display:flex;align-items:center;justify-content:center;font-size:15px;font-weight:700;flex:none;
+}
+.menu-mname{font-size:13px;font-weight:600}
+.menu-mstate{font-size:11px;color:var(--ok);margin-top:2px}
+.menu-sec{padding:6px}
+.menu-sec + .menu-sec{border-top:1px solid var(--line-soft)}
+.menu-sec-label{font-size:10px;color:var(--faint);letter-spacing:.14em;padding:4px 10px 6px}
+.menu-row{
+  display:flex;align-items:center;gap:10px;padding:7px 10px;font-size:12.5px;
+  color:var(--text2);cursor:pointer;border-radius:6px;margin:1px 4px;
+}
+.menu-row:hover{background:var(--hover)}
+.menu-row.off{opacity:.4;cursor:default}
+.menu-row.off:hover{background:transparent}
+.menu-row .mi{width:15px;text-align:center;color:var(--muted);flex:none}
+.menu-row .mr{margin-left:auto;font-size:10.5px;color:var(--faint)}
+.menu-info{display:flex;justify-content:space-between;padding:6px 14px;font-size:11.5px}
+.menu-info .k{color:var(--muted)}
+.menu-info .v{color:var(--text2);font-family:var(--mono);font-size:10.5px}
+
+/* 环境菜单（概念） */
+.env-menu{
+  position:absolute;right:12px;top:48px;width:230px;background:var(--panel);z-index:31;
+  border:1px solid var(--line);border-radius:9px;box-shadow:0 10px 30px rgba(0,0,0,.18);
+  display:none;overflow:hidden;
+}
+.env-menu.on{display:block;animation:sfade .18s ease both}
+.env-menu .em-sec-label{font-size:10px;color:var(--faint);letter-spacing:.14em;padding:10px 12px 6px}
+.env-item{
+  display:flex;align-items:center;gap:8px;padding:8px 12px;font-size:12px;color:var(--text2);cursor:pointer;
+}
+.env-item:hover{background:var(--hover)}
+.env-item.on{background:var(--accent-soft);color:var(--accent-fg);font-weight:600}
+.env-item .er{margin-left:auto;font-size:9.5px;color:var(--concept);background:var(--concept-bg);border:1px solid var(--concept-line);border-radius:3px;padding:0 5px}
+
+/* 扩展≠模块 对照（设置·关于页内，轻量） */
+.vs-wrap{margin-top:6px;max-width:560px}
+.vs-cols{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.vs-col{border:1px solid var(--line);border-radius:8px;padding:12px 14px;background:#fff}
+.vs-col h4{font-size:13px;font-weight:600;margin-bottom:3px}
+.vs-col .d{font-size:11px;color:var(--muted);margin-bottom:8px;line-height:1.5}
+.vs-col ul{list-style:none}
+.vs-col li{font-size:11.5px;color:var(--text2);line-height:1.55;padding:4px 0 4px 14px;position:relative}
+.vs-col li::before{content:"";position:absolute;left:0;top:11px;width:6px;height:1px;background:var(--faint)}
+.vs-verdict{
+  margin-top:10px;border:1px dashed var(--concept-line);background:var(--concept-bg);
+  border-radius:8px;padding:10px 14px;font-size:11.5px;color:#7c4a03;line-height:1.6;
+}
+.vs-verdict b{color:#8a5a00}
+
+/* 概念徽标（新增 UI 统一标记） */
+.concept-tag{
+  display:inline-block;font-size:9.5px;font-weight:500;color:var(--concept);
+  background:var(--concept-bg);border:1px solid var(--concept-line);
+  border-radius:3px;padding:1px 5px;letter-spacing:.04em;vertical-align:1px;
+}
+
+/* 总结页 chips */
+.sum-chips{display:flex;gap:8px;padding:10px 12px;flex-wrap:wrap}
+.sum-chip{
+  font-size:11px;color:var(--text2);background:var(--panel);border:1px solid var(--line-soft);
+  border-radius:6px;padding:5px 10px;box-shadow:0 1px 2px rgba(0,0,0,.05);
+}
+.sum-chip b{color:var(--accent-fg)}
+</style>
+</head>
+<body>
+
+<div id="hud-top">
+  <span id="hud-title">NousDesk · 交互导览</span>
+  <span id="hud-sub">多服务器配置属于 Desk · Gondolin 是引擎侧扩展提供的执行环境</span>
+  <div id="hud-btns">
+    <button class="hbtn" id="btn-ov">总览 O</button>
+    <button class="hbtn" id="btn-prev">‹ 上一幕</button>
+    <button class="hbtn" id="btn-next">下一幕 ›</button>
+    <button class="hbtn" id="btn-fs">全屏 F</button>
+  </div>
+</div>
+
+<div id="viewport"><div id="scale"><div class="desk scene-fade" id="desk"></div></div></div>
+
+<div id="caption-bar">
+  <div id="caption"></div>
+  <div id="demo-controls"></div>
+</div>
+
+<div id="progress"><span id="pageno">01 / 13</span><div id="dots"></div></div>
+<div id="nav"><button class="navbtn" id="nav-next" title="下一幕（空格）">›</button></div>
+<div id="hint-pill"><span class="arrow">▲</span> <b>点击高亮区域体验</b> · 也可直接下一幕</div>
+<div id="toast"></div>
+
+<div id="overview">
+  <h2>总览 · 十三幕</h2>
+  <div class="osub">点击任意幕跳转 · ESC 或 O 关闭 · ←/→/空格 翻幕</div>
+  <div class="ov-grid" id="ov-grid"></div>
+</div>
+
+<script>
+(function(){
+"use strict";
+
+/* ════════ 本地概念数据（不请求网络）════════ */
+var SERVERS = [
+  { id:'home',  name:'家里',   host:'http://192.168.1.7:4789',  online:true,  contract:true,  latency:'12ms' },
+  { id:'remote',name:'远端',   host:'http://203.0.113.9:4789',  online:true,  contract:true,  latency:'46ms' },
+  { id:'lab',   name:'实验室', host:'http://10.0.0.50:4789',    online:false, contract:false, latency:'—' }
+];
+
+var SESSIONS = {
+  home: [
+    { id:'s1', name:'改 desktop.toml 的 host', time:'14:32', unread:2, prev:'把引擎地址换成内网 IP…' },
+    { id:'s2', name:'Gondolin 环境验证',       time:'13:05', unread:0, prev:'工具卡片展开后的执行环境…' },
+    { id:'s3', name:'周报草稿',               time:'昨天',  unread:0, prev:'本周完成了多服务器配置的调研…' }
+  ],
+  remote: [
+    { id:'r1', name:'服务器迁移清单', time:'11:20', unread:0, prev:'把 durable 状态迁到远端…' },
+    { id:'r2', name:'证书续期',       time:'09:41', unread:1, prev:'nginx 证书 12 月到期…' }
+  ],
+  lab2: []
+};
+
+var LOG_OUT =
+"2026-11-20 14:02:11 INFO  request GET /v1/sessions 200\n" +
+"2026-11-20 14:02:12 WARN  retry 1/3 upstream slow\n" +
+"2026-11-20 14:02:15 ERROR tool_timeout after 30000ms\n" +
+"2026-11-20 14:02:16 INFO  tool routed -> gondo\n" +
+"2026-11-20 14:02:17 INFO  tool done in 340ms";
+
+var FILE_OUT =
+"# /etc/nous/app.toml（read · 12 行 · 已写入会话）\n" +
+"host     = \"http://192.168.1.7:4789\"\n" +
+"token    = \"从 token 文件读，不落盘\"\n" +
+"contract = \"v1\"\n" +
+"pool     = 8";
+
+var S = {
+  view:'chat',            // chat | settings
+  settingsTab:'conn',     // conn | theme | sound | about
+  menuOpen:false,
+  ccOpen:false,          // 概念卡「多服务器」展开
+  addOpen:false,
+  testState:null,        // null | 'ok' | 'bad'
+  activeServer:'home',
+  selected:'s2',
+  showEnv:false,         // 环境入口是否可见
+  env:null,              // null | 'gondo'
+  sessions:SESSIONS,
+  entries:[],
+  openTools:{},
+  scene:0,
+  offlineSim:false,
+  vmFail:false
+};
+
+/* 每幕的会话内容（按幕切换，保证叙事连续） */
+var SCENE_ENTRIES = {
+  0: [ // 幕1 真实主界面：工具卡片已展开（真实形态，无 VM 面板）
+    { role:'user', text:'把上次工具执行的卡片展开看看' },
+    { role:'assistant', text:'已展开 —— bash 的输出整段在卡片里，可复制：',
+      tools:[ { key:'t1', name:'bash', open:true, failed:false, out:LOG_OUT } ] }
+  ],
+  6: [ // 幕7 聊天
+    { role:'assistant', text:'你好，我在这儿。想先看会话列表，还是直接开聊？' }
+  ],
+  7: [ // 幕8 工具发起
+    { role:'user', text:'帮我看下容器日志里报错的那几行' },
+    { role:'assistant', text:'好，我先在 Gondolin 环境里跑一条 bash：',
+      tools:[ { key:'t2', name:'bash · tail -n 40 /var/log/app.log', open:false, failed:false, out:LOG_OUT, vm:true, chip:true } ] }
+  ],
+  8: [ // 幕9 工具完成 + 文件结果
+    { role:'user', text:'再读一下 app.toml，确认端口配置' },
+    { role:'assistant', text:'读到了，文件内容整段在卡片里：',
+      tools:[ { key:'t3', name:'read · /etc/nous/app.toml', open:true, failed:false, out:FILE_OUT } ] }
+  ],
+  9: [ // 幕10 故障（工具卡随 vmFail 变化）
+    { role:'user', text:'跑一条 bash 看服务状态' },
+    { role:'assistant', text:'正在发起 bash 工具调用：',
+      tools:[ { key:'t4', name:'bash', open:false, failed:false, out:'', vm:true, chip:false } ] }
+  ],
+  11: [ // 幕12 两层嵌套
+    { role:'user', text:'这个 djs 脚本在哪一层跑？' },
+    { role:'assistant', text:'两层是分开的 —— Gondolin VM 里再套一层 Code Mode 沙箱：',
+      tools:[ { key:'t5', name:'bash · node run.js', open:true, failed:false, out:'$ node run.js\n[djs] script ok · 3.2s', vm:true, djs:true } ] }
+  ]
+};
+
+function entriesFor(scene){
+  if (SCENE_ENTRIES[scene]) return JSON.parse(JSON.stringify(SCENE_ENTRIES[scene]));
+  return JSON.parse(JSON.stringify(SCENE_ENTRIES[0]));
+}
+
+/* ════════ 工具函数 ════════ */
+function $(id){ return document.getElementById(id); }
+function el(tag, cls, html){
+  var e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (html !== undefined) e.innerHTML = html;
+  return e;
+}
+function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+var toastTimer = null;
+function toast(msg){
+  var t = $('toast');
+  t.textContent = msg;
+  t.classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(function(){ t.classList.remove('on'); }, 1600);
+}
+function activeServer(){ for (var i=0;i<SERVERS.length;i++) if (SERVERS[i].id===S.activeServer) return SERVERS[i]; return SERVERS[0]; }
+function serverOfSession(sid){
+  var ids = Object.keys(S.sessions);
+  for (var i=0;i<ids.length;i++){
+    var list = S.sessions[ids[i]];
+    for (var j=0;j<list.length;j++) if (list[j].id===sid) return ids[i];
+  }
+  return S.activeServer;
+}
+
+/* ════════ Desk 渲染 ════════ */
+var RAIL_SVGS = {
+  chat:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 16 0z"/><path d="M8 10h8M8 13h5"/></svg>',
+  grid:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
+  bolt:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg>',
+  db:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>',
+  cube:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3 4 7v10l8 4 8-4V7l-8-4z"/><path d="M4 7l8 4 8-4M12 11v10"/></svg>',
+  chart:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/></svg>',
+  more:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/></svg>'
+};
+
+function render(){
+  var desk = $('desk');
+  desk.innerHTML = '';
+  desk.appendChild(renderTbar());
+  var body = el('div','dbody');
+  body.appendChild(renderRail());
+  body.appendChild(renderList());
+  body.appendChild(S.view==='settings' ? renderSettings() : renderChat());
+  desk.appendChild(body);
+  if (S.menuOpen) desk.appendChild(renderMenu());
+  if (S.addOpen) desk.appendChild(renderAddForm());
+  desk.appendChild(renderEnvMenu());
+}
+
+function renderTbar(){
+  var t = el('div','tbar');
+  t.appendChild(el('div','tbar-brand','NousDesk'));
+  var r = el('div','tbar-right');
+  r.appendChild(el('div','tbar-btn'));
+  r.appendChild(el('div','tbar-btn'));
+  r.appendChild(el('div','tbar-btn'));
+  t.appendChild(r);
+  return t;
+}
+
+function renderRail(){
+  var rail = el('div','rail');
+  var icons = ['chat','grid','bolt','db','cube','chart'];
+  for (var i=0;i<icons.length;i++){
+    var b = el('div','rail-btn' + (i===0?' on':'') + (i>0?' off':''));
+    b.innerHTML = RAIL_SVGS[icons[i]];
+    rail.appendChild(b);
+  }
+  rail.appendChild(el('div','rail-spacer'));
+  var more = el('div','rail-btn', RAIL_SVGS.more);
+  more.id = 'rail-more';
+  more.title = '更多';
+  more.addEventListener('click', function(){ S.menuOpen = !S.menuOpen; render(); applyScene(); });
+  rail.appendChild(more);
+  return rail;
+}
+
+function renderList(){
+  var srv = activeServer();
+  var list = el('div','list');
+  var top = el('div','list-top');
+  var search = el('div','search');
+  search.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>';
+  var inp = el('input');
+  inp.placeholder = '搜索';
+  inp.disabled = true;
+  search.appendChild(inp);
+  search.appendChild(el('span','cnt', srv.online ? (srv.latency) : '—'));
+  top.appendChild(search);
+  var nc = el('div','newchat','+');
+  nc.id = 'new-chat';
+  nc.title = '新建会话';
+  nc.addEventListener('click', onNewChat);
+  top.appendChild(nc);
+  list.appendChild(top);
+
+  var acts = el('div','list-actions');
+  ['⤢','◷','✉','⚙'].forEach(function(g){
+    var b = el('div','la-btn', g);
+    acts.appendChild(b);
+  });
+  list.appendChild(acts);
+
+  var st = el('div','list-status');
+  var sdot = el('span','sdot');
+  st.appendChild(sdot);
+  if (S.offlineSim && S.activeServer==='home'){
+    st.classList.add('bad');
+    st.appendChild(document.createTextNode('连不上 · 地址不通 —— token 对不对、contract 对不对都还没轮到'));
+  } else if (!srv.online){
+    st.classList.add('bad');
+    st.appendChild(document.createTextNode('实验室 离线 · 地址不通'));
+  } else {
+    st.appendChild(document.createTextNode('已连接 · ' + srv.name + ' · contract v1 匹配'));
+  }
+  list.appendChild(st);
+
+  var rows = el('div','rows');
+  var arr = S.sessions[srv.id] || [];
+  if (!arr.length){
+    rows.appendChild(el('div','', '<div style="padding:26px 14px;text-align:center;font-size:12px;color:#999">一条会话都还没有<br><span style="font-size:11px">点右上那颗 ＋ 建第一条</span></div>'));
+  }
+  arr.forEach(function(s){
+    var row = el('div','srow' + (S.selected===s.id?' sel':'') + ((S.offlineSim||!srv.online)?' dim':''));
+    var r1 = el('div','r1');
+    if (s.pinned) r1.appendChild(el('span','pin','⎙'));
+    r1.appendChild(el('span','nm', esc(s.name)));
+    if (s.srvBadge) r1.appendChild(el('span','srvbadge', esc(s.srvBadge)));
+    r1.appendChild(el('span','time', s.time));
+    row.appendChild(r1);
+    var r2 = el('div','r2');
+    r2.appendChild(el('span','prev', esc(s.prev||'')));
+    if (s.unread) r2.appendChild(el('span','unread'));
+    row.appendChild(r2);
+    row.addEventListener('click', function(){ S.selected = s.id; render(); applyScene(); });
+    rows.appendChild(row);
+  });
+  list.appendChild(rows);
+  return list;
+}
+
+function renderChat(){
+  var main = el('div','main');
+  var sid = S.selected;
+  var list = S.sessions[S.activeServer] || [];
+  var sess = null;
+  list.forEach(function(s){ if (s.id===sid) sess = s; });
+  var srv = activeServer();
+
+  var head = el('div','chat-head');
+  head.appendChild(el('div','chat-title', esc(sess ? sess.name : '还没选会话')));
+  head.appendChild(el('div','chat-brief', sess ? '带工具执行 · 环境：' + (S.env==='gondo'?'Gondolin microVM':'宿主内置') : ''));
+  if (S.offlineSim && S.activeServer==='home'){
+    var off = el('div','offline-chip on','服务器离线');
+    head.appendChild(off);
+  } else if (S.showEnv){
+    var chip = el('div','env-chip' + (S.env==='gondo'?' gondo':''), (S.env==='gondo'?'⬢ Gondolin microVM':'执行环境 ▾'));
+    chip.id = 'env-chip';
+    chip.addEventListener('click', function(){ S.envMenuOpen = !S.envMenuOpen; render(); applyScene(); });
+    head.appendChild(chip);
+  }
+  main.appendChild(head);
+
+  var area = el('div','msg-area');
+  S.entries.forEach(function(e){
+    if (e.role==='user'){
+      var row = el('div','bubble-row me');
+      var b = el('div','bubble me', esc(e.text));
+      row.appendChild(b);
+      area.appendChild(row);
+    } else {
+      var row2 = el('div','bubble-row');
+      row2.appendChild(el('div','avatar ai','N'));
+      var col = el('div','', '');
+      col.style.cssText = 'display:flex;flex-direction:column;max-width:480px;min-width:0';
+      var b2 = el('div','bubble other', esc(e.text));
+      col.appendChild(b2);
+      (e.tools||[]).forEach(function(t){
+        if (t.chip && !S.openTools[t.key]) {
+          var chipEl = el('div','tool-chip','<span class="tc-dot"></span>' + esc(t.name));
+          chipEl.setAttribute('data-tool', t.key);
+          chipEl.addEventListener('click', function(){ S.openTools[t.key]=true; render(); applyScene(); });
+          col.appendChild(chipEl);
+        }
+        col.appendChild(renderToolCard(t));
+      });
+      row2.appendChild(col);
+      area.appendChild(row2);
+    }
+  });
+  if (S.streaming){
+    var tr = el('div','bubble-row');
+    tr.appendChild(el('div','avatar ai','N'));
+    var tb = el('div','bubble other', esc(S.streamText) + '<span class="typing"></span>');
+    tr.appendChild(tb);
+    area.appendChild(tr);
+  }
+  main.appendChild(area);
+
+  /* composer */
+  var comp = el('div','composer');
+  var card = el('div','composer-card');
+  var ta = el('textarea','composer-input');
+  ta.id = 'composer-input';
+  ta.rows = 1;
+  ta.placeholder = S.env==='gondo' ? '给 Gondolin 环境里的 agent 发消息…' : '输入消息…（/ 唤起技能）';
+  ta.value = S.composerText || '';
+  card.appendChild(ta);
+  var tools = el('div','composer-tools');
+  ['⊕','⎘','✥','⌘'].forEach(function(g){
+    tools.appendChild(el('div','ct-btn', g));
+  });
+  tools.appendChild(el('div','composer-hint','Enter 发送 · Shift+Enter 换行'));
+  var send = el('div','send-btn');
+  send.id = 'send-btn';
+  send.title = '发送';
+  send.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4 20-7z"/></svg>';
+  send.addEventListener('click', onSend);
+  tools.appendChild(send);
+  card.appendChild(tools);
+  comp.appendChild(card);
+  if (S.sumChips){
+    var sc = el('div','sum-chips');
+    S.sumChips.forEach(function(c){ sc.appendChild(el('div','sum-chip', c)); });
+    comp.appendChild(sc);
+  }
+  main.appendChild(comp);
+  return main;
+}
+
+function renderToolCard(t){
+  var open = !!S.openTools[t.key];
+  var failed = t.failed || (S.vmFail && t.key==='t4' && !open);
+  var lines = t.out ? t.out.split('\n').length : 0;
+  var bytes = t.out ? t.out.length : 0;
+  var card = el('div','tool-card');
+  var head = el('div','tool-head');
+  head.setAttribute('data-tool', t.key);
+  head.innerHTML =
+    '<span class="tool-arrow">' + (open?'▾':'▸') + '</span>' +
+    '<span class="tool-dot' + (failed?' fail':'') + '"></span>' +
+    '<span class="tool-name">' + esc(t.name) + '</span>' +
+    '<span class="tool-meta">' + (failed ? '失败' : (lines + ' 行 · ' + bytes + ' B')) + '</span>' +
+    '<span class="tool-copy">复制</span>';
+  head.addEventListener('click', function(e){
+    if (e.target.classList.contains('tool-copy')) return;
+    S.openTools[t.key] = !S.openTools[t.key];
+    render(); applyScene();
+  });
+  card.appendChild(head);
+  var copy = head.querySelector('.tool-copy');
+  copy.addEventListener('click', function(e){
+    try { navigator.clipboard && navigator.clipboard.writeText(t.out||''); } catch(err){}
+    toast('已复制工具输出整段');
+  });
+  if (open){
+    var body = el('div','tool-body', esc(t.out || (failed ? '[error] tool execution failed: vm not reachable' : '…')));
+    card.appendChild(body);
+    if (t.vm) card.appendChild(renderVmPanel(t));
+  }
+  return card;
+}
+
+function renderVmPanel(t){
+  var p = el('div','vm-panel');
+  p.className = 'vm-panel' + (S.hlVm ? ' pulse' : '');
+  p.id = 'vm-panel';
+  var h = el('div','vm-head');
+  h.innerHTML = '⬢ Gondolin microVM · 工具执行环境 <span class="tag">概念方案 · 尚未实现</span>';
+  p.appendChild(h);
+  var b = el('div','vm-body');
+  var route = el('div','vm-route');
+  route.innerHTML =
+    '<span class="vm-node host">agent 发起</span><span class="vm-arrow">→</span>' +
+    '<span class="vm-node host">选定 Nous 宿主 · 引擎路由</span><span class="vm-arrow">→</span>' +
+    '<span class="vm-node gondo">microVM 内执行 ' + esc(t.name.split(' · ')[0]) + '</span>';
+  b.appendChild(route);
+  var keep = el('div','vm-keep');
+  keep.innerHTML =
+    '<span><b>agent / 模型 / 凭证</b>：留在宿主，不进 VM</span>' +
+    '<span><b>会话与 durable</b>：留在宿主</span>' +
+    '<span><b>Gondolin</b>：引擎侧扩展提供的执行环境，不是第三台服务器</span>';
+  b.appendChild(keep);
+  if (t.djs){
+    var djs = el('div','djs-box' + (S.hlDjs?' hl':''));
+    djs.id = 'djs-box';
+    djs.innerHTML =
+      '<div class="djs-t">◧ djs Code Mode 沙箱 <span class="layer-tag">脚本层 · 内层</span></div>' +
+      '<div class="djs-s">脚本在这一沙箱里解释执行 —— 它<b>在 Gondolin VM 之内</b>，两层各管各的：Code Mode 管「代码怎么跑」，Gondolin 管「工具在哪跑」。</div>';
+    djs.addEventListener('click', function(){ S.hlDjs = !S.hlDjs; render(); applyScene(); });
+    b.appendChild(djs);
+  }
+  p.appendChild(b);
+  return p;
+}
+
+function renderSettings(){
+  var wrap = el('div','settings');
+  var head = el('div','set-head');
+  var back = el('div','set-back','‹ 返回聊天');
+  back.addEventListener('click', function(){ S.view='chat'; render(); applyScene(); });
+  head.appendChild(back);
+  head.appendChild(el('div','set-title','设置'));
+  wrap.appendChild(head);
+
+  var body = el('div','set-body');
+  var nav = el('div','set-nav');
+  [['conn','连接'],['theme','主题'],['sound','声音'],['about','关于']].forEach(function(t){
+    var n = el('div','set-nav-item' + (S.settingsTab===t[0]?' on':''), t[1]);
+    n.setAttribute('data-tab', t[0]);
+    n.addEventListener('click', function(){ S.settingsTab = t[0]; render(); applyScene(); });
+    nav.appendChild(n);
+  });
+  body.appendChild(nav);
+  body.appendChild(renderSettingsPane());
+  wrap.appendChild(body);
+  return wrap;
+}
+
+function renderSettingsPane(){
+  var pane = el('div','set-pane');
+  if (S.settingsTab==='conn'){
+    pane.appendChild(el('div','set-h1','连接'));
+    pane.appendChild(el('div','set-note','改完保存会写到配置文件，然后重新连一次。'));
+    var f1 = el('div','field');
+    f1.innerHTML = '<label>引擎地址 host</label><input value="http://192.168.1.7:4789" disabled>';
+    pane.appendChild(f1);
+    pane.appendChild(el('div','readonly','<div class="k">当前连接</div><div class="v">' + esc(activeServer().host) + '</div><div class="h">一个地址 + /v1/capabilities，不再从别处解析。</div>'));
+    pane.appendChild(el('div','readonly','<div class="k">配置文件（保存写这里）</div><div class="v mono">~/.config/nousdesk/desktop.toml</div>'));
+
+    /* 概念卡：多服务器（属于 Desk） */
+    var cc = el('div','concept-card');
+    var head = el('div','cc-head' + (S.ccOpen?' open':''));
+    head.id = 'cc-head';
+    head.innerHTML = '多服务器 <span class="concept-tag">概念方案 · 尚未实现</span><span class="chev">▸</span>';
+    head.addEventListener('click', function(){ S.ccOpen = !S.ccOpen; render(); applyScene(); });
+    cc.appendChild(head);
+    cc.appendChild(el('div','cc-sub','配置、探测、选择都在 Desk（这一页）；会话创建即固定 serverId 归属，不静默迁移。'));
+    var cbody = el('div','cc-body' + (S.ccOpen?' open':''));
+    SERVERS.forEach(function(sv){
+      var row = el('div','srv-row' + (S.activeServer===sv.id?' on':''));
+      row.setAttribute('data-id', sv.id);
+      row.innerHTML =
+        '<span class="radio"></span>' +
+        '<span><span class="sn">' + esc(sv.name) + '</span><br><span class="sh">' + esc(sv.host) + '</span></span>' +
+        '<span class="ss ' + (sv.online ? (sv.contract?'ok':'warn') : 'bad') + '">' +
+          (sv.online ? (sv.contract ? '在线 · ' + sv.latency : '版本不匹配') : '离线 · 地址不通') + '</span>';
+      row.addEventListener('click', function(){ switchServer(sv.id); });
+      cbody.appendChild(row);
+    });
+    var add = el('div','add-srv','＋ 添加服务器（概念）');
+    add.id = 'add-srv-btn';
+    add.addEventListener('click', function(){ S.addOpen = true; S.testState = null; render(); applyScene(); });
+    cbody.appendChild(add);
+    cc.appendChild(cbody);
+    pane.appendChild(cc);
+
+    pane.appendChild(el('div','set-actions','<button class="pill-btn">保存并重连</button><button class="pill-btn ghost">重新连接</button>'));
+  }
+  else if (S.settingsTab==='about'){
+    pane.appendChild(el('div','set-h1','关于'));
+    pane.appendChild(el('div','set-note','版本 v0.6.0 · 引擎 nous-app · 合同 v1 · 服务：' + esc(activeServer().name)));
+    /* 轻量对照：扩展 ≠ 模块（最多保留的两页说明之一，落在设置页上下文） */
+    var vs = el('div','vs-wrap');
+    vs.innerHTML =
+      '<div class="vs-cols">' +
+        '<div class="vs-col"><h4>模块 Module</h4><div class="d">引擎的内部组成 —— 领域与协议的构成部分。</div>' +
+          '<ul><li>crates/&lt;Vendor&gt;/&lt;Module&gt;，编译期随发行版走</li><li>端点自带 handler，模块自己的表自己交</li><li>版本跟着发行版语义，缺失即拒绝启动</li></ul></div>' +
+        '<div class="vs-col"><h4>扩展 Extension</h4><div class="d">可插拔的行为 —— 进程外、可装卸的行为件。</div>' +
+          '<ul><li>exts/，运行时外挂，一扩展一进程</li><li>帧协议（stdio），进程外置</li><li>热加载 / 热重载 / 熔断，监管在宿主</li></ul></div>' +
+      '</div>' +
+      '<div class="vs-verdict"><b>多服务器连接管理既不是模块，也不是扩展。</b>它是 Desk 自身的职责 —— 配置、探测、选择、serverId 路由都发生在桌面客户端里，引擎侧一行都不碰。Gondolin 属于「扩展提供的执行环境」这一侧。</div>';
+    pane.appendChild(vs);
+  }
+  else if (S.settingsTab==='theme'){
+    pane.appendChild(el('div','set-h1','主题'));
+    pane.appendChild(el('div','set-note','默认 / ModelS / Model3 / Cybertruck / Mcu / Editorial / NightDrive / Energy / Plaid / NoRail —— 皮肤在 theme.toml，不在 desktop.toml。'));
+  }
+  else {
+    pane.appendChild(el('div','set-h1','声音'));
+    pane.appendChild(el('div','set-note','新消息提示音、发送音效 —— 默认关闭，体验优先。'));
+  }
+  return pane;
+}
+
+function renderAddForm(){
+  var ov = el('div','add-form' + (S.addOpen?' on':''));
+  var card = el('div','add-form-card');
+  card.innerHTML =
+    '<h3>添加服务器 <span class="concept-tag">概念方案 · 尚未实现</span></h3>' +
+    '<div class="f-note">配置属于 Desk：地址 + token 都存在客户端，引擎一行都不碰。</div>' +
+    '<div class="field"><label>服务器名称</label><input id="af-name" value="实验室两台"></div>' +
+    '<div class="field"><label>地址 host</label><input id="af-host" value="http://10.0.0.51:4789"></div>' +
+    '<div class="field"><label>Token</label><input id="af-token" type="password" value="sk-9f3c****e2a1" readonly>' +
+      '<div class="token-note">token 不明文显示 · 取值顺序：env → 配置 → token 文件（0600）</div></div>' +
+    '<div class="test-result' + (S.testState==='ok'?' on ok':'') + '" id="test-result">' +
+      (S.testState==='ok' ? '✓ 通了 · GET /v1/device 200 · contract v1 匹配 · 18ms' : '') + '</div>' +
+    '<div class="set-actions"><button class="pill-btn ghost" id="af-cancel">取消</button>' +
+      '<button class="pill-btn" id="af-test">测试连接</button>' +
+      '<button class="pill-btn" id="af-save">保存并添加</button></div>';
+  ov.appendChild(card);
+  ov.addEventListener('click', function(e){ if (e.target===ov){ S.addOpen=false; render(); applyScene(); } });
+  setTimeout(function(){
+    var t = document.getElementById('test-result');
+    var tb = document.getElementById('af-test');
+    var sv = document.getElementById('af-save');
+    var cc = document.getElementById('af-cancel');
+    if (tb) tb.addEventListener('click', function(){
+      S.testState = 'ok';
+      render(); applyScene();
+    });
+    if (sv) sv.addEventListener('click', function(){
+      var host = document.getElementById('af-host').value || 'http://10.0.0.51:4789';
+      SERVERS.push({ id:'lab2', name:(document.getElementById('af-name').value||'实验室两台'), host:host, online:true, contract:true, latency:'18ms' });
+      S.sessions.lab2 = [];
+      S.addOpen = false;
+      toast('服务器「' + (document.getElementById('af-name').value||'实验室两台') + '」已加入列表');
+      render(); applyScene();
+    });
+    if (cc) cc.addEventListener('click', function(){ S.addOpen=false; render(); applyScene(); });
+  }, 0);
+  return ov;
+}
+
+function renderMenu(){
+  var ov = el('div','menu-overlay' + (S.menuOpen?' on':''));
+  ov.addEventListener('click', function(e){ if (e.target===ov){ S.menuOpen=false; render(); applyScene(); } });
+  var pop = el('div','menu-pop');
+  pop.innerHTML =
+    '<div class="menu-mhead"><div class="menu-logo">N</div><div><div class="menu-mname">NousDesk</div>' +
+      '<div class="menu-mstate">已连接 · 家里</div></div></div>' +
+    '<div class="menu-sec"><div class="menu-sec-label">应用</div>' +
+      '<div class="menu-row" id="menu-settings"><span class="mi">⚙</span>设置<span class="mr">⏎</span></div>' +
+      '<div class="menu-row off"><span class="mi">▦</span>模板 · 能力未开</div>' +
+      '<div class="menu-row off"><span class="mi">⚡</span>触发器 · 能力未开</div></div>' +
+    '<div class="menu-sec"><div class="menu-sec-label">连接</div>' +
+      '<div class="menu-row"><span class="mi">⟳</span>重新连接</div>' +
+      '<div class="menu-row"><span class="mi">📂</span>打开配置文件夹</div></div>' +
+    '<div class="menu-sec"><div class="menu-sec-label">关于</div>' +
+      '<div class="menu-info"><span class="k">版本</span><span class="v">v0.6.0</span></div>' +
+      '<div class="menu-info"><span class="k">引擎</span><span class="v">nous-app</span></div>' +
+      '<div class="menu-info"><span class="k">服务</span><span class="v">' + esc(activeServer().name) + '</span></div>' +
+      '<div class="menu-info"><span class="k">合同</span><span class="v">v1</span></div></div>';
+  ov.appendChild(pop);
+  setTimeout(function(){
+    var ms = document.getElementById('menu-settings');
+    if (ms) ms.addEventListener('click', function(){
+      S.menuOpen = false;
+      S.view = 'settings'; S.settingsTab = 'conn';
+      render(); applyScene();
+    });
+  }, 0);
+  return ov;
+}
+
+function renderEnvMenu(){
+  if (!S.envMenuOpen) return el('div','', '');
+  var m = el('div','env-menu on');
+  m.innerHTML =
+    '<div class="em-sec-label">执行环境 <span class="concept-tag">概念方案 · 尚未实现</span></div>' +
+    '<div class="env-item' + (!S.env?' on':'') + '" data-env="host"><span>◉ 宿主内置</span><span class="er">默认</span></div>' +
+    '<div class="env-item' + (S.env==='gondo'?' on':'') + '" data-env="gondo"><span>⬢ Gondolin microVM</span><span class="er">概念</span></div>';
+  setTimeout(function(){
+    m.querySelectorAll('.env-item').forEach(function(it){
+      it.addEventListener('click', function(){
+        S.env = it.getAttribute('data-env')==='gondo' ? 'gondo' : null;
+        S.envMenuOpen = false;
+        render(); applyScene();
+      });
+    });
+  }, 0);
+  return m;
+}
+
+/* ════════ 交互动作 ════════ */
+function switchServer(id){
+  S.activeServer = id;
+  var list = S.sessions[id] || [];
+  S.selected = list.length ? list[0].id : null;
+  S.offlineSim = false;
+  render(); applyScene();
+}
+
+function onNewChat(){
+  var srv = activeServer();
+  var list = S.sessions[srv.id] || (S.sessions[srv.id]=[]);
+  var nid = 'n' + Date.now();
+  list.unshift({ id:nid, name:'新会话 ' + (list.length+1), time:'刚刚', unread:0, prev:'从「' + srv.name + '」新建 —— serverId 固定归属', srvBadge: srv.name });
+  S.selected = nid;
+  S.entries = entriesFor(S.scene);
+  S.openTools = {};
+  render(); applyScene();
+}
+
+var streamTimer = null;
+function onSend(){
+  var ta = document.getElementById('composer-input');
+  var text = ta ? ta.value.trim() : '';
+  if (!text || S.streaming) return;
+  S.entries.push({ role:'user', text:text });
+  S.streaming = true;
+  S.streamText = '';
+  var reply = '收到。先在 Gondolin microVM 里跑一条 bash 把日志尾部拉出来，再读相关文件 —— 工具卡片会出现在这条消息下面，点开可看执行细节。';
+  render();
+  var i = 0;
+  clearInterval(streamTimer);
+  streamTimer = setInterval(function(){
+    i += 2;
+    S.streamText = reply.slice(0, i);
+    render();
+    if (i >= reply.length){
+      clearInterval(streamTimer);
+      S.streaming = false;
+      var last = S.entries[S.entries.length-1];
+      render();
+      applyScene();
+    }
+  }, 24);
+}
+
+/* ════════ 幕（scenes）════════ */
+var scenes = [
+{ title:'现在的 NousDesk', caption:'当前真实主界面：窄图标条 → 会话列表 → 主内容区；会话行、工具卡片、composer 都是现在的 Desk。', setup:function(){ S.view='chat'; S.showEnv=false; S.offlineSim=false; S.entries=entriesFor(0); S.openTools={t1:true}; }, steps:[] },
+{ title:'连接入口 → 多服务器列表', caption:'「≡ 更多」→ 设置 → 连接：现有连接入口；多服务器列表是加在连接页里的概念方案（配置属于 Desk）。', setup:function(){ S.view='settings'; S.settingsTab='conn'; S.ccOpen=false; }, steps:[
+  { hint:'打开「≡ 更多」菜单', sel:'#rail-more', act:function(){ S.menuOpen = true; render(); applyScene(); } },
+  { hint:'进设置 → 连接页', sel:'#menu-settings', act:function(){ if(!S.menuOpen) return; S.menuOpen=false; S.view='settings'; S.settingsTab='conn'; render(); applyScene(); } },
+  { hint:'展开「多服务器」概念卡', sel:'#cc-head', act:function(){ S.ccOpen = true; render(); applyScene(); } }
+]},
+{ title:'添加服务器', caption:'地址 + token（不明文显示）+ 测试连接；保存后进列表 —— 配置、探测、选择都发生在 Desk。', setup:function(){ S.view='settings'; S.settingsTab='conn'; S.ccOpen=true; S.addOpen=false; }, steps:[
+  { hint:'打开添加服务器表单', sel:'#add-srv-btn', act:function(){ S.addOpen=true; S.testState=null; render(); applyScene(); } },
+  { hint:'测试连接（token 全程掩码）', sel:'#af-test', act:function(){ S.testState='ok'; render(); applyScene(); } },
+  { hint:'保存并添加', sel:'#af-save', act:function(){ if(!S.addOpen) return; var n=document.getElementById('af-name'); var h=document.getElementById('af-host'); SERVERS.push({id:'lab2', name:n?n.value:'实验室两台', host:h?h.value:'http://10.0.0.51:4789', online:true, contract:true, latency:'18ms'}); S.sessions.lab2=[]; S.addOpen=false; toast('服务器已加入列表'); render(); applyScene(); } }
+]},
+{ title:'切换服务器', caption:'在「多服务器」列表里切到远端：会话列表、标题、连接状态随之变化 —— 切换只影响新会话，归属在创建时已定。', setup:function(){ S.view='settings'; S.settingsTab='conn'; S.ccOpen=true; S.activeServer='home'; S.selected='s2'; S.offlineSim=false; S.entries=entriesFor(0); }, steps:[
+  { hint:'切到「远端」服务器', sel:'.srv-row[data-id="remote"]', act:function(){ switchServer('remote'); S.view='chat'; render(); applyScene(); } }
+]},
+{ title:'新建会话 · 固定归属', caption:'新建即固定 serverId：这条会话此后一直走「远端」，不静默迁移；durable 状态跟着会话走。', setup:function(){ S.view='chat'; S.activeServer='remote'; S.selected='r1'; S.entries=entriesFor(0); }, steps:[
+  { hint:'点 ＋ 新建会话（归属远端）', sel:'#new-chat', act:function(){ var L=S.sessions[S.activeServer]||[]; if (L[0] && L[0].srvBadge) return; onNewChat(); } }
+]},
+{ title:'选择 Gondolin 环境', caption:'capabilities 支持时，会话内可选执行环境（概念方案）—— 选定后工具路由进 Gondolin microVM。', setup:function(){ S.view='chat'; S.activeServer='home'; S.selected='s2'; S.showEnv=true; S.env=null; S.envMenuOpen=false; S.entries=entriesFor(0); }, steps:[
+  { hint:'打开执行环境菜单', sel:'#env-chip', act:function(){ S.envMenuOpen = true; render(); applyScene(); } },
+  { hint:'选择 Gondolin microVM（概念）', sel:'.env-item[data-env="gondo"]', act:function(){ S.env='gondo'; S.envMenuOpen=false; render(); applyScene(); } }
+]},
+{ title:'中文聊天与 composer', caption:'真实聊天体验：输入、发送、气泡与流式回复 —— composer 的白卡、工具行、发送键都在。', setup:function(){ S.view='chat'; S.showEnv=true; S.env='gondo'; S.selected='s2'; S.entries=entriesFor(6); S.composerText='帮我看下容器日志里报错的那几行'; }, steps:[
+  { hint:'点输入框', sel:'#composer-input', act:function(){ var ta=document.getElementById('composer-input'); if(ta) ta.focus(); } },
+  { hint:'点发送（或 Enter）', sel:'#send-btn', act:function(){ onSend(); } }
+]},
+{ title:'发起工具 · Gondolin 内执行', caption:'bash 工具卡片展开可见：它在 Gondolin microVM 内执行；agent / 模型 / 凭证仍留在选定 Nous 宿主。', setup:function(){ S.view='chat'; S.showEnv=true; S.env='gondo'; S.selected='s2'; S.entries=entriesFor(7); S.openTools={}; }, steps:[
+  { hint:'点会话内的 bash 工具 chip', sel:'.tool-chip[data-tool="t2"]', act:function(){ S.openTools.t2=true; render(); applyScene(); } },
+  { hint:'展开工具卡片，看 microVM 面板', sel:'.tool-head[data-tool="t2"]', act:function(){ S.openTools.t2=true; render(); applyScene(); } }
+]},
+{ title:'工具完成与文件结果', caption:'工具完成：行数 · 字节数、文件内容整段在卡片里，可复制 —— 结果作为工具结果回到同一条会话。', setup:function(){ S.view='chat'; S.showEnv=true; S.env='gondo'; S.selected='s2'; S.entries=entriesFor(8); S.openTools={t3:true}; }, steps:[
+  { hint:'复制整段工具输出', sel:'.tool-copy', act:function(){ try{ navigator.clipboard && navigator.clipboard.writeText(FILE_OUT); }catch(e){} toast('已复制工具输出整段'); } }
+]},
+{ title:'故障分域与恢复', caption:'服务器离线（列表灰、状态红）≠ VM 故障（工具卡片失败红点）—— 两片故障域不重叠，恢复各自独立。', setup:function(){ S.view='chat'; S.showEnv=true; S.env='gondo'; S.selected='s2'; S.entries=entriesFor(9); S.openTools={}; S.offlineSim=false; S.vmFail=false; }, steps:[], controls:[
+  { label:'模拟服务器离线', key:'off', act:function(){ S.offlineSim=!S.offlineSim; render(); applyScene(); } },
+  { label:'模拟 VM 故障', key:'vm', act:function(){ S.vmFail=!S.vmFail; render(); applyScene(); } },
+  { label:'恢复全部', key:'rs', act:function(){ S.offlineSim=false; S.vmFail=false; render(); applyScene(); } }
+]},
+{ title:'扩展 ≠ 模块（设置 · 关于）', caption:'模块是引擎内部组成，扩展是可插拔行为；多服务器连接管理是 Desk 的职责 —— 轻量对照，落在设置页。', setup:function(){ S.view='settings'; S.settingsTab='about'; }, steps:[
+  { hint:'到设置 · 关于页看对照', sel:'.set-nav-item[data-tab="about"]', act:function(){ S.settingsTab='about'; render(); applyScene(); } }
+]},
+{ title:'Code Mode 沙箱 vs Gondolin VM', caption:'两层不同：djs 脚本沙箱在 Gondolin 工具 VM 之内 —— Code Mode 管「代码怎么跑」，Gondolin 管「工具在哪跑」。', setup:function(){ S.view='chat'; S.showEnv=true; S.env='gondo'; S.selected='s2'; S.entries=entriesFor(11); S.openTools={t5:true}; S.hlVm=false; S.hlDjs=false; }, steps:[
+  { hint:'点外层：Gondolin 工具 VM', sel:'#vm-panel', act:function(){ S.hlVm=true; S.hlDjs=false; render(); applyScene(); } },
+  { hint:'点内层：djs Code Mode 沙箱', sel:'#djs-box', act:function(){ S.hlDjs=true; render(); applyScene(); } }
+]},
+{ title:'回到真实 Desk', caption:'总结：多服务器配置在 Desk，会话固定归属；工具执行在引擎侧扩展提供的 Gondolin 环境里 —— agent / 模型 / 凭证留在宿主。', setup:function(){ S.view='chat'; S.showEnv=true; S.env='gondo'; S.offlineSim=false; S.vmFail=false; S.selected='s2'; S.entries=entriesFor(0); S.sumChips=[
+  '<b>多服务器属于 Desk</b>：配置、探测、选择、serverId 路由都在客户端',
+  '<b>会话固定归属</b>：创建即定 serverId，不静默迁移',
+  '<b>Gondolin ≠ 服务器 ≠ 模块</b>：引擎侧扩展提供的执行环境',
+  '<b>两层分开</b>：djs 沙箱在 Gondolin VM 之内'
+]; }, steps:[] }
+];
+
+/* ════════ 幕控制 ════════ */
+var stepIdx = 0;
+
+function applyScene(){
+  var sc = scenes[S.scene];
+  if (!sc) return;
+  /* 高亮当前步骤目标 */
+  document.querySelectorAll('.pulse').forEach(function(e){ e.classList.remove('pulse'); });
+  var hint = $('hint-pill');
+  if (sc.steps.length && stepIdx < sc.steps.length){
+    var st = sc.steps[stepIdx];
+    var target = document.querySelector(st.sel);
+    if (target){
+      target.classList.add('pulse');
+      hint.innerHTML = '<span class="arrow">▲</span> <b>' + esc(st.hint) + '</b> · 也可直接下一幕';
+      hint.classList.add('on');
+      /* 目标滚入视野 */
+      if (target.scrollIntoView) target.scrollIntoView({ block:'nearest', inline:'nearest' });
+      return;
+    }
+  }
+  hint.classList.remove('on');
+}
+
+function renderControls(){
+  var box = $('demo-controls');
+  box.innerHTML = '';
+  var sc = scenes[S.scene];
+  if (!sc || !sc.controls) return;
+  sc.controls.forEach(function(c){
+    var b = el('button','dctl' + ((c.key==='off'&&S.offlineSim)||(c.key==='vm'&&S.vmFail)?' on':''), c.label);
+    b.addEventListener('click', function(){ c.act(); renderControls(); });
+    box.appendChild(b);
+  });
+}
+
+function go(n){
+  if (n<0) n=0;
+  if (n>scenes.length-1) n=scenes.length-1;
+  S.scene = n;
+  stepIdx = 0;
+  var sc = scenes[n];
+  if (sc.setup) sc.setup();
+  S.streaming = false;
+  clearInterval(streamTimer);
+  var desk = $('desk');
+  desk.classList.remove('scene-fade');
+  void desk.offsetWidth;
+  desk.classList.add('scene-fade');
+  render();
+  renderControls();
+  applyScene();
+  renderProgress();
+  $('caption').textContent = sc.caption;
+  $('hud-title').textContent = '第 ' + (n+1) + ' 幕 · ' + sc.title;
+  if ($('overview').classList.contains('on')) renderOverview();
+}
+
+function next(){ go(S.scene + 1); }
+function prev(){ go(S.scene - 1); }
+
+function renderProgress(){
+  $('pageno').textContent = (S.scene<9?'0':'') + (S.scene+1) + ' / ' + (scenes.length<10?'0':'') + scenes.length;
+  var dots = $('dots');
+  dots.innerHTML = '';
+  scenes.forEach(function(_, i){
+    var d = el('div','dot' + (i===S.scene?' cur':''));
+    d.addEventListener('click', function(){ go(i); });
+    dots.appendChild(d);
+  });
+}
+
+function renderOverview(){
+  var g = $('ov-grid');
+  g.innerHTML = '';
+  scenes.forEach(function(sc, i){
+    var o = el('div','ov' + (i===S.scene?' cur':''));
+    o.innerHTML = '<div class="oi">幕 ' + (i<9?'0':'') + (i+1) + '</div><div class="ot">' + esc(sc.title) + '</div><div class="od">' + esc(sc.caption) + '</div>';
+    o.addEventListener('click', function(){ go(i); });
+    g.appendChild(o);
+  });
+}
+
+/* 点击高亮目标 = 完成一步（事件委托，render 重建后仍然有效） */
+document.addEventListener('click', function(e){
+  var sc = scenes[S.scene];
+  if (!sc || !sc.steps.length || stepIdx >= sc.steps.length) return;
+  var st = sc.steps[stepIdx];
+  /* 目标可能在事件途中被 render() 重建（e.target 成游离节点），
+     closest 对游离树同样成立，比 contains 稳 */
+  var hit = e.target && e.target.closest ? e.target.closest(st.sel) : null;
+  if (hit){
+    stepIdx++;
+    if (st.act) st.act();
+    else { render(); applyScene(); }
+    if (stepIdx >= sc.steps.length) $('hint-pill').classList.remove('on');
+    else applyScene();
+  }
+});
+
+document.addEventListener('keydown', function(e){
+  if (e.key==='ArrowRight' || e.key==='PageDown' || e.key===' ' || e.key==='Enter'){ e.preventDefault(); next(); }
+  else if (e.key==='ArrowLeft' || e.key==='PageUp'){ e.preventDefault(); prev(); }
+  else if (e.key==='Home'){ e.preventDefault(); go(0); }
+  else if (e.key==='End'){ e.preventDefault(); go(scenes.length-1); }
+  else if (e.key==='o' || e.key==='O'){ toggleOv(); }
+  else if (e.key==='Escape'){
+    if ($('overview').classList.contains('on')) { $('overview').classList.remove('on'); return; }
+    S.menuOpen=false; S.addOpen=false; S.envMenuOpen=false; render(); applyScene();
+  }
+  else if (e.key==='f' || e.key==='F'){ toggleFs(); }
+});
+
+function toggleOv(){
+  var ov = $('overview');
+  if (ov.classList.contains('on')) ov.classList.remove('on');
+  else { renderOverview(); ov.classList.add('on'); }
+}
+function toggleFs(){
+  if (document.fullscreenElement) document.exitFullscreen && document.exitFullscreen();
+  else document.documentElement.requestFullscreen && document.documentElement.requestFullscreen();
+}
+
+$('btn-ov').addEventListener('click', toggleOv);
+$('btn-fs').addEventListener('click', toggleFs);
+$('btn-prev').addEventListener('click', prev);
+$('btn-next').addEventListener('click', next);
+$('nav-next').addEventListener('click', next);
+$('overview').addEventListener('click', function(e){ if (e.target===$('overview')) $('overview').classList.remove('on'); });
+
+/* Enter 在 composer 里发送 */
+document.addEventListener('keydown', function(e){
+  if (e.key==='Enter' && !e.shiftKey && e.target && e.target.id==='composer-input'){
+    e.preventDefault(); onSend();
+  }
+});
+
+/* 缩放适配 */
+function fit(){
+  var vw = window.innerWidth, vh = window.innerHeight - 34 - 56 - 24;
+  var s = Math.min(vw / 1152, vh / 728);
+  s = Math.max(0.4, Math.min(s, 1.35));
+  $('scale').style.transform = 'scale(' + s + ')';
+}
+window.addEventListener('resize', fit);
+
+fit();
+go(0);
+})();
+</script>
+</body>
+</html>

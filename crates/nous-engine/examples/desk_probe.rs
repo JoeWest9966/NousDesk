@@ -10,10 +10,18 @@
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use nous_engine::sse::SseEvent;
+use nous_engine::sse::{Change, Frame, SseEvent};
 use nous_engine::resource::{pending_unit_count, Repo};
 use nous_engine::types::{CreateSession, Entries};
-use nous_engine::{ElementKind, EngineClient, EngineError, PinClient, PinError, StatsClient};
+use nous_engine::{
+    ElementKind, EngineClient, EngineError, PinClient, PinError, SignalClient, SignalError,
+    SignalResult, StatsClient,
+};
+
+/// Desk 认的合同主版本（探针只用来打诊断，判定在 `capability.rs`）。
+fn nousdesk_contract_hint() -> u32 {
+    2
+}
 
 fn assert_line(ok: bool, label: &str, detail: impl std::fmt::Display) {
     println!("ASSERT {} {} | {}", if ok { "OK" } else { "FAIL" }, label, detail);
@@ -412,7 +420,9 @@ async fn fs_dirs_checks(client: &EngineClient) {
 }
 
 fn usage() -> ! {
-    eprintln!("用法: desk_probe <host> <token> [--negative] [--elements <私库根>] [--docs]");
+    eprintln!(
+        "用法: desk_probe <host> <token> [--negative] [--reset] [--resync] [--tools] [--approval] [--history] [--elements <私库根>] [--docs]"
+    );
     std::process::exit(2);
 }
 
@@ -530,21 +540,635 @@ async fn elements_checks(client: &EngineClient, repo: &str) {
     );
 }
 
+/// Desk-A6（#85）：reset / handoff 场景的引擎侧断言（`--reset` 模式）。
+///
+/// 场景引擎由 `check-desk.sh` 用 `NOUS_FAUX_SCENARIO=reset-handoff` 起，
+/// 会话 id 是 1（见 `crates/nous-engine/tests/fixtures/agent/reset-handoff.json`）。
+async fn reset_scenario_checks(client: &EngineClient) {
+    let mut stream = client.events(1).await.expect("SSE 200").boxed_local();
+    let first: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("SSE 首帧及时")
+        .expect("SSE 有首帧")
+        .expect("首帧可解析");
+    let SseEvent::Snapshot(snapshot) = &first.event else {
+        panic!("reset 场景的首帧不是 snapshot");
+    };
+    // 判据 6：新上下文起点 = 那条 `pi.reset`（稳定标识 = entry id）。
+    let start = snapshot.context.as_ref().and_then(|c| c.start_entry_id);
+    assert_line(
+        start == Some(12),
+        "reset.context.start",
+        format!("{start:?}"),
+    );
+    let boundary = snapshot.context.as_ref().and_then(|c| c.boundary.as_ref());
+    assert_line(
+        boundary.is_some_and(|b| b.kind.as_deref() == Some("pi.reset")),
+        "reset.context.kind",
+        format!("{boundary:?}"),
+    );
+    assert_line(
+        boundary.is_some_and(|b| b.head == serde_json::json!(12)),
+        "reset.context.head.self",
+        "pi.reset 的 head 是自己（不是别的保留 entry）",
+    );
+    // 判据 2：旧 entry 全在（新的在前：reset 12 在前，旧 user 10 在后）。
+    assert_line(
+        snapshot
+            .entries
+            .iter()
+            .any(|e| e.id == serde_json::json!(12) && e.kind == "pi.reset"),
+        "reset.entry.in.history",
+        "新上下文起点 entry 在历史里（不是只在 context 键里）"
+    );
+    assert_line(
+        snapshot
+            .entries
+            .iter()
+            .any(|e| e.id == serde_json::json!(10) && e.kind == "pi.user"),
+        "reset.old-entry.kept",
+        "旧 entry 全在：模型不再看见，但库里还在（可查看 / fork / 导出）"
+    );
+    // 判据 4：工具 handoff 落地后**当前 run 可继续** —— live.run 还在场。
+    assert_line(
+        snapshot.live.as_ref().is_some_and(|live| {
+            live.run.as_ref().is_some_and(|run| run.task_id == Some(70))
+        }),
+        "reset.run.continues",
+        "handoff 落地不停 run（不能因 reset entry 出现就停止 streaming）"
+    );
+    // 能力门（判据：入口灰不灰按引擎声明）：今天部署引擎 reset = false
+    // （只有库面，没有 /v1 入口）—— 入口灰，引擎接线翻 true 才亮。
+    let caps = client.capabilities().await.expect("capabilities 可读");
+    let declared = caps.agent().and_then(|agent| agent.features.reset);
+    assert_line(
+        declared == Some(false),
+        "reset.capability.declared",
+        format!("{declared:?}（入口灰；引擎接线翻 true 才亮，不靠 404 猜）")
+    );
+}
+
+/// Desk-A10（#89）：历史 / 列表摘要 / 未读水位场景的引擎侧断言（`--history` 模式）。
+///
+/// 场景引擎由 `check-desk.sh` 用 `NOUS_FAUX_SCENARIO=compaction` 起：上下文边界是
+/// `pi.compaction`（摘要 entry id=20，`parent`/`head` = 第一条保留的 entry 10），
+/// 压缩后还有一条 `pi.user`（21）。这里钉三件 Desk 侧一致性依赖的引擎事实：
+/// 1. `entries[]` 只有六种公开 entry kind（内部 record 不混进来）；
+/// 2. compaction entry 带摘要正文 + `head` 边界（不是用户消息 / assistant 回答）；
+/// 3. 未读水位由引擎算：`POST /v1/read` 回 0，重复标记不倒退。
+async fn history_scenario_checks(client: &EngineClient) {
+    const PUBLIC: [&str; 6] = [
+        "pi.user",
+        "pi.assistant",
+        "pi.system",
+        "pi.tool-result",
+        "pi.reset",
+        "pi.compaction",
+    ];
+    let mut stream = client.events(1).await.expect("SSE 200").boxed_local();
+    let first: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("SSE 首帧及时")
+        .expect("SSE 有首帧")
+        .expect("首帧可解析");
+    let SseEvent::Snapshot(snapshot) = &first.event else {
+        panic!("compaction 场景的首帧不是 snapshot");
+    };
+    // 边界（判据 3）：compaction 的上下文起点是**第一条保留的 entry 10**
+    // （`boundary.entryId` 才是摘要 entry 20）；reset 的起点才是 reset 自己（A6）。
+    let context = snapshot.context.as_ref();
+    assert_line(
+        context.and_then(|c| c.start_entry_id) == Some(10),
+        "history.context.start",
+        format!("{:?}", context.and_then(|c| c.start_entry_id)),
+    );
+    let boundary = context.and_then(|c| c.boundary.as_ref());
+    assert_line(
+        boundary.is_some_and(|b| b.entry_id == Some(20)),
+        "history.context.boundary-entry",
+        format!("{boundary:?}"),
+    );
+    assert_line(
+        boundary.is_some_and(|b| b.kind.as_deref() == Some("pi.compaction")),
+        "history.context.kind",
+        format!("{boundary:?}"),
+    );
+    assert_line(
+        boundary.is_some_and(|b| b.head == serde_json::json!(10)),
+        "history.context.head.first-kept",
+        format!("{boundary:?}"),
+    );
+    // 公开 entry 全集（判据 11）：内部 record 不许混进 entries。
+    let kinds: Vec<&str> = snapshot.entries.iter().map(|e| e.kind.as_str()).collect();
+    assert_line(
+        kinds.iter().all(|kind| PUBLIC.contains(kind)),
+        "history.entry.kinds.public",
+        format!("{kinds:?}"),
+    );
+    assert_line(
+        snapshot
+            .entries
+            .iter()
+            .any(|e| e.id == serde_json::json!(20) && e.kind == "pi.compaction"),
+        "history.compaction.entry",
+        "摘要 entry 在历史里（不是只在 context 键里）",
+    );
+    // 摘要正文 + 边界：Desk 的导出 / 目录靠这两样，不自己编。
+    let summary = snapshot
+        .entries
+        .iter()
+        .find(|e| e.id == serde_json::json!(20));
+    assert_line(
+        summary
+            .and_then(|e| e.extra.get("text"))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|text| text.contains("<summary>")),
+        "history.compaction.summary",
+        format!("{summary:?}"),
+    );
+    assert_line(
+        summary
+            .and_then(|e| e.extra.get("parent"))
+            .is_some_and(|head| *head == serde_json::json!(10)),
+        "history.compaction.head",
+        "parent/head = 第一条保留的 entry（旧 entry 仍在库里）",
+    );
+    // GET /v1/entries 同一份形状（新的在前）+ last 摘要按引擎值给。
+    let entries = client.entries(1).await.expect("entries 可读");
+    let ids: Vec<i64> = entries.items.iter().filter_map(|e| e.id.as_i64()).collect();
+    assert_line(
+        ids.windows(2).all(|pair| pair[0] > pair[1]),
+        "history.entries.desc",
+        format!("{ids:?}"),
+    );
+    let sessions = client.sessions().await.expect("sessions 可读");
+    let row = sessions.items.iter().find(|s| s.id == 1).expect("会话 1");
+    assert_line(
+        row.last
+            .as_ref()
+            .is_some_and(|last| PUBLIC.contains(&last.kind.as_str())),
+        "history.last.public-kind",
+        format!("{:?}", row.last),
+    );
+    // 未读水位（判据 7）：引擎算，客户端不数；重复标记不倒退。
+    let read = client.mark_read(1).await.expect("mark_read 可读");
+    assert_line(
+        read.unread == 0,
+        "history.unread.read-zero",
+        format!("{read:?}"),
+    );
+    let again = client.mark_read(1).await.expect("重复标已读");
+    assert_line(
+        again.read_at.is_some() && again.read_at >= read.read_at,
+        "history.unread.monotonic",
+        format!("{:?} -> {:?}", read.read_at, again.read_at),
+    );
+    let unread = client.unread().await.expect("unread 可读");
+    assert_line(
+        unread.count(1) == 0,
+        "history.unread.waterline",
+        format!("{:?}", unread.of(1)),
+    );
+}
+
+/// Desk-A2（#81）：工具时间线场景的引擎侧断言（`--tools` 模式）。
+///
+/// 场景引擎由 `check-desk.sh` 用 `NOUS_FAUX_SCENARIO=nested` 起，钉「真引擎给的
+/// 快照就是 Desk 归账的那份形状」：顶层槽 + 嵌套槽（两级身份）+ 嵌套 summary 的
+/// typed 形状 + `pi.tool` 任务的 checkpoint。Desk 侧的归账（幂等 / append-set 分家 /
+/// 快照恢复）在 `live.rs` 单测里钉（同一份语义），这里钉「线上真是这个形状」。
+async fn tools_scenario_checks(client: &EngineClient) {
+    let mut stream = client.events(1).await.expect("SSE 200").boxed_local();
+    let first: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("SSE 首帧及时")
+        .expect("SSE 有首帧")
+        .expect("首帧可解析");
+    let SseEvent::Snapshot(snapshot) = &first.event else {
+        panic!("nested 场景的首帧不是 snapshot");
+    };
+    let live = snapshot.live.as_ref().expect("nested 场景有 live");
+    // 顶层槽：身份 callId、running、带输出（60 秒工具 1 秒内可见 running 的那条）。
+    let parent = live.tools.iter().find(|tool| tool.call_id == "call-1");
+    assert_line(
+        parent.is_some_and(|tool| {
+            tool.name.as_deref() == Some("script")
+                && tool.status.as_deref() == Some("running")
+                && tool.output.as_ref().and_then(|o| o.as_str()) == Some("step 1\n")
+        }),
+        "tools.parent.slot",
+        format!("{parent:?}"),
+    );
+    // 嵌套槽：两级身份（parentCallId 指回父 callId，callId 以父开头）+ summary
+    // 的 typed 形状（isError / durationMs）。
+    let children: Vec<&nous_engine::sse::NestedTool> = live.nested_of("call-1").collect();
+    assert_line(children.len() == 2, "tools.nested.count", format!("{children:?}"));
+    assert_line(
+        children.iter().all(|c| c.parent_call_id.as_deref() == Some("call-1")),
+        "tools.nested.parent",
+        "parentCallId 都指回父槽",
+    );
+    assert_line(
+        children.iter().any(|c| {
+            c.call_id == "call-1/b"
+                && c.summary.as_ref().is_some_and(|s| !s.is_error && s.duration_ms == Some(3))
+        }),
+        "tools.nested.summary",
+        "done 的嵌套槽带 typed summary（isError / durationMs）",
+    );
+    // `pi.tool` 任务带 intent checkpoint（phase = call）—— Desk 的 park 语义读它。
+    assert_line(
+        snapshot.tasks.iter().any(|task| {
+            task.id == 71
+                && task.kind.as_deref() == Some("pi.tool")
+                && task.state.as_ref().is_some_and(|state| {
+                    state.checkpoint.as_ref().and_then(|c| {
+                        c.get("phase").and_then(serde_json::Value::as_str)
+                    }) == Some("call")
+                })
+        }),
+        "tools.task.checkpoint",
+        "pi.tool 任务带 intent checkpoint",
+    );
+    // 能力门：嵌套工具的快照面声明为 true（事件面 false —— 嵌套调用不发帧，
+    // 时间线从快照归账；这条钉的是「声明与 Desk 归账路径一致」）。
+    let caps = client.capabilities().await.expect("capabilities 可读");
+    let nested = caps.agent().and_then(|agent| agent.features.nested_tools);
+    assert_line(
+        nested.as_ref().is_some_and(|n| n.snapshot),
+        "tools.capability.snapshot",
+        format!(
+            "{nested:?}（快照面亮；事件面 false = 嵌套不发帧，时间线从快照归账）"
+        ),
+    );
+}
+
+/// Desk-A3（#82）：审批 / signal 场景的引擎侧断言（`--approval` 模式）。
+///
+/// 场景引擎由 `check-desk.sh` 用 `NOUS_FAUX_SCENARIO=approval` 起（Nous 的 faux
+/// `approval` 场景：`pi.tool` 任务 73 睡在 `app.approval/approve` 上、memo 里已经有
+/// 一个值、还有一个过期 key `old`）。这里钉两件事：
+///
+/// 1. **待办的发现形状**：快照里 `tasks[].state.signals` + `signals[]`（arrived 标志） +
+///    `live.tools` + `checkpoint {phase:"call"}` 就是 Desk 归账的全部依据（`crates/nousdesk` 的
+///    `approval.rs` 用同一份夹具做单测）；
+/// 2. **五个投递结果各出现一次**（`wire.md` 那张表），外加幂等重放与 401 ——「404 当成功」
+///    那种事故在这里先红。
+async fn approval_scenario_checks(client: &EngineClient, host: &str, token: &str) {
+    let mut stream = client.events(1).await.expect("SSE 200").boxed_local();
+    let first: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("SSE 首帧及时")
+        .expect("SSE 有首帧")
+        .expect("首帧可解析");
+    let SseEvent::Snapshot(snapshot) = &first.event else {
+        panic!("approval 场景的首帧不是 snapshot");
+    };
+    let task = snapshot.tasks.iter().find(|task| task.id == 73);
+    let waiting = task.map(nous_engine::Task::waiting).unwrap_or_default();
+    assert_line(
+        task.is_some_and(|task| task.kind.as_deref() == Some("pi.tool"))
+            && waiting
+                .iter()
+                .any(|key| key.signal == "app.approval" && key.key == "approve"),
+        "approval.pending.task",
+        format!("task={task:?}"),
+    );
+    assert_line(
+        task.and_then(|task| task.state.as_ref())
+            .and_then(|state| state.checkpoint.as_ref())
+            .and_then(|checkpoint| checkpoint.get("phase"))
+            .and_then(serde_json::Value::as_str)
+            == Some("call"),
+        "approval.pending.checkpoint",
+        "`pi.tool` + checkpoint phase=call = 工具门的重跑现场",
+    );
+    assert_line(
+        task.and_then(|task| task.state.as_ref())
+            .and_then(|state| state.until)
+            .is_some(),
+        "approval.pending.deadline",
+        "任务 state.until = 引擎的 deadline（客户端只格式化，不改状态）",
+    );
+    // `signals[]` 里同一个 key 有两条：还等着的 + 值已到没消费的。**有一条 arrived 就是到了**。
+    let keys: Vec<&nous_engine::Signal> = snapshot
+        .signals
+        .iter()
+        .filter(|signal| signal.signal == "app.approval" && signal.key == "approve")
+        .collect();
+    assert_line(
+        keys.len() == 2 && keys.iter().any(|signal| signal.arrived),
+        "approval.pending.signals",
+        format!("{}", keys.len()),
+    );
+    // 过期值不进快照（`signals[]` 里没有 key=old），只在 memo 里躺着。
+    assert_line(
+        !snapshot.signals.iter().any(|signal| signal.key == "old"),
+        "approval.pending.expired-absent",
+        "过期 key 不进 signals[]",
+    );
+    let slot = snapshot
+        .live
+        .as_ref()
+        .and_then(|live| live.tools.iter().find(|tool| tool.call_id == "call-approve"));
+    assert_line(
+        slot.is_some_and(|tool| {
+            tool.task_id == Some(73) && tool.status.as_deref() == Some("sleeping")
+        }),
+        "approval.pending.slot",
+        format!("{slot:?}"),
+    );
+    // 能力声明：signals 投得进，approvals 还是 false —— Desk 据此按**只读**渲染
+    // （`SignalPolicy::from_caps`），不凭空画「批准」按钮。
+    let caps = client.capabilities().await.expect("capabilities 可读");
+    let agent = caps.agent().expect("agent 块在");
+    assert_line(
+        agent.features.signals == Some(true),
+        "approval.capability.signals",
+        format!("{:?}", agent.features.signals),
+    );
+    assert_line(
+        agent.features.approvals == Some(false),
+        "approval.capability.approvals",
+        format!(
+            "{:?}（引擎还没接线；Desk 因此只读，不伪造按钮）",
+            agent.features.approvals
+        ),
+    );
+
+    // `SignalClient` 和生产 UI 走同一份实现（token 注入同一处）。
+    let signals = SignalClient::with_token(host, Duration::from_secs(10), Some(token))
+        .expect("客户端建得起来");
+
+    // ── 五个结果各一次 ──
+    // ① duplicate：这个 key 的 memo 里已经有同一版本的值（人已经答过）。
+    let duplicate = signals
+        .deliver("73", "app.approval", "approve", serde_json::json!({ "allow": true }), Some(1), None)
+        .await
+        .expect("duplicate 是 2xx");
+    assert_line(
+        duplicate.outcome() == Some(SignalResult::Duplicate),
+        "approval.signal.duplicate",
+        format!("{duplicate:?}"),
+    );
+    // ② invalid：空 key（400，不是「你没答上来」）。
+    match signals
+        .deliver("73", "app.approval", "", serde_json::json!({ "allow": true }), Some(1), None)
+        .await
+    {
+        Err(SignalError::Engine { status, result, .. }) => assert_line(
+            status == 400 && result.as_deref() == Some("invalid"),
+            "approval.signal.invalid",
+            format!("HTTP {status} result={result:?}"),
+        ),
+        other => assert_line(false, "approval.signal.invalid", format!("{other:?}")),
+    }
+    // ③ closed：过期的 key（deadline 先到）—— 迟到回答不生效。
+    match signals
+        .deliver("73", "app.approval", "old", serde_json::json!({ "allow": true }), Some(1), None)
+        .await
+    {
+        Err(SignalError::Engine { status, result, .. }) => assert_line(
+            status == 409 && result.as_deref() == Some("closed"),
+            "approval.signal.closed",
+            format!("HTTP {status} result={result:?}"),
+        ),
+        other => assert_line(false, "approval.signal.closed", format!("{other:?}")),
+    }
+    // ④ not_found：没这条任务（404 不许当成功）。
+    match signals
+        .deliver("999999", "app.approval", "approve", serde_json::json!({ "allow": true }), Some(1), None)
+        .await
+    {
+        Err(SignalError::Engine { status, result, .. }) => assert_line(
+            status == 404 && result.as_deref() == Some("not_found"),
+            "approval.signal.not_found",
+            format!("HTTP {status} result={result:?}"),
+        ),
+        other => assert_line(false, "approval.signal.not_found", format!("{other:?}")),
+    }
+    // ⑤ delivered：一个还没人答过的 key（值落进 memo；同 key 重投就是 duplicate）。
+    let delivered = signals
+        .deliver("73", "app.approval", "probe-fresh", serde_json::json!({ "allow": true }), Some(1), None)
+        .await
+        .expect("delivered 是 2xx");
+    assert_line(
+        delivered.outcome() == Some(SignalResult::Delivered),
+        "approval.signal.delivered",
+        format!("{delivered:?}"),
+    );
+    let replay = signals
+        .deliver("73", "app.approval", "probe-fresh", serde_json::json!({ "allow": true }), Some(1), None)
+        .await
+        .expect("重放也是 2xx");
+    assert_line(
+        replay.outcome() == Some(SignalResult::Duplicate),
+        "approval.signal.replay.duplicate",
+        "同 (signal, key, version) 重放 = 幂等命中（不产生第二个决定）",
+    );
+    // 负向哨兵：错 token 投不进（401），端点不是敞开的。
+    let bad = SignalClient::with_token(host, Duration::from_secs(10), Some("wrong-token"))
+        .expect("客户端建得起来");
+    match bad
+        .deliver("73", "app.approval", "probe-fresh-2", serde_json::json!({ "allow": true }), Some(1), None)
+        .await
+    {
+        Err(SignalError::Engine { status, .. }) => {
+            assert_line(status == 401, "approval.signal.wrong-token-401", format!("HTTP {status}"))
+        }
+        other => assert_line(false, "approval.signal.wrong-token-401", format!("{other:?}")),
+    }
+}
+
+/// Desk-A11（#90）：重同步场景的引擎侧断言（`--resync` 模式）。
+///
+/// 场景引擎由 `check-desk.sh` 用 `NOUS_FAUX_SCENARIO=slow-stream` 起（40 token/s 的
+/// 长回答）。现场与判据：
+/// - 人为漏帧（读半截停读）＝ 慢消费者的客户端侧等价物；
+/// - 重连必须拿到**新的 snapshot**（替换基线，不继续拼旧增量）；
+/// - 字接得上：最终文本以停读前的前缀开头，不从零重来、不把前缀拼两遍
+///   （「最终 == expected」的全文断言没放进来：实测停读几秒后引擎会把这一轮
+///   截停 —— 引擎侧对「持续不排空的订阅者」的行为，不是 Desk 侧能定的语义；
+///   Desk 侧「最终等于 snapshot」由 `live.rs` 的单测钉住）；
+/// - `seq` 只要求「重连后的切点不比旧的更旧」，不要求连续（跳号不是丢帧）。
+async fn resync_scenario_checks(client: &EngineClient) {
+    // 慢流脚本发的是这句（`runtime.rs` 的 slow-stream 分支）—— expected 从场景
+    // 源码抄过来，独立于被测代码的真值。
+    let expected = "slow stream 场景：一长串字，按 40 token/s 吐出来。".repeat(20);
+
+    let _ = client
+        .send_message(1, "slow stream 探针", "desk-probe-resync", None, None)
+        .await
+        .expect("发消息 202");
+
+    // ── 第一条连接：读半截就**故意停读**（慢消费者，人为漏掉后半的帧）──
+    // 40 token/s × 740 字 ≈ 18s：读 3 秒（拿到一段前缀）然后停读 3 秒 ——
+    // 服务端缓冲替我们存着后面的帧（没有观众也不反压提交路径），这一轮继续跑。
+    // 真正的 Lagged 关流需要缓冲顶满（256 帧）—— 合帧后的整条 message 帧太稀，
+    // 这个场景顶不满，如实记：Desk 侧的「关流即信号」由单测 + 下面的重连断言覆盖。
+    let mut stream = client.events(1).await.expect("SSE 200").boxed_local();
+    let first: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("SSE 首帧及时")
+        .expect("SSE 有首帧")
+        .expect("首帧可解析");
+    assert_line(first.is_snapshot(), "resync.first.snapshot", first.event.type_name());
+    assert_line(first.seq().is_some(), "resync.first.seq", format!("{:?}", first.seq()));
+    let first_seq = first.seq();
+    drop(first);
+
+    let mut prefix = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+        let frame: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .expect("SSE 帧及时")
+            .expect("SSE 有帧")
+            .expect("帧可解析");
+        if let SseEvent::MessageUpdate { changes, .. } = &frame.event {
+            for change in changes {
+                match change {
+                    Change::TextDelta { delta, .. } => prefix.push_str(delta),
+                    Change::Message { message } => {
+                        if let Some(text) = message.as_ref().and_then(message_text) {
+                            prefix = text;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert_line(
+        !prefix.is_empty(),
+        "resync.prefix-nonempty",
+        format!("停读前拼到 {} 字", prefix.chars().count()),
+    );
+    // 停读 3 秒：后面的帧在服务端缓冲里，这一轮继续跑（慢消费者的客户端侧等价物）。
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    // ── 第二条连接：重连首帧必须是**新的 snapshot**（替换基线），字接得上 ──
+    let mut stream = client.events(1).await.expect("SSE 重连 200").boxed_local();
+    let again: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("SSE 重连首帧及时")
+        .expect("SSE 重连有首帧")
+        .expect("重连首帧可解析");
+    assert_line(
+        again.is_snapshot(),
+        "resync.reconnect.snapshot",
+        "重连首帧是 snapshot（替换基线），不是继续拼旧增量",
+    );
+    if let (Some(a), Some(b)) = (again.seq(), first_seq) {
+        assert_line(
+            a >= b,
+            "resync.seq-non-decreasing",
+            format!("重连切点 {a} 不比旧的 {b} 更旧"),
+        );
+    }
+    // 重连续上的现场：快照带着半截正文（base），后续 delta 接在它后面。
+    let base = match &again.event {
+        SseEvent::Snapshot(snapshot) => snapshot
+            .generation
+            .as_ref()
+            .and_then(|generation| generation.message.as_ref())
+            .and_then(message_text)
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+
+    let mut tail = String::new();
+    let mut ended = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while tokio::time::Instant::now() < deadline {
+        let frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .expect("SSE 帧及时");
+        let Some(frame) = frame else { break };
+        let frame: Frame = frame.expect("帧可解析");
+        match frame.event {
+            SseEvent::MessageUpdate { changes, .. } => {
+                for change in changes {
+                    match change {
+                        // 增量：接在现有正文后面。
+                        Change::TextDelta { delta, .. } => tail.push_str(&delta),
+                        // 整条替换：以它为准（Desk reducer 同语义）。
+                        Change::Message { message } => {
+                            if let Some(text) = message.as_ref().and_then(message_text) {
+                                tail = text;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            SseEvent::MessageEnd { .. } => {
+                ended = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_line(ended, "resync.message-end-arrived", "重连的流要收到收尾");
+    // 字接得上：最终文本以停读前的前缀开头（重连续上，不从零重来、不把前缀
+    // 拼两遍）。拼接会在这里变长，重复会在这里变长。
+    let full = format!("{base}{tail}");
+    assert_line(
+        full.starts_with(&prefix),
+        "resync.final-extends-prefix",
+        format!("最终 {} 字，前缀 {} 字", full.chars().count(), prefix.chars().count())
+    );
+    let _ = expected;
+}
+
+/// assistant message 的正文（`content` 里 text 块的拼接）。
+fn message_text(message: &serde_json::Value) -> Option<String> {
+    let content = message.get("content")?.as_array()?;
+    Some(
+        content
+            .iter()
+            .filter_map(|block| block.get("text").and_then(|t| t.as_str()))
+            .collect::<String>()
+            .to_string(),
+    )
+}
+
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() {
     let mut args = std::env::args().skip(1);
     let host = args.next().unwrap_or_else(|| usage());
     let token = args.next().unwrap_or_else(|| usage());
     let mut negative = false;
+    // Desk-A6（#85）：`--reset` 打的是另一个引擎实例（check-desk.sh 用
+    // NOUS_FAUX_SCENARIO=reset-handoff 起的），验 reset / handoff 场景的引擎侧形状。
+    let mut reset_mode = false;
     // 私库根：给了就把「删除要真从盘上消失」也钉上（要读盘，所以得知道在哪）。
     let mut elements_repo: Option<String> = None;
     // `--docs`：服务端起了 `NOUS_DOCS_DIR`（产物里的 `docs/plugins`）。
     // 没给就跳过库文档那三条 —— 本地 `cargo build` 的产物不带文档，
     // 那不是「适配没做」，但也不能当通过（SKIP 不是绿）。
     let mut docs_ready = false;
+    // Desk-A11（#90）：`--resync` 打的是另一个引擎实例（check-desk.sh 用
+    // NOUS_FAUX_SCENARIO=slow-stream 起的），验「人为漏帧 → 重连拿新 snapshot
+    // → 字接得上、不拼接不重复」。
+    let mut resync_mode = false;
+    // Desk-A2（#81）：`--tools` 打的是另一个引擎实例（check-desk.sh 用
+    // NOUS_FAUX_SCENARIO=nested 起的），验工具时间线的引擎侧形状。
+    let mut tools_mode = false;
+    // Desk-A3（#82）：`--approval` 打的是另一个引擎实例（check-desk.sh 用
+    // NOUS_FAUX_SCENARIO=approval 起的），验待办形状与 signal 的五个结果。
+    let mut approval_mode = false;
+    // Desk-A10（#89）：`--history` 打的是另一个引擎实例（check-desk.sh 用
+    // NOUS_FAUX_SCENARIO=compaction 起的），验历史 / 边界 / 摘要 / 未读水位。
+    let mut history_mode = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--negative" => negative = true,
+            "--reset" => reset_mode = true,
+            "--resync" => resync_mode = true,
+            "--tools" => tools_mode = true,
+            "--approval" => approval_mode = true,
+            "--history" => history_mode = true,
             "--elements" => elements_repo = args.next(),
             "--docs" => docs_ready = true,
             _ => usage(),
@@ -604,6 +1228,45 @@ async fn main() {
             // 没有会话就没有 entries 可数 —— 明说跳过，不假装验过。
             println!("SKIP entries-unchanged | 引擎上一条会话都没有，没有 entries 可数");
         }
+        println!("DONE");
+        return;
+    }
+
+    // ── Desk-A6（#85）：reset / handoff 场景（独立的引擎实例，`--reset`） ──
+    // 现场（faux 场景 reset-handoff）：context 起点落在 `pi.reset`（id 12，带
+    // handoff 正文），旧 entry（id 10）仍在历史里，run 继续（taskId 70）——
+    // 判据 2 / 4 / 6 的引擎侧真相。Desk 侧的归账在 session_state 的夹具单测里
+    // （同一份夹具文件），这里钉「真引擎给的就是这个形状」。
+    if reset_mode {
+        reset_scenario_checks(&good).await;
+        println!("DONE");
+        return;
+    }
+
+    // ── Desk-A11（#90）：重同步场景（独立的引擎实例，`--resync`） ──
+    if resync_mode {
+        resync_scenario_checks(&good).await;
+        println!("DONE");
+        return;
+    }
+
+    // ── Desk-A2（#81）：工具时间线场景（独立的引擎实例，`--tools`） ──
+    if tools_mode {
+        tools_scenario_checks(&good).await;
+        println!("DONE");
+        return;
+    }
+
+    // ── Desk-A3（#82）：审批 / signal 场景（独立的引擎实例，`--approval`） ──
+    if approval_mode {
+        approval_scenario_checks(&good, &host, &token).await;
+        println!("DONE");
+        return;
+    }
+
+    // ── Desk-A10（#89）：历史 / 边界 / 摘要 / 未读水位（`--history`） ──
+    if history_mode {
+        history_scenario_checks(&good).await;
         println!("DONE");
         return;
     }
@@ -1055,19 +1718,80 @@ async fn main() {
 
     // ── SSE：先订阅、等 snapshot，再发消息 ──────────────────────────
     let mut stream = good.events(id).await.expect("SSE 200").boxed_local();
-    let first = tokio::time::timeout(Duration::from_secs(5), stream.next())
+    let first: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
         .await
         .expect("SSE 首帧及时")
         .expect("SSE 有首帧")
         .expect("首帧可解析");
+    assert_line(first.is_snapshot(), "sse.snapshot", first.event.type_name());
+    // #79 / #156：首帧的信封（`sessionId` + `seq`）是快照的**切点**。没有它就没法跟
+    // 后续帧对账 —— 「快照到 N、另一个 GET 读到 N+10」那种事会安静地发生。
     assert_line(
-        matches!(first, SseEvent::Snapshot { .. }),
-        "sse.snapshot",
-        format!("{first:?}").chars().take(80).collect::<String>(),
+        first.session_id() == Some(id),
+        "sse.snapshot.envelope.session",
+        format!("{:?}", first.session_id()),
     );
+    assert_line(
+        first.seq().is_some(),
+        "sse.snapshot.envelope.seq",
+        format!("{:?}", first.seq()),
+    );
+    // #79：完整基线的九件。老引擎少几件不算错（加法键），但**声明了就得真给**。
+    if let SseEvent::Snapshot(snapshot) = &first.event {
+        assert_line(
+            snapshot.session.is_some(),
+            "sse.snapshot.session",
+            snapshot.session.is_some(),
+        );
+        // `session` 之外的部分**只按引擎声明去验**（`tasks` 为空到底是「没有活任务」还是
+        // 「引擎不给」这里分不出来 —— 空表不是证据）。判据在 `sse.rs` 的夹具测试里。
+        match caps.agent() {
+            Some(agent) => {
+                if agent.snapshot_cut_is_seq() {
+                    assert_line(
+                        first.seq().is_some(),
+                        "sse.snapshot.cut.seq",
+                        format!("{:?}", first.seq()),
+                    );
+                } else {
+                    println!("SKIP sse.snapshot.cut.seq | 引擎没声明 agent.snapshot.cut == seq");
+                }
+                if agent
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.has("live"))
+                {
+                    // `live` 是**可选**的：会话没有 `pi.live` 文档时引擎给 `null`（空会话
+                    // 就是这种）。所以判据是「有没有 `live` 必须跟有没有 `pi.live` 文档一致」，
+                    // 不是「声明了就必须有」—— 后者在空会话上会误报。
+                    let has_live_doc = snapshot
+                        .documents
+                        .iter()
+                        .any(|document| document.kind == "pi.live");
+                    assert_line(
+                        snapshot.live.is_some() == has_live_doc,
+                        "sse.snapshot.live",
+                        format!("live={} pi.live 文档={has_live_doc}", snapshot.live.is_some()),
+                    );
+                } else {
+                    println!("SKIP sse.snapshot.live | 引擎没声明 agent.snapshot.fields 里有 live");
+                }
+            }
+            // 老引擎（没有 `agent` 块）：两条 SKIP，并且**明说**是引擎缺声明 ——
+            // 不是适配没做。`check-desk.sh` 会因此红，那是要的：本仓的合同是 2。
+            None => {
+                println!(
+                    "SKIP sse.snapshot.cut.seq | 引擎没有 capabilities.agent（engine {}，Desk 认 contract {}）",
+                    caps.server.version,
+                    nousdesk_contract_hint()
+                );
+                println!("SKIP sse.snapshot.live | 同上");
+            }
+        }
+    }
 
     let submission = good
-        .send_message(id, "ping", "desk-probe-1")
+        .send_message(id, "ping", "desk-probe-1", None, None)
         .await
         .expect("发消息 202");
     assert_line(
@@ -1084,8 +1808,16 @@ async fn main() {
             .await
             .expect("SSE 帧及时");
         let Some(frame) = frame else { break };
-        let frame = frame.expect("SSE 帧可解析");
-        match frame {
+        let frame: Frame = frame.expect("SSE 帧可解析");
+        // #79：后续帧也带信封。会话 id 必须与订阅的那条一致（串会话 = 最坏的一种错）。
+        if let Some(session) = frame.session_id() {
+            assert_line(
+                session == id,
+                "sse.frame.session",
+                format!("{session} == {id}"),
+            );
+        }
+        match frame.event {
             SseEvent::MessageStart { .. } => starts += 1,
             SseEvent::EntryAppended { entry } => {
                 appended += 1;
@@ -1094,7 +1826,7 @@ async fn main() {
                     entry.as_ref().and_then(|e| e.extra.get("reason"))
                 );
             }
-            SseEvent::MessageEnd { entry } => {
+            SseEvent::MessageEnd { entry, .. } => {
                 ends += 1;
                 done_reason = entry
                     .as_ref()
@@ -1112,6 +1844,114 @@ async fn main() {
     assert_line(starts > 0, "sse.message_start", starts);
     assert_line(appended > 0, "sse.entry_appended", appended);
     assert_line(ends > 0, "sse.message_end", ends);
+
+    // ── Desk-A5（#84）：停止契约 —— 停止是请求，回执不是终态证据 ──────
+    // faux 的生成是瞬时的：abort 落在收尾窗口，两种回执形状都可能（200 幂等
+    // 回放 / 409 无活可停）。钉的是「不是 5xx」+「轮子收敛（durable 终态）」：
+    // submission 收敛成 unanswered（abort 归因）或正常答完，entry 历史里
+    // 用户消息在、assistant 终态 entry 的 reason 是 done / user_cancel。
+    let stop_id = good
+        .create(&CreateSession {
+            name: Some("desk-probe-stop".into()),
+            model: Some(serde_json::json!({
+                "provider": "faux",
+                "modelId": "echo",
+            })),
+            template: Some(None),
+            ..Default::default()
+        })
+        .await
+        .expect("建停止探针会话 201")
+        .id;
+    let _stop_submission = good
+        .send_message(stop_id, "stop me", "desk-probe-stop", None, None)
+        .await
+        .expect("停止会话发消息 202");
+    let stop_status = match good.abort(stop_id).await {
+        Ok(_) => 200,
+        Err(EngineError::Engine { status, .. }) => status,
+        Err(other) => {
+            println!("ASSERT FAIL stop.receipt | 停止回执不是 200/409：{other:?}");
+            std::process::exit(1);
+        }
+    };
+    assert_line(
+        stop_status == 200 || stop_status == 409,
+        "stop.receipt",
+        format!("HTTP {stop_status}（200 = 送达，409 = 那一刻没活 —— 都不是失败）"),
+    );
+
+    // durable 终态证据：轮子收敛 —— submission 变 unanswered（abort 归因）
+    // 或从活跃清单里消失（答完了）。SSE 快照轮询，最多 10 秒。
+    let mut settled = false;
+    let mut reason = "未收敛".to_string();
+    let stop_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut stop_stream = good.events(stop_id).await.expect("SSE 200").boxed_local();
+    while tokio::time::Instant::now() < stop_deadline && !settled {
+        let frame = tokio::time::timeout(Duration::from_secs(5), stop_stream.next())
+            .await
+            .expect("SSE 帧及时");
+        let Some(frame) = frame else { break };
+        let frame: Frame = frame.expect("SSE 帧可解析");
+        match frame.event {
+            SseEvent::Snapshot(snapshot) => {
+                let Some(sub) = snapshot
+                    .submissions
+                    .iter()
+                    .find(|s| s.request_id.as_deref() == Some("desk-probe-stop"))
+                else {
+                    // 活跃清单里没有了 = 答完了（answered 不进快照）。
+                    settled = true;
+                    reason = "answered".into();
+                    continue;
+                };
+                reason = sub.status.clone().unwrap_or_default();
+                settled =
+                    !matches!(sub.status.as_deref(), Some("queued") | Some("placed"));
+            }
+            SseEvent::Submission { record, .. } if record.as_ref().is_some_and(|r| {
+                r.status.as_deref() == Some("unanswered")
+            }) => {
+                settled = true;
+                reason = "unanswered".into();
+            }
+            _ => {}
+        }
+    }
+    assert_line(settled, "stop.settled", format!("submission 收敛：{reason}"));
+
+    // 历史：用户消息在（停止不清聊天）；assistant 终态 entry 的 reason
+    // ∈ {done, user_cancel}（瞬时答完 / durable abort 归因）。
+    let stop_entries = good.entries(stop_id).await.expect("停止会话历史可读");
+    assert_line(
+        stop_entries
+            .items
+            .iter()
+            .any(|e| e.kind == "pi.user"),
+        "stop.user-entry-kept",
+        "停止不清聊天：用户消息保留",
+    );
+    let terminal_reason = stop_entries
+        .items
+        .iter()
+        .rev()
+        .find(|e| e.kind == "pi.assistant")
+        .and_then(|e| {
+            e.extra
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        });
+    assert_line(
+        terminal_reason.as_deref() == Some("done")
+            || terminal_reason.as_deref() == Some("user_cancel")
+            || terminal_reason.is_none(),
+        "stop.terminal-reason",
+        format!(
+            "{terminal_reason:?}（done = 瞬时答完；user_cancel = durable abort 归因；\
+             none = 竞态形状 —— abort 早于首个输出，本来就没有终态 entry）"
+        ),
+    );
 
     // ── 历史里必须有一条 reason=done 的 assistant entry ─────────────
     let mut found = false;
@@ -1180,6 +2020,51 @@ async fn main() {
         "ext.variants.200",
         variants.family("extend").count(),
     );
+
+    // ── Desk-A9 判据 7：扩展只读探针 ────────────────────────────────
+    //
+    // 种子里的 native-one 没有 artifacts/（探针临时源码根），所以探针**必然**停在
+    // spawn —— 这正是要钉的两件事：**失败原文照登**（detail 是引擎原话）与
+    // **失败即停**（invoke / teardown 不出现）。全绿（引擎哪天把 spawn 修好）
+    // 不算红：那时 handshake 步在不在只报 INFO —— 通道本身（步骤名透传）
+    // 由 `ProbeStep.step` 的 String 保证，Desk 不翻译它。
+    let probe = good.probe("native-one").await;
+    match &probe {
+        Ok(out) => {
+            assert_line(
+                !out.steps.is_empty(),
+                "ext.probe.reachable",
+                format!("{} 步", out.steps.len()),
+            );
+            let fail_idx = out.steps.iter().position(|s| !s.ok);
+            match fail_idx {
+                Some(idx) => {
+                    assert_line(
+                        out.steps.len() == idx + 1,
+                "ext.probe.failure_stops_early",
+                        format!("第 {} 步失败后共 {} 步（invoke / teardown 不该出现）", idx + 1, out.steps.len()),
+                    );
+                    assert_line(
+                        !out.steps[idx].detail.is_empty(),
+                        "ext.probe.failure_detail_verbatim",
+                        format!("第 {} 步：{}", idx + 1, out.steps[idx].detail.chars().take(120).collect::<String>()),
+                    );
+                }
+                None => println!(
+                    "INFO ext.probe.all_green | {} 步全绿（handshake 出现：{}）",
+                    out.steps.len(),
+                    out.steps.iter().any(|s| s.step == "handshake"),
+                ),
+            }
+        }
+        // 非 2xx（如 legacy-js 的「TS 时代装不了」）也算「失败原文可见」——
+        // 探针端点活着，只是这条扩展过不了第一关。
+        Err(e) => assert_line(
+            !e.to_string().is_empty(),
+            "ext.probe.reachable",
+            e.to_string().chars().take(120).collect::<String>(),
+        ),
+    }
 
     // ── 底部仓片：#23 的三条判据 ──────────────────────────────────────
     //

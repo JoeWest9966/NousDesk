@@ -696,7 +696,8 @@ pub(crate) fn engine_error_text(e: nous_engine::EngineError) -> String {
 
 /// 详情正文末尾那一段。`None` = 这条扩展不该有历史（不在私库里 / 老引擎没有这条端点）。
 ///
-/// 只对 `kind == on` 画历史行：内置 / 没装 / 失败三档没有「回到这版」的意义，
+/// 只对**在私库里发布过**的档位画历史行（判据在 [`kind_has_history`]）：
+/// 内置 / 没装 / 旧 JS / 变体 / 已归档这几档没有「回到这版」的意义，
 /// 段里留一句话说明，不画空表。
 pub(crate) fn render_section(desk: &Desktop, can_rollback: bool, cx: &mut Context<Desktop>) -> AnyElement {
     let st = &desk.resources.hist;
@@ -1330,7 +1331,18 @@ pub(crate) fn render_roll_confirm(desk: &Desktop, cx: &mut Context<Desktop>) -> 
         .into_any_element()
 }
 
-/// 只有「启用中」的扩展才画历史行（其余三档段里留一句话）。
+/// 哪些档位画历史行（= 这些扩展在私库里、发布过，回滚有意义）。
+///
+/// `On` / `Stopped` / `Rebuild` 都是**源码根里已发布的**那批 —— 进程起没起来、
+/// 协议同不同代，都不影响「回到上一版」这件事（回滚是 git 动作，不碰进程）。
+/// 以前只认 `On`，于是「我按了停止」的扩展（Desk-A9 从 `Failed` 里单出来的那档）
+/// 与「需重编」的扩展在详情里被写成「这条不在私库里（内置 / 本机没装 / 加载失败），
+/// 没有历史可回」—— 两句话都不真。
 pub(crate) fn kind_has_history(kind: crate::resources::ExtKind) -> bool {
-    kind == crate::resources::ExtKind::On
+    matches!(
+        kind,
+        crate::resources::ExtKind::On
+            | crate::resources::ExtKind::Stopped
+            | crate::resources::ExtKind::Rebuild
+    )
 }

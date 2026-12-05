@@ -6,6 +6,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+// Desk-A3（#82）：审批中心与 signal 投递（纯 reducer，UI 等 demo 定案）。
+mod approval;
 mod archive_confirm;
 mod archive_menu;
 mod archive_page;
@@ -24,6 +26,7 @@ mod config;
 mod config_panel;
 mod data_console;
 mod dead_paths;
+mod delivery;
 #[cfg(test)]
 mod data_console_tests;
 mod draft_store;
@@ -44,6 +47,8 @@ mod ext_batch;
 mod ext_batch_tests;
 mod export;
 mod fonts;
+// Desk-A10（#89）：历史 / 目录 / 导出 / 搜索对新增 entry 类型的一致口径。
+mod history;
 mod link_bar;
 mod live;
 mod list_action_icons;
@@ -76,6 +81,7 @@ mod recent;
 mod rename_box;
 mod resource_write;
 mod resources;
+mod resync;
 mod retry;
 #[cfg(test)]
 mod resources_probe_tests;
@@ -83,6 +89,11 @@ mod resources_probe_tests;
 mod resources_tests;
 mod search;
 mod session_nav;
+mod stop_state;
+mod session_state;
+mod compaction_state;
+mod compaction_ui;
+mod commands;
 mod settings;
 mod sound;
 mod slash;
@@ -92,6 +103,8 @@ mod templates;
 mod templates_graph;
 mod text_clip;
 mod theme;
+// Desk-A2（#81）：工具时间线的呈现口径（状态 → 类别 / 耗时 / park 说法 / 父子分组）。
+mod tool_ui;
 mod trigger_history;
 // 触发器「流水」宽层（Desk#65）：纯逻辑那一半（游标 / 筛选 / 展开 / 空态）。
 mod trigger_fires;

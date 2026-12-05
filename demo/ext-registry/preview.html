@@ -1,0 +1,1266 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Desk-A9 · 扩展注册表 · v4 六案</title>
+<style>
+/* ═══════════ 皮 ═══════════ */
+:root{
+  --page:#f4f4f1; --panel:#fff; --panel-2:#fbfbf9; --list:#fafaf8;
+  --rail:#26262a; --rail-on:#07c160; --rail-idle:#5a5a60;
+  --text:#141414; --text2:#3a3a38; --muted:#71716a; --faint:#a3a39a;
+  --line:#e6e6e0; --line-2:#eeece7;
+  --accent:#07c160; --accent-fg:#0a7a3f; --accent-soft:#e9f7ef;
+  --amber:#b06a00; --amber-fg:#8f5600; --amber-soft:#fdf6e9; --amber-line:#f0e0c4;
+  --danger:#c0392b; --danger-fg:#a83224; --danger-soft:#fdeeec; --danger-line:#f2d3cf;
+  --hover:#f5f5f2;
+  --mono:ui-monospace,"JetBrains Mono","SFMono-Regular",Menlo,Consolas,monospace;
+  --font:"Inter","Noto Sans CJK SC","Source Han Sans SC","PingFang SC",system-ui,sans-serif;
+}
+body.dark{
+  --page:#0f0f11; --panel:#17171a; --panel-2:#1b1b1f; --list:#141417;
+  --rail:#08080a; --rail-on:#07c160; --rail-idle:#3f3f46;
+  --text:#eeeeec; --text2:#c9c9c4; --muted:#8e8e88; --faint:#63635e;
+  --line:#2a2a2f; --line-2:#232328;
+  --accent:#07c160; --accent-fg:#3bd98a; --accent-soft:#0f2a1d;
+  --amber:#e0a33a; --amber-fg:#e6b25c; --amber-soft:#2a2113; --amber-line:#43341c;
+  --danger:#e2564a; --danger-fg:#f08b80; --danger-soft:#2b1917; --danger-line:#452220;
+  --hover:#202026;
+}
+
+/* ═══════════ 底座 ═══════════ */
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{background:var(--page);color:var(--text);font-family:var(--font);font-size:13px;
+  line-height:1.5;-webkit-font-smoothing:antialiased}
+button{font-family:inherit;color:inherit}
+code{font-family:var(--mono);font-size:11.5px;background:var(--line-2);border-radius:4px;padding:0 4px}
+.mono{font-family:var(--mono)}
+
+/* ═══════════ 顶部：只留一行 ═══════════ */
+.top{display:flex;align-items:baseline;gap:16px;padding:14px 24px 10px;border-bottom:1px solid var(--line);
+  background:var(--panel);flex-wrap:wrap}
+.top h1{margin:0;font-size:15px;font-weight:650;letter-spacing:-.01em}
+.top .sub{font-size:11.5px;color:var(--muted)}
+.top .sp{flex:1}
+.seg2{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--panel-2)}
+.seg2 button{border:0;background:transparent;padding:4px 9px;font-size:11px;color:var(--muted);cursor:pointer}
+.seg2 button+button{border-left:1px solid var(--line)}
+.seg2 button.on{background:var(--text);color:var(--panel)}
+
+/* ═══════════ 方案条 ═══════════ */
+.plans{display:flex;gap:6px;padding:10px 24px 10px;background:var(--panel);
+  border-bottom:1px solid var(--line);overflow-x:auto}
+.plan{flex:none;text-align:left;border:1px solid var(--line);background:var(--panel-2);border-radius:9px;
+  padding:7px 11px 8px;cursor:pointer;min-width:132px;transition:.12s}
+.plan:hover{border-color:var(--faint)}
+.plan.on{border-color:var(--text);background:var(--panel);box-shadow:0 0 0 1px var(--text) inset}
+.plan .no{font-family:var(--mono);font-size:9px;color:var(--faint);letter-spacing:.08em}
+.plan .nm{display:block;font-size:12px;font-weight:600;margin:1px 0 1px}
+.plan .go{display:block;font-size:10px;color:var(--muted);line-height:1.35;white-space:nowrap}
+
+/* ═══════════ 窗口：第一屏整块 ═══════════ */
+.stage{padding:14px 24px 0}
+.win{height:calc(100vh - 214px);min-height:520px;display:flex;border:1px solid var(--line);
+  border-radius:12px;overflow:hidden;background:var(--panel);position:relative;
+  box-shadow:0 1px 2px rgba(0,0,0,.04),0 12px 34px rgba(0,0,0,.06)}
+
+.rail{width:58px;flex:none;background:var(--rail);display:flex;flex-direction:column;
+  align-items:center;padding:14px 0 12px;gap:18px}
+.ri{width:17px;height:17px;border-radius:5px;background:var(--rail-idle);opacity:.7}
+.ri.on{background:var(--rail-on);opacity:1}
+.ri.grow{background:transparent}
+
+/* 树 */
+.tree{width:248px;flex:none;background:var(--panel);border-right:1px solid var(--line);
+  display:flex;flex-direction:column}
+.tree-hd{padding:14px 14px 6px;font-size:13px;font-weight:600;letter-spacing:-.01em}
+.segs{margin:4px 12px 8px;display:flex;background:var(--hover);border-radius:8px;padding:2px}
+.seg{flex:1;border:0;background:transparent;border-radius:6px;padding:5px 0;font-size:11.5px;
+  color:var(--muted);cursor:pointer}
+.seg.on{background:var(--panel);color:var(--text);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.07)}
+.scope{margin:0 12px 10px;display:flex;gap:14px;font-size:11px;color:var(--faint)}
+.scope button{border:0;background:transparent;padding:0 0 3px;font-size:11px;color:var(--faint);
+  cursor:pointer;border-bottom:1.5px solid transparent}
+.scope button.on{color:var(--text);border-bottom-color:var(--text)}
+.tree-body{flex:1;overflow:auto;padding:2px 8px 12px}
+.tgrp{font-size:9.5px;letter-spacing:.09em;color:var(--faint);padding:10px 8px 4px;text-transform:uppercase}
+.trow{display:flex;align-items:center;gap:7px;padding:5px 8px;border-radius:6px;font-size:12px;
+  color:var(--text2);cursor:pointer;white-space:nowrap}
+.trow:hover{background:var(--hover)}
+.trow.on{background:var(--accent-soft);color:var(--accent-fg);font-weight:600}
+.trow .dot{width:6px;height:6px;border-radius:50%;flex:none}
+.trow .n{margin-left:auto;font-size:10.5px;color:var(--faint);font-family:var(--mono)}
+.trow .tag9{font-size:8.5px;letter-spacing:.04em;color:var(--amber-fg);border:1px solid var(--amber-line);
+  background:var(--amber-soft);border-radius:3px;padding:0 3px}
+
+/* 列表 */
+.list{width:300px;flex:none;background:var(--list);border-right:1px solid var(--line);
+  display:flex;flex-direction:column}
+.lh{display:flex;align-items:center;gap:8px;padding:12px 14px 8px}
+.lh .t{font-size:12.5px;font-weight:600}
+.lh .sp{flex:1}
+.ghost{height:22px;padding:0 9px;border:1px solid var(--line);border-radius:6px;background:var(--panel);
+  font-size:11px;color:var(--text2);cursor:pointer;display:flex;align-items:center;gap:4px}
+.ghost:hover{background:var(--hover)}
+.primary{height:22px;padding:0 9px;border:0;border-radius:6px;background:var(--accent);color:#04160c;
+  font-size:11px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:4px}
+.search{margin:2px 14px 8px;height:28px;border:1px solid var(--line);border-radius:7px;background:var(--panel);
+  display:flex;align-items:center;gap:7px;padding:0 9px;color:var(--faint)}
+.search input{border:0;outline:0;background:transparent;flex:1;font-size:12px;color:var(--text);font-family:inherit}
+.search .n{font-family:var(--mono);font-size:10px;color:var(--faint)}
+.rows{flex:1;overflow:auto}
+.row{padding:8px 14px;cursor:pointer;border-left:2px solid transparent}
+.row:hover{background:var(--hover)}
+.row.on{background:var(--panel);border-left-color:var(--accent)}
+.rtop{display:flex;align-items:center;gap:7px;min-width:0}
+.rname{font-size:12px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rtop .rend{margin-left:auto;display:flex;align-items:center;gap:5px;flex:none}
+.sum{margin-top:2px;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dot{width:6px;height:6px;border-radius:50%;display:inline-block;flex:none}
+.dot.ok{background:var(--accent)} .dot.warn{background:var(--amber)}
+.dot.bad{background:var(--danger)} .dot.off{background:var(--faint)}
+.chip{font-size:10px;padding:0 5px;border-radius:4px;white-space:nowrap;line-height:1.6}
+.chip.ok{color:var(--accent-fg);background:var(--accent-soft)}
+.chip.warn{color:var(--amber-fg);background:var(--amber-soft);border:1px solid var(--amber-line)}
+.chip.bad{color:var(--danger-fg);background:var(--danger-soft)}
+.chip.off{color:var(--muted);background:var(--hover)}
+.pend{font-size:10px;color:var(--amber-fg)}
+.empty{padding:22px 14px;font-size:11.5px;color:var(--muted);line-height:1.7}
+
+/* 详情 */
+.detail{flex:1;min-width:0;overflow:auto;background:var(--panel);display:flex;flex-direction:column}
+.dhead{padding:18px 24px 0}
+.dtitle{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.dname{font-size:17px;font-weight:650;letter-spacing:-.02em}
+.dsub{font-family:var(--mono);font-size:10.5px;color:var(--faint);margin-top:5px}
+.dacts{display:flex;gap:6px;margin-top:13px;flex-wrap:wrap}
+.act{height:26px;padding:0 11px;border:1px solid var(--line);border-radius:7px;background:var(--panel);
+  font-size:11.5px;color:var(--text2);cursor:pointer;display:flex;align-items:center;gap:5px}
+.act:hover{background:var(--hover)}
+.act.pri{background:var(--accent);border-color:var(--accent);color:#04160c;font-weight:600}
+.act.dgr{color:var(--danger-fg);border-color:var(--danger-line)}
+.act[disabled]{opacity:.4;cursor:not-allowed}
+.dbody{padding:16px 24px 28px;display:flex;flex-direction:column;gap:22px;flex:1}
+.dbody.tight{gap:14px;padding-top:12px}
+.dbody.loose{gap:30px;padding-top:22px}
+
+/* 共用小件 */
+.lbl{font-size:10px;letter-spacing:.07em;color:var(--faint);text-transform:uppercase}
+.kvline{display:flex;gap:10px;align-items:baseline;font-size:12px;padding:3px 0}
+.kvline .k{width:52px;flex:none;color:var(--muted)}
+.kvline .v{color:var(--text2);min-width:0;word-break:break-word}
+.kvline .v.mono{font-family:var(--mono);font-size:11.5px}
+.verdict{display:flex;align-items:center;gap:9px;font-size:12px;line-height:1.6}
+.verdict .dot{margin-top:-1px}
+.verdict.ok{color:var(--accent-fg)}
+.verdict.warn{color:var(--amber-fg)}
+.verdict.bad{color:var(--danger-fg)}
+.verdict.mute{color:var(--muted)}
+.verdict .why{color:var(--muted);font-size:11.5px}
+.link{border:0;background:transparent;color:var(--text2);font-size:11px;cursor:pointer;
+  text-decoration:underline;text-underline-offset:2px;text-decoration-color:var(--faint);padding:0}
+.link:hover{color:var(--text)}
+.sec{border-top:1px solid var(--line-2);padding-top:14px}
+.sec h4{margin:0 0 8px;font-size:11px;font-weight:600;color:var(--text2);display:flex;gap:7px;align-items:baseline}
+.sec h4 .c{font-size:9.5px;color:var(--faint);font-family:var(--mono);font-weight:400}
+.sec h4 .r{margin-left:auto}
+
+/* ── 案 1：一行结论 ── */
+.p1 .line{display:flex;align-items:center;gap:9px;padding:9px 0 0}
+.p1 .line .txt{font-size:12px;color:var(--text2)}
+.p1 .line .txt b{font-weight:600}
+.diag{margin-top:10px;border-top:1px dashed var(--line);padding-top:10px;display:grid;
+  grid-template-columns:1fr 1fr;gap:0 24px}
+.diag[hidden]{display:none}
+
+/* ── 案 2：状态条 ── */
+.strip{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--panel-2)}
+.strip .cell{flex:1;padding:10px 13px;min-width:0}
+.strip .cell+.cell{border-left:1px solid var(--line)}
+.strip .k{font-size:9.5px;letter-spacing:.07em;color:var(--faint);text-transform:uppercase}
+.strip .v{margin-top:3px;font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:6px}
+.strip .v.mono{font-family:var(--mono);font-size:11.5px;font-weight:500}
+.strip .sub{margin-top:2px;font-size:10.5px;color:var(--faint);font-family:var(--mono)}
+.p2 .line{margin-top:11px;display:flex;align-items:center;gap:8px;font-size:11.5px}
+
+/* ── 案 3：两行表 ── */
+.kv2{display:grid;grid-template-columns:1fr 1fr;gap:0 26px}
+.kv2 .cell{padding:6px 0;min-width:0}
+.kv2 .k{font-size:9.5px;letter-spacing:.07em;color:var(--faint);text-transform:uppercase}
+.kv2 .v{margin-top:1px;font-size:12px;color:var(--text2)}
+.kv2 .v.mono{font-family:var(--mono);font-size:11.5px}
+.p3 .line{margin-top:6px;padding-top:9px;border-top:1px solid var(--line-2);display:flex;
+  align-items:center;gap:8px;font-size:11.5px}
+
+/* ── 案 4：右侧诊断栏 ── */
+.split{display:flex;gap:26px;align-items:flex-start}
+.split .main{flex:1;min-width:0;display:flex;flex-direction:column;gap:20px}
+.rail-d{width:196px;flex:none;border-left:1px solid var(--line-2);padding-left:16px;position:sticky;top:0}
+.rail-d .rrow{padding:5px 0;border-bottom:1px solid var(--line-2)}
+.rail-d .rrow:last-child{border-bottom:0}
+.rail-d .k{font-size:9.5px;letter-spacing:.07em;color:var(--faint);text-transform:uppercase}
+.rail-d .v{font-size:11.5px;color:var(--text2);font-family:var(--mono);margin-top:1px;word-break:break-word}
+
+/* ── 案 5：只有问题时出横幅 ── */
+.banner{display:flex;gap:11px;align-items:flex-start;padding:12px 14px;border-radius:10px;
+  border:1px solid var(--amber-line);background:var(--amber-soft);color:var(--amber-fg);font-size:12px;
+  line-height:1.6}
+.banner.bad{border-color:var(--danger-line);background:var(--danger-soft);color:var(--danger-fg)}
+.banner .i{font-size:12px;margin-top:1px}
+.banner .body{flex:1;min-width:0}
+.banner .body b{font-weight:650}
+.banner .go2{margin-left:auto;flex:none}
+.quiet{font-size:11px;color:var(--faint)}
+
+/* ── 案 6：摘要卡 ── */
+.card{border:1px solid var(--line);border-radius:11px;background:var(--panel-2);padding:4px 14px}
+.card .l{display:flex;align-items:baseline;gap:9px;padding:9px 0;font-size:12px;color:var(--text2)}
+.card .l+.l{border-top:1px solid var(--line-2)}
+.card .l .k{width:44px;flex:none;font-size:9.5px;letter-spacing:.07em;color:var(--faint);text-transform:uppercase}
+.card .l .v{font-family:var(--mono);font-size:11.5px;color:var(--text2)}
+.card .l .badge{margin-left:auto}
+
+/* 历史 / 引用 / 探针（真页既有段） */
+.hist{display:flex;flex-direction:column;gap:1px}
+.hrow{display:flex;align-items:baseline;gap:10px;font-size:11.5px;color:var(--text2);padding:4px 0}
+.hrow .v{font-family:var(--mono);font-size:10.5px;color:var(--muted);width:50px;flex:none}
+.hrow .w{margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--faint)}
+.ref{display:flex;align-items:baseline;gap:8px;font-size:11.5px;color:var(--text2);padding:4px 0}
+.ref .k{font-size:9.5px;color:var(--faint);border:1px solid var(--line);border-radius:4px;padding:0 4px}
+.ref .m{margin-left:auto;font-size:10px;color:var(--faint)}
+.probe{border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.probe-hd{display:flex;align-items:center;gap:9px;padding:8px 12px;background:var(--panel-2);
+  border-bottom:1px solid var(--line-2);font-size:11.5px;color:var(--text2)}
+.probe-hd .sp{flex:1}
+.probe-log{padding:9px 12px 11px;font-family:var(--mono);font-size:10.5px;line-height:1.8;
+  min-height:46px;color:var(--text2)}
+.ok2{color:var(--accent-fg)} .bad2{color:var(--danger-fg)} .mut2{color:var(--faint)} .run2{color:var(--muted)}
+
+/* 浮层 / toast / 菜单 */
+.scrim{position:absolute;inset:0;background:rgba(10,10,10,.34);display:flex;align-items:center;
+  justify-content:center;z-index:20}
+.dialog{width:420px;background:var(--panel);border-radius:12px;padding:18px 20px 16px;
+  box-shadow:0 20px 48px rgba(0,0,0,.28)}
+.dialog h3{margin:0 0 5px;font-size:14px;font-weight:650}
+.dialog .s{font-size:11.5px;color:var(--muted);line-height:1.65;margin-bottom:14px}
+.dlg-btns{display:flex;gap:7px;justify-content:flex-end}
+.menu{position:absolute;z-index:25;background:var(--panel);border:1px solid var(--line);
+  border-radius:9px;box-shadow:0 12px 30px rgba(0,0,0,.16);padding:4px;min-width:150px;display:none}
+.menu.show{display:block}
+.menu button{display:block;width:100%;text-align:left;border:0;background:transparent;
+  font-size:12px;color:var(--text2);padding:6px 9px;border-radius:6px;cursor:pointer}
+.menu button:hover{background:var(--hover)}
+.toast{position:absolute;left:50%;bottom:16px;transform:translateX(-50%) translateY(8px);
+  background:var(--text);color:var(--panel);font-size:11.5px;padding:7px 13px;border-radius:7px;
+  opacity:0;transition:.2s;pointer-events:none;z-index:30;max-width:80%}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+
+
+/* 两种模式（案 07 是整窗重画，不是换一块） */
+.mode-prose{flex:1;display:flex;min-width:0;height:100%;position:relative}
+.mode-real{flex:1;display:none;min-width:0;height:100%;position:relative}
+
+/* ═══════════ 真实 Desk 还原（案 07）═══════════ */
+
+/* 案 07 自带的色板作用域：浅色 = Palette::DEFAULT 原值；深色时另给一套，
+   保证这一块在任何皮下面都不出现「半深半浅」。 */
+.mode-real{
+  --panel:#ffffff; --panel-2:#fafafa; --line:#e6e6e6; --line-2:#eeeeee;
+  --text:#1a1a1a; --text2:#333333; --muted:#999999; --faint:#aaaaaa;
+  --hover:#f2f2f2; --accent:#07c160; --accent-hover:#06ad56; --accent-fg:#0a7a3f;
+  --accent-soft:#e8f7ee; --danger:#d32f2f; --danger-soft:#fff1f0; --warn:#c77700;
+  background:var(--panel);
+}
+body.dark .mode-real{
+  --panel:#17171a; --panel-2:#1b1b1f; --line:#2a2a2f; --line-2:#232328;
+  --text:#eeeeec; --text2:#c9c9c4; --muted:#8e8e88; --faint:#63635e;
+  --hover:#202026; --accent:#07c160; --accent-hover:#06ad56; --accent-fg:#3bd98a;
+  --accent-soft:#0f2a1d; --danger:#e2564a; --danger-soft:#2b1917; --warn:#e0a33a;
+}
+
+/* 图标条：40×40 方钮、22px 图标、gap 6 / py 10，色取 sidebar / sidebar_hover */
+.rail.real{padding:10px 0;gap:6px}
+.rail.real .rb{width:40px;height:40px;border-radius:8px;display:flex;align-items:center;
+  justify-content:center;color:var(--muted)}
+.rail.real .rb:hover{background:#3a3a3a}
+.rail.real .rb.on{color:var(--accent)}
+.rail.real .rb svg{width:22px;height:22px}
+
+/* 树：段按钮 flex1 py7 fs12；scope 实心 accent；类别行 px10 py5 fs12 */
+.tree.real .tree-hd{padding:12px 12px 8px;font-size:13px;font-weight:400}
+.tree.real .segs{margin:0 10px 6px;gap:3px;padding:0;background:var(--hover);border-radius:7px}
+.tree.real .segs .seg{padding:7px 0;font-size:12px;border-radius:7px;box-shadow:none;font-weight:400}
+.tree.real .segs .seg.on{background:var(--accent-soft);color:var(--accent-fg);box-shadow:none;font-weight:400}
+.tree.real .scope{margin:0 10px 8px;gap:0;border:1px solid var(--line);border-radius:0;overflow:hidden}
+.tree.real .scope button{flex:1;padding:5px 0;font-size:11px;border:0;border-bottom:0;text-align:center;
+  color:var(--muted)}
+.tree.real .scope button.on{background:var(--accent);color:var(--panel)}
+.tree.real .scope button:hover{background:var(--hover)}
+.tree.real .scope button.on:hover{background:var(--accent)}
+.tree.real .tree-body{padding:6px 8px 8px;gap:1px}
+.tree.real .catrow{display:flex;align-items:center;padding:5px 10px;border-radius:5px;font-size:12px;
+  color:var(--text);cursor:pointer}
+.tree.real .catrow:hover{background:var(--hover)}
+.tree.real .catrow.on{background:var(--accent-soft);color:var(--accent-fg)}
+.tree.real .catrow .n{margin-left:auto;font-size:11px;color:var(--muted);font-family:inherit}
+.tree.real .catrow.d2{padding-left:22px}
+.tree.real .catrow.grp{color:var(--faint);font-size:12px;cursor:default}
+.tree.real .catrow.grp:hover{background:transparent}
+
+/* 列表：px12 py8、行间 hairline var(--line-2)、名字 12.5、chip 10、摘要 11 */
+.list.real .lh{padding:10px 12px 0}
+.list.real .lh .t{font-size:12px;font-weight:400}
+.list.real .newbtn{height:22px;padding:0 8px;border:0;border-radius:6px;background:var(--accent);
+  color:var(--panel);font-size:11px;display:flex;align-items:center;cursor:pointer}
+.list.real .search .n{margin-left:auto;font-size:11px;color:var(--muted)}
+.list.real .selbtn{height:22px;padding:0 7px;border:1px solid var(--line);border-radius:6px;background:var(--panel);
+  color:var(--text2);font-size:11px;display:flex;align-items:center;gap:3px;cursor:pointer}
+.list.real .selbtn:hover{background:var(--hover)}
+.list.real .morebtn{width:22px;height:22px;border:0;background:transparent;border-radius:6px;
+  color:var(--text2);font-size:14px;cursor:pointer;display:grid;place-items:center}
+.list.real .morebtn:hover{background:var(--hover)}
+.list.real .search{margin:8px 12px;height:32px;border:1px solid var(--line);border-radius:6px;
+  background:var(--panel);padding:0 9px;gap:6px}
+.list.real .search input{font-size:12px}
+.list.real .row{padding:8px 12px;border-left:0;border-bottom:1px solid var(--line-2);background:var(--panel)}
+.list.real .row:hover{background:var(--hover)}
+.list.real .row.on{background:var(--accent-soft);border-left:0}
+.list.real .row .rname{font-size:12.5px;font-weight:400;color:var(--text)}
+.list.real .row .chip{font-size:10px;padding:0;background:transparent;border:0;border-radius:0}
+.list.real .row .sum{font-size:11px;color:var(--muted);padding-top:3px;margin-top:0;line-height:16px}
+.list.real .row .pend{font-size:11px;color:var(--warn)}
+.list.real .plaque{border-top:1px solid var(--line-2);padding:10px 12px 9px;background:var(--panel)}
+.list.real .plaque .pt{display:flex;gap:11px;align-items:center}
+.list.real .plaque .gh{width:28px;height:28px;border-radius:6px;border:1px solid color-mix(in srgb, var(--text) 28%, transparent);
+  display:grid;place-items:center;color:var(--text2);flex:none}
+.list.real .plaque .gh svg{width:16px;height:16px}
+.list.real .plaque .nm{font-size:12.5px;font-weight:500;color:var(--text)}
+.list.real .plaque .meta{font-size:10px;color:var(--muted);margin-top:3px;display:flex;gap:5px;align-items:center}
+.list.real .plaque .meta .br{font-family:var(--mono)}
+.list.real .plaque .meta .dot2{color:color-mix(in srgb, var(--text) 40%, transparent)}
+.list.real .plaque .meta .n{color:var(--text2)}
+.list.real .plaque .path{border-top:1px solid var(--line-2);margin-top:9px;padding-top:7px;display:flex;
+  gap:8px;align-items:center;font-family:var(--mono);font-size:10px;color:var(--muted)}
+.list.real .plaque .path .copy{margin-left:auto;color:var(--muted);font-family:var(--font);font-size:10px}
+
+/* 详情：px22 py18 gap10、标题 17、kv 12/56、note px10 py8 fs11 bg var(--hover) */
+.detail.real .dhead{padding:18px 22px 0}
+.detail.real .dname{font-size:17px;font-weight:400;letter-spacing:0}
+.detail.real .dsub{font-size:11.5px;color:var(--muted);font-family:var(--font);margin-top:3px}
+.detail.real .dacts{margin-top:12px;gap:6px}
+.detail.real .act{height:28px;padding:0 10px;border-radius:7px;font-size:11.5px;border:1px solid var(--line);background:var(--panel);color:var(--text2)}
+.detail.real .act.pri{background:var(--accent);border-color:var(--accent);color:var(--panel);font-weight:400;padding:0 12px}
+.detail.real .act.dgr{background:var(--panel)1f0;border-color:transparent;color:var(--danger)}
+.detail.real .act.dgr:hover{background:var(--danger-soft)}
+.detail.real .dbody{padding:10px 22px 18px;gap:10px}
+.detail.real .kvline{font-size:12px;gap:12px;padding:0}
+.detail.real .kvline .k{width:56px;color:var(--muted)}
+.detail.real .kvline .v{color:var(--text)}
+.detail.real .kvline .v.mono{font-family:var(--mono);font-size:12px}
+.detail.real .cap-t{font-size:9.5px;color:var(--muted);margin-top:2px}
+.detail.real .note{background:var(--hover);border:0;border-radius:6px;padding:8px 10px;font-size:11px;
+  color:var(--muted);line-height:1.65;margin-top:8px}
+.detail.real .rsec{border-top:1px solid var(--line);padding-top:11px;margin-top:4px;display:flex;flex-direction:column;gap:6px}
+.detail.real .rsec h4{font-size:12px;font-weight:600;color:var(--text);display:flex;align-items:center;gap:8px}
+.detail.real .rsec h4 .r{margin-left:auto;font-size:11.5px;font-weight:400;color:var(--accent-fg);cursor:pointer}
+.detail.real .hrow{display:flex;align-items:center;gap:9px;padding:6px 8px;border-radius:7px;font-size:11.5px;color:var(--text)}
+.detail.real .hrow.cur{background:var(--accent-soft)}
+.detail.real .hrow:hover{background:var(--hover)}
+.detail.real .hrow .v{min-width:56px;font-family:var(--mono);font-size:11.5px}
+.detail.real .hrow .chipc{font-size:10px;border:1px solid var(--accent);border-radius:4px;padding:0 4px;color:var(--accent-fg);background:var(--panel)}
+.detail.real .hrow .w{margin-left:auto;font-size:10.5px;color:var(--faint);font-family:var(--mono)}
+.detail.real .hnote{font-size:10.5px;color:var(--faint);margin-top:2px}
+.detail.real .refrow{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--text2)}
+.detail.real .refrow .k{font-size:10px;border-radius:4px;padding:0 5px;color:var(--panel)}
+.detail.real .refrow .k.trg{background:#8a7fc0}
+.detail.real .refrow .k.ses{background:#5e93c9}
+.detail.real .refrow .m{margin-left:auto;font-size:10.5px;color:var(--faint)}
+.detail.real .probe2{border:1px solid var(--line);border-radius:7px;overflow:hidden}
+.detail.real .probe2 .hd{display:flex;align-items:center;gap:8px;padding:9px 12px;font-size:12px;color:var(--text)}
+.detail.real .probe2 .run{height:22px;padding:0 10px;border:0;border-radius:6px;background:var(--accent);color:var(--panel);
+  font-size:11.5px;cursor:pointer}
+.detail.real .probe2 .run[disabled]{background:var(--line);color:var(--muted);cursor:not-allowed}
+.detail.real .probe2 .log{margin:6px 12px 12px;border:1px solid var(--line);border-radius:7px;padding:8px 12px;
+  font-family:var(--mono);font-size:11px;line-height:18px;min-height:56px;color:var(--text2)}
+
+/* ═══════════ 窗口下方：说明（不在 UI 里） ═══════════ */
+.notes{max-width:1600px;margin:20px auto 0;padding:0 24px 60px;display:grid;
+  grid-template-columns:1fr 1fr;gap:20px 24px}
+.note{background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:14px 16px 16px}
+.note h3{margin:0 0 8px;font-size:11.5px;font-weight:650;letter-spacing:.01em}
+.note h3 .x{color:var(--faint);font-weight:400;margin-left:6px;font-size:10.5px}
+.note p{margin:0 0 8px;font-size:11px;line-height:1.7;color:var(--muted)}
+.note p:last-child{margin-bottom:0}
+.note p b{color:var(--text2);font-weight:600}
+.note ul{margin:0;padding-left:15px;font-size:11px;line-height:1.75;color:var(--muted)}
+.note li b{color:var(--text2);font-weight:600}
+.note .rows2{display:flex;flex-direction:column;gap:7px}
+.note .r{display:flex;gap:9px;font-size:11px;line-height:1.6;color:var(--muted)}
+.note .r .no{font-family:var(--mono);font-size:9.5px;color:var(--faint);flex:none;width:14px;padding-top:1px}
+.note .r b{color:var(--text2);font-weight:600}
+.note.warn{background:var(--amber-soft);border-color:var(--amber-line)}
+.note.warn h3,.note.warn .r b{color:var(--amber-fg)}
+.note.warn .r{color:var(--amber-fg)}
+.shots{display:flex;flex-wrap:wrap;gap:6px}
+.shots button{border:1px solid var(--line);background:var(--panel-2);border-radius:7px;padding:5px 9px;
+  font-size:11px;color:var(--text2);cursor:pointer}
+.shots button.on{border-color:var(--text);background:var(--panel)}
+.shots button:hover{border-color:var(--faint)}
+
+@media (max-width:1000px){
+  .notes{grid-template-columns:1fr}
+}
+@media (max-height:820px){
+  .win{height:calc(100vh - 196px);min-height:460px}
+}
+</style>
+</head>
+<body>
+
+<!-- 顶部一行 -->
+<div class="top">
+  <h1>Desk-A9 · 扩展注册表</h1>
+  <span class="sub">只往<b>资源 → 扩展</b>这一段里加东西，不新开页 · 最后一个摆法是<b>现状</b>，拿它当尺子</span>
+  <span class="sp"></span>
+  <span class="sub" style="margin-right:2px">皮</span>
+  <div class="seg2" id="skin">
+    <button data-v="light" class="on">浅</button><button data-v="dark">深</button>
+  </div>
+  <span class="sub" style="margin-left:10px;margin-right:2px">密度</span>
+  <div class="seg2" id="dens">
+    <button data-v="tight">紧凑</button><button data-v="std" class="on">标准</button><button data-v="loose">宽松</button>
+  </div>
+</div>
+
+<!-- 六个摆法 -->
+<div class="plans" id="plans">
+  <button class="plan on" data-p="1"><span class="no">案 01</span><span class="nm">一行结论</span><span class="go">只说一句，诊断可展开</span></button>
+  <button class="plan" data-p="2"><span class="no">案 02</span><span class="nm">状态条</span><span class="go">进程 / 协议 / 生效 三格</span></button>
+  <button class="plan" data-p="3"><span class="no">案 03</span><span class="nm">两行表</span><span class="go">四个事实，两列两行</span></button>
+  <button class="plan" data-p="4"><span class="no">案 04</span><span class="nm">右侧诊断栏</span><span class="go">正文留白，事实靠右</span></button>
+  <button class="plan" data-p="5"><span class="no">案 05</span><span class="nm">只在出问题时出现</span><span class="go">没事就一行都不画</span></button>
+  <button class="plan" data-p="6"><span class="no">案 06</span><span class="nm">三行摘要卡</span><span class="go">定义 / 进程 / 生效</span></button>
+  <button class="plan" data-p="7" style="min-width:168px;border-style:dashed"><span class="no">参考</span><span class="nm">真实 Desk（现状）</span><span class="go">现在 Rust 画出来的那一页</span></button>
+</div>
+
+<!-- 窗口 -->
+<div class="stage">
+  <div class="win" id="win">
+   <div class="mode-prose" id="mprose">
+    <div class="rail">
+      <div class="ri"></div><div class="ri"></div><div class="ri"></div>
+      <div class="ri on"></div><div class="ri"></div><div class="ri"></div>
+      <div class="ri grow" style="flex:1"></div><div class="ri"></div>
+    </div>
+
+    <div class="tree">
+      <div class="tree-hd">资源</div>
+      <div class="segs">
+        <button class="seg" data-sec="skills">技能</button>
+        <button class="seg" data-sec="prompts">提示词</button>
+        <button class="seg on" data-sec="exts">扩展</button>
+      </div>
+      <div class="scope"><button class="on">系统</button><button>类别</button></div>
+      <div class="tree-body" id="tree"></div>
+    </div>
+
+    <div class="list">
+      <div class="lh">
+        <span class="t">扩展</span><span class="sp"></span>
+        <button class="ghost" id="more">更多 ⌄</button>
+        <button class="primary">+ 新建</button>
+      </div>
+      <div class="search">
+        <span>⌕</span><input id="q" placeholder="搜名字或摘要" spellcheck="false"><span class="n" id="cnt"></span>
+      </div>
+      <div class="rows" id="rows"></div>
+    </div>
+
+    <div class="detail" id="detail"></div>
+    <div id="overlay"></div>
+    <div class="toast" id="toast"></div>
+    <div class="menu" id="menu">
+      <button id="m-reload">重载注册表</button>
+      <button id="m-trash">垃圾站 · 2</button>
+    </div>
+   </div>
+   <div class="mode-real" id="mreal"></div>
+   <div class="toast" id="rtoast"></div>
+  </div>
+</div>
+
+<!-- 说明（UI 之外） -->
+<div class="notes">
+  <div class="note">
+    <h3>A9 = 三个插槽，不是一页<span class="x">扩展在桌面端早就有一页了</span></h3>
+    <p>扩展页 = <b>资源页的第三个段</b>（<code>Section::Extensions</code>）。图标条 58 → 类别树 248 →
+      列表 300 → 详情，是 <code>resources.rs::render</code> 现在的样子，一份都没改。</p>
+    <div class="rows2">
+      <div class="r"><span class="no">①</span><span><b>详情里这块诊断</b> —— 六案挑的就是它的形状（下面切换）。</span></div>
+      <div class="r"><span class="no">②</span><span><b>树里两行</b> —— 「需重编」「已停止」，和原有状态行同一种摆法。</span></div>
+      <div class="r"><span class="no">③</span><span><b>⋯ → 重载注册表</b> —— 已有菜单项，回来 caps 重探一次，Desk 不重启。</span></div>
+    </div>
+    <p style="margin-top:9px">协议兼容判定只有一处（<code>capability.rs</code>），界面只消费结论；
+      <code>state / pid / loaded</code> 与 <code>protocol</code> 并排但不互相冒充。</p>
+  </div>
+
+  <div class="note">
+    <h3>这一版改了什么<span class="x">v3 被否掉的原因，逐条对着改</span></h3>
+    <div class="rows2">
+      <div class="r"><span class="no">1</span><span><b>窗口进第一屏。</b>讲解、对比、标注全部移到窗口下面 —— 上一版窗口从 753px 才开始。</span></div>
+      <div class="r"><span class="no">2</span><span><b>评审的话不出现在 UI 里。</b>没有红角标、没有「骨架说明」、没有出处小字；界面里只剩用户会看到的东西。</span></div>
+      <div class="r"><span class="no">3</span><span><b>不许平级六块。</b>诊断信息并成<b>一块</b>（一行 / 三格 / 两行 / 一栏 / 卡片，五选一），历史 / 引用 / 探针照旧。</span></div>
+      <div class="r"><span class="no">4</span><span><b>颜色只留三种用途：</b>accent = 活着且生效，amber = 有路可走（需重编），danger = 真坏了 / 真停错。其余全灰。</span></div>
+    </div>
+  </div>
+
+  <div class="note">
+    <h3>七个摆法各想干什么<span class="x">点上面切换，同一份数据；最后一个是现状</span></h3>
+    <div class="rows2">
+      <div class="r"><span class="no">01</span><span><b>一行结论</b>：默认只读一句话，想看细节点「诊断」。最省，但多一次点击。</span></div>
+      <div class="r"><span class="no">02</span><span><b>状态条</b>：三格并列，一眼看到「进程活着但协议不对」这种矛盾。</span></div>
+      <div class="r"><span class="no">03</span><span><b>两行表</b>：四个事实全部在场，高度只有状态条的 2/3，没有外框。</span></div>
+      <div class="r"><span class="no">04</span><span><b>右侧诊断栏</b>：正文只放摘要和既有段，事实靠右贴着 —— 屏幕宽时最好看，窄了要收。</span></div>
+      <div class="r"><span class="no">05</span><span><b>只在出问题时出现</b>：正常扩展这一块完全不画（先删后加），需重编 / 崩溃才出横幅。</span></div>
+      <div class="r"><span class="no">06</span><span><b>三行摘要卡</b>：定义 / 进程 / 生效 各一行，最像「一条扩展的名片」。</span></div>
+      <div class="r"><span class="no">07</span><span><b>真实 Desk（现状）</b>：照 <code>resources.rs</code> / <code>theme.rs</code> 一比一画 —— 同样的树、同样的 repo 仓片、同样的「能力 / 协议」五行 + 一句灰底说明、同样的发布历史 / 引用 / 探针。固定出厂默认皮，皮开关对它不生效。差异就拿它当尺子量。</span></div>
+    </div>
+  </div>
+
+  <div class="note warn">
+    <h3>顺手抓到的一个真 bug<span class="x">与摆法无关，先记着</span></h3>
+    <p><b>手动停止被写成「加载失败」。</b><code>ext_rows</code>（<code>resources.rs:851-869</code>）只把
+      <code>state == running</code> 判成启用中，其余一律 <code>Failed</code>。于是 <code>state=disabled</code>、
+      没有 error 的「我按了停止」，显示成「加载失败」+「进程层故障」。</p>
+    <p>建议：<code>Failed</code> 拆成<b>崩溃（有 error）</b>与<b>已停止（无 error）</b>两档，后者用灰色、文案「已停止」。
+      切到镜头「手动停止」看现场。</p>
+    <p style="margin-top:10px"><b>镜头</b></p>
+    <div class="shots" id="shots"></div>
+  </div>
+</div>
+
+<script>
+/* ══════════ 数据（一份，六案 + 八镜头共用） ══════════ */
+const KERNELS = {
+  p4: { protocol:4, version:'0.1.50', build:'be6fb49d' },
+  p3: { protocol:3, version:'0.1.42', build:'51fa761b' },
+};
+let kernel = { ...KERNELS.p4 };
+let reloadStamp = null;
+
+const EXT = [
+  { n:'tool-journal', cat:'工具', type:'on', p:4, st:'running', pid:4821, loaded:true, draft:1,
+    sum:'按工具调用追加 JSONL 日志', caps:'hooks 1 · tools 2', eff:'3/3' },
+  { n:'combo-panel', cat:'工具', type:'on', p:4, st:'running', pid:4830, loaded:true, draft:2,
+    sum:'多条工具一次调用，结果并排', caps:'hooks 0 · tools 1 · tasks 1', eff:'2/2' },
+  { n:'section-demo', cat:'段', type:'on', p:4, st:'running', pid:4834, loaded:true, draft:0,
+    sum:'会话尾部的午后摘要段', caps:'sections 1', eff:'1/1' },
+  { n:'nameplate', cat:'界面', type:'on', p:3, st:'running', pid:4844, loaded:true, draft:0,
+    sum:'按会话标题自动起名牌', caps:'hooks 1', eff:'0/1',
+    err:'handshake rejected: extension declares PROTOCOL 3, kernel speaks 4 — rebuild required' },
+  { n:'silent-one', cat:'工具', type:'on', p:null, st:'running', pid:4847, loaded:true, draft:0,
+    sum:'清单里没写 protocol 的那条', caps:'tools 1', eff:'1/1' },
+  { n:'weather', cat:'工具', type:'invalid', p:4, st:'crashed', pid:null, loaded:true, draft:0,
+    sum:'按需查天气并画趋势', caps:'tools 1', eff:'0/1',
+    err:'spawn: read /var/lib/nous/artifacts/weather.json: No such file or directory' },
+  { n:'handle-demo', cat:'示例', type:'on', p:4, st:'disabled', pid:null, loaded:true, draft:0,
+    sum:'示例段 · 手动停止', caps:'sections 1', eff:'0/1' },
+  { n:'nous', cat:'核心', type:'on', p:4, st:'running', pid:4801, loaded:true, draft:0, core:true,
+    sum:'内核自己的会话与工具面', caps:'hooks 2 · tools 3 · tasks 1', eff:'6/6' },
+  { n:'skills', cat:'核心', type:'on', p:4, st:'running', pid:4802, loaded:true, draft:0, core:true,
+    sum:'技能库装载与提示词注入', caps:'hooks 1', eff:'1/1' },
+  { n:'prompts', cat:'核心', type:'on', p:4, st:'running', pid:4803, loaded:true, draft:0, core:true,
+    sum:'提示词仓库与默认值', caps:'hooks 1', eff:'1/1' },
+  { n:'legacy-js', cat:'旧插件', type:'legacy-js', p:null, st:'crashed', pid:null, loaded:false, draft:0,
+    sum:'TS 时代的 JS 插件 · index.js', caps:'—', eff:'—',
+    err:'批量装载不了：新运行时只 spawn 原生进程扩展，需按 nous-ext-sdk 重写' },
+  { n:'demo-tool', cat:'工具', type:'absent', p:4, st:null, pid:null, loaded:false, draft:0,
+    sum:'仓库里有、本机没装', caps:'tools 1', eff:'—' },
+  { n:'old-scraper', cat:'工具', type:'on', p:4, st:'disabled', pid:null, loaded:false, draft:0, archived:true,
+    sum:'旧抓取器 · 在 .archive/ 里', caps:'tools 1', eff:'—' },
+  { n:'prompt-lint', cat:'工具', type:'on', p:4, st:'disabled', pid:null, loaded:false, draft:0, archived:true,
+    sum:'提示词静态检查 · 在 .archive/ 里', caps:'sections 1', eff:'—' },
+];
+
+/* 档位：与 Rust ext_rows 同序（core → legacy → absent → invalid → 不兼容 → running → 其余无效） */
+const LABEL = {
+  on:'启用中', off:'本机没装', failed:'加载失败', builtin:'内置', variant:'变体',
+  archived:'已归档', legacy:'待重写（旧 JS）', rebuild:'需重编', stopped:'已停止',
+};
+const TONE = { on:'ok', failed:'bad', legacy:'bad', rebuild:'warn', stopped:'off',
+  off:'off', builtin:'off', archived:'off', variant:'off' };
+
+function kindOf(e){
+  if (e.core) return 'builtin';
+  if (e.type === 'legacy-js') return 'legacy';
+  if (e.type === 'absent') return 'off';
+  if (e.archived) return 'archived';
+  if (e.type === 'invalid') return 'failed';
+  if (e.p != null && e.p !== kernel.protocol) return 'rebuild';
+  if (e.st === 'running') return 'on';
+  if (e.st === 'disabled') return 'stopped';      // 建议档（现状 Rust 会算 failed）
+  return 'failed';
+}
+function compat(e){
+  if (e.p == null || kernel.protocol == null) return null;
+  return e.p === kernel.protocol;
+}
+const STATE_CN = { running:'运行中', crashed:'已崩溃', disabled:'已停止' };
+const stCn = e => e.st ? (STATE_CN[e.st] || e.st) : '—';
+
+/* ══════════ 状态 ══════════ */
+let plan = '1', dens = 'std', skin = 'light';
+let sel = 'nameplate', filter = null, q = '', probe = null, toastT = null;
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const find = n => EXT.find(e => e.n === n);
+function toast(m){
+  // 案 07 是整窗重画，它有自己的 toast 节点（重画不丢）—— 别往被隐藏的那层里写
+  const t = plan === '7' ? $('#rtoast') : $('#toast');
+  if (!t) return;
+  t.textContent = m; t.classList.add('show');
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2200);
+}
+
+/* ══════════ 树 ══════════ */
+function renderTree(){
+  const c = {};
+  EXT.forEach(e => { const k = kindOf(e); c[k] = (c[k]||0)+1; });
+  const cats = [...new Set(EXT.map(e => e.cat))];
+  let h = `<div class="tgrp">类别</div>
+    <div class="trow ${filter===null?'on':''}" data-f="all">全部<span class="n">${EXT.length}</span></div>`;
+  cats.forEach(cat => {
+    h += `<div class="trow ${filter==='cat:'+cat?'on':''}" data-f="cat:${esc(cat)}">${esc(cat)}<span class="n">${EXT.filter(e=>e.cat===cat).length}</span></div>`;
+  });
+  h += `<div class="tgrp">状态</div>`;
+  [['on','ok'],['rebuild','warn',1],['stopped','off',1],['failed','bad'],['legacy','bad'],
+   ['builtin','off'],['archived','off'],['off','off']].forEach(([k,tone,isNew]) => {
+    h += `<div class="trow ${filter==='st:'+k?'on':''}" data-f="st:${k}">
+      <span class="dot ${tone}"></span>${LABEL[k]}${isNew?'<span class="tag9">新</span>':''}
+      <span class="n">${c[k]||0}</span></div>`;
+  });
+  h += `<div class="trow" data-f="trash"><span class="dot off"></span>垃圾站<span class="n">2</span></div>`;
+  $('#tree').innerHTML = h;
+  $('#tree').querySelectorAll('.trow[data-f]').forEach(el => el.onclick = () => {
+    const f = el.dataset.f;
+    if (f === 'trash') { toast('垃圾站是既有页（Desk#68），A9 不动'); return; }
+    filter = f === 'all' ? null : f; renderAll();
+  });
+}
+
+/* ══════════ 列表 ══════════ */
+function visible(){
+  let l = EXT;
+  if (filter?.startsWith('st:')) l = l.filter(e => kindOf(e) === filter.slice(3));
+  if (filter?.startsWith('cat:')) l = l.filter(e => e.cat === filter.slice(4));
+  if (q.trim()) { const s = q.trim().toLowerCase();
+    l = l.filter(e => (e.n + ' ' + e.sum).toLowerCase().includes(s)); }
+  return l;
+}
+function renderRows(){
+  const l = visible();
+  $('#cnt').textContent = l.length;
+  if (!l.length) { $('#rows').innerHTML = `<div class="empty">这个筛选下没有条目。</div>`; return; }
+  $('#rows').innerHTML = l.map(e => {
+    const k = kindOf(e);
+    return `<div class="row ${e.n===sel?'on':''}" data-n="${esc(e.n)}">
+      <div class="rtop"><span class="rname">${esc(e.n)}</span>
+        <span class="rend">${e.draft>0?`<span class="pend">${e.draft} 处待发布</span>`:''}
+        <span class="chip ${TONE[k]}">${LABEL[k]}</span></span>
+      </div>
+      <div class="sum">${esc(e.sum)}</div>
+    </div>`;
+  }).join('');
+  $('#rows').querySelectorAll('.row').forEach(r => r.onclick = () => {
+    sel = r.dataset.n; probe = null; renderAll();
+  });
+}
+
+/* ══════════ 详情：六种「诊断块」 ══════════ */
+function verdictLine(e, k){
+  const t = TONE[k];
+  const msg = {
+    rebuild: `协议不兼容：清单声明 <b>PROTOCOL ${e.p}</b>，内核只认 <b>PROTOCOL ${kernel.protocol}</b> —— 需重编后重载才生效`,
+    failed:  e.err ? `进程层故障：${esc(e.err)}` : '进程层故障：这一轮没跑起来',
+    stopped: '已停止（手动）：不是故障，点「启动」就回来',
+    on:      `定义已发布且兼容 · 进程运行中${e.pid?`（pid ${e.pid}）`:''} · 生效 ${e.eff}`,
+    legacy:  'TS 时代的 JS 插件，新运行时装不了 —— 需按 nous-ext-sdk 重写',
+    archived:'在 .archive/ 里，别人也看不见 —— 恢复或真删',
+    off:     '仓库里有、本机没装 —— 装上才有进程',
+    builtin: '核心扩展，引擎自己要跑 —— 改得动，删不得',
+  }[k] || '';
+  return { tone: t, msg };
+}
+function diagRows(e){
+  const t = TONE[kindOf(e)];
+  return [
+    ['进程', `${esc(stCn(e))}${e.pid?` · pid ${e.pid}`:''}`, 'mono'],
+    ['装载', e.loaded ? '清单已装载' : '没装载', ''],
+    ['协议', e.p == null ? '未声明（不猜）' : `P${e.p} / 内核 ${kernel.protocol == null ? '未声明' : 'P'+kernel.protocol}`, 'mono'],
+    ['兼容', compat(e) === null ? '—（没声明，不猜）' : (compat(e) ? '同代' : '不兼容'), 'mono'],
+    ['生效', e.eff, 'mono'],
+    ['声明', e.caps || '—', 'mono'],
+  ];
+}
+function blockDiag(e, k){
+  const v = verdictLine(e, k);
+  const rows = diagRows(e);
+  switch (plan) {
+    /* 01 一行结论 + 可展开诊断 */
+    case '1':
+      return `<div class="p1">
+        <div class="line">
+          <span class="verdict ${v.tone}"><span class="dot ${v.tone}"></span><span class="txt">${v.msg}</span></span>
+          <button class="link" data-diag="1">诊断 ⌄</button>
+        </div>
+        <div class="diag" id="diag" hidden>
+          ${rows.map(([k2,v2,cls]) => `<div class="kvline"><span class="k">${k2}</span><span class="v ${cls}">${v2}</span></div>`).join('')}
+        </div>
+      </div>`;
+    /* 02 三格状态条 */
+    case '2':
+      return `<div class="p2">
+        <div class="strip">
+          <div class="cell"><div class="k">进程</div>
+            <div class="v"><span class="dot ${v.tone}"></span>${esc(stCn(e))}</div>
+            <div class="sub">${e.pid?`pid ${e.pid}`:'无 pid'}</div></div>
+          <div class="cell"><div class="k">协议</div>
+            <div class="v mono">${e.p==null?'未声明':'P'+e.p}</div>
+            <div class="sub">${kernel.protocol==null?'内核未声明':'内核 P'+kernel.protocol}</div></div>
+          <div class="cell"><div class="k">生效</div>
+            <div class="v mono">${e.eff}</div>
+            <div class="sub">${esc(e.caps || '—')}</div></div>
+        </div>
+        <div class="line"><span class="dot ${v.tone}"></span><span class="txt">${v.msg}</span></div>
+      </div>`;
+    /* 03 两行表 */
+    case '3':
+      return `<div class="p3">
+        <div class="kv2">
+          ${[['进程', `${esc(stCn(e))}${e.pid?` · pid ${e.pid}`:''}`, 'mono'],
+             ['协议', e.p==null?'未声明':`P${e.p} / 内核 ${kernel.protocol==null?'—':'P'+kernel.protocol}`, 'mono'],
+             ['装载', e.loaded?'已装载':'没装载', ''],
+             ['生效', e.eff, 'mono']].map(([k2,v2,cls]) =>
+            `<div class="cell"><div class="k">${k2}</div><div class="v ${cls}">${v2}</div></div>`).join('')}
+        </div>
+        <div class="line"><span class="dot ${v.tone}"></span>${v.msg}</div>
+      </div>`;
+    /* 05 只在有问题时出现 */
+    case '5': {
+      if (k === 'on' || k === 'builtin') return `<div class="quiet">定义与进程一致 · 没有需要你看的诊断</div>`;
+      const bad = (k === 'failed' || k === 'legacy');
+      const go = k === 'rebuild' ? `<button class="act" data-go="doc">重编指引</button>`
+               : k === 'failed' ? `<button class="act dgr" data-go="reload">重载注册表</button>`
+               : '';
+      return `<div class="banner ${bad?'bad':''}">
+        <span class="i">${bad?'!':'!'}</span>
+        <div class="body">${v.msg}
+          <button class="link" data-diag="1" style="margin-left:6px">诊断 ⌄</button>
+          <div class="diag" id="diag" hidden>
+            ${diagRows(e).map(([k2,v2,cls]) => `<div class="kvline"><span class="k">${k2}</span><span class="v ${cls}">${v2}</span></div>`).join('')}
+          </div>
+        </div>
+        ${go ? `<div class="go2">${go}</div>` : ''}
+      </div>`;
+    }
+    /* 06 三行摘要卡 */
+    case '6':
+      return `<div class="card">
+        <div class="l"><span class="k">定义</span>
+          <span class="v">${e.p==null?'未声明':`PROTOCOL ${e.p}`} · 内核 ${kernel.protocol==null?'—':'P'+kernel.protocol}</span>
+          <span class="badge"><span class="chip ${v.tone}">${compat(e)===null?'不判':(compat(e)?'同代':'不兼容')}</span></span></div>
+        <div class="l"><span class="k">进程</span>
+          <span class="v"><span class="dot ${v.tone}" style="margin-right:6px"></span>${esc(stCn(e))}${e.pid?` · pid ${e.pid}`:''}${e.loaded?' · 已装载':' · 未装载'}</span></div>
+        <div class="l"><span class="k">生效</span>
+          <span class="v">${e.eff} · ${esc(e.caps || '—')}</span></div>
+      </div>`;
+  }
+  return '';
+}
+
+/* ══════════ 既有段：历史 / 引用 / 探针 ══════════ */
+function secHist(e, k){
+  if (k === 'legacy' || k === 'archived') {
+    return `<div class="sec"><h4>发布历史<span class="c">Desk#67</span></h4>
+      <div class="quiet">这一档没有发布历史</div></div>`;
+  }
+  return `<div class="sec"><h4>发布历史<span class="c">Desk#67</span><span class="r"><button class="link">全部 4 版</button></span></h4>
+    <div class="hist">
+      <div class="hrow"><span class="v">v0.4.1</span>当前 · 已发布<span class="w">12-03</span></div>
+      <div class="hrow"><span class="v">v0.4.0</span>加 pid 观测<span class="w">11-28</span></div>
+      <div class="hrow"><span class="v">v0.3.9</span>修握手超时<span class="w">11-21</span></div>
+    </div></div>`;
+}
+function secRefs(e){
+  const n = e.n === 'tool-journal' ? 3 : (e.n === 'combo-panel' ? 1 : 0);
+  if (!n) return `<div class="sec"><h4>引用<span class="c">Desk#42</span></h4>
+    <div class="quiet">没有会话或触发器在用它</div></div>`;
+  const items = e.n === 'tool-journal'
+    ? [['触发器','每日 09:00 汇总','每 09:00'],['触发器','盘满告警','每 30min'],['会话','11-30 修触发器','今天']]
+    : [['会话','12-02 猫线','今天']];
+  return `<div class="sec"><h4>引用 · ${n} 处<span class="c">Desk#42</span></h4>
+    ${items.map(([k,nm,m]) => `<div class="ref"><span class="k">${k}</span>${esc(nm)}<span class="m">${m}</span></div>`).join('')}</div>`;
+}
+const STEPS = ['manifest','spawn','握手','invoke','teardown'];
+function secProbe(e, k){
+  if (k === 'legacy') return '';
+  const can = k === 'on' || k === 'failed' || k === 'rebuild';
+  const cur = probe && probe.n === e.n ? probe : null;
+  let log = `<span class="mut2">还没跑过 —— 发布前点一下，起不来就不用猜为什么</span>`;
+  if (cur) {
+    log = cur.done
+      ? STEPS.map((s,i) => i < cur.failAt ? `<div class="ok2">✓ ${s}</div>`
+          : i === cur.failAt ? `<div class="bad2">✗ ${s} — ${esc(cur.why)}</div>` : '').join('')
+        + (cur.failAt < STEPS.length
+            ? `<div class="bad2">= 挂在第 ${cur.failAt+1} 步，失败即停</div>`
+            : `<div class="ok2">= 全绿，620ms</div>`)
+      : STEPS.slice(0,cur.i).map(s => `<div class="ok2">✓ ${s}</div>`).join('')
+        + (cur.i < STEPS.length ? `<div class="run2">… ${STEPS[cur.i]}</div>` : '');
+  }
+  return `<div class="sec"><h4>探针<span class="c">Desk#43 · 只读</span></h4>
+    <div class="probe">
+      <div class="probe-hd">ext-probe<span class="sp"></span>
+        <button class="ghost" id="pr-run" ${can?'':'disabled'}>${cur?'重跑':'跑一次'}</button></div>
+      <div class="probe-log">${log}</div>
+    </div>
+    ${!can ? `<div class="quiet" style="margin-top:7px">这一档在本机没有进程可跑</div>` : ''}</div>`;
+}
+
+/* ══════════ 详情整页 ══════════ */
+function acts(e, k){
+  const draft = e.draft > 0 ? `<button class="act pri" id="a-pub">发布 ${e.draft} 处改动</button>` : '';
+  const fileable = k !== 'archived' && k !== 'legacy';
+  const edit = fileable ? `<button class="act">编辑</button>` : '';
+  const start = k === 'stopped' ? `<button class="act pri" id="a-start">启动</button>` : '';
+  const stop = k === 'on' ? `<button class="act">停止</button>` : '';
+  const un = ['on','failed','rebuild','off'].includes(k) ? `<button class="act dgr">卸载</button>` : '';
+  const arch = ['on','off','stopped'].includes(k) ? `<button class="act">归档</button>` : '';
+  const back = k === 'archived' ? `<button class="act">恢复</button><button class="act dgr">真删</button>` : '';
+  return draft + edit + start + stop + un + arch + back;
+}
+function renderDetail(){
+  const d = $('#detail');
+  const e = find(sel);
+  if (!e) { d.innerHTML = `<div class="dbody"><div class="quiet">选一行看详情</div></div>`; return; }
+  const k = kindOf(e);
+  const v = verdictLine(e, k);
+
+  const head = `<div class="dhead">
+    <div class="dtitle">
+      <span class="dname">${esc(e.n)}</span>
+      <span class="chip ${TONE[k]}">${LABEL[k]}</span>
+      ${e.core ? `<span class="chip off">核心</span>` : ''}
+      ${e.draft>0 ? `<span class="chip warn">${e.draft} 处未发布</span>` : ''}
+    </div>
+    <div class="dsub">ext:${esc(e.n)} · ${esc(e.cat)}</div>
+    <div class="dacts">${acts(e, k)}</div>
+  </div>`;
+
+  const summary = `<div>
+    <div class="kvline"><span class="k">摘要</span><span class="v">${esc(e.sum)}</span></div>
+    ${plan !== '6' ? `<div class="kvline"><span class="k">类别</span><span class="v">${esc(e.cat)}</span></div>` : ''}
+  </div>`;
+
+  const diag = blockDiag(e, k);
+
+  if (plan === '4') {
+    d.innerHTML = head + `<div class="dbody ${dens==='tight'?'tight':dens==='loose'?'loose':''}">
+      <div class="split">
+        <div class="main">${summary}${secHist(e,k)}${secRefs(e)}${secProbe(e,k)}</div>
+        <div class="rail-d">
+          ${diagRows(e).map(([k2,v2,cls]) =>
+            `<div class="rrow"><div class="k">${k2}</div><div class="v">${v2}</div></div>`).join('')}
+          <div class="rrow" style="padding-top:9px;border-bottom:0">
+            <div class="v" style="font-family:var(--font);color:var(--${v.tone==='ok'?'accent-fg':v.tone==='warn'?'amber-fg':v.tone==='bad'?'danger-fg':'muted'})">${v.msg.replace(/<[^>]+>/g,'')}</div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  } else {
+    d.innerHTML = head + `<div class="dbody ${dens==='tight'?'tight':dens==='loose'?'loose':''}">
+      ${summary}${diag}${secHist(e,k)}${secRefs(e)}${secProbe(e,k)}
+    </div>`;
+  }
+
+  /* 接线 */
+  const run = d.querySelector('#pr-run');
+  if (run) run.onclick = () => startProbe(e);
+  const pub = d.querySelector('#a-pub');
+  if (pub) pub.onclick = () => { e.draft = 0; renderAll(); toast('已发布 · ' + e.n); };
+  const st = d.querySelector('#a-start');
+  if (st) st.onclick = () => { e.st = 'running'; e.pid = 4850; renderAll(); toast('已启动 · pid 4850'); };
+  d.querySelectorAll('[data-diag]').forEach(b => b.onclick = () => {
+    const el = d.querySelector('#diag'); el.hidden = !el.hidden;
+    b.textContent = el.hidden ? '诊断 ⌄' : '诊断 ⌃';
+  });
+  d.querySelectorAll('[data-go]').forEach(b => b.onclick = () => {
+    if (b.dataset.go === 'reload') doReload();
+    else toast('重编指引：按 nous-ext-sdk 重新编译，再 ⋯ → 重载');
+  });
+}
+
+/* ══════════ 探针 ══════════ */
+function startProbe(e){
+  const k = kindOf(e);
+  if (!['on','failed','rebuild'].includes(k)) { toast('这一档在本机没有进程可跑'); return; }
+  const failAt = e.n === 'weather' ? 1 : STEPS.length;
+  probe = { n: e.n, i: 0, done: false, failAt, why: e.err || '' };
+  repaintDetail();
+  const tick = () => {
+    if (!probe || probe.done) return;
+    probe.i++;
+    if (probe.i > probe.failAt) { probe.done = true; repaintDetail(); return; }
+    repaintDetail(); setTimeout(tick, 200);
+  };
+  setTimeout(tick, 220);
+}
+
+/* ══════════ reload ══════════ */
+function doReload(){
+  $('#menu').classList.remove('show');
+  const np = find('nameplate'); if (np) np.pid = (np.pid || 4844) + 17;
+  const sd = find('section-demo'); if (sd) sd.eff = '1/1';
+  reloadStamp = 'reloaded';
+  renderAll();
+  toast('注册表已发布 · caps 重探一次 · Desk 没重启');
+}
+
+
+/* ══════════════════════════════════════════════════════════
+   案 07 · 真实 Desk 还原
+   数值全部照 crates/nousdesk：theme.rs 的 Palette::DEFAULT + resources.rs /
+   app.rs / railway 的 px/fs 字面量（density=1.0、type_scale=1.0）。
+   ══════════════════════════════════════════════════════════ */
+const RAIL_SVG = {
+  CHATS: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5.4 8.4a6.6 6.6 0 0 1 13.2 0v7.2a3.6 3.6 0 0 1-3.6 3.6H9a3.6 3.6 0 0 1-3.6-3.6V8.4Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9.6" cy="11.6" r="1.05" fill="currentColor"/><circle cx="14.2" cy="11.6" r="1.05" fill="currentColor"/><path d="M9.4 15.6h5.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" opacity="0.6"/><path d="M20.2 10.6h1.6v3.4h-1.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.75"/></svg>`,
+  TEMPLATES: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="6.4" y="6.4" width="11.2" height="11.2" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M4.5 9.20H6.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M17.6 9.20H19.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 12.00H6.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M17.6 12.00H19.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 14.80H6.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M17.6 14.80H19.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></svg>`,
+  TRIGGERS: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="6.4" cy="12" r="2.6" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M10.4 8.2a5.4 5.4 0 0 1 0 7.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/><path d="M13.6 6a9 9 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" opacity="0.7"/><path d="M16.8 3.8a12.6 12.6 0 0 1 0 16.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" opacity="0.45"/></svg>`,
+  RESOURCES: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3.6" width="16" height="16.8" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M4 9.2h16M4 14.8h16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6.6" cy="6.4" r="0.75" fill="currentColor"/><circle cx="6.6" cy="12" r="0.75" fill="currentColor"/><circle cx="6.6" cy="17.6" r="0.75" fill="currentColor"/><path d="M10 6.4h7M10 12h7M10 17.6h4.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/></svg>`,
+  ELEMENTS: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="9" r="4.0" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="9" cy="9" r="2.25" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12.90 9.00L14.25 9.00" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M11.43 12.05L12.27 13.10" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.13 12.80L7.83 14.12" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M5.49 10.69L4.27 11.28" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M5.49 7.31L4.27 6.72" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.13 5.20L7.83 3.88" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M11.43 5.95L12.27 4.90" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M15.4 12.6 19.4 16.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="20.4" cy="17.6" r="2.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M16.6 14 18 12.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" opacity="0.6"/><path d="M6.4 18.4 8.6 20.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" opacity="0.5"/><circle cx="5.4" cy="17.4" r="0.9" fill="currentColor"/></svg>`,
+  DATA: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.4c4.6 0 8.2 1.3 8.2 3s-3.6 3-8.2 3-8.2-1.3-8.2-3 3.6-3 8.2-3Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.8 6.4v11.2c0 1.7 3.6 3 8.2 3s8.2-1.3 8.2-3V6.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.8 12c0 1.7 3.6 3 8.2 3s8.2-1.3 8.2-3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+};
+const GH_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="M12 2C6.48 2 2 6.58 2 12.25c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.48v-1.7c-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.63.07-.62.07-.62 1 .07 1.53 1.06 1.53 1.06.89 1.57 2.34 1.12 2.91.85.09-.66.35-1.12.63-1.38-2.22-.26-4.55-1.14-4.55-5.06 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.4 9.4 0 0 1 5 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.93-2.34 4.8-4.57 5.05.36.32.68.94.68 1.9v2.82c0 .27.18.58.69.48A10.02 10.02 0 0 0 22 12.25C22 6.58 17.52 2 12 2Z"/></svg>`;
+
+/* 真实档位的叫法与颜色（ExtKind::label / color，逐字） */
+const RL = {
+  on:      ['启用中',            '#07c160'],
+  off:     ['本机没装',          '#999999'],
+  failed:  ['加载失败',          '#d32f2f'],
+  builtin: ['内置',              '#999999'],
+  variant: ['变体',              '#999999'],
+  archived:['已归档',            '#999999'],
+  legacy:  ['待重写（旧 JS）',    '#d32f2f'],
+  rebuild: ['需重编（协议不兼容）','#c77700'],
+};
+/* 真实实现里 state=disabled 落进 Failed（就是那条 bug），这里照实画 */
+function realKind(e){
+  if (e.core) return 'builtin';
+  if (e.type === 'legacy-js') return 'legacy';
+  if (e.type === 'absent') return 'off';
+  if (e.archived) return 'archived';
+  if (e.type === 'invalid') return 'failed';
+  if (e.p != null && e.p !== kernel.protocol) return 'rebuild';
+  if (e.st === 'running') return 'on';
+  return 'failed';
+}
+const realState = e => ({running:'运行中',crashed:'已崩溃',disabled:'已禁用'}[e.st] || e.st || '—');
+const realCats = () => [...new Set(EXT.map(e => e.cat))];
+
+function paintReal(){
+  const el = $('#mreal');
+  const e = find(sel) || EXT[0];
+  const k = realKind(e);
+
+  /* ── 图标条：RailIcon 原 SVG，40×40、22px、gap 6、py 10 ── */
+  const rail = `<div class="rail real">
+    ${['CHATS','TEMPLATES','TRIGGERS','RESOURCES','ELEMENTS','DATA'].map((n,i) =>
+      `<div class="rb ${n==='RESOURCES'?'on':''}" title="${n.toLowerCase()}">${RAIL_SVG[n]}</div>`).join('')}
+    <div style="flex:1"></div>
+    <div class="rb" title="更多"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></div>
+  </div>`;
+
+  /* ── 树：段 pill（flex1 py7 fs12）+ scope（实心 accent）+ 类别 + 六个固定档 + 垃圾站 ── */
+  const c = {}; EXT.forEach(x => { const kk = realKind(x); c[kk] = (c[kk]||0)+1; });
+  const catRows = realCats().map(cat =>
+    `<div class="catrow" data-rcat="${esc(cat)}">${esc(cat)}<span class="n">${EXT.filter(x=>x.cat===cat).length}</span></div>`).join('');
+  const fixed = [['on','启用中'],['failed','加载失败'],['legacy','待重写'],['builtin','内置'],['variant','变体'],['archived','已归档']]
+    .map(([kk,label]) => `<div class="catrow" data-rst="${kk}">${label}<span class="n">${c[kk]||0}</span></div>`).join('');
+  const tree = `<div class="tree real">
+    <div class="tree-hd">资源</div>
+    <div class="segs"><button class="seg">技能  6</button><button class="seg">提示词  7</button>
+      <button class="seg on">扩展  ${EXT.length}</button></div>
+    <div class="scope"><button class="on">系统</button><button>类别</button></div>
+    <div class="tree-body">${catRows}${fixed}
+      <div class="catrow" data-rtrash="1">垃圾站<span class="n">2</span></div></div>
+  </div>`;
+
+  /* ── 列表：px12 py8、名字 12.5 + chip 10（草稿时 chip 换成待发布链接）、摘要 11 ── */
+  const rows = EXT.map(x => {
+    const kk = realKind(x), [label, color] = RL[kk];
+    const tail = x.draft > 0
+      ? `<span class="pend">${x.draft} 处待发布 ›</span>`
+      : `<span class="chip" style="color:${color}">${label}</span>`;
+    return `<div class="row ${x.n===sel?'on':''}" data-rn="${esc(x.n)}">
+      <div class="rtop"><span class="rname">${esc(x.n)}</span><span class="rend">${tail}</span></div>
+      <div class="sum">${esc(x.sum)}</div></div>`;
+  }).join('');
+
+  const plaque = `<div class="plaque">
+    <div class="pt">
+      <div class="gh">${GH_SVG}</div>
+      <div style="min-width:0">
+        <div class="nm">Nous-extensions</div>
+        <div class="meta"><span class="br">feat/ext-registry</span>
+          <span class="dot2">·</span><span class="n">3 处待发布</span></div>
+      </div>
+    </div>
+    <div class="path"><span>/opt/Nous-extensions</span><span class="copy">COPY</span></div>
+  </div>`;
+
+  const list = `<div class="list real">
+    <div class="lh"><span class="t">扩展</span><span style="flex:1"></span>
+      <button class="newbtn">+ 新建</button>
+      <button class="selbtn">▣ 选择</button>
+      <button class="morebtn" id="rmore">⋯</button></div>
+    <div class="search"><span>⌕</span><input id="rq" placeholder="搜扩展：名字 / 摘要 / 正文" spellcheck="false"><span class="n" id="rcnt">${EXT.length}</span></div>
+    <div class="rows">${rows}</div>
+    ${plaque}
+  </div>`;
+
+  /* ── 详情：17px 标题 + `扩展:名字` + 动作行 → kv 类别/归属/摘要 → 能力/协议块
+        → 该档位的一句话 → 发布历史 → 引用 → 探针（全照 render_detail 的顺序）── */
+  const fb = !['archived','legacy','variant','off'].includes(k);
+  let acts = '';
+  if (fb) acts += `<button class="act pri">编辑</button>`;
+  if (k === 'archived') acts += `<button class="act">恢复</button><button class="act dgr">真删</button>`;
+  else {
+    if (!['builtin','legacy','variant','archived'].includes(k))
+      acts += `<button class="act">改类别</button><button class="act">${k==='off'?'安装':'卸载'}</button>`;
+    if (k === 'on') acts += `<button class="act">归档</button>`;
+  }
+  if (!acts) acts = `<span class="quiet" style="font-size:11.5px">这一档没有可执行的动作</span>`;
+
+  const compat = (e.p == null || kernel.protocol == null) ? null : (e.p === kernel.protocol);
+  const kernelTxt = kernel.protocol == null ? '未声明' : `PROTOCOL ${kernel.protocol}`;
+  const capRows = [
+    ['协议', `${e.p == null ? '未声明' : 'PROTOCOL '+e.p}（内核 ${kernelTxt}）`],
+    ['兼容', compat === null ? '—（引擎没声明，不猜）' : (compat ? '同代' : '不兼容 —— 需重编')],
+    ['状态', realState(e)],
+    ['进程', e.pid == null ? '无 pid（没跑起来）' : `pid ${e.pid}（活着）`],
+    ['装载', e.loaded ? '清单已装载' : '没装载'],
+  ];
+  let concl = '';
+  if (k === 'rebuild') concl = '协议不兼容：这条扩展声明 PROTOCOL ' + e.p + '、内核只支持 ' + kernel.protocol +
+    ' —— hooks / tasks / sections 不会生效，装得再好也跑不了。按 nous-ext-sdk 重编后重载注册表（capabilities 重探，不重启 Desk）。';
+  else if (k === 'failed' && e.st && e.loaded && k !== 'legacy') concl = '进程层故障：定义已发布且协议兼容，但这一轮没跑起来 —— gate 类扩展 fail-closed 拦工具，section 类只影响段，不拖死整轮。错误原文见清单 error。';
+  else if (k === 'on') concl = '定义已发布且兼容：进程运行中 —— hooks / sections 按声明生效。';
+
+  let kindNote = '';
+  if (k === 'archived') kindNote = '在 .archive/ 里 —— 别人也看不见。「恢复」把它搬回仓库并提交，「真删」会一起提交删掉。';
+  else if (k === 'builtin') kindNote = '核心扩展（nous / skills / prompts）引擎自己要跑 —— 卸载会被 403 挡回来；它们在仓库里，改得动，删不得。';
+  else if (k === 'legacy') kindNote = 'TS 时代的 JS 插件（index.js + defineExtension）—— 新运行时只装载原生进程扩展，改清单也跑不起来；需按 nous-ext-sdk 重写。';
+  else kindNote = '装 / 卸 / 归档是三件不同的事；核心三条（nous / skills / prompts）卸载会被引擎 403 挡回来。';
+
+  const hist = k === 'on'
+    ? `<div class="rsec"><h4>发布历史<span class="r">全部 3 版 ›</span></h4>
+        <div class="hrow cur"><span class="v">v0.4.1</span><span class="chipc">当前</span><span style="font-size:11.5px">按会话标题自动起名牌</span><span class="w">12-03</span></div>
+        <div class="hrow"><span class="v">v0.4.0</span><span style="font-size:11.5px">加 pid 观测</span><span class="w">11-28</span></div>
+        <div class="hrow"><span class="v">v0.3.9</span><span style="font-size:11.5px">修握手超时</span><span class="w">11-21</span></div>
+        <div class="hnote">发布是一次 git commit —— 只有私库里的扩展才有得回滚。</div></div>`
+    : `<div class="rsec"><h4>发布历史</h4>
+        <div style="font-size:11.5px;color:#999">这条不在私库里（内置 / 本机没装 / 加载失败），没有历史可回。</div></div>`;
+
+  const refN = e.n === 'tool-journal' ? 3 : (e.n === 'combo-panel' ? 1 : 0);
+  const refs = refN
+    ? `<div class="rsec"><h4>引用 · ${refN} 处</h4>
+        ${(e.n === 'tool-journal'
+          ? [['trg','触发器','每日 09:00 汇总','每 09:00'],['trg','触发器','盘满告警','每 30min'],['ses','会话','11-30 修触发器','今天']]
+          : [['ses','会话','12-02 猫线','今天']]).map(([cc,kk,nm,m]) =>
+          `<div class="refrow"><span class="k ${cc}">${kk}</span>${esc(nm)}<span class="m">${m}</span></div>`).join('')}
+      </div>`
+    : `<div class="rsec"><h4>引用</h4><div style="font-size:11.5px;color:#999">没有会话或触发器在用它</div></div>`;
+
+  const canProbe = k === 'on';
+  const cur = probe && probe.n === e.n ? probe : null;
+  let plog = '— 还没跑过。发布前点一下：起不来就不用猜为什么。';
+  if (cur) {
+    plog = cur.done
+      ? STEPS.map((st,i) => i < cur.failAt ? `<div style="color:#0a7a3f">✓ ${st}</div>`
+          : i === cur.failAt ? `<div style="color:#d32f2f">✗ ${st} — ${esc(cur.why)}</div>` : '').join('')
+        + (cur.failAt < STEPS.length ? `<div style="color:#d32f2f">= 挂在第 ${cur.failAt+1} 步，失败即停</div>`
+          : `<div style="color:#0a7a3f">= 全绿，620ms</div>`)
+      : STEPS.slice(0,cur.i).map(st => `<div style="color:#0a7a3f">✓ ${st}</div>`).join('')
+        + (cur.i < STEPS.length ? `<div style="color:#999">… ${STEPS[cur.i]}</div>` : '');
+  }
+  const probeSec = k === 'legacy' ? '' : `<div class="rsec"><h4>探针</h4>
+      <div class="probe2">
+        <div class="hd">探针（ext-probe，只读 · 不进会话记录）<span style="flex:1"></span>
+          <button class="run" id="rrun" ${canProbe?'':'disabled'}>${cur?'重跑':'跑一次'}</button></div>
+        <div class="log">${plog}</div>
+      </div></div>`;
+
+  const detail = `<div class="detail real">
+    <div class="dhead">
+      <div class="dtitle"><span class="dname">${esc(e.n)}</span></div>
+      <div class="dsub">扩展:${esc(e.n)}</div>
+      <div class="dacts">${acts}</div>
+    </div>
+    <div class="dbody">
+      <div>
+        <div class="kvline"><span class="k">类别</span><span class="v">${e.cat}</span></div>
+        <div class="kvline"><span class="k">归属</span><span class="v">${RL[k][0]}</span></div>
+        <div class="kvline"><span class="k">摘要</span><span class="v">${esc(e.sum)}</span></div>
+      </div>
+      <div>
+        <div class="cap-t">能力 / 协议</div>
+        ${capRows.map(([kk,vv]) => `<div class="kvline"><span class="k">${kk}</span><span class="v mono">${vv}</span></div>`).join('')}
+        ${concl ? `<div class="note">${concl}</div>` : ''}
+      </div>
+      <div class="note">${kindNote}</div>
+      ${hist}
+      ${refs}
+      ${probeSec}
+    </div>
+  </div>`;
+
+  el.innerHTML = rail + tree + list + detail;
+  el.style.display = 'flex';
+
+  /* 接线 */
+  el.querySelectorAll('.row').forEach(r => r.onclick = () => { sel = r.dataset.rn; probe = null; paintReal(); });
+  el.querySelectorAll('[data-rcat]').forEach(c2 => c2.onclick = () => toastR('按类别筛选 —— 真实页里它会过滤列表'));
+  el.querySelectorAll('[data-rst]').forEach(c2 => c2.onclick = () => toastR('按档位筛选 —— 真实页里它会过滤列表'));
+  el.querySelector('[data-rtrash]').onclick = () => toastR('垃圾站是另一页（Desk#68）');
+  el.querySelector('#rq').oninput = ev => {
+    const s = ev.target.value.trim().toLowerCase();
+    let shown = 0;
+    el.querySelectorAll('.row').forEach(r => {
+      const x = find(r.dataset.rn);
+      const hit = !s || (x.n + ' ' + x.sum).toLowerCase().includes(s);
+      r.style.display = hit ? '' : 'none';
+      if (hit) shown++;
+    });
+    el.querySelector('#rcnt').textContent = shown;
+  };
+  el.querySelector('.selbtn').onclick = () => {
+    const rows = el.querySelectorAll('.row');
+    const on = el.querySelector('.rows').classList.toggle('selmode');
+    el.querySelector('.selbtn').style.borderColor = on ? 'var(--accent)' : '';
+    el.querySelector('.selbtn').style.color = on ? 'var(--accent-fg)' : '';
+    toastR(on ? '选择模式：点行只勾选，底部会出现批量条' : '已退出选择模式');
+  };
+  el.querySelector('#rmore').onclick = ev => {
+    const old = el.querySelector('#rmenu'); if (old) { old.remove(); return; }
+    const m = document.createElement('div');
+    m.id = 'rmenu'; m.className = 'menu show';
+    m.style.cssText = 'position:absolute;top:88px;left:206px;z-index:26';
+    m.innerHTML = `<button id="rrm-reload">重载</button><hr style="border:0;border-top:1px solid #eee;margin:4px 2px"><button id="rrm-trash">垃圾站 2</button>`;
+    el.querySelector('.list').appendChild(m);
+    m.querySelector('#rrm-reload').onclick = () => { m.remove(); doReload(); };
+    m.querySelector('#rrm-trash').onclick = () => { m.remove(); toastR('垃圾站 · 既有页'); };
+  };
+  el.querySelectorAll('.act').forEach(b => b.onclick = () => {
+    if (b.textContent === '编辑') toastR('编辑 = 整页表单（资源页 View::Edit）');
+    if (b.textContent === '恢复') toastR('恢复：git mv 回仓库并提交');
+    if (b.textContent === '卸载') toastR('卸载 → 确认层 → 进垃圾站');
+    if (b.textContent === '归档') toastR('归档 → 确认层 → .archive/');
+    if (b.textContent === '改类别') toastR('改类别 = 就地输入框');
+  });
+  const run = el.querySelector('#rrun');
+  if (run) run.onclick = () => startProbe(e);
+  el.querySelector('.segs').querySelectorAll('.seg').forEach(s2 => s2.onclick = () => {
+    if (s2.textContent.indexOf('扩展') < 0) toastR('技能 / 提示词两段 —— 同一页的另外两段');
+  });
+}
+function toastR(m){
+  const t = document.querySelector('#rtoast');
+  if (!t) return;
+  t.textContent = m; t.classList.add('show');
+  clearTimeout(toastR._t); toastR._t = setTimeout(() => t.classList.remove('show'), 2100);
+}
+
+/* ══════════ 渲染 ══════════ */
+function renderAll(){
+  if (plan === '7') {
+    $('#mprose').style.display = 'none';
+    paintReal();
+    return;
+  }
+  $('#mreal').style.display = 'none';
+  $('#mprose').style.display = 'flex';
+  renderTree(); renderRows(); renderDetail();
+}
+/* 只重画详情（探针逐行刷新用）—— 案 07 要连列表一起画 */
+function repaintDetail(){ if (plan === '7') paintReal(); else renderDetail(); }
+
+/* ══════════ 交互 ══════════ */
+document.querySelectorAll('#plans .plan').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#plans .plan').forEach(x => x.classList.remove('on'));
+  b.classList.add('on'); plan = b.dataset.p; renderAll();
+});
+document.querySelectorAll('#skin button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#skin button').forEach(x => x.classList.remove('on'));
+  b.classList.add('on'); skin = b.dataset.v;
+  document.body.classList.toggle('dark', skin === 'dark');
+});
+document.querySelectorAll('#dens button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#dens button').forEach(x => x.classList.remove('on'));
+  b.classList.add('on'); dens = b.dataset.v; repaintDetail();
+});
+document.querySelectorAll('.seg').forEach(s => s.onclick = () => {
+  if (s.dataset.sec !== 'exts') { toast('技能 / 提示词两段 A9 不碰 —— 只是证明段 pill 是真的'); return; }
+});
+$('#q').oninput = ev => { q = ev.target.value; renderRows(); };
+$('#more').onclick = ev => {
+  const m = $('#menu'), r = ev.currentTarget.getBoundingClientRect(), w = $('#win').getBoundingClientRect();
+  m.style.left = (r.left - w.left - 108) + 'px';
+  m.style.top = (r.bottom - w.top + 6) + 'px';
+  m.classList.toggle('show');
+};
+$('#m-reload').onclick = doReload;
+$('#m-trash').onclick = () => { $('#menu').classList.remove('show'); toast('垃圾站 · 既有页，A9 不动'); };
+document.addEventListener('click', ev => {
+  if (!ev.target.closest('#menu') && !ev.target.closest('#more')) $('#menu').classList.remove('show');
+});
+
+/* ══════════ 镜头 ══════════ */
+const SHOTS = [
+  ['1','需重编','nameplate'],
+  ['2','进程崩溃','weather'],
+  ['3','手动停止','handle-demo'],
+  ['4','协议未声明','silent-one'],
+  ['5','旧 JS','legacy-js'],
+  ['6','老内核 P3','tool-journal'],
+  ['7','已归档','old-scraper'],
+  ['8','reload 后','section-demo'],
+];
+$('#shots').innerHTML = SHOTS.map(([i,t]) => `<button data-s="${i}">${i} · ${t}</button>`).join('');
+$('#shots').querySelectorAll('button').forEach(b => b.onclick = () => {
+  $('#shots').querySelectorAll('button').forEach(x => x.classList.remove('on'));
+  b.classList.add('on');
+  camera(b.dataset.s);
+});
+function camera(i){
+  probe = null; filter = null;
+  const rec = SHOTS.find(s => s[0] === i);
+  if (i === '6') { kernel = { ...KERNELS.p3 }; sel = 'tool-journal'; }
+  else if (i === '8') {
+    kernel = { ...KERNELS.p4 }; sel = 'section-demo';
+    const sd = find('section-demo'); sd.eff = '0/1';
+    renderAll(); setTimeout(doReload, 500); return;
+  } else { kernel = { ...KERNELS.p4 }; sel = rec[2]; }
+  renderAll();
+}
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape') { $('#menu').classList.remove('show'); }
+  const n = Number(ev.key);
+  if (n >= 1 && n <= 8) { const b = document.querySelector(`#shots button[data-s="${n}"]`); if (b) b.click(); }
+});
+document.querySelector('#shots button[data-s="1"]').classList.add('on');
+renderAll();
+</script>
+</body>
+</html>

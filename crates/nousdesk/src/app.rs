@@ -39,6 +39,12 @@ use crate::recent::Recent;
 
 pub(crate) mod scrollbar;
 
+/// 台账 / 摘要行里那些「点一下做一件事」的回调类型。
+///
+/// 写成别名是为了 `Option<...>` 能干净地穿过 `stop_group_head`：
+/// clippy 的 `type_complexity` 对裸 `Option<Box<dyn Fn(..)>>` 会报（基线不新增）。
+type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
 /// 窗口窄到这个宽度以下就不画「你问过的」目录列了 —— 让出来的宽度给聊天区。
 ///
 /// 图标条 60 + 会话列表 253 + 目录列 240 + 聊天区：960 时聊天区还剩 400 出头，
@@ -294,6 +300,17 @@ impl ListIndex {
     }
 }
 
+/// 聊天区底部那条红条（`turn_error`）：两种来源，重试语义不同。
+///
+/// - `Message`：这一轮生成失败 —— 重试 = 把上一条**原样**再发一遍（同锚重放）；
+/// - `Stop`（Desk-A5）：停止请求失败（网络 / HTTP）—— 重试 = **原样再发一次 abort**。
+///   引擎自己的幂等顶住重复（已有终态回同一个回执），Desk 不自造业务字段。
+#[derive(Debug, Clone)]
+enum TurnError {
+    Message(String),
+    Stop(String),
+}
+
 /// 最近一次「发出去的」那条消息（Desk#61）。
 ///
 /// 锚只在这里生成一次，之后**重发、重试、红条上的「重试」全部原样复用** ——
@@ -424,11 +441,14 @@ pub struct Desktop {
     /// **这一轮生成失败**（模型 400、task_failed、没答上来）：画在聊天区底部，
     /// 带「重试」。跟 `error`（连引擎失败、带「改哪个配置文件」提示）不是一条通道 ——
     /// 把「模型订阅过期」说成「连不上 + 去改配置」会把用户带到沟里（真踩过）。
-    turn_error: Option<String>,
+    ///
+    /// Desk-A5（#84）：停止失败也是这一条通道（`Stop` 变体，重试 = 原样再发一次
+    /// abort，**不新造业务字段** —— 引擎自己的幂等：已有终态回同一个回执）。
+    turn_error: Option<TurnError>,
     pub(crate) loading: bool,
     input: Entity<TextareaState>,
-    /// 正在生成的那条助手消息（流式）。
-    live: Option<String>,
+    /// 正在生成的那几条助手消息（流式；onYield 的多段各一条，#80）。
+    live_messages: Vec<crate::session_state::MessageState>,
     /// 共享给 tokio 任务的流式状态。
     live_state: Live,
     /// 有没有一条流正在跑，防止重复点火。
@@ -439,6 +459,32 @@ pub struct Desktop {
     pending: Option<Pending>,
     /// 静默幂等重试（Desk#61）：此刻在不在退避、第几次、这一轮还作不作数。
     retry: crate::retry::State,
+    /// Desk-A5（#84）：停止的本地状态机（可停止 / 请求中 / 收尾中 / 已停止 / 失败）。
+    /// 停止是请求：收据与状态以引擎事件为准（run/task durable 终态），不凭本地布尔。
+    stop: crate::stop_state::StopState,
+    /// run 还在场吗（快照归账后更新；afterRun 期间 run 在场、输入区可发 ——
+    /// 停止的可见性判据「run 在场」而不是 `streaming`，后者不含 afterRun）。
+    run_live: bool,
+    /// Desk-A5（#84）：停止的范围（run / afterRun / 工具 / 后台常驻 / 排队输入），
+    /// 由快照派生（`stop_state::Scope::from_state`）。摘要行与台账只读这一份。
+    stop_scope: crate::stop_state::Scope,
+    /// 这次停止开始的时刻（收尾计时的起点；回执 ≠ 终态，所以从点下那一刻算）。
+    stop_began: Option<std::time::Instant>,
+    /// 这次停止尝试到第几次（失败卡的 `ATTEMPT n`；每次 `begin` +1）。
+    stop_attempt: u32,
+    /// 半截正文多少字（run 收场后 `live_messages` 会清掉，这里留一份给「半截 N 字已留」）。
+    stop_partial: usize,
+    /// 范围摘要行展开着没有（点开才是三段归属；点栏外 / Esc 收起）。
+    stop_scope_open: bool,
+    /// 运行台账（demo 方案 11 的二级视图，⌘.）开着没有。
+    ledger_open: bool,
+    /// 收尾计时的 1 秒循环在不在跑（只为刷新 `收尾 0:12`，不重画别的）。
+    stop_ticking: bool,
+    /// 乐观气泡账：submissionId（durable）→ 本地插的那条用户气泡正文。
+    /// Desk-A5：abort 撤回排队输入（`onAbort: withdraw`）时凭它撤气泡 ——
+    /// 靠 durable id 关联，不用正文匹配（同一条正文可以发两次）。
+    /// `keep` 的项留在表里，下一轮被答时历史整份替换气泡，不重复。
+    optimistic: std::collections::HashMap<i64, String>,
     /// 聊天区的滚动位置：新消息进来要跟着到底。
     scroll: ScrollHandle,
     /// 左栏会话列表的滚动句柄（列表以前是 `overflow_hidden`，压根不能滚）。
@@ -518,12 +564,32 @@ pub struct Desktop {
     /// 左栏的搜索框。**单行**的 `InputState`（输入区那个是多行 `TextareaState`）。
     /// 空着 = 不过滤，列表跟没有搜索这回事一样。
     search: Entity<InputState>,
-    /// 输入区 `/` 技能命令的纯 UI 状态（光标注标 / Esc / 在途 / 写失败）。
+    /// 输入区 `/` 面板的纯 UI 状态（光标注标 / Esc / 在途 / 写失败）。
+    /// 光标由 `cmdpal` 管（命令 + 技能一条清单，同一个 ↑↓）。
     slash: crate::slash::Slash,
+    /// `/` 面板的光标与收起（Desk-A7 / #86：命令 + 技能共用一条清单）。
+    cmdpal: crate::commands::Palette,
+    /// Desk-A7（#86）：压缩观察的当前视图。快照归账后从 `Drained.state` 抄一份
+    /// （UI 只读，不在 render 里算状态）。
+    compaction: crate::compaction_state::CompactionView,
+    /// Desk-A7（#86）：会话级压缩设置 —— **只放引擎回包给过的那份**。
+    /// 没有读端点（`wire.md`：只有 `POST :id/config` 一条），所以没写过之前这里是
+    /// `None`，界面说「引擎默认」，绝不编一个数字。切会话就清（别把 A 的设置
+    /// 显示在 B 头上）。
+    compaction_cfg: Option<nous_engine::types::CompactionSettings>,
+    /// 「自动压缩设置」浮层开着没有 / 在不在写 / 写失败那句话。
+    compaction_open: bool,
+    compaction_busy: bool,
+    compaction_error: Option<String>,
+    /// 压缩那张卡的几何（浮层挂在整窗，坐标靠它算，见 `drafts_overlay` 同一个理由）。
+    compaction_anchor: ScrollHandle,
     /// `GET /v1/skills` 的结果。`None` = 还没拿到 / 拿失败；面板此时给一行提示。
     skills: Option<nous_engine::types::Skills>,
-    /// 面板当前过滤出的技能快照。每次 `render` 现算，键盘 ↵ 和点击都认它。
-    slash_items: Vec<nous_engine::types::Skill>,
+    /// 面板当前过滤出的行（命令 + 技能，一条清单）。每次 `render` 现算，
+    /// 键盘 ↵ 和点击都认它 —— 「看到的」和「选中的」不会对不上。
+    slash_rows: Vec<crate::commands::Row>,
+    /// 上面那行里技能占几条（渲染时在命令段和技能段之间画分隔标题）。
+    slash_skills: usize,
     /// `GET /v1/skills` 在不在路上。一次只发一笔，别在 render 里反复点火。
     skills_loading: bool,
     /// 清单拉失败的一句话。有它就不重试（否则「失败 → notify → 再拉」是个死循环）。
@@ -672,8 +738,24 @@ pub struct Desktop {
     outbox_input: Entity<TextareaState>,
     /// 抽屉里那列条目的滚动位置 / 滚动条两位。
     outbox_scroll: ScrollHandle,
-    /// 展开了的工具卡片，按 entry id 记。**纯内存**：它不是事实，是「我眼下想看哪块」。
+    /// Desk-A4（#83）：忙时投递面板（demo 2.0 方案 07「Ctrl K 投递面板」）。
+    /// 纯界面状态（开着没有 / 哪个 tab / 光标行）；事实仍归 `outbox` / `session_state`。
+    delivery: crate::delivery::Delivery,
+    /// 上一次发送被引擎**拒收**（4xx）的证据：面板里那行「同锚重试」。
+    /// 正文与锚的真相仍在 `pending`，这里只记状态码 + 引擎原话（不存第二份正文）。
+    reject: Option<crate::delivery::Reject>,
+    /// 展开了的工具卡片，按 key 记（历史卡 = entry id；本轮时间线 = callId）。
+    /// **纯内存**：它不是事实，是「我眼下想看哪块」。
     pub(crate) open_tools: std::collections::HashSet<String>,
+    /// 被用户手动收起过的工具卡（callId）。
+    ///
+    /// 默认展开是**按状态现算**的（运行中 / 失败的卡展开 —— 失败得一眼看见，
+    /// `decisions.md` Desk-A2 判据 6），所以这里只记「我自己关掉的那些」，
+    /// 不存一份「每张卡开没开」的镜像（那会跟状态变化打架）。
+    closed_tools: std::collections::HashSet<String>,
+    /// 这一轮的工具时间线展开了没有（`false` = 05 式聚合卡，`true` = 11 式时间轴）。
+    /// 纯界面状态：换会话 / 开新一轮就收回折叠态（一轮一张卡）。
+    tools_tree_open: bool,
     /// 正在生成的这一轮里调过的工具。只有实时流里有名字（历史里的 `pi.tool-result`
     /// 只存输出，见 `坑.md`）。
     pub(crate) live_tools: Vec<crate::live::ToolRun>,
@@ -770,6 +852,32 @@ pub struct Desktop {
     pub(crate) triggers: crate::triggers::State,
 }
 
+/// 读流那只 tokio 任务的收尾原因（Desk-A11 / #90 把「传输断」与「重同步断」分开）。
+#[derive(Debug)]
+enum ReadOutcome {
+    /// 传输层断了（网络 / reset / 连不上）。
+    Transport(String),
+    /// JSON 解析错误：一帧看不懂。**断流重连拿新 snapshot**，不保留已知不完整的
+    /// 状态（判据 6）；与传输层分开记 —— 传输是网络的事，解析错是协议漂了。
+    Parse(String),
+    /// 看不懂但会改关键状态的帧 → 主动断流重连（判据 3/4）。
+    Resync(String),
+}
+
+impl ReadOutcome {
+    fn is_resync(&self) -> bool {
+        matches!(self, Self::Resync(_))
+    }
+}
+
+impl std::fmt::Display for ReadOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Transport(why) | Self::Parse(why) | Self::Resync(why) => why.fmt(f),
+        }
+    }
+}
+
 impl Desktop {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         // 多行：3~8 行自动长高（最少 3 行：空框也占 3 行高，与常见写字区一致），
@@ -838,6 +946,9 @@ impl Desktop {
                         // `/` 面板的高亮/收起也跟着重置（只认输入框当前内容这一份真相）。
                         InputEvent::Change => {
                             this.slash.reset();
+                            // `/` 面板跟着内容重新在场：Esc 收起只对**那一次**输入有效，
+                            // 不然敲完 `/` 再敲一个字面板就再也不出来了。
+                            this.cmdpal.reset();
                             // 02-C：每敲一个字采样一次（快照判定当场做，写盘 400ms 节流）。
                             this.draft_on_change(cx);
                             // Desk#63：长粘贴的兜底。正常走 `on_paste` 拦下来；这里只盯
@@ -845,9 +956,15 @@ impl Desktop {
                             this.note_pasted_growth(cx);
                             cx.notify();
                         }
-                        InputEvent::PressEnter { shift, .. } => {
+                        InputEvent::PressEnter { secondary, shift } => {
                             if !*shift {
-                                this.send(window, cx);
+                                // Desk-A4（demo 07）：`Ctrl ⏎` = 追问一条就发（不弹面板，
+                                // 等价于面板第一项）；裸 `⏎` 忙时弹面板、闲时直发。
+                                if *secondary {
+                                    this.send_follow_up(window, cx);
+                                } else {
+                                    this.send(window, cx);
+                                }
                             }
                         }
                         _ => {}
@@ -1021,6 +1138,16 @@ impl Desktop {
             }),
             cx.intercept_keystrokes(move |ev, window, app| {
                 let key = ev.keystroke.key.as_str();
+                // Desk-A5（#84）：运行台账（demo 方案 11 的 ⌘.）—— Ctrl+. / ⌘.
+                // 在任何页面都只归这一件事；没有可看的行时开了也只是空表，不拦。
+                if key == "."
+                    && (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
+                    && !ev.keystroke.modifiers.alt
+                {
+                    let _ = weak.update(app, |this, cx| this.toggle_ledger(cx));
+                    app.stop_propagation();
+                    return;
+                }
                 // 编辑器快捷键：Ctrl+S 存盘、Ctrl+K 命令面板。
                 // 只在编辑器开着时接管 —— 别的地方 Ctrl+S 应该什么都不做。
                 if ev.keystroke.modifiers.control
@@ -1031,6 +1158,13 @@ impl Desktop {
                         .update(app, |this, cx| {
                             if this.tab == Tab::Triggers
                                 && this.trigger_ctrl(key, window, cx)
+                            {
+                                return true;
+                            }
+                            // Desk-A4（demo 07）：Ctrl K 开/收投递面板、Ctrl 2 切到发件箱 tab。
+                            // 放在编辑器之后 —— 编辑器开着时 Ctrl K 仍是它的命令面板。
+                            if !this.editor.open
+                                && this.delivery_key(&ev.keystroke, window, cx)
                             {
                                 return true;
                             }
@@ -1068,6 +1202,16 @@ impl Desktop {
                         app.stop_propagation();
                     }
                     // 别的 Ctrl 组合照旧不归这里管。
+                    return;
+                }
+                // Desk-A4（demo 07）：投递面板开着时 ↑↓ / ⏎ / Alt ⏎ / Tab / Del / esc
+                // 全归它 —— 必须排在下面那俩互斥的停靠点（盘面 / 会话行）之前：
+                // 面板盖在聊天区上，esc 应该先收它，不该去关别的。
+                if weak
+                    .update(app, |this, cx| this.delivery_key(&ev.keystroke, window, cx))
+                    .unwrap_or(false)
+                {
+                    app.stop_propagation();
                     return;
                 }
                 // New Manual 盘面：Tab 走站、⏎ 按下去、`← →` 在 Context 里分两半。
@@ -1114,7 +1258,9 @@ impl Desktop {
                     app.stop_propagation();
                     return;
                 }
-                if !matches!(key, "up" | "down" | "enter" | "escape") {
+                // `tab` 也要放进来：`/` 面板用它补全（`commands::Palette::complete`）。
+                // 不放进来 Tab 会被 GPUI 当焦点遍历键吃掉，面板还开着、输入框已经失焦。
+                if !matches!(key, "up" | "down" | "enter" | "escape" | "tab") {
                     return;
                 }
                 // 修饰键组合（Ctrl+Enter 之类）不归面板管。
@@ -1164,7 +1310,43 @@ impl Desktop {
                         return;
                     }
                 }
+                // Desk-A7（#86）：自动压缩设置开着时 Esc 先收它（demo 的
+                // `document Escape`），不要求输入框聚焦。
                 if key == "escape" {
+                    let closed = weak
+                        .update(app, |this, cx| {
+                            if !this.compaction_open {
+                                return false;
+                            }
+                            this.compaction_close(cx);
+                            true
+                        })
+                        .unwrap_or(false);
+                    if closed {
+                        app.stop_propagation();
+                        return;
+                    }
+                }
+                if key == "escape" {
+                    // Desk-A5（#84）：聊天页最上面两层先拿 Esc —— 运行台账 → 范围展开。
+                    // 和 demo 一致：Esc 一次只收一层，不顺手把设置页也关了。
+                    let closed = weak
+                        .update(app, |this, cx| {
+                            if this.close_ledger(cx) {
+                                return true;
+                            }
+                            if this.stop_scope_open {
+                                this.stop_scope_open = false;
+                                cx.notify();
+                                return true;
+                            }
+                            false
+                        })
+                        .unwrap_or(false);
+                    if closed {
+                        app.stop_propagation();
+                        return;
+                    }
                     // 资源页的 Esc 逐层退，一次只收一层：
                     // 批量结果面板 → 换类别弹层 → 确认层（归档 / 真删 / 回滚 / 批量三条）
                     // → 发布历史整页 → 选择模式。
@@ -1442,13 +1624,43 @@ impl Desktop {
                         match key {
                             "up" | "down" => {
                                 let delta = if key == "up" { -1 } else { 1 };
-                                let len = this.slash_items.len();
-                                this.slash.move_by(delta, len);
+                                let len = this.slash_rows.len();
+                                this.cmdpal.move_by(delta, len);
                             }
-                            "escape" => this.slash.dismissed = true,
+                            "escape" => this.cmdpal.dismissed = true,
+                            // Desk-A7（#86）：Tab 补全成完整命令名 / `/技能名`。
+                            "tab" => {
+                                if let Some(text) = this.cmdpal.complete(&this.slash_rows) {
+                                    this.input
+                                        .update(cx, |input, cx| input.set_value(text, window, cx));
+                                    // `set_value` 不发 `Change`：面板自己重算一次。
+                                    this.slash.reset();
+                                    this.refresh_slash(cx);
+                                }
+                            }
                             "enter" => {
-                                let ix = this.slash.cursor;
-                                this.apply_skill(ix, window, cx);
+                                // `enter()` 只读行与能力表：先把结论算成自有值，
+                                // 借用到此为止，下面才能 &mut self 去执行。
+                                let chosen = {
+                                    let gate = this.command_gate();
+                                    crate::commands::enter(
+                                        &this.slash_rows,
+                                        this.cmdpal.cursor,
+                                        &gate,
+                                    )
+                                };
+                                match chosen {
+                                    crate::commands::Enter::Run(action) => {
+                                        this.run_command(action, window, cx)
+                                    }
+                                    crate::commands::Enter::Skill(ix) => {
+                                        this.apply_skill(ix, window, cx)
+                                    }
+                                    crate::commands::Enter::Blocked(why) => {
+                                        this.notify(why, NoticeKind::Error, cx)
+                                    }
+                                    crate::commands::Enter::Nothing => {}
+                                }
                             }
                             _ => unreachable!(),
                         }
@@ -1569,11 +1781,21 @@ impl Desktop {
             route_drift: Vec::new(),
             engine_node: None,
             device: None,
-            live: None,
+            live_messages: vec![],
             live_state: Live::new(),
             streaming: false,
             pending: None,
             retry: crate::retry::State::default(),
+            stop: crate::stop_state::StopState::default(),
+            run_live: false,
+            stop_scope: crate::stop_state::Scope::default(),
+            stop_began: None,
+            stop_attempt: 0,
+            stop_partial: 0,
+            stop_scope_open: false,
+            ledger_open: false,
+            stop_ticking: false,
+            optimistic: std::collections::HashMap::new(),
             scroll: ScrollHandle::new(),
             list_scroll: ScrollHandle::new(),
             presets_scroll: ScrollHandle::new(),
@@ -1608,8 +1830,16 @@ impl Desktop {
             win_geom_at: std::cell::Cell::new(None),
             _quit_save: None,
             slash: crate::slash::Slash::default(),
+            cmdpal: crate::commands::Palette::default(),
+            compaction: crate::compaction_state::CompactionView::default(),
+            compaction_cfg: None,
+            compaction_open: false,
+            compaction_busy: false,
+            compaction_error: None,
+            compaction_anchor: ScrollHandle::new(),
             skills: None,
-            slash_items: vec![],
+            slash_rows: vec![],
+            slash_skills: 0,
             skills_loading: false,
             skills_error: None,
             default_models: None,
@@ -1647,7 +1877,11 @@ impl Desktop {
             outbox_busy: false,
             outbox_input,
             outbox_scroll: ScrollHandle::new(),
+            delivery: crate::delivery::Delivery::new(),
+            reject: None,
             open_tools: std::collections::HashSet::new(),
+            closed_tools: std::collections::HashSet::new(),
+            tools_tree_open: false,
             live_tools: vec![],
             unread: Unread::default(),
             bg_seen: None,
@@ -1901,6 +2135,32 @@ impl Desktop {
         .detach();
     }
 
+    /// Desk-A9 判据 4：注册表发布（装 / 卸 / reload）之后**重探 capabilities**。
+    ///
+    /// 为什么不重启 Desk：`toggle_module` 那条路已经证明「写穿后重拉 caps →
+    /// 圆点 / 汇总 / 筛选从这一份对齐」是通的；扩展注册表同理 —— `agent.extensions`
+    /// 随注册表发布变化（`agent.extensions.registryRefresh` 声明的就是这件事）。
+    /// 判定**仍然只在 capability.rs 单点**：这里只做「把新 caps 换上去」，
+    /// 按钮 / 键盘 Action 下一帧自动按新 caps 判，不需重启、不另存一份。
+    ///
+    /// 失败只记日志：caps 还是上一份，界面照旧（跟没探过一样），不拿旧值充新值。
+    pub(crate) fn refresh_capabilities(&mut self, cx: &mut Context<Self>) {
+        let Some(engine) = self.engine.clone() else { return };
+        let Some(h) = crate::TOKIO.get().cloned() else { return };
+        cx.spawn(async move |this, cx| {
+            let got = h.spawn(async move { engine.capabilities().await }).await;
+            let _ = this.update(cx, |this, cx| match got {
+                Ok(Ok(caps)) => {
+                    this.caps = Some(caps);
+                    cx.notify();
+                }
+                Ok(Err(e)) => log::warn!("重探 capabilities 失败：{e}（沿用上一份）"),
+                Err(e) => log::warn!("重探 capabilities 任务挂了：{e}（沿用上一份）"),
+            });
+        })
+        .detach();
+    }
+
     /// 设置页「默认模型」那一行的数据源。**只信引擎**：能力门说 Device 不可用就不拉
     /// （老引擎没有 `PUT /v1/default`，不能猜）；拿失败就留 `None`，UI 给一句人话。
     fn load_default_models(&mut self, cx: &mut Context<Self>) {
@@ -2094,13 +2354,24 @@ impl Desktop {
         let Some(prev) = prev else {
             return;
         };
-        // 正在流的那条会话不算：它的"完成"由 SSE 那条路（`drained.done`）响，
+        // 正在流的那条会话不算：它的"完成"由 SSE 那条路（`drained.run_settled`）响，
         // 这里再算一次就是两声。
-        let bumped = bumped_sessions(&prev, &next, self.stream_for);
-        if bumped == 0 {
+        let bumped = bumped_ids(&prev, &next, self.stream_for);
+        if bumped.is_empty() {
             return;
         }
-        crate::sound::chime_background(self.sound, bumped);
+        // Desk-A10（#89）判据 9：未读角标与桌面通知**同一个数**（都来自引擎
+        // `/v1/unread` 的水位）：一次水位上涨 = 一次提示，重复轮询不再响。
+        let mut names: Vec<String> = bumped
+            .iter()
+            .filter_map(|id| self.sessions.iter().find(|s| s.id == *id))
+            .map(|s| s.name.clone())
+            .collect();
+        if names.is_empty() {
+            names.push(format!("{} 条会话", bumped.len()));
+        }
+        crate::notifier::deliver(crate::notifier::unread_notice(&names, bumped.len() as u64));
+        crate::sound::chime_background(self.sound, bumped.len());
     }
 
     /// 定时重读 `/v1/sessions`。聚焦才拉、流式中不拉。
@@ -2342,6 +2613,10 @@ impl Desktop {
                 &mut self.paste_upload,
                 &mut self.paste_upload_gen,
             );
+            // Desk-A4：面板 / 被拒那行讲的是**上一条会话**的事，切走就收 ——
+            // 否则新会话里会挂着一行不相干的 409（正文与锚仍在 `pending`，切回来还在）。
+            self.delivery.close();
+            self.reject = None;
         }
         // 02-C：先把旧会话的文本存回**旧会话**，再把新会话的草稿排到下一帧填进输入框。
         // 必须放在 `self.selected = Some(id)` 之前 —— `draft_for` 跟的是「这段字属于谁」。
@@ -2370,6 +2645,19 @@ impl Desktop {
         self.entries.clear();
         self.entries_error = None;
         self.turn_error = None;
+        // Desk-A7（#86）：压缩观察与设置跟着会话走 —— 视图等这一条的快照回来再填；
+        // 设置缓存清空（没有读端点，宁可显示「引擎默认」，也不把上一条会话的值
+        // 显示在这条头上）。
+        self.compaction = crate::compaction_state::CompactionView::default();
+        self.compaction_cfg = None;
+        self.compaction_open = false;
+        self.compaction_busy = false;
+        self.compaction_error = None;
+        // 换会话 = 上一轮的停止过程作废（没有跨会话的停止；在飞的那条由
+        // 引擎自己收敛，重连后新会话的快照从头归账）。
+        self.reset_stop_ui();
+        self.run_live = false;
+        self.optimistic.clear();
         // 长粘贴那条属于**哪条会话**就跟着哪条会话：切走只是收进暂存，切回来还在。
         // 以前这里无条件 `paste = None`，`Bar::Ask` 暂存的几千字被静默丢掉
         // （违反 decisions「取消是唯一允许粘贴文本消失的出口」）。
@@ -2381,6 +2669,8 @@ impl Desktop {
         self.cfg.open = false;
         self.live_tools.clear();
         self.open_tools.clear();
+        self.closed_tools.clear();
+        self.tools_tree_open = false;
         // 选中就常连：别的写出方（另一个终端、面板页）进这一条，这边会自己长出来。
         self.start_stream(cx);
         self.mark_read(id, cx);
@@ -2399,7 +2689,31 @@ impl Desktop {
                 match result {
                     Some(Ok(entries)) => {
                         // 引擎给的新的在前，聊天区要旧的在上。
-                        this.entries = entries.items.into_iter().rev().collect();
+                        let incoming: Vec<Entry> = entries.items.into_iter().rev().collect();
+                        // Desk-A10（#89）判据 1：历史整份替换时按 durable id 去重、
+                        // 与乐观气泡对账 —— `run.inputs` 已收下的 submission 不再
+                        // 补本地气泡（它的真实 entry 已经在历史里），未接管的才补。
+                        // Desk-A11（#90）判据 7 的「未 durable 气泡不许被吞」仍成立：
+                        // 未 placed 的那条正是补进来的。轮子收场后的重拉乐观账已清。
+                        let optimistic: Vec<(i64, String)> = if this.run_live || this.streaming {
+                            this.optimistic
+                                .iter()
+                                .map(|(id, text)| (*id, text.clone()))
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        let placed: std::collections::HashSet<i64> =
+                            this.live_state.placed_inputs().into_iter().collect();
+                        // Desk-A7（#86）：这一页里有 `pi.compaction` 摘要 = 见过摘要
+                        // （失败该清；只增不减，翻旧页不会倒退）。
+                        for entry in incoming.iter().filter(|e| e.kind == "pi.compaction") {
+                            if let Some(summary) = entry.id.as_i64() {
+                                this.live_state.observe_compaction_summary(summary);
+                            }
+                        }
+                        this.entries = crate::history::replace(&incoming, &optimistic, &placed);
+                        this.sync_nav_floor();
                         // D4：气泡卡片的 bytes/mime 真相在 `GET /v1/resources/:id`。
                         // entries 到手后再按正文里的引用补元数据（缓存命中不重复拉）。
                         this.load_resource_refs(cx);
@@ -2454,12 +2768,14 @@ impl Desktop {
     // ── 输入区 `/` 技能命令 ─────────────────────────────────────────
 
     /// 面板在不在场。只看输入框当前内容这一份真相（不另存 query）：
-    /// 整段以 `/` 开头、后面没有空白、且没被 Esc 收起过。
+    /// `/` 开头且是纯 token（技能名），或者整段是某条内置命令的前缀
+    /// （`/compact status` 中间有空格，所以不能只认 token）；没被 Esc 收起过。
     fn slash_visible(&self, cx: &App) -> bool {
-        !self.slash.dismissed
+        !self.cmdpal.dismissed
             && self.selected.is_some()
             && !self.newchat.open
-            && crate::slash::command(&self.input.read(cx).value()).is_some()
+            && !self.cfg.open
+            && crate::commands::query(&self.input.read(cx).value()).is_some()
     }
 
     /// `GET /v1/skills` 只拉一次。失败也不重试 —— render 里若每次失败都 notify，
@@ -2497,18 +2813,42 @@ impl Desktop {
     /// 回来那一刻也得重算，render 天然覆盖两种时机。
     fn refresh_slash(&mut self, cx: &App) {
         if !self.slash_visible(cx) {
-            self.slash_items.clear();
+            self.slash_rows.clear();
+            self.slash_skills = 0;
             return;
         }
         let value = self.input.read(cx).value().to_string();
-        let q = crate::slash::command(&value).unwrap_or("");
+        let q = crate::commands::query(&value).unwrap_or("");
         let all = self
             .skills
             .as_ref()
             .map(|s| s.skills.as_slice())
             .unwrap_or(&[]);
-        self.slash_items = crate::slash::matches(all, q);
-        self.slash.clamp(self.slash_items.len());
+        // 技能那一半的过滤口径仍只在 `slash::matches`（可加载 + 非 hidden + 排序）。
+        let skills = crate::slash::matches(all, q);
+        let rows = crate::commands::rows(q, skills);
+        self.slash_skills = rows.skills;
+        self.slash_rows = rows.rows;
+        self.cmdpal.clamp(self.slash_rows.len());
+    }
+
+    /// 一条 `/` 命令今天能不能按（`None` = 能）。判定只在 `capability.rs`，
+    /// 这里只把它包成面板认的形状（`&dyn Fn`），不另判一次。
+    fn command_gate(&self) -> impl Fn(crate::commands::Action) -> Option<String> + '_ {
+        move |action| {
+            use crate::commands::Action;
+            let Some(caps) = self.caps.as_ref() else {
+                return Some("还没连上引擎".to_string());
+            };
+            match action {
+                // 手动压缩 / 重试都是「发起一次压缩」，同一件声明（`manual`）。
+                Action::Compact | Action::Retry => {
+                    crate::capability::compaction_manual_reason(caps)
+                }
+                // 只读 / 打开浮层：不需要声明（本地就能回答已经观察到的状态）。
+                Action::Status | Action::Config | Action::Help => None,
+            }
+        }
     }
 
     /// 当前会话挂着哪些技能。**以 `sessions` 为准**（3 秒轮询会把它刷成引擎的真相），
@@ -2541,9 +2881,11 @@ impl Desktop {
         if self.slash.busy {
             return;
         }
-        let Some(skill) = self.slash_items.get(ix) else {
+        // 光标是**一条清单**（命令在前、技能在后）的下标：点到命令不当技能处理。
+        let Some(crate::commands::Row::Skill(skill)) = self.slash_rows.get(ix) else {
             return;
         };
+        let skill = skill.clone();
         let Some(id) = self.selected else { return };
         let Some(engine) = self.engine.clone() else {
             return;
@@ -2579,7 +2921,7 @@ impl Desktop {
                         // `set_value` 不发 `Change`：草稿账自己对齐（命令不算正文）。
                         this.draft_note_cleared(cx);
                         this.slash.reset();
-                        this.slash.dismissed = true;
+                        this.cmdpal.dismissed = true;
                     }
                     Ok(Err(e)) => this.slash.error = Some(format!("没写进去：{e}")),
                     Err(e) => this.slash.error = Some(format!("没写进去：{e}")),
@@ -2590,30 +2932,370 @@ impl Desktop {
         .detach();
     }
 
-    /// 画 `/` 面板（或 `None`）。
+    /// 画 `/` 面板（或 `None`）：内置命令 + 技能，一条清单。
     fn slash_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.slash_visible(cx) {
             return None;
         }
-        let empty_note = if let Some(e) = &self.skills_error {
-            Some(e.as_str())
+        let q = crate::commands::query(&self.input.read(cx).value())
+            .unwrap_or("")
+            .to_string();
+        // 「清单还没回来」只在**空查询**时才值得说：打了过滤词还一条都没有，
+        // 那就是「没匹配」，不该拿「正在等引擎」糊过去。
+        let empty_note = if !q.is_empty() {
+            None
+        } else if let Some(e) = &self.skills_error {
+            Some(e.clone())
         } else if self.skills.is_none() {
-            Some("正在等引擎回技能清单")
+            Some("正在等引擎回技能清单".to_string())
         } else {
             None
         };
-        let on_pick: crate::slash::OnPick = std::rc::Rc::new(
-            cx.listener(|this, ix: &usize, window, cx| this.apply_skill(*ix, window, cx)),
-        );
-        Some(crate::slash::panel(
-            self.slash_items.clone(),
-            self.session_skill_names(),
-            self.slash.cursor,
+        let skills = self.slash_skills;
+        let on_pick: crate::commands::OnPick = std::rc::Rc::new(cx.listener(
+            |this, ix: &usize, window, cx| match this
+                .slash_rows
+                .get(*ix)
+                .map(|row| matches!(row, crate::commands::Row::Skill(_)))
+            {
+                Some(true) => this.apply_skill(*ix, window, cx),
+                _ => {
+                    // 先算结论、再执行：`command_gate()` 借的是 `&self`，
+                    // 直接嵌在 `if let` 里会把 `&mut self` 的借用卡住。
+                    let chosen = {
+                        let gate = this.command_gate();
+                        crate::commands::enter(&this.slash_rows, *ix, &gate)
+                    };
+                    if let crate::commands::Enter::Run(action) = chosen {
+                        this.run_command(action, window, cx)
+                    }
+                }
+            },
+        ));
+        let gate = self.command_gate();
+        Some(crate::commands::panel(
+            &q,
+            &self.slash_rows,
+            skills,
+            self.cmdpal.cursor,
+            &gate,
             self.slash.busy,
             self.slash.error.clone(),
-            empty_note.map(str::to_string),
+            empty_note,
             on_pick,
         ))
+    }
+
+    // ── Desk-A7（#86）：压缩卡 / 自动压缩设置 / `/compact` 命令 ─────────
+
+    /// 压缩卡画不画：选中了会话、而且不在「新对话」盘面上。
+    ///
+    /// 不画 = 不占高度（不是画一条空的）：压缩是**输入的伴生状态**，没有会话就
+    /// 没有上下文可压，摆一条空卡只会让人以为能点。
+    fn compaction_visible(&self) -> bool {
+        self.selected.is_some() && !self.newchat.open && !self.settings_open
+    }
+
+    /// 方案 20 那张卡（与输入卡同宽、同左沿，叠在它上面）。
+    fn compaction_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.compaction_visible() {
+            return None;
+        }
+        let on_open = std::rc::Rc::new(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            this.toggle_compaction(cx)
+        }));
+        Some(crate::compaction_ui::card(
+            &self.compaction,
+            &self.compaction_cfg,
+            self.compaction_open,
+            on_open,
+        ))
+    }
+
+    /// 点卡：开 / 关设置浮层。三块浮层不共存（命令面板 / 对话设置）。
+    fn toggle_compaction(&mut self, cx: &mut Context<Self>) {
+        self.compaction_open = !self.compaction_open;
+        if self.compaction_open {
+            self.cmdpal.dismissed = true;
+            self.cfg.open = false;
+            self.compaction_error = None;
+            self.slash.reset();
+        }
+        cx.notify();
+    }
+
+    fn compaction_close(&mut self, cx: &mut Context<Self>) {
+        self.compaction_open = false;
+        cx.notify();
+    }
+
+    /// 写会话级压缩设置：**整份**发回去（引擎是整值替换，漏一个键就把那个键清掉），
+    /// 回来用引擎给的生效值覆盖缓存 —— 不把请求值写上去冒充「已生效」。
+    fn compaction_write(
+        &mut self,
+        next: nous_engine::types::CompactionSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.compaction_busy {
+            return;
+        }
+        let Some(id) = self.selected else {
+            return;
+        };
+        let gate = match self.caps.as_ref() {
+            Some(caps) => crate::capability::compaction_configure_reason(caps),
+            None => Some("还没连上引擎".to_string()),
+        };
+        if let Some(why) = gate {
+            self.compaction_error = Some(why);
+            cx.notify();
+            return;
+        }
+        let Some(engine) = self.engine.clone() else {
+            self.compaction_error = Some("还没连上引擎".to_string());
+            cx.notify();
+            return;
+        };
+        let Some(handle) = crate::TOKIO.get().cloned() else {
+            self.compaction_error = Some("后台线程没就绪".to_string());
+            cx.notify();
+            return;
+        };
+        self.compaction_busy = true;
+        self.compaction_error = None;
+        cx.notify();
+        log::info!("压缩设置：会话 {id} → {next:?}");
+        cx.spawn_in(window, async move |this, cx| {
+            let patch = nous_engine::types::ConfigPatch {
+                compaction: Some(next),
+                ..Default::default()
+            };
+            let got = handle
+                .spawn(async move { engine.config(id, &patch).await })
+                .await;
+            let _ = this.update_in(cx, |this, _window, cx| {
+                this.compaction_busy = false;
+                match got {
+                    Ok(Ok(back)) => {
+                        log::info!("压缩设置已生效：会话 {id} → {:?}", back.compaction);
+                        // 回包是生效值：只覆盖**同一条会话**的缓存（切走了就不写别人头上）。
+                        if this.selected == Some(id) {
+                            this.compaction_cfg = back.compaction;
+                        }
+                    }
+                    Ok(Err(e)) => this.compaction_error = Some(format!("没写进去：{e}")),
+                    Err(e) => this.compaction_error = Some(format!("没写进去：{e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn compaction_step(
+        &mut self,
+        knob: crate::compaction_ui::Knob,
+        delta: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = crate::compaction_ui::step(&self.compaction_cfg, knob, delta);
+        self.compaction_write(next, window, cx);
+    }
+
+    fn compaction_set(
+        &mut self,
+        knob: crate::compaction_ui::Knob,
+        value: Option<i64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = crate::compaction_ui::set(&self.compaction_cfg, knob, value);
+        self.compaction_write(next, window, cx);
+    }
+
+    fn compaction_enabled(
+        &mut self,
+        value: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = crate::compaction_ui::set_enabled(&self.compaction_cfg, value);
+        self.compaction_write(next, window, cx);
+    }
+
+    /// 设置浮层挂在**整窗**这一层（跟配置面板 / 草稿历史同一个理由：塞进输入区，
+    /// 超出那一段的 hitbox 会被裁掉，画得出来点不到）。锚点是卡自己的几何。
+    fn compaction_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.compaction_open || !self.compaction_visible() {
+            return None;
+        }
+        let b = self.compaction_anchor.bounds();
+        // 第一帧卡还没摆好：先不画，下一帧再说（别画到 (0,0)）。
+        let (w, h) = (b.size.width.as_f32(), b.size.height.as_f32());
+        if w <= 0. || h <= 0. {
+            return None;
+        }
+        let vh = window.viewport_size().height.as_f32();
+        let vw = window.viewport_size().width.as_f32();
+        // demo：`right:0; bottom:100%; margin-bottom:7`，宽 404 但不宽过卡片。
+        let width = 404f32.min(w).max(300.);
+        let right = (vw - (b.origin.x.as_f32() + w)).max(8.);
+        let bottom = (vh - b.origin.y.as_f32() + 7.).max(8.);
+        let max_h = (vh - bottom - 8.).max(160.);
+
+        // `cx.listener` 只认「事件在最后一个参数」的签名；这里要的是
+        // `Fn(Knob, i64, &mut Window, &mut App)` 这种多参形状，所以把 listener
+        // 包一层，事件打成一个元组递进去（不改 `Hooks` 的签名）。
+        let close = cx.listener(|this, _: &ClickEvent, _window, cx| {
+            this.compaction_close(cx)
+        });
+        let enabled = cx.listener(|this, value: &Option<bool>, window, cx| {
+            this.compaction_enabled(*value, window, cx)
+        });
+        let step_ev = cx.listener(
+            |this, ev: &(crate::compaction_ui::Knob, i64), window, cx| {
+                this.compaction_step(ev.0, ev.1, window, cx)
+            },
+        );
+        let set_ev = cx.listener(
+            |this,
+             ev: &(crate::compaction_ui::Knob, Option<i64>),
+             window,
+             cx| this.compaction_set(ev.0, ev.1, window, cx),
+        );
+        let hooks = crate::compaction_ui::Hooks {
+            on_close: std::rc::Rc::new(move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+                close(event, window, cx)
+            }),
+            on_enabled: std::rc::Rc::new(
+                move |value: Option<bool>, window: &mut Window, cx: &mut App| {
+                    enabled(&value, window, cx)
+                },
+            ),
+            on_step: std::rc::Rc::new(
+                move |knob: crate::compaction_ui::Knob, delta: i64, window: &mut Window, cx: &mut App| {
+                    step_ev(&(knob, delta), window, cx)
+                },
+            ),
+            on_set: std::rc::Rc::new(
+                move |knob: crate::compaction_ui::Knob,
+                      value: Option<i64>,
+                      window: &mut Window,
+                      cx: &mut App| { set_ev(&(knob, value), window, cx) },
+            ),
+        };
+        let gate = self
+            .caps
+            .as_ref()
+            .and_then(crate::capability::compaction_configure_reason);
+        // 点空白收起（demo 的 `document click`）：一层透明罩子垫在浮层下面。
+        // 罩子本身**不挡**浮层的点击 —— 两者是兄弟，浮层画在后面。
+        let scrim = div()
+            .id(ElementId::Name("compaction-scrim".into()))
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _window, cx| this.compaction_close(cx)),
+            );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .child(scrim)
+                .child(
+                    div()
+                        .absolute()
+                        .right(px(right))
+                        .bottom(px(bottom))
+                        .child(crate::compaction_ui::popover(
+                            &self.compaction,
+                            &self.compaction_cfg,
+                            gate.as_deref(),
+                            self.caps
+                                .as_ref()
+                                .is_some_and(crate::capability::compaction_auto_enabled),
+                            self.compaction_busy,
+                            self.compaction_error.as_deref(),
+                            self.selected,
+                            width,
+                            max_h,
+                            hooks,
+                        )),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// `/compact …` 的一条命令落地。
+    ///
+    /// 手动压缩**没有按钮**，这里是唯一入口。能力门已经拦过一遍（灰行不执行），
+    /// 「没有任何东西在跑」这类判断也照旧留在这里 —— 键盘 Action 和点击走的是
+    /// 同一条函数，不会再各自演化一份。
+    fn run_command(
+        &mut self,
+        action: crate::commands::Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::commands::Action;
+        match action {
+            Action::Compact | Action::Retry => {
+                if let Some(why) = self
+                    .caps
+                    .as_ref()
+                    .and_then(crate::capability::compaction_manual_reason)
+                {
+                    self.notify(why, NoticeKind::Error, cx);
+                    return;
+                }
+                if matches!(action, Action::Retry) && self.compaction.failure.is_none() {
+                    self.notify(
+                        "没有可重试的失败：失败会保留到下一次成功摘要，直接 /compact 就是一次新的压缩",
+                        NoticeKind::Info,
+                        cx,
+                    );
+                    return;
+                }
+                // 端点归插件（`wire.md`）：Desk 还没有这条 `/v1` 调用 —— **不伪造成功**，
+                // 也不在客户端自己起一次压缩（判据：Desk 不发起、不结算）。
+                // 引擎把 `features.compaction.manual` 翻成 true 并挂出路由之后，
+                // 在这里接 `client` 的那一个方法即可（入口/文案/灰态都不用动）。
+                log::warn!("/compact：引擎声明了手动压缩，但 Desk 侧还没有这条 /v1 调用");
+                self.notify(
+                    "手动压缩的 /v1 入口还没接（端点归插件）；现在只能等阈值 / 溢出触发",
+                    NoticeKind::Error,
+                    cx,
+                );
+            }
+            Action::Status => {
+                let line = crate::compaction_ui::status_line(&self.compaction, &self.compaction_cfg);
+                log::info!("/compact status：{line}");
+                self.notify(line, NoticeKind::Info, cx);
+            }
+            Action::Config => {
+                // 打开浮层本身就是反馈：不再叠一条轻提示（免得跟浮层抢注意力）。
+                self.compaction_open = true;
+                self.compaction_error = None;
+                self.cfg.open = false;
+            }
+            Action::Help => self.notify(
+                "命令：/compact · /compact status · /compact config · /compact retry · /compact help",
+                NoticeKind::Info,
+                cx,
+            ),
+        }
+        // 命令执行完：面板收掉、输入框清空（`/compact` 不是一条要发出去的消息）。
+        self.cmdpal.dismissed = true;
+        if crate::commands::query(&self.input.read(cx).value()).is_some() {
+            self.input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            // `set_value` 不发 `Change`：草稿账自己对齐（命令不算正文）。
+            self.draft_note_cleared(cx);
+        }
+        cx.notify();
     }
 
     // ── 长粘贴（Desk#63 · demo 08-B「粘贴前询问」） ──────────────
@@ -3005,7 +3687,8 @@ impl Desktop {
         // 每开一次都回到第一页：停在上一条会话看过的那页只会让人困惑。
         self.cfg.tab = None;
         self.cfg.error = None;
-        self.slash.dismissed = true;
+        self.cmdpal.dismissed = true;
+        self.compaction_open = false;
         self.cfg_load(cx);
         self.load_skills(cx);
         // 目录从这条会话自己的 cwd 起，不从面板上次待的地方起。
@@ -3308,8 +3991,15 @@ impl Desktop {
     /// 发一条（按钮 / 回车）。SSE 走的是 `requestId` 幂等锚：重发不会答两遍。
     ///
     /// 返回「这一句到底有没有发出去」：`retry_last` 靠它决定红条留不留。
+    ///
+    /// **忙时回车不直发**（Desk-A4 / demo 2.0 方案 07）：这句话该去引擎的
+    /// followUp、steer、还是本机发件箱有歧义 —— 先开「这条话去哪儿」面板让人挑。
+    /// 想少按一下的走 `Ctrl ⏎`（追问一条就发，等价于面板第一项）。
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.send_with(None, window, cx)
+        if self.streaming && self.delivery_open(window, cx) {
+            return false;
+        }
+        self.send_with(None, None, window, cx)
     }
 
     /// 发一条待发的消息。**锚由调用方给**（Desk#61）：
@@ -3320,9 +4010,13 @@ impl Desktop {
     ///
     /// 发出去之后的重试（0.5s→1s→2s，最多 3 次）在 `spawn_send` 里，
     /// 同一个锚原样复用。协议层保持哑：一次 `send_message` = 一次 HTTP。
+    /// `choice` 是**用户显式选的去向**（Desk-A4）：`None` = 按能力门的默认项
+    /// （忙时 followUp）；`Some(FollowUp/Steer)` = 面板 / `Ctrl ⏎` 指定的那一项。
+    /// 显式选择也要过能力门 —— 灰掉的行不可能从 UI 走到这里，但判定只有一处。
     fn send_with(
         &mut self,
         anchor: Option<String>,
+        choice: Option<crate::outbox::BusyPolicy>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -3331,10 +4025,20 @@ impl Desktop {
         if self.slash_visible(cx) {
             return false;
         }
-        // 生成中**不发**：回车这时只想接着写，不该把半句话塞进队列。
-        // 引擎的 `whenBusy` 值域还没确认，先不传 —— 确认了只需要在这一个入口加分支。
-        if self.streaming {
-            log::info!("正在生成，这一句不发（回车被拦下）");
+        // ── 忙时发送语义（Desk-A4）──
+        // 生成中**可以**发，但语义必须明确：能力门（capability.rs）说了算，
+        // 这里只消费判定，不悄悄换行为：
+        // - followUp 可用 → 按「随后追问」发（引擎 queue 别名，忙时排队）；
+        // - steer 可用 → 只有面板里那一行能选（`Alt ⏎`）；不默认插话；
+        // - 都不支持 → 退回明确拦下（面板那两行灰着，理由照能力门写）。
+        let was_busy = self.streaming;
+        let (busy, abort) = if was_busy {
+            self.busy_send_policy(choice)
+        } else {
+            (None, crate::outbox::AbortPolicy::Withdraw)
+        };
+        if self.streaming && busy.is_none() {
+            log::info!("正在生成且能力不支持忙时发送，这一句不发（回车被拦下）");
             return false;
         }
         let Some(id) = self.selected else {
@@ -3386,6 +4090,8 @@ impl Desktop {
                     parent: None,
                     extra: Default::default(),
                 });
+                // Desk-A10（#89）判据 5：活跃轮次的起点立起来，KEEP=12 不裁它。
+                self.sync_nav_floor();
                 (text, crate::retry::anchor())
             }
             Some(anchor) => match self.pending.clone().filter(|p| p.session == id) {
@@ -3397,18 +4103,32 @@ impl Desktop {
             },
         };
         // 锚归这一条消息：后面的自动重试、红条上的「重试」都从这里取。
+        // Desk-A4：忙时策略在发送时现算（能力门说了算），随条目入队存档。
         self.pending = Some(Pending {
             session: id,
             text: text.clone(),
             anchor: anchor.clone(),
         });
-        self.live = Some(String::new());
+        self.live_messages.clear();
         self.live_tools.clear();
+        self.closed_tools.clear();
+        self.tools_tree_open = false;
         // **不换 Live**：常连的合帧循环靠 `Arc::ptr_eq` 认身份，换掉会让循环退场。
         self.live_state.reset_round();
         self.streaming = true;
         self.turn_error = None;
         self.user_stopped = false;
+        // Desk-A4：这一条已经走出了拒收 / 没跑起来的那一轮，面板里那行「同锚重试」
+        // 不该再挂在旧账上（真正失败时 `restore_failed_text` 会重新记一条）。
+        self.reject = None;
+        // 面板问的是「这句去哪儿」—— 发出去了就有答案了。这里只收状态，
+        // 焦点归调用方那一侧（`delivery_close` 负责把光标还回输入框）。
+        self.delivery.close();
+        // 新的一轮：上一轮的停止过程结束（新 send 只在没在生成时能点出来）。
+        self.reset_stop_ui();
+        self.run_live = true;
+        // 历史整份重画（`select_session(force)` 会拉），乐观气泡账清空。
+        self.optimistic.clear();
         // 回执**不看焦点**：手刚离开回车，响的读就是这一刻。默认开（`sound.toml` 可关）。
         crate::sound::chime(self.sound, crate::sound::Cue::Send, true);
 
@@ -3419,8 +4139,50 @@ impl Desktop {
         let live = self.live_state.clone();
         cx.notify();
 
-        self.spawn_send(engine, id, text, anchor, live, cx);
+        self.spawn_send(engine, id, text, anchor, busy, abort, was_busy, live, cx);
         true
+    }
+
+    /// 忙时发送策略（Desk-A4）：能力门唯一判定（`capability.rs`），这里只消费。
+    ///
+    /// 返回 `(busy, abort)`：`busy = None` = 此刻不该发（能力不支持忙时语义）。
+    /// 部署引擎：`followUp` 已收（`queue` 别名）；`steer` 还没接线
+    /// （`agent.features.steer = false`）—— 面板里那一行灰着并写明理由；
+    /// 不许「支持就默认插话」这种悄悄换行为。
+    fn busy_send_policy(
+        &self,
+        choice: Option<crate::outbox::BusyPolicy>,
+    ) -> (Option<crate::outbox::BusyPolicy>, crate::outbox::AbortPolicy) {
+        use crate::outbox::BusyPolicy;
+        let follow_up = self.feature_enabled(crate::capability::Feature::FollowUp);
+        let steer = self.feature_enabled(crate::capability::Feature::Steer);
+        match choice {
+            // 面板 / `Ctrl ⏎` 明说要什么：只放行能力门亮着的那一项。
+            Some(BusyPolicy::FollowUp) if follow_up => (
+                Some(BusyPolicy::FollowUp),
+                crate::outbox::AbortPolicy::Withdraw,
+            ),
+            Some(BusyPolicy::Steer) if steer => (
+                Some(BusyPolicy::Steer),
+                crate::outbox::AbortPolicy::Withdraw,
+            ),
+            // 「等这一轮结束」在面板里就走了本机发件箱，不该走到这里；真走到了
+            // 也只按引擎自己的默认排队语义发（不编第三种行为）。
+            Some(BusyPolicy::Queue) => (
+                Some(BusyPolicy::Queue),
+                crate::outbox::AbortPolicy::Withdraw,
+            ),
+            // 默认项 = followUp（demo 07 的第一行）。能力没声明就不发 ——
+            // 不许悄悄换成 steer / 普通排队。
+            None if follow_up => (
+                Some(BusyPolicy::FollowUp),
+                crate::outbox::AbortPolicy::Withdraw,
+            ),
+            _ => {
+                log::info!("忙时发送：这一项能力没声明，这一句不发（{choice:?}）");
+                (None, crate::outbox::AbortPolicy::Withdraw)
+            }
+        }
     }
 
     /// 发消息 + **静默幂等重试**（Desk#61，demo 04-B）+ **离线进发件箱**（Desk#60，03-B）。
@@ -3438,16 +4200,23 @@ impl Desktop {
     /// 用户按停止、换会话、又发一条新的 → `retry.alive(token)` 不成立：**收尾时先校验
     /// token**，对不上就一个字都不许改（既不写红条，也不去清别人新一轮的 `retry` /
     /// `streaming` / `live`）。
+    // Desk-A4：`busy` / `abort` / `was_busy` 三根线跟着锚走，与 `outbox.rs` 的
+    // `row()` 同款手法（参数到 10，收包要动调用点，暂 allow）。
+    #[allow(clippy::too_many_arguments, reason = "Desk-A4：策略线跟着锚走")]
     fn spawn_send(
         &mut self,
         engine: std::sync::Arc<nous_engine::EngineClient>,
         id: i64,
         text: String,
         anchor: String,
+        busy: Option<crate::outbox::BusyPolicy>,
+        abort: crate::outbox::AbortPolicy,
+        was_busy: bool,
         live: Live,
         cx: &mut Context<Self>,
     ) {
         let token = self.retry.begin(Some(id));
+        let mut delivered: Option<nous_engine::types::Submission> = None;
         cx.spawn(async move |this, cx| {
             let Some(handle) = crate::TOKIO.get().cloned() else {
                 return;
@@ -3457,17 +4226,23 @@ impl Desktop {
                 // 一次 `send_message` = 一次 HTTP：循环在**这一层**，不塞进协议层
                 // （塞进去的话 `Submission` 回执会被循环吞掉，发件箱的送达确认就没了）。
                 // 三分支与锚的复制都收在 `retry::send_once`（和发件箱那条循环共用）。
+                // Desk-A4：忙时策略原样带进每次重发（同锚同策略，重放不落第二条）。
                 let outcome = crate::retry::send_once(
                     handle.clone(),
                     engine.clone(),
                     id,
                     text.clone(),
                     anchor.clone(),
+                    busy.as_ref().map(|b| b.as_str().to_string()),
+                    Some(abort.as_str().to_string()),
                 )
                 .await;
                 let err = match outcome {
                     // 送达：正文走 SSE，这一轮的回执不用。
-                    crate::retry::Outcome::Delivered => break SendEnd::Sent,
+                    crate::retry::Outcome::Delivered(submission) => {
+                        delivered = Some(submission);
+                        break SendEnd::Sent
+                    }
                     crate::retry::Outcome::Failed(e) => e,
                     crate::retry::Outcome::Unknown(why) => {
                         // 不是「发不出去」，也**不是送达**：结果未知，交给收尾那条路。
@@ -3519,12 +4294,29 @@ impl Desktop {
                 }
                 this.retry.idle();
                 match end {
-                    SendEnd::Sent => {}
+                    SendEnd::Sent => {
+                        // Desk-A5：乐观气泡账 —— submissionId（durable）→ 本地插的
+                        // 那条用户气泡正文。abort 撤回排队输入（withdraw）时凭它撤
+                        // 气泡；keep 的项留在队列里，下一轮被答时历史整份替换。
+                        if let Some(submission) = delivered
+                            && let Some(sid) = submission.submission_id.as_i64()
+                        {
+                            this.optimistic.insert(sid, text.clone());
+                        }
+                    }
                     // 进发件箱：**不出红条**（它是「晚点到」，不是「失败」），也
                     // **不在聊天里留乐观气泡**（重连后历史里会有真的那条）。
-                    SendEnd::Queued(err) => this.outbox_after_send(id, &text, &anchor, &err, cx),
-                    // 4xx 才落红条（`live.fail` → 16ms 合帧那条通道）。
-                    SendEnd::Failed(err) => live.fail(err.to_string()),
+                    // Desk-A4：策略随条目入队（同策略恢复）。
+                    SendEnd::Queued(err) => {
+                        this.outbox_after_send(id, &text, &anchor, busy, abort, was_busy, &err, cx)
+                    }
+                    // 4xx（409 ConversationBusy / ConversationIdle / validation 等拒绝）：
+                    // **不自动重试**（`after_failure` 已判 Fail），红条照旧，
+                    // 但正文回到可编辑 / 可重发位置（判据 8：不丢话）。
+                    SendEnd::Failed(err) => {
+                        this.restore_failed_text(id, &text, &err, cx);
+                        live.fail(err.to_string());
+                    }
                     // 结果未知：不弹红条、不置 Sent、不入队（锚还是那一个，用户重试
                     // 会是同一个锚 → 引擎当重放，不会落第二条）。
                     SendEnd::Unknown(why) => {
@@ -3535,6 +4327,30 @@ impl Desktop {
             });
         })
         .detach();
+    }
+
+    /// 4xx 拒绝后的正文恢复（Desk-A4 判据 8）：撤回乐观气泡 + 正文回输入框。
+    ///
+    /// 「可编辑 / 可重发位置」= 输入框（`draft_fill` 下一帧填，`set_value` 要 `&Window`）。
+    /// 不自动重试：红条上的「重试」按钮用**同一个锚**重发（幂等，不会落第二条）。
+    /// 只在当前还选着这条会话时回填 —— 切走了就留在 `pending`，重试时取。
+    fn restore_failed_text(
+        &mut self,
+        session: i64,
+        text: &str,
+        err: &EngineError,
+        cx: &mut Context<Self>,
+    ) {
+        self.drop_optimistic(text);
+        log::warn!("发消息被拒（{err}）：正文回到输入框，不自动重试");
+        // Desk-A4：拒收证据进投递面板（状态码 + 引擎原话）。正文与锚仍只在
+        // `pending` 里那一份 —— 面板不存第二份正文。
+        self.reject = Some(crate::delivery::Reject::from_error(err));
+        if self.selected == Some(session) {
+            self.draft_fill = Some(text.to_string());
+            self.draft_fill_is_new = false;
+        }
+        cx.notify();
     }
 
     /// 退避前：把「↻ 重试中」立起来，返回 false = 这一轮已经不该重试了
@@ -3557,23 +4373,39 @@ impl Desktop {
     ///    （票面 §3：重连后历史里会来真的那条，两条并排就是假的）；
     /// 2. **把“正在生成”收掉** —— 并没有任何一轮在跑，输入区要回到能发的样子；
     /// 3. 落盘 —— 不落盘就只是「内存里的一个列表」，重启就没了。
+    #[allow(clippy::too_many_arguments, reason = "Desk-A4：策略线跟着条目走")]
     fn outbox_after_send(
         &mut self,
         session: i64,
         text: &str,
         anchor: &str,
+        busy: Option<crate::outbox::BusyPolicy>,
+        abort: crate::outbox::AbortPolicy,
+        was_busy: bool,
         err: &EngineError,
         cx: &mut Context<Self>,
     ) {
         self.drop_optimistic(text);
-        self.streaming = false;
-        self.live = None;
-        self.live_tools.clear();
-        let n = self.outbox.enqueue(crate::outbox::Item::new(
+        if !was_busy {
+            // 新一轮根本没跑起来（离线 / 没连上）：「正在生成」收掉，输入区回到能发。
+            self.streaming = false;
+            self.live_messages.clear();
+            self.live_tools.clear();
+            self.closed_tools.clear();
+            self.tools_tree_open = false;
+        }
+        // was_busy（忙时 followUp 发送失败）：**这一轮还在跑** —— 不动 streaming /
+        // live 状态，只撤这一条消息的乐观气泡；队列里留着，下一边界再试。
+        // Desk-A4：策略随条目入队 —— 重启恢复时同策略补发（离线时选了
+        // 「随后追问」，重启后不能悄悄变成普通排队）。
+        let busy = busy.unwrap_or(crate::outbox::BusyPolicy::Queue);
+        let n = self.outbox.enqueue(crate::outbox::Item::with_policy(
             session,
             text,
             anchor.to_string(),
             crate::local_store::now_secs(),
+            busy,
+            abort,
         ));
         log::warn!("消息进发件箱（会话 {session}，第 {n} 条）：{err}");
         self.outbox_persist("入队");
@@ -3745,6 +4577,8 @@ impl Desktop {
                 };
                 let (session, text, anchor) = (job.session, job.text.clone(), job.anchor.clone());
                 // 一次 `send_message` = 一次 HTTP，锚原样复用：重放不会落第二条。
+                // Desk-A4：忙时 / abort 策略从**条目**读（入队时存的），不靠 UI 现猜 ——
+                // 重启恢复后同策略补发。
                 // 三分支的收口与 `spawn_send` 共用 `retry::send_once`。
                 let outcome = crate::retry::send_once(
                     handle.clone(),
@@ -3752,6 +4586,8 @@ impl Desktop {
                     session,
                     text,
                     anchor,
+                    Some(job.busy.as_str().to_string()),
+                    job.on_abort().map(|s| s.to_string()),
                 )
                 .await;
                 let cont = this
@@ -3788,7 +4624,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> bool {
         match outcome {
-            crate::retry::Outcome::Delivered => {
+            crate::retry::Outcome::Delivered(_) => {
                 self.outbox.remove(&job.id);
                 let left = self.outbox.len();
                 log::info!(
@@ -3885,6 +4721,437 @@ impl Desktop {
         Some(crate::outbox::drawer(self.outbox_open, &view, cx))
     }
 
+    // ── Desk-A4（#83）：忙时投递面板（demo 2.0 方案 07）──────────────────
+    //
+    // 一层**纯界面**的模态：面板本身（`delivery.rs`）只看这一帧的事实快照，
+    // 状态机 / 排队 / 发件箱 / 能力门全在它们自己的地方。这里只干三件事：
+    // 1. 把事实拼成 `View`（本机条目、引擎队列、被拒那行、四个去向的灰态）；
+    // 2. 把面板上的动作接回已有的出口（`send_with` / `outbox.enqueue` / `retry_last`）；
+    // 3. 键盘（`Ctrl K` / ↑↓ / ⏎ / Alt ⏎ / Tab / Del / `Ctrl 2` / `esc`）。
+    //
+    // **边界**：忙时 reset 排队提示不在面板里（归 Desk-A6 / #85 的输入区 pill），
+    // 停止时的 keep / withdraw 也不在这儿选（demo 07 的叠条写明「停止策略在停止时另选」）。
+
+    /// 开「这条话去哪儿」。返回 `true` = 面板现在开着。
+    ///
+    /// 两种时候开：**忙时 + 手上有字**（demo 07 的落地口径），或者**上一句被引擎拒收**
+    /// （409 / 4xx —— 那时可能已经不在生成，但「同锚重试」得有个去处）。
+    /// 其余时候回车照旧直发：闲时没有「去哪儿」的歧义，空面板只是白占一屏。
+    fn delivery_open(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.selected.is_none() || self.newchat.open {
+            return false;
+        }
+        // 已经开着就不动光标（点发送键再点一次不该把选中的行顶回第一项）。
+        if self.delivery.is_open() {
+            return true;
+        }
+        // 没在生成也值得开的一种情况：**上一句被引擎拒收**（409 / 4xx）。那时
+        // 这一轮根本没跑起来（`streaming=false`），但发件箱 tab 里那行「同锚重试」
+        // 得有个入口 —— 不能只挂在忙时面板上（demo 07 的 ⑦）。
+        let rejected = self.reject.is_some()
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|pending| Some(pending.session) == self.selected);
+        if !self.streaming && !rejected {
+            // 闲时不需要「去哪儿」：直接发 / 直接不发都是回车一颗键的事。
+            log::info!("投递面板：没有在生成、也没有被拒的那句，不弹面板（闲时回车直发）");
+            return false;
+        }
+        let body = self.input.read(cx).value().trim().to_string();
+        // 被拒那句得能开（正文已经在 `pending` 里，重试不靠输入框）。
+        if body.is_empty() && !rejected {
+            log::info!("投递面板：输入框是空的，没什么可投递");
+            return false;
+        }
+        let options = self.delivery_options();
+        self.delivery.open_at(&options);
+        // 不在生成 = 四个去向里的两个忙时项没意义：直接停发件箱 tab，
+        // 让人看见被拒那行（而不是先展示四个点不动的去向）。
+        if !self.streaming {
+            self.delivery.set_tab(crate::delivery::Tab::Outbox);
+        }
+        // 面板拿走键盘：输入框 blur 掉，否则敲的字会悄悄落进正文（面板里没有编辑框）。
+        window.blur(cx);
+        log::info!(
+            "投递面板：打开（tab={:?}，光标落在第 {} 项）",
+            self.delivery.tab(),
+            self.delivery.cursor()
+        );
+        cx.notify();
+        true
+    }
+
+    /// 收起面板，**正文不动**（判据 8：不丢话），焦点回输入框。
+    ///
+    /// 幂等：面板已经被 `send_with` 收掉时照样要把光标还回输入框
+    /// （不然「点追问发出去之后键盘落在空气里」）。
+    fn delivery_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.delivery.is_open() {
+            self.delivery.close();
+            log::info!("投递面板：收起（正文不动）");
+        }
+        let handle = self.input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    /// 面板里的「同锚重试」（点那行 / 发件箱 tab 上按 `⏎`）。
+    ///
+    /// 复用红条那颗同一个出口（`retry_last`：同一个锚，重放不落第二条）。
+    /// 发出去了就收面板；没发出去（能力拦下 / 还在生成）就留着这行与红条。
+    fn delivery_retry_reject(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.retry_last(window, cx);
+        if self.reject.is_none() {
+            self.delivery_close(window, cx);
+        }
+    }
+
+    /// 面板的键盘。返回 `true` = 这个组合归面板（外层 `interceptor` 会
+    /// `stop_propagation`，输入框的 Enter / 上 / 下 一个都不会跑）。
+    ///
+    /// 两个调用点：Ctrl 分支（`Ctrl K` / `Ctrl 2`）和裸键分支（↑↓ / ⏎ / …）。
+    /// 面板关着时除了 `Ctrl K` 什么都不接 —— 不给别的页面凭空添键位。
+    fn delivery_key(
+        &mut self,
+        ks: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // `Tab` 在本文件另有所指（页面 tab），这里显式换个名字，别遮蔽。
+        use crate::delivery::{Dest, Tab as DeliveryTab};
+        let key = ks.key.as_str();
+        if ks.modifiers.control {
+            if ks.modifiers.alt || ks.modifiers.platform {
+                return false;
+            }
+            return match key {
+                // demo 07 的名字就是它：`Ctrl K` 开 / 收。编辑器开着时这条走不到
+                // （interceptor 的 Ctrl 分支先问编辑器，见那里的注释）。
+                "k" => {
+                    if self.delivery.is_open() {
+                        self.delivery_close(window, cx);
+                    } else {
+                        self.delivery_open(window, cx);
+                    }
+                    true
+                }
+                // 发件箱 tab（demo 的 `Ctrl 2`）。面板关着就不抢这个键；
+                // 开着就两边切（再按一次回「投递去向」，不至于按进去出不来）。
+                "2" => {
+                    if !self.delivery.is_open() {
+                        return false;
+                    }
+                    let next = match self.delivery.tab() {
+                        DeliveryTab::Outbox => DeliveryTab::Dest,
+                        DeliveryTab::Dest => DeliveryTab::Outbox,
+                    };
+                    self.delivery.set_tab(next);
+                    cx.notify();
+                    true
+                }
+                _ => false,
+            };
+        }
+        if !self.delivery.is_open() {
+            return false;
+        }
+        // 发件箱 tab 上没有「去向」可选：`⏎` = 被拒那行的「同锚重试」，
+        // 其余归面板的键吃掉（面板开着时输入框是 blur 的，漏下去只会误触发别处）。
+        if self.delivery.tab() == DeliveryTab::Outbox {
+            return match key {
+                "escape" => {
+                    self.delivery_close(window, cx);
+                    true
+                }
+                "enter" => {
+                    if self.reject.is_some()
+                        && self
+                            .pending
+                            .as_ref()
+                            .is_some_and(|pending| Some(pending.session) == self.selected)
+                    {
+                        log::info!("投递面板：发件箱 tab 上按下 ⏎ —— 同锚重试");
+                        self.delivery_retry_reject(window, cx);
+                    }
+                    true
+                }
+                "up" | "down" | "tab" | "delete" => true,
+                _ => false,
+            };
+        }
+        match key {
+            "escape" => {
+                self.delivery_close(window, cx);
+                true
+            }
+            "up" | "down" => {
+                let options = self.delivery_options();
+                self.delivery
+                    .move_by(&options, if key == "up" { -1 } else { 1 });
+                cx.notify();
+                true
+            }
+            // `Alt ⏎` = 插话（demo 的第二项）；裸 `⏎` = 当前选中的那一行。
+            // 灰着的行不会被选中（`Delivery::selected` 过滤），Alt ⏎ 也要过能力门
+            // （`send_with` → `busy_send_policy` 一处判，发不出去面板就留着）。
+            "enter" => {
+                let dest = if ks.modifiers.alt {
+                    Some(Dest::Steer)
+                } else {
+                    let options = self.delivery_options();
+                    self.delivery.selected(&options).map(|option| option.dest)
+                };
+                if let Some(dest) = dest {
+                    self.delivery_pick(&dest, window, cx);
+                }
+                true
+            }
+            // `Tab` / `Del` 两颗本机去向（demo 07 的键帽就这么写的）。
+            "tab" => {
+                self.delivery_pick(&Dest::Local, window, cx);
+                true
+            }
+            "delete" => {
+                self.delivery_pick(&Dest::Keep, window, cx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 四个去向这一帧的灰态与右侧那列账。
+    ///
+    /// 灰态**只来自** `capability.rs::disabled_reason()`（判定只有一处）；
+    /// `queue_len = None` = 这一帧没有 `pi.inbox` 文档（部署引擎的 faux 不写它）——
+    /// 那时不谎称 `queue #1`，写「排到下一轮」。
+    fn delivery_options(&self) -> Vec<crate::delivery::Option_> {
+        use crate::capability::Feature;
+        let gates = crate::delivery::Gates {
+            follow_up: self.disabled_reason(Feature::FollowUp),
+            steer: self.disabled_reason(Feature::Steer),
+        };
+        let queue_len = self
+            .live_state
+            .inbox_queue()
+            .map(|queue| queue.len());
+        crate::delivery::options(&gates, queue_len, self.outbox.len())
+    }
+
+    /// 本机待发（只画前 [`crate::delivery::View`] 允许的几条；徽章说清「还没被引擎受理」）。
+    fn delivery_local_rows(&self) -> Vec<crate::delivery::LocalRow> {
+        let online = self.link.is_online();
+        self.outbox
+            .items()
+            .iter()
+            .map(|item| {
+                let bad = self.outbox.is_bad(&item.id);
+                crate::delivery::LocalRow {
+                    id: item.id.clone(),
+                    chip: crate::delivery::local_chip(bad, online),
+                    text: item.text.clone(),
+                    meta: format!(
+                        "{} · {}",
+                        crate::delivery::short_anchor(&item.anchor),
+                        crate::delivery::clock(item.created_at)
+                    ),
+                    bad,
+                }
+            })
+            .collect()
+    }
+
+    /// 引擎队列（`pi.inbox` 数组序，只读）。`None` = 没有这份文档，不是「空队列」。
+    fn delivery_queue_rows(&self) -> Option<Vec<crate::delivery::QueueRow>> {
+        let queue = self.live_state.inbox_queue()?;
+        Some(
+            queue
+                .iter()
+                .map(|(item, _)| crate::delivery::QueueRow {
+                    mode: item.mode().to_string(),
+                    text: crate::delivery::item_text(item),
+                    meta: match item.on_abort() {
+                        Some("keep") => "keep · 等这一轮结束".to_string(),
+                        _ => "下一轮起跑".to_string(),
+                    },
+                })
+                .collect(),
+        )
+    }
+
+    /// 画面板（只盖聊天区：四栏还在，随时能确认自己在哪个会话 — demo 07 / D4）。
+    fn delivery_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.delivery.is_open() {
+            return None;
+        }
+        let options = self.delivery_options();
+        let local = self.delivery_local_rows();
+        let queue = self.delivery_queue_rows();
+        let body = self.input.read(cx).value().trim().to_string();
+        // 锚与被拒那行只在「还选着那条会话」时算数：切走了就不拿旧账吓人。
+        let pending = self
+            .pending
+            .as_ref()
+            .filter(|pending| Some(pending.session) == self.selected);
+        let anchor = pending.map(|pending| pending.anchor.clone());
+        let reject = self.reject.as_ref().filter(|_| pending.is_some());
+
+        let hooks = crate::delivery::Hooks {
+            close: Rc::new(
+                cx.listener(|this, _: &ClickEvent, window, cx| this.delivery_close(window, cx)),
+            ),
+            pick: Rc::new(cx.listener(
+                |this, dest: &crate::delivery::Dest, window, cx| {
+                    this.delivery_pick(dest, window, cx)
+                },
+            )),
+            tab: Rc::new(cx.listener(|this, tab: &crate::delivery::Tab, _, cx| {
+                this.delivery.set_tab(*tab);
+                cx.notify();
+            })),
+            retry_reject: Rc::new(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.delivery_retry_reject(window, cx)
+            })),
+            edit_local: Rc::new(cx.listener(|this, id: &String, _, cx| {
+                // 编辑 / 撤回的**实施**在发件箱抽屉里（那儿能看全文、能改长段文字），
+                // 面板只把人送过去 —— 不在这里长第二个编辑器。
+                this.outbox_begin_edit(id, cx);
+                this.outbox_open = true;
+                this.delivery.close();
+                cx.notify();
+            })),
+            retract_local: Rc::new(
+                cx.listener(|this, id: &String, _, cx| this.outbox_retract(id, cx)),
+            ),
+        };
+        let max_h = (window.viewport_size().height.as_f32() - 140.).max(220.);
+        let view = crate::delivery::View {
+            body: &body,
+            anchor: anchor.as_deref(),
+            reject,
+            max_h,
+            options: &options,
+            local: &local,
+            queue: queue.as_deref(),
+            outbox_len: self.outbox.len(),
+            cursor: self.delivery.cursor(),
+            tab: self.delivery.tab(),
+        };
+        Some(crate::delivery::render(view, &hooks))
+    }
+
+    /// 选中一个去向（面板里点一行 / `⏎` / `Alt ⏎` / `Tab` / `Del` 都走这里）。
+    fn delivery_pick(
+        &mut self,
+        dest: &crate::delivery::Dest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::delivery::Dest;
+        let Some(session) = self.selected else {
+            return;
+        };
+        match dest {
+            // 两条引擎去向都走 `send_with`：能力门、策略、锚、乐观气泡、发件箱退路
+            // 全在那一处，这里**不另开一条发送路径**。
+            Dest::FollowUp | Dest::Steer => {
+                let policy = if *dest == Dest::FollowUp {
+                    crate::outbox::BusyPolicy::FollowUp
+                } else {
+                    crate::outbox::BusyPolicy::Steer
+                };
+                let sent = self.send_with(None, Some(policy), window, cx);
+                log::info!("投递面板：{dest:?} → 发出={sent}");
+                // 没发出去（能力没声明 / 正文空）：面板**留着**，让人看见理由再挑。
+                if sent {
+                    self.delivery_close(window, cx);
+                }
+            }
+            Dest::Local => self.delivery_to_outbox(session, window, cx),
+            Dest::Keep => {
+                log::info!("投递面板：不发，正文留在输入框");
+                self.delivery_close(window, cx);
+            }
+        }
+    }
+
+    /// 「等这一轮结束」= **落本机发件箱**（不是引擎 queue）。
+    ///
+    /// 条目的忙时策略存 `queue`：补发时若引擎又忙，就按普通排队走（不冒充 followUp）。
+    /// 补发时机是 `run_settled`（这一轮真的收场了）—— 不靠「发出去的那一下」猜。
+    fn delivery_to_outbox(&mut self, session: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let anchor = crate::retry::anchor();
+        let n = self.outbox.enqueue(crate::outbox::Item::with_policy(
+            session,
+            &text,
+            anchor.clone(),
+            crate::local_store::now_secs(),
+            crate::outbox::BusyPolicy::Queue,
+            crate::outbox::AbortPolicy::Withdraw,
+        ));
+        log::info!("投递面板：落本机发件箱（会话 {session}，第 {n} 条，锚 {anchor}）");
+        self.outbox_persist("入队");
+        self.input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.sync_paste_baseline(cx);
+        self.draft_note_cleared(cx);
+        self.notify(
+            format!("已存进发件箱 · 第 {n} 条（这一轮结束后补发）"),
+            NoticeKind::Info,
+            cx,
+        );
+        self.delivery_close(window, cx);
+    }
+
+    /// `Ctrl ⏎` / 停止旁边那颗「追问」：一句直发 followUp，不弹面板。
+    ///
+    /// 返回「这一句到底有没有发出去」。能力没声明 → 不发空头支票，把面板打开
+    /// （那两行灰着写理由，本机两条照旧能走）。
+    fn send_follow_up(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.streaming {
+            // 没在生成时按它 = 普通发送（`Ctrl ⏎` 不该比回车更差）。
+            return self.send_with(None, None, window, cx);
+        }
+        if self
+            .disabled_reason(crate::capability::Feature::FollowUp)
+            .is_some()
+        {
+            log::info!("追问：followUp 没声明，改开投递面板（给理由，不悄悄换行为）");
+            return self.delivery_open(window, cx);
+        }
+        self.send_with(None, Some(crate::outbox::BusyPolicy::FollowUp), window, cx)
+    }
+
+    /// 同锚重试成功之后把输入框里那段**收回**（只在它还是同一段字时）。
+    ///
+    /// 409 时正文回到输入框（判据 8）；同锚重试发的是 `pending` 里那份，成功了
+    /// 输入框里那份就只是副本 —— 留着会让人以为还要再发一次。用户已经改过就一个字都不动。
+    fn clear_input_if_matches(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = text.trim();
+        if text.is_empty() || self.input.read(cx).value().trim() != text {
+            return;
+        }
+        // 排队等下一帧填回的那份也是这段字就一并撤掉（别让它在下一帧又填回来）。
+        if self
+            .draft_fill
+            .as_deref()
+            .is_some_and(|queued| queued.trim() == text)
+        {
+            self.draft_fill = None;
+        }
+        self.input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.sync_paste_baseline(cx);
+        self.draft_note_cleared(cx);
+    }
+
     /// 连 SSE。**选中就一直连着**，断了按退避重连（0.8s→1.6s→3.2s→… 封顶 10s）；
     /// 切会话才换。重连成功靠引擎先推的那帧 snapshot 把正在生成的内容接上。
     ///
@@ -3906,13 +5173,21 @@ impl Desktop {
             return;
         }
         self.stream_for = Some(id);
-        self.live = None;
+        self.live_messages.clear();
         self.live_state = Live::new();
+        // 这份 Live 属于哪条会话：之后信封 sessionId 对不上的帧整条丢弃
+        // （切会话后旧会话的回包不写进新会话，#80 判据）。
+        self.live_state.bind_session(id);
         // 换会话 = 主动换订阅：不把上一条会话的「断了 / 倒计时」带过来。
         // `Offline` 不画状态条（没断过就不说断），新的一圈连上就转 `Online`。
         self.link = Link::Offline;
         self.link_flash = None;
         let live = self.live_state.clone();
+        // `#79` → Desk-A11（#90）：看不懂但会改关键状态的帧，冷却窗口跨重连共用一份 ——
+        // 每次重连都重置的话，引擎每次都发那种帧就会变成重连风暴。
+        // 纯判定结构（冷却 3 秒 + 同一条 seq 只认一次）拎在 `resync.rs` 里钉单元测试。
+        let resync_gate: std::sync::Arc<std::sync::Mutex<crate::resync::ResyncGate>> =
+            std::sync::Arc::new(std::sync::Mutex::new(crate::resync::ResyncGate::new()));
 
         // 读流：断了就退避重连，直到这个会话不再被选中。
         cx.spawn(async move |this, cx| {
@@ -3939,6 +5214,7 @@ impl Desktop {
                 let task = {
                     let engine = engine.clone();
                     let live = live.clone();
+                    let resync_gate = resync_gate.clone();
                     h.spawn(async move {
                         use futures_util::StreamExt as _;
                         let t0 = std::time::Instant::now();
@@ -3949,16 +5225,60 @@ impl Desktop {
                             }
                             Err(e) => {
                                 let _ = up_tx.send(None);
-                                return Some(e.to_string());
+                                return Some(ReadOutcome::Transport(e.to_string()));
                             }
                         };
+                        // `#79`：看不懂但会改关键状态的帧 → **断开这条流**，让外面那条
+                        // 重连循环拿一份新 `snapshot`（替换基线）。不在这里自己重连：
+                        // 两条读循环共用一份 `Live` 会把正文灌两遍。
+                        //
+                        // 冷却 3 秒 + 「同一条 seq 只认一次」（`resync.rs` 的纯状态机）：
+                        // 引擎若每次提交都发一条我们不认识的 `run_*`，不冷却就是 10 次/秒
+                        // 的重连风暴。
                         while let Some(item) = stream.next().await {
                             match item {
-                                Ok(event) => live.ingest(&event),
+                                // 带信封的帧（`sessionId` + `seq`）。
+                                Ok(frame) => {
+                                    live.ingest_frame(&frame);
+                                    // 取走（不是窥视）：重连之后不该被同一条请求再踢一次。
+                                    if let Some(request) = live.take_resync() {
+                                        let seq = request.seq.unwrap_or(-1);
+                                        let now = std::time::Instant::now();
+                                        let stale = resync_gate
+                                            .lock()
+                                            .unwrap()
+                                            .should_trigger(seq, now);
+                                        if stale {
+                                            log::debug!(
+                                                "重同步请求（{} seq={:?}）在冷却窗口内，跳过",
+                                                request.event,
+                                                request.seq
+                                            );
+                                        } else {
+                                            log::warn!(
+                                                "看不懂的帧会改关键状态（{} seq={:?}）：断开重连拿新快照",
+                                                request.event,
+                                                request.seq
+                                            );
+                                            return Some(ReadOutcome::Resync(format!(
+                                                "需要重同步（{}）：主动重连",
+                                                request.event
+                                            )));
+                                        }
+                                    }
+                                }
+                                // JSON 解析错误（Desk-A11 判据 6）：一帧看不懂 → 断流重连拿
+                                // 新 snapshot，**不保留已知不完整的状态**。与传输层分开记：
+                                // 传输是网络的事，解析错是协议漂了，两个日志要能分辨。
+                                Err(nous_engine::SseError::Parse(msg)) => {
+                                    return Some(ReadOutcome::Parse(msg));
+                                }
                                 // 读超时 / 连接被 reset：传输层。
-                                Err(e) => return Some(e.to_string()),
+                                Err(e) => return Some(ReadOutcome::Transport(e.to_string())),
                             }
                         }
+                        // 流正常结束（服务端关流 —— 慢消费者 `Lagged` 也走这条：#156
+                        // 之后「关流本身就是信号」）。重连拿新 `snapshot`，不猜缺了哪帧。
                         None
                     })
                 };
@@ -3978,8 +5298,9 @@ impl Desktop {
 
                 // ── ② 等这只任务收尾（连不上的话它立刻就回来了）──
                 match task.await {
-                    Ok(None) => log::info!("SSE 结束：会话 {id}"),
-                    Ok(Some(why)) => {
+                    Ok(None) => log::info!("SSE 结束：会话 {id}（重连拿新 snapshot）"),
+                    Ok(Some(outcome)) => {
+                        let why = outcome.to_string();
                         if opened.is_some() {
                             log::warn!("SSE 中断：{id}：{why}");
                         } else {
@@ -3987,6 +5308,19 @@ impl Desktop {
                         }
                         // 传输层的事，不是这一轮生成失败（不出红条、不放错误音）。
                         live.note_transport(&why);
+                        // Desk-A11（#90）判据 4：重同步触发的断流**立即**重连 ——
+                        // 引擎是主动关的（看不懂的关键帧），等退避只是白等；
+                        // 状态条上的倒计时照样给连接态反馈（`link_down` 下面走）。
+                        if outcome.is_resync()
+                            && this
+                                .update(cx, |this, cx| {
+                                    this.retry_link_now(cx);
+                                    true
+                                })
+                                .unwrap_or(false)
+                        {
+                            log::info!("重同步断流：倒计时掐到 0，下一片就去连");
+                        }
                     }
                     Err(e) => {
                         // tokio 那边的任务没跑完（runtime 在退）：同样不算生成失败。
@@ -4006,14 +5340,22 @@ impl Desktop {
         })
         .detach();
 
-        // UI 侧 16ms 一帧：把攒下的字写进气泡。
+        // UI 侧 16ms 一帧：把状态机归好账的变化写进界面（#80）。
         let live = self.live_state.clone();
         cx.spawn(async move |this, cx| {
-            // 看门狗：这一轮最后一条「有新东西」的时刻。
+            // 看门狗**只剩一条**：快照明说「此刻没有 run、没有正在生成的消息」时，
+            // 8 秒还没动静就判「这一轮没起来」。
+            //
+            // 「在线 30 秒无正文就失败」的通用判定**已删**（#80 判据 9）：sleeping /
+            // waiting / park / 长 afterRun 都不是文本超时 —— 那些局面里 run 在场，
+            // 状态机的 `idle_snapshot` 是 false，看门狗根本不点火。真正的传输健康
+            // 归 `nous_engine::link`（状态条上的倒计时）。
             let mut last_change = std::time::Instant::now();
             // 收到过「此刻没在生成」的快照。上游报错时失败事件可能早于我们订阅，
             // 之后这条流只剩一个空 snapshot —— 不设上限就会永远停在「停止」。
             let mut idle_snapshot = false;
+            // Desk-A11（#90）判据：60 秒工具持续输出下记录帧数 / 内存（可解释的测量）。
+            let mut last_perf_log = std::time::Instant::now();
             loop {
                 Timer::after(Duration::from_millis(16)).await;
                 let alive = this
@@ -4021,6 +5363,22 @@ impl Desktop {
                     .unwrap_or(false);
                 if !alive {
                     break;
+                }
+                // 每 60 秒一行性能账：帧数 / 去重命中 / 工具卡内存。静止时也打 ——
+                // 「一帧都没有」本身就是证据（没流量 vs 有流量要能分辨）。
+                if last_perf_log.elapsed() >= Duration::from_secs(60) {
+                    let stats = live.stats();
+                    log::info!(
+                        "PERF SSE 会话 {id} · 60s 帧 {}（去重 {}）· 工具卡 {} 张 / {} 字节（截断 {}）· 嵌套 {} 个 / {} 字节",
+                        stats.frames,
+                        stats.dupes_dropped,
+                        stats.tool_runs,
+                        stats.tool_bytes,
+                        stats.truncated,
+                        stats.nested_runs,
+                        stats.nested_bytes
+                    );
+                    last_perf_log = std::time::Instant::now();
                 }
                 let drained = live.drain();
                 let mut reload = false;
@@ -4032,85 +5390,257 @@ impl Desktop {
                             return false;
                         }
                         let Some(drained) = drained else {
-                            // 没有新事件：把「永远等下去」变成一句能重试的话。
-                            //
-                            // 但**流断着的时候不判**：没输出是因为连接没了，不是模型卡住 ——
-                            // 那种时候该出现的是状态条上的倒计时，不是「30 秒没有任何输出」
-                            // 的红条（Desk#62 把这两件事分开了）。
-                            if this.streaming && this.link.is_online() {
-                                let limit = if idle_snapshot {
-                                    Duration::from_secs(8)
-                                } else {
-                                    Duration::from_secs(30)
-                                };
-                                if last_change.elapsed() > limit {
-                                    this.live = None;
-                                    this.streaming = false;
-                                    if !this.user_stopped {
-                                        let why = if idle_snapshot {
-                                            "这一轮没有跑起来（引擎那边没有正在生成的消息）"
-                                        } else {
-                                            "30 秒没有任何输出"
-                                        };
-                                        log::warn!("{why}，判定本轮失败");
-                                        // 你看着屏幕时，红条自己会跳出来；不看着才需要声音。
-                                        crate::sound::chime(
-                                            this.sound,
-                                            crate::sound::Cue::Error,
-                                            !this.focused,
-                                        );
-                                        this.turn_error = Some(format!("{why}，可以重试"));
-                                    }
-                                    cx.notify();
+                            // 没有新事件：「这一轮没起来」是唯一还剩的看门狗。
+                            // 流断着的时候不判：没输出是因为连接没了，不是模型卡住
+                            // （Desk#62：那种时候该出现的是状态条上的倒计时）。
+                            if this.streaming && this.link.is_online() && idle_snapshot
+                                && last_change.elapsed() > Duration::from_secs(8)
+                            {
+                                this.live_messages.clear();
+                                this.streaming = false;
+                                if !this.user_stopped {
+                                    log::warn!("这一轮没有跑起来（引擎那边没有正在生成的消息）");
+                                    // 你看着屏幕时，红条自己会跳出来；不看着才需要声音。
+                                    crate::sound::chime(
+                                        this.sound,
+                                        crate::sound::Cue::Error,
+                                        !this.focused,
+                                    );
+                                    this.turn_error = Some(TurnError::Message("这一轮没有跑起来，可以重试".to_string()));
                                 }
+                                cx.notify();
                             }
                             return true;
                         };
                         last_change = std::time::Instant::now();
-                        if drained.idle_snapshot && drained.text.is_empty() && !drained.done {
-                            idle_snapshot = true;
+                        idle_snapshot = drained.state.idle_snapshot;
+                        // Desk-A7（#86）：压缩观察面（进行中 / 失败 / 边界）整份跟着
+                        // 快照走 —— 这里只抄，不判（三触发器与失败保留归状态机）。
+                        let compaction_now = drained.state.compaction().clone();
+                        if compaction_now != this.compaction {
+                            this.compaction = compaction_now;
                         }
-                        if let Some(err) = drained.error {
-                            this.live = None;
+                        // Desk-A3（#82）：审批中心能不能答跟着能力表走 —— 判定只在
+                        // `capability.rs`（`SignalPolicy::from_caps` 调 `agent_gate`），
+                        // 这里只把策略交给 `Live`，不另判一次。
+                        live.set_signal_policy(crate::approval::SignalPolicy::from_caps(
+                            this.caps.as_ref(),
+                        ));
+                        // Desk-A3（#82）：待批 / 只读 / 已结算 / fail-closed 拒绝。
+                        // 外观（卡片 / 面板）等 demo 定案；这一帧先把「有没有、几条、
+                        // 为什么不能答」记账 —— 判据 10 的通知去重也在 `ApprovalCenter`
+                        // 里，重复快照不会重复弹。
+                        if let Some(approvals) = &drained.approvals {
+                            let answerable = approvals.answerable();
+                            let open = approvals
+                                .pending
+                                .iter()
+                                .filter(|item| item.phase.is_open())
+                                .count();
+                            if open > 0 || !approvals.refusals.is_empty() {
+                                log::info!(
+                                    "审批中心：在场 {} 条（可答 {}，只读 / 已到 {}），结算 {} 条，fail-closed 拒绝 {} 条",
+                                    open,
+                                    answerable,
+                                    open.saturating_sub(answerable),
+                                    approvals.settled.len(),
+                                    approvals.refusals.len()
+                                );
+                            }
+                            for announcement in &approvals.announcements {
+                                log::info!(
+                                    "审批中心通知（{:?}）：{:?} / {}（{}）",
+                                    announcement.kind,
+                                    announcement.identity.task_id,
+                                    announcement
+                                        .tool_name
+                                        .as_deref()
+                                        .unwrap_or("未知工具"),
+                                    announcement.detail.as_deref().unwrap_or("")
+                                );
+                            }
+                            for refusal in &approvals.refusals {
+                                log::warn!(
+                                    "审批扩展不可用（fail-closed，工具 task={:?} {}）：{}",
+                                    refusal.task_id,
+                                    refusal.tool_name,
+                                    refusal.message
+                                );
+                            }
+                        }
+                        // Desk-A10（#89）判据 6：只有**本来就在底部**才跟随新内容。
+                        // 用户翻着旧账时，`entry_appended` / 重连快照 / 压缩边界
+                        // 都不许把他甩到底部（未读也不因此变化 —— 水位归引擎）。
+                        let follow = crate::history::follow_bottom(
+                            this.scroll.offset().y.as_f32(),
+                            this.scroll.max_offset().y.as_f32(),
+                            this.scroll.bounds().size.height.as_f32(),
+                        );
+                        // 判据 1：增量 / 重连快照带来的条目按 durable id 并进历史
+                        // （`entry_appended` 不再等下一次整份重拉）。
+                        if let Some(history) = &drained.history {
+                            // 快照 / entry_appended 的原始 record 带 `model[].timestamp`：
+                            // 目录的时间源就补在这里（缺的不编，归「更早」）。
+                            for entry in history {
+                                if let Some(at) = crate::history::entry_time(entry)
+                                    && let Some(id) = crate::history::key(entry)
+                                {
+                                    this.nav.times.entry(id).or_insert(at);
+                                }
+                            }
+                            // Desk-A7（#86）：历史页里见到 `pi.compaction` 摘要 = 见过摘要，
+                            // 失败该清（补快照窗口没覆盖到的那一刀；只增不减）。
+                            for entry in history.iter().filter(|e| e.kind == "pi.compaction") {
+                                if let Some(summary) = entry.id.as_i64() {
+                                    this.live_state.observe_compaction_summary(summary);
+                                }
+                            }
+                            crate::history::merge(&mut this.entries, history);
+                            this.sync_nav_floor();
+                        }
+                        // Desk-A5（#84）：run 在场与否 + 任务带 `abortRequested` ——
+                        // 停止状态机的 durable 证据（重连 / Desk 重启 / 引擎重启后
+                        // 恢复同一个停止过程；只有这份证据能写「已停止」）。
+                        let (run_live, abort_requested) = drained.state.stop_evidence();
+                        this.run_live = run_live;
+                        this.stop.observe_evidence(!run_live, abort_requested);
+                        // 半截正文多少字：run 收场后 `live_messages` 会被历史替换，
+                        // 这里留一份给「半截 N 字已留」（停止不是清空聊天）。
+                        let chars: usize = this
+                            .live_messages
+                            .iter()
+                            .map(|message| message.text().chars().count())
+                            .sum();
+                        if chars > 0 {
+                            this.stop_partial = chars;
+                        }
+                        // 范围只从快照派生（引擎回答）；已停止时保留最后一份 ——
+                        // 那一屏还要显示「run 70 离场」与排队的两条结算结果。
+                        if !matches!(this.stop, crate::stop_state::StopState::Stopped) {
+                            this.stop_scope =
+                                crate::stop_state::Scope::from_state(&drained.state);
+                        }
+                        // 请求中 / 收尾中要一秒一刷「收尾 0:12」；别的状态不点火。
+                        // 收尾可能不是本机按的（另一个客户端 / 重连恢复）：起点没记下就以
+                        // 「第一次看见收尾」为零点，不然计时会永远停在 0:00。
+                        if this.stop.locks_input() {
+                            this.stop_began.get_or_insert_with(std::time::Instant::now);
+                            this.start_stop_clock(cx);
+                        } else {
+                            this.stop_began = None;
+                        }
+                        // ── 前台失败 → 红条（#80：归因到这一轮的才走这条通道）──
+                        if let Some(why) = drained.notices.foreground_error.clone() {
+                            this.live_messages.clear();
                             this.streaming = false;
                             if this.user_stopped {
                                 // 用户按了停止：流被掐断是**预期**，别弹红条。
-                                log::info!("停止后流断开，按预期忽略：{err}");
+                                log::info!("停止后流断开，按预期忽略：{why}");
                             } else {
-                                log::warn!("生成失败：{err}");
+                                log::warn!("生成失败：{why}");
                                 crate::sound::chime(
                                     this.sound,
                                     crate::sound::Cue::Error,
                                     !this.focused,
                                 );
-                                this.turn_error = Some(err);
+                                this.turn_error = Some(TurnError::Message(why));
                             }
                             cx.notify();
                             return true;
                         }
-                        this.live = Some(drained.text);
-                        // 工具卡片：这一轮调过哪些工具，SSE 里是带名字的（`ToolRun.name`）。
-                        // 以前 `Drained.tools` 没人看，所以 `live.rs` 里那两个字段一直是死代码。
-                        this.live_tools = drained.tools;
+                        // ── 后台任务失败：只记账，不动前台 ──
+                        // afterRun / compaction / 后台工具的失败不许把已答的
+                        // submission retroactively 改成失败（#80 判据 5/6）。
+                        for (task_id, why) in &drained.notices.background_failures {
+                            log::warn!("后台任务失败（taskId={task_id}，不动前台）：{why}");
+                            // Desk-A10（#89）判据 9：后台任务（afterRun / compaction /
+                            // 后台工具）失败**另发桌面通知**，不冒充前台红条、不响
+                            // 完成音。同一条失败由状态机只记一次（重放不再响）。
+                            let name = this
+                                .sessions
+                                .iter()
+                                .find(|s| s.id == id)
+                                .map(|s| s.name.clone())
+                                .unwrap_or_else(|| format!("会话 {id}"));
+                            crate::notifier::deliver(Some(
+                                crate::notifier::background_failure_notice(
+                                    &name, *task_id, why,
+                                ),
+                            ));
+                        }
+                        // Desk-A10（#89）判据 9：审批 / 等待键**新到达**才通知一次
+                        // （状态机在快照对比里记；重复快照不再进这张单）。
+                        for approval in &drained.notices.approvals {
+                            if this.focused {
+                                continue;
+                            }
+                            let name = this
+                                .sessions
+                                .iter()
+                                .find(|s| s.id == id)
+                                .map(|s| s.name.clone())
+                                .unwrap_or_else(|| format!("会话 {id}"));
+                            crate::notifier::deliver(Some(crate::notifier::approval_notice(
+                                &name,
+                                &approval.signal,
+                                &approval.key,
+                            )));
+                        }
+                        // Desk-A5（#84）：被 abort 撤回的排队输入（`onAbort: withdraw`）
+                        // —— 撤掉对应的乐观气泡；`keep` 的项不在这张单里，留在队列里
+                        // 下一轮被答（历史整份替换，不重复气泡）。
+                        for submission_id in &drained.notices.submission_withdrawn {
+                            if let Some(text) = this.optimistic.remove(submission_id) {
+                                this.drop_optimistic(&text);
+                            }
+                        }
+                        // ── 消息正文（onYield 的多段各一条气泡）──
+                        this.live_messages = drained.state.messages.clone();
+                        // 工具卡片：这一轮调过哪些工具（Desk-A2 时间线，按 callId 幂等归账）。
+                        // `None` = 工具没变：不重画卡片（判据 10：不每 16ms 全量复制）。
+                        if let Some(tools) = drained.tools {
+                            this.live_tools = tools;
+                        }
                         // SSE 首帧带来的时间戳：按天分组目录靠它，不自己编日期。
                         if let Some(times) = drained.times {
                             this.nav.times = times;
                         }
-                        this.scroll.scroll_to_bottom();
-                        if drained.done {
-                            // 一轮结束：交出去，历史以引擎为准重拉一遍。流不关，继续等下一轮。
-                            // **只在窗口不在前台时响**：正看着它跑完，视觉反馈已经够了；
-                            // 而"发出去、切去干活、回来看见跑完了"正是这一声的全部意义。
-                            crate::sound::chime(
-                                this.sound,
-                                crate::sound::Cue::Done,
-                                !this.focused,
-                            );
+                        if follow {
+                            this.scroll.scroll_to_bottom();
+                        }
+                        // ── 本轮收场：交出去，历史以引擎为准重拉一遍 ──
+                        // 完成音的判据是「答过了」+ run 收场，不是每条 message_end
+                        // （#80 判据 10：一条 message_end ≠ 整轮完成）。
+                        if drained.notices.run_settled {
                             this.streaming = false;
-                            idle_snapshot = false;
-                            reload = true;
+                            this.run_live = false;
+                            // 用户按过停止并拿到 durable 终态（Stopped）：**保留这一态**，
+                            // 让「已停止 / 半截已留 / 回执只代表送达」那一行留在屏上，
+                            // 直到下一句发送（`send` 自己会把状态机重置）。
+                            if !matches!(this.stop, crate::stop_state::StopState::Stopped) {
+                                this.stop = crate::stop_state::StopState::default();
+                                this.stop_began = None;
+                            }
+                            // 历史整份重画，乐观气泡账清空（keep 项下一轮由历史接管）。
+                            this.optimistic.clear();
                             // 转成历史之前先收起来：历史版会按引擎的说法重画一遍。
+                            this.live_messages.clear();
                             this.live_tools.clear();
+                            this.sync_nav_floor();
+                            // Desk-A4（demo 07「等这一轮结束 · 本机待发」）：这一轮真的收场了，
+                            // 才轮到发件箱里那几条 —— 它们本来就是「排在本轮之后」而落的本机。
+                            // 在线才发（`outbox::next_step` 判），离线就在队列里等连接跃迁。
+                            this.flush_outbox(cx);
+                            if drained.notices.answered && !this.user_stopped {
+                                // **只在窗口不在前台时响**：正看着它跑完，视觉反馈已经够了；
+                                // 而"发出去、切去干活、回来看见跑完了"正是这一声的全部意义。
+                                crate::sound::chime(
+                                    this.sound,
+                                    crate::sound::Cue::Done,
+                                    !this.focused,
+                                );
+                            }
+                            reload = true;
                         }
                         cx.notify();
                         true
@@ -4121,7 +5651,6 @@ impl Desktop {
                 }
                 if reload {
                     let _ = this.update(cx, |this, cx| {
-                        this.live = None;
                         this.select_session(id, true, cx);
                     });
                 }
@@ -4130,20 +5659,45 @@ impl Desktop {
         .detach();
     }
 
-    /// 「停止」：`POST /v1/sessions/:id/abort`，把当前这一轮掐掉。
+    /// 「停止」：`POST /v1/sessions/:id/abort` —— **停止是请求**，收据与状态以引擎
+    /// 事件为准（Desk-A5 / #84）。
     ///
-    /// 先改 UI 再发请求（按钮立刻变回「发送」，不等网络）；掐完以**引擎历史为准**
-    /// 重拉一次 —— 引擎已经落下的半截回答要显示出来。失败只记日志：停止是「少做事」，
-    /// 网络抖一下没必要吓用户。
+    /// 旧版在请求**前**就置 `streaming=false`、放停止音，失败只写日志，随后立刻
+    /// 重拉历史。durable abort 落地后这些全不成立：
+    /// - 回执（200 / 409）**不是终态证据** —— 慢 afterTool / afterRun 会延长真实
+    ///   停止时间，只有 run / task 的 durable 终态（快照 `live.run` 缺席）才写
+    ///   「已停止」；
+    /// - 半截正文与工具输出**保留**：停止不是清空聊天，收场交给 run_settled
+    ///   那条通道（历史以引擎为准重拉）；
+    /// - 失败**真实可见且可重试**（红条 `TurnError::Stop`，重试 = 原样再发一次
+    ///   abort，引擎幂等顶住重复），不许只写日志。
     fn stop_generation(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.selected else { return };
         let Some(engine) = self.engine.clone() else {
             return;
         };
-        if !self.streaming {
+        // 停止的可见性 = run 在场（afterRun 期间 run 还在、输入区可发，停止按钮
+        // 照样该在 —— 判据 10）。`streaming` 不含 afterRun，不能只认它。
+        if !self.streaming && !self.run_live {
             return;
         }
-        self.streaming = false;
+        // 重复点击不重复发请求（请求中 / 收尾中 / 已停止都是噪音）；失败期间
+        // 再点 = 重试（同一个停止过程）。
+        if !self.stop.begin() {
+            return;
+        }
+        // 这一次停止什么时候开始的（收尾计时从点下那一刻算，不回执时刻）。
+        self.stop_began = Some(std::time::Instant::now());
+        self.stop_attempt += 1;
+        // 重试 = 同一个停止过程的又一把：旧的红条（Stop）由这一把接管，
+        // 卡片跟着相位走（Failed → Requesting 时自己消失），不是「网络异常请稍后再试」。
+        if matches!(self.turn_error, Some(TurnError::Stop(_))) {
+            self.turn_error = None;
+        }
+        self.start_stop_clock(cx);
+        // 半截正文与工具卡**不清**：停止不是清空聊天，收场等 durable 终态。
+        // 输入区锁着（`stop.locks_input`）—— 停止没完成不许发下一条。
+        self.streaming = true;
         self.user_stopped = true;
         // 正在退避的那一轮就此作废：退避任务拿旧 token 回来会自己退场，
         // 不会再补一条红条（用户是主动停的，不是失败）。
@@ -4155,17 +5709,154 @@ impl Desktop {
             let Some(handle) = crate::TOKIO.get().cloned() else {
                 return;
             };
-            match handle.spawn(async move { engine.abort(id).await }).await {
-                Ok(Ok(resp)) => log::info!("停止成功：{resp}"),
-                Ok(Err(e)) => log::warn!("停止失败（不打扰用户）：{e}"),
-                Err(e) => log::warn!("停止任务没跑完：{e}"),
-            }
+            let spawned = handle.spawn(async move { engine.abort(id).await }).await;
             let _ = this.update(cx, |this, cx| {
-                this.live = None;
-                this.select_session(id, true, cx);
+                // 回执分类（200 = 送达 / 409 = 没活可停 / 其余 = 真失败）——
+                // `on_receipt` 只对「请求中」生效：换会话 / 又发了一条之后回来的
+                // 迟到回执一个字都不改（状态机已不在 Requesting）。
+                // `handle.spawn` 的外层是 tokio 任务本身（Err = 任务没跑完），
+                // 内层才是 HTTP 结果 —— 两层都翻成 Receipt。
+                let receipt = match &spawned {
+                    Ok(Ok(_)) => crate::stop_state::Receipt::Ok,
+                    Ok(Err(e)) => crate::stop_state::classify_err(e),
+                    Err(e) => crate::stop_state::Receipt::Failed(e.to_string()),
+                };
+                if this.selected == Some(id) {
+                    this.stop.on_receipt(receipt.clone());
+                    if let crate::stop_state::Receipt::Failed(message) = receipt {
+                        // 判据 7：真实可见 + 可重试（红条重试 = 原样再发 abort）。
+                        log::warn!("停止失败（红条 + 可重试）：{message}");
+                        this.turn_error = Some(TurnError::Stop(message));
+                    } else {
+                        log::info!("停止请求送达（等 durable 终态）：{receipt:?}");
+                    }
+                    cx.notify();
+                }
             });
         })
         .detach();
+    }
+
+    /// 把停止相关的界面状态全部归零（换会话 / 新一轮 send）。
+    ///
+    /// 状态机是唯一的「事实」，这里只是与它同帧的那几份渲染快照（范围 / 计时 /
+    /// 半截字数 / 台账开关）—— 重启后它们和 `stop` 一起从头来，引擎盘上的证据
+    /// 会经下一份快照把同一个停止过程恢复回来。
+    fn reset_stop_ui(&mut self) {
+        self.stop = crate::stop_state::StopState::default();
+        self.stop_scope = crate::stop_state::Scope::default();
+        self.stop_began = None;
+        self.stop_attempt = 0;
+        self.stop_partial = 0;
+        self.stop_scope_open = false;
+        self.ledger_open = false;
+    }
+
+    /// 收尾计时的 1 秒循环。只在请求中 / 收尾中活着 —— 别的状态不点火，
+    /// 也不每 16ms 重画（`收尾 0:12` 一秒变一次，刷新也一秒一次）。
+    fn start_stop_clock(&mut self, cx: &mut Context<Self>) {
+        if self.stop_ticking {
+            return;
+        }
+        self.stop_ticking = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                Timer::after(Duration::from_secs(1)).await;
+                let keep = this
+                    .update(cx, |this, cx| {
+                        let ticking = this.stop.locks_input();
+                        if ticking {
+                            cx.notify();
+                        }
+                        ticking
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |this, _| this.stop_ticking = false);
+        })
+        .detach();
+    }
+
+    /// 失败卡上的「让它跑完」：放弃停止，run 继续跑（demo 方案 11 代定 ①）。
+    ///
+    /// **不是**把这次失败抹掉：状态机进 [`crate::stop_state::StopState::Continuing`]，
+    /// 键回到「■ 停止」（还想停就再点一次）；红条（Stop）撤掉，`user_stopped` 归 false
+    /// —— 之后这一轮真出错，该出的红条照出（放弃的是停止，不是错误可见性）。
+    fn give_up_stop(&mut self, cx: &mut Context<Self>) {
+        if !self.stop.give_up() {
+            return;
+        }
+        if matches!(self.turn_error, Some(TurnError::Stop(_))) {
+            self.turn_error = None;
+        }
+        self.user_stopped = false;
+        self.stop_began = None;
+        self.stop_scope_open = false;
+        log::info!("放弃停止（continuing）：run 继续跑，半截正文继续写");
+        cx.notify();
+    }
+
+    /// 摘要行开合（demo：点这一行展开三段归属；点栏外 / Esc 收起）。
+    fn stop_scope_toggle(&mut self, cx: &mut Context<Self>) {
+        self.stop_scope_open = !self.stop_scope_open;
+        cx.notify();
+    }
+
+    /// 运行台账（⌘.）开合。只盖聊天区，输入区还能用。
+    fn toggle_ledger(&mut self, cx: &mut Context<Self>) {
+        self.ledger_open = !self.ledger_open;
+        cx.notify();
+    }
+
+    fn close_ledger(&mut self, cx: &mut Context<Self>) -> bool {
+        let was = self.ledger_open;
+        self.ledger_open = false;
+        if was {
+            cx.notify();
+        }
+        was
+    }
+
+    /// 键下那行小字（demo 的五态提示）。纯派生，渲染层不再 match 第二遍。
+    fn stop_hint(&self) -> (crate::stop_state::Tone, String) {
+        use crate::stop_state::{StopState, Tone};
+        // 色调照 demo 方案 11：收尾 / 继续跑是 warn，其余是中性灰
+        // （危险色只给键与失败卡，不在一样小字里重复喊）。
+        match self.stop {
+            StopState::Idle => (
+                Tone::Gray,
+                "回执 ≠ 终态 · 终态看 live.run 离场".to_string(),
+            ),
+            StopState::Requesting => (
+                Tone::Gray,
+                format!(
+                    "POST /v1/sessions/{}/abort 在飞 · 重复点击不产生第二个请求",
+                    self.selected.unwrap_or(0)
+                ),
+            ),
+            StopState::Settling => (
+                Tone::Warn,
+                "已发 · 等 durable 终态；半截正文不会被清掉".to_string(),
+            ),
+            StopState::Stopped => (
+                Tone::Gray,
+                format!(
+                    "已停止（durable）· 半截 {} 字已留 · 可以发下一句",
+                    self.stop_partial
+                ),
+            ),
+            StopState::Failed => (
+                Tone::Gray,
+                "停止没送达 · 键已变成重试（或让它跑完）".to_string(),
+            ),
+            StopState::Continuing => (
+                Tone::Warn,
+                "已放弃停止 · run 继续跑；半截正文继续写".to_string(),
+            ),
+        }
     }
 
     /// 「重试」：把上一条**原样**再发一遍 —— 同一个 `requestId`（重放不落第二条）、
@@ -4204,8 +5895,16 @@ impl Desktop {
         let anchor = self.pending.as_ref().map(|p| p.anchor.clone());
         // **发出去了才收红条**：`send_with` 可能被「正在生成」拦下，先清掉会让用户
         // 以为重试成功了（真踩过）。
-        if self.send_with(anchor, window, cx) {
+        let text = self.pending.as_ref().map(|p| p.text.clone());
+        if self.send_with(anchor, None, window, cx) {
             self.turn_error = None;
+            self.reject = None;
+            // Desk-A4（判据 8）：409 之后正文曾回到输入框；用同一锚重试成功要把
+            // 那段**收掉** —— 否则输入框里留着一份「看起来还要再发一次」的正文，
+            // 下次回车就落第二条（同锚重放不会多一条，但会白跑一次 HTTP）。
+            if let Some(text) = text {
+                self.clear_input_if_matches(&text, window, cx);
+            }
         } else {
             log::warn!("重试没发出去（可能还在生成中）");
         }
@@ -4426,7 +6125,7 @@ impl Desktop {
         self.entries_error = None;
         self.turn_error = None;
         self.retry.idle();
-        self.live = None;
+        self.live_messages.clear();
         self.live_state = Live::new();
         self.stream_for = None;
         // 主动断开：不是「断了」，状态条不该跳出来。
@@ -5093,7 +6792,8 @@ impl Desktop {
         }
         self.drafts_open = true;
         // 三块浮层不共存：`/` 面板和「这条对话的设置」都收掉，免得叠在一起。
-        self.slash.dismissed = true;
+        self.cmdpal.dismissed = true;
+        self.compaction_open = false;
         self.cfg.open = false;
         cx.notify();
     }
@@ -5915,12 +7615,12 @@ impl Desktop {
         }
         main_rows.extend(status);
         if self.entries.len() > from {
-            main_rows.extend(self.nav_rows(&self.entries[from..], cx));
+            main_rows.extend(self.nav_rows(&self.entries[from..], true, cx));
         }
 
         // 抽屉里的全量正文。只有开着时才画 —— 不然每次重绘都要解析整段历史。
         let drawer_rows: Vec<AnyElement> = if self.nav.drawer_open {
-            self.nav_rows(&self.entries, cx)
+            self.nav_rows(&self.entries, false, cx)
         } else {
             vec![]
         };
@@ -6000,6 +7700,12 @@ impl Desktop {
                     }))
                     // 分支：分叉树唯一的入口。激活时变绿。
                     .child(self.branch_button(id, cx))
+                    // Desk-A5（#84）：页头状态 chip（demo 方案 11 的 `hchip`）——
+                    // 滚到哪儿都看得见「这一轮现在是什么相位」。
+                    .children(self.stop_chip())
+                    // Desk-A5（#84）：运行台账的入口（demo 方案 11 的「运行台账 ⌘.」）。
+                    // 有可停对象才在场 —— 空表不开一颗永远空的按钮。
+                    .children(self.ledger_entry(cx))
                     // 发件箱（Desk#60 · demo 03-B 方案 B）：状态区一行 + 一颗「发件箱 N」。
                     // 队列空时两样都不画 —— 一个永远空的按钮只会占地方。
                     // 只在**离线**时出这一行（「离线 · 已进发件箱 N」）。在线时队列里还有货
@@ -6044,6 +7750,19 @@ impl Desktop {
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                         this.bar_hover(Bar::Chat, *hovered, cx)
                     }))
+                    // demo 方案 11：点「这一栏以外」收起 —— 台账 / 范围展开都收，
+                    // 不用去戳 Sheet 右上那颗 ✕。
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        let mut changed = this.ledger_open;
+                        this.ledger_open = false;
+                        if this.stop_scope_open {
+                            this.stop_scope_open = false;
+                            changed = true;
+                        }
+                        if changed {
+                            cx.notify();
+                        }
+                    }))
                     .min_w(t().d(0.))
                     // 竖版的 `min_w(0)`：不加它这个「视口」会被内容撑到十几万像素高。
                     .min_h(t().d(0.))
@@ -6059,7 +7778,13 @@ impl Desktop {
                                 cx.listener(|this, _e: &ScrollEvent, _, cx| this.nav_spy(cx)),
                             )
                             .py(t().d(8.))
-                            .children(main_rows),
+                            .children(main_rows)
+                            // Desk-A5（#84）：排队输入（demo 的 `.p11-q`）——
+                            // 停下之后每条去哪，停止前就能看见。
+                            .children(self.stop_queue_panel())
+                            // Desk-A5（#84）：停止收场的证据行（demo 方案 11 的 `.cut` +
+                            // `.p11-ev`）——半截已落库、run 已离场、回执只代表送达。
+                            .children(self.stop_evidence()),
                     )
                     .child(scrollbar::overlay(
                         "chat-scrollbar",
@@ -6075,11 +7800,27 @@ impl Desktop {
                         cx,
                     ))
                     // 发件箱抽屉：只盖聊天区（输入区还能用），版式全在 `outbox.rs`。
-                    .children(self.outbox_overlay(window, cx)),
+                    .children(self.outbox_overlay(window, cx))
+                    // Desk-A4（demo 07）：忙时投递面板盖在抽屉之上 —— 它是「这一句去哪儿」
+                    // 的最后一步，不能被底下的东西抢焦点。遮罩只盖聊天区，四栏仍在（D4）。
+                    .children(self.delivery_overlay(window, cx)),
             )
+            // Desk-A5（#84）：范围摘要行（demo 的「范围先行」）。常驻一行；
+            // 点开才是三段归属（这一轮 / 跑完之后 / 后台常驻 / 排队输入）。
+            .children(self.stop_scope_bar(cx))
             // 这一轮的失败就地显示：红条 + 重试 + 收起。不占左栏那条「连不上引擎」的通道。
             // 按钮左锚、文字放最后（GPUI 里长文字会把它右边的东西顶出屏幕）。
-            .when_some(self.turn_error.clone(), |el, message| {
+            // Desk-A5：**停止失败不走这条红条** —— 502 由冻结卡接管、平时由键下那行小字
+            // 说明；同一个失败不叠两层错误面（`TurnError::Stop` 仍留着给卡片取原文）。
+            .when_some(
+                self.turn_error.clone().filter(|error| {
+                    !matches!(error, TurnError::Stop(_))
+                }),
+                |el, error| {
+                let (message, is_stop) = match error {
+                    TurnError::Message(m) => (m, false),
+                    TurnError::Stop(m) => (m, true),
+                };
                 el.child(
                     div()
                         .flex()
@@ -6102,8 +7843,12 @@ impl Desktop {
                                 .text_size(t().fs(12.))
                                 .text_color(rgb(t().p.on_accent))
                                 .cursor_pointer()
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.retry_last(window, cx)
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    if is_stop {
+                                        this.stop_generation(cx)
+                                    } else {
+                                        this.retry_last(window, cx)
+                                    }
                                 }))
                                 .child("重 试"),
                         )
@@ -6134,15 +7879,60 @@ impl Desktop {
                         ),
                 )
             })
-            .child(crate::composer::render(
+            .child({
+                // 面板在场时发送键是灰的：这时回车归面板，点它也不该发出 `/deep`。
+                let can_send = !self.slash_visible(cx)
+                    && !self.input.read(cx).value().trim().is_empty();
+                let (hint_tone, hint) = self.stop_hint();
+                // 点输入区也算「点这一栏以外」：收起台账 / 范围展开（输入本身不受影响）。
+                let close_overlays = cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let mut changed = this.ledger_open;
+                    this.ledger_open = false;
+                    if this.stop_scope_open {
+                        this.stop_scope_open = false;
+                        changed = true;
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                });
+                div()
+                    .id("composer-wrap")
+                    .flex_none()
+                    .w_full()
+                    // 点输入区也算「点这一栏以外」：收起台账 / 范围展开（输入本身不受影响）。
+                    .on_click(close_overlays)
+                    .child(crate::composer::render(
                 &self.input,
                 crate::composer::State {
                     streaming: self.streaming,
                     // 面板在场时发送键是灰的：这时回车归面板，点它也不该发出 `/deep`。
                     can_send: !self.slash_visible(cx)
                         && !self.input.read(cx).value().trim().is_empty(),
+                    // 忙时「追问」那颗（demo 07）：能力门亮着且有字才画。
+                    can_follow_up: self.streaming
+                        && !self.slash_visible(cx)
+                        && !self.input.read(cx).value().trim().is_empty()
+                        && self
+                            .disabled_reason(crate::capability::Feature::FollowUp)
+                            .is_none(),
+                    // 门没开就把引擎那句原话摆在键位旁，不给一个按不动的假键。
+                    follow_up_reason: self
+                        .disabled_reason(crate::capability::Feature::FollowUp),
                     // 静默重试期间每重试一次闪一下（demo 04-B）：0 = 不闪。
                     pulse: self.retry.attempt(),
+                    // Desk-A5：键的五态 + 锁输入 + 键下那行小字（都由 `stop_state` 派生）。
+                    stop: crate::composer::Stop {
+                        key: crate::stop_state::KeyView::of(
+                            self.stop,
+                            self.run_live || self.streaming,
+                            can_send,
+                            self.stop_elapsed(),
+                        ),
+                        locks_input: self.stop.locks_input(),
+                        hint,
+                        hint_tone,
+                    },
                 },
                 self.composer_hint,
                 self.composer_hover,
@@ -6156,7 +7946,14 @@ impl Desktop {
                     this.send(window, cx);
                 }),
                 cx.listener(|this, _: &ClickEvent, _window, cx| this.stop_generation(cx)),
+                // 忙时那颗「追问」：和 `Ctrl ⏎` 同一条路（一句直发 followUp）。
+                cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.send_follow_up(window, cx);
+                }),
                 self.slash_panel(cx),
+                // Desk-A7（#86）方案 20：压缩卡（与输入卡同一组、7px 缝）。
+                self.compaction_card(cx),
+                &self.compaction_anchor,
                 // 工具行的三样注入件（设置 / 草稿历史 / 长粘贴钩子）打成一包，
                 // `render` 不再收 14 个散参数。
                 crate::composer::Tools {
@@ -6178,8 +7975,13 @@ impl Desktop {
                     },
                 },
             ))
+            })
             // 「这个会话带什么」那张弹层：跟盘面同一个 `board_sheet`，只是目标不同。
             .children(self.board_sheet(&m, cx))
+            // Desk-A5（#84）：二级台账（demo 方案 11 的 08）与失败冻结卡。
+            // 都排在后面画：GPUI 是后者盖前者（台账盖聊天区、失败卡盖整块）。
+            .children(self.run_ledger(cx))
+            .children(self.stop_failed_card(cx))
             .into_any_element()
     }
 
@@ -6208,6 +8010,1358 @@ impl Desktop {
         }
         cx.notify();
         true
+    }
+
+    // ── Desk-A5（#84 · demo 方案 11「缝合」）：摘要行 / 三段归属 / 台账 / 失败卡 ──
+    //
+    // 四个块的**文案与色调**都从 `stop_state` 的纯函数派生（`summary` / `KeyView`），
+    // 这里只摆位置、挂回调；不再自己 match 状态写第二份文案。
+
+    /// 6px 的语义圆点（摘要行 / 台账 / 失败卡共用）。
+    fn stop_dot(tone: crate::stop_state::Tone) -> AnyElement {
+        div()
+            .flex_none()
+            .w(px(6.))
+            .h(px(6.))
+            .rounded_full()
+            .bg(rgb(crate::theme::tone_color(tone)))
+            .into_any_element()
+    }
+
+    /// 收尾计时（`收尾 0:12`）的取值：只有请求中 / 收尾中才有时钟。
+    fn stop_elapsed(&self) -> Option<Duration> {
+        self.stop_began
+            .filter(|_| self.stop.locks_input())
+            .map(|start| start.elapsed())
+    }
+
+    /// 页头状态 chip（demo 方案 11 的 `hchip`）：相位 + 收尾计时。
+    ///
+    /// 没在跑、也没停止过程时**不画** —— 一个永远写着「可停止」的 chip 只是噪音。
+    fn stop_chip(&self) -> Option<AnyElement> {
+        use crate::stop_state::{StopState, Tone};
+        let elapsed = self.stop_elapsed();
+        let (tone, text) = match self.stop {
+            StopState::Idle if !self.run_live && !self.streaming => return None,
+            StopState::Idle => (Tone::Warn, "可停止".to_string()),
+            StopState::Requesting => (Tone::Warn, "请求中".to_string()),
+            StopState::Settling => (
+                Tone::Warn,
+                format!(
+                    "收尾 {}",
+                    crate::stop_state::clock(elapsed.unwrap_or_default())
+                ),
+            ),
+            StopState::Stopped => (Tone::Ok, "已停止".to_string()),
+            StopState::Failed => (Tone::Bad, "停止失败".to_string()),
+            StopState::Continuing => (Tone::Warn, "继续跑".to_string()),
+        };
+        // demo 的 `.hchip` 默认文字是 text2（只有 `.live/.ok/.bad` 才上色）——
+        // 空闲态的 dot 是 warn，但文字别跟着喊。
+        let text_color = if matches!(self.stop, StopState::Idle) {
+            t().p.text_2
+        } else {
+            crate::theme::tone_color(tone)
+        };
+        Some(
+            div()
+                .id("stop-chip")
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .h(px(20.))
+                .px(px(7.))
+                .rounded(t().r(4.))
+                .border(t().d(1.))
+                .border_color(rgb(t().p.line))
+                .text_size(t().fs(11.))
+                .text_color(rgb(text_color))
+                .child(Self::stop_dot(tone))
+                .child(text)
+                .into_any_element(),
+        )
+    }
+
+    /// 停止收场的两行证据（demo 方案 11 的 `.cut` + `.p11-ev`）：
+    /// 半截已落库（停止不清聊天）+ run 离场（回执只代表送达）。
+    ///
+    /// 只在 durable 终态（`Stopped`）出现；`stop_scope` 在这一态被**保留**，
+    /// 所以离场的是哪条 run 写得出来（不靠猜）。
+    fn stop_evidence(&self) -> Option<AnyElement> {
+        use crate::stop_state::Tone;
+        if !matches!(self.stop, crate::stop_state::StopState::Stopped) {
+            return None;
+        }
+        let mut lines: Vec<String> = Vec::new();
+        if self.stop_partial > 0 {
+            lines.push(format!(
+                "半截 {} 字 · 已落库为 pi.assistant（停止不清聊天）",
+                self.stop_partial
+            ));
+        }
+        let run = self
+            .stop_scope
+            .run_id
+            .map(|id| format!("run {id} 离场 · "))
+            .unwrap_or_default();
+        lines.push(format!("{run}回执只代表送达 · 下一句可以直接发"));
+        Some(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(6.))
+                .mt(px(2.))
+                .px(t().d(12.))
+                .py(px(5.))
+                .child(Self::stop_dot(Tone::Ok))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_size(t().fs(10.))
+                        .text_color(rgb(t().p.text_2))
+                        .child(lines.join(" · ")),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// 排队输入面板（demo 方案 11 的 `.p11-q`）：停下之后去哪，
+    /// 由每条自己的 `onAbort` 决定；结算后原地标「已撤回 / 保留」。
+    ///
+    /// 队列空时不画 —— 这一段只在真的排了东西时才有意义。
+    fn stop_queue_panel(&self) -> Option<AnyElement> {
+        use crate::stop_state::{StopState, Tone};
+        let queue = &self.stop_scope.queue;
+        if queue.is_empty() {
+            return None;
+        }
+        let settled = matches!(
+            self.stop,
+            StopState::Requesting | StopState::Settling | StopState::Stopped
+        );
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for line in queue {
+            let outcome = if settled {
+                if line.keep {
+                    "保留 · 下一轮作答，不重复气泡"
+                } else {
+                    "已撤回 · 不进下一轮"
+                }
+            } else if line.keep {
+                "keep"
+            } else {
+                "withdraw"
+            };
+            let body_tone = if settled && !line.keep {
+                Tone::Gray
+            } else {
+                Tone::Neutral
+            };
+            rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .py(px(2.))
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(t().p.text_2))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(52.))
+                            .font_family(t().mono)
+                            .text_color(rgb(t().p.muted))
+                            .child(line.mode.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_color(rgb(crate::theme::tone_color(body_tone)))
+                            .child(line.text.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(t().mono)
+                            .px(px(4.))
+                            .rounded(t().r(3.))
+                            .border(t().d(1.))
+                            .border_color(rgb(if line.keep {
+                                t().p.accent
+                            } else {
+                                t().p.line
+                            }))
+                            .text_color(rgb(if line.keep {
+                                t().p.accent_fg
+                            } else {
+                                t().p.muted
+                            }))
+                            .child(line.policy()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(rgb(if settled {
+                                t().p.text_2
+                            } else {
+                                t().p.muted
+                            }))
+                            .child(outcome),
+                    )
+                    .into_any_element(),
+            );
+        }
+        Some(
+            div()
+                .ml(px(33.))
+                .mr(t().d(12.))
+                .max_w(t().d(560.))
+                .mb(px(4.))
+                .border(t().d(1.))
+                .border_color(rgb(t().p.line_strong))
+                .border_dashed()
+                .rounded(t().r(7.))
+                .bg(rgb(t().p.panel))
+                .px(px(8.))
+                .py(px(5.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(t().fs(10.))
+                        .text_color(rgb(t().p.text_2))
+                        .child(format!("排队输入 {} 条", queue.len()))
+                        .child(
+                            div()
+                                .text_color(rgb(t().p.muted))
+                                .child("停下之后去哪，由每条自己的 onAbort 决定"),
+                        ),
+                )
+                .children(rows)
+                .into_any_element(),
+        )
+    }
+
+    /// 顶部「运行台账 ⌘.」入口：有可看的东西才在场（空表不开一个永远空的按钮）。
+    fn ledger_entry(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.stop_scope.is_empty()
+            && matches!(self.stop, crate::stop_state::StopState::Idle)
+        {
+            return None;
+        }
+        Some(
+            div()
+                .id("run-ledger-entry")
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .h(px(24.))
+                .px(px(9.))
+                .rounded(t().r(4.))
+                .border(t().d(1.))
+                .border_color(rgb(t().p.line))
+                .text_size(t().fs(11.))
+                .text_color(rgb(t().p.text_2))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(t().p.surface)))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_ledger(cx)))
+                .child("运行台账")
+                .child(
+                    div()
+                        .font_family(t().mono)
+                        .text_size(t().fs(10.))
+                        .text_color(rgb(t().p.faint))
+                        .border(t().d(1.))
+                        .border_color(rgb(t().p.line))
+                        .rounded(t().r(3.))
+                        .px(px(3.))
+                        .child("⌘."),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// 范围摘要行（demo 的「范围先行」）：常驻一行，点开才是三段归属。
+    fn stop_scope_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (tone, text) = crate::stop_state::summary(&self.stop_scope, self.stop);
+        if self.stop_scope.is_empty()
+            && matches!(self.stop, crate::stop_state::StopState::Idle)
+            && !self.run_live
+        {
+            return None;
+        }
+        let mut column = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .mx(t().d(16.))
+            .mb(t().d(6.))
+            .child(
+                div()
+                    .id("stop-scope-summary")
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(9.))
+                    .py(px(5.))
+                    .rounded(t().r(6.))
+                    .bg(rgb(t().p.panel))
+                    .border(t().d(1.))
+                    .border_color(rgb(t().p.line_soft))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(t().p.hover)).border_color(rgb(t().p.line)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop_scope_toggle(cx)))
+                    .child(Self::stop_dot(tone))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_size(t().fs(12.))
+                            // demo 的 `.p11-sum` 文字是 text2，**只有圆点**带语义色
+                            // （warn/ok/bad 喊在 dot 上，别让整行都在喊）。
+                            .text_color(rgb(t().p.text_2))
+                            .child(text),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(t().fs(9.))
+                            .text_color(rgb(t().p.muted))
+                            .child(if self.stop_scope_open { "▾" } else { "▸" }),
+                    ),
+            );
+        if self.stop_scope_open {
+            column = column.child(self.stop_groups(cx));
+        }
+        Some(column.into_any_element())
+    }
+
+    /// 三段归属（demo 的 09 折叠）：这一轮 / 跑完之后 / 后台常驻 / 排队输入。
+    /// 收起时只占摘要那一行；展开上限 296px、内部滚动（不把聊天区顶成零）。
+    fn stop_groups(&self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::stop_state::{StopState, Tone};
+        let scope = &self.stop_scope;
+        let elapsed = self.stop_elapsed();
+        let settled = matches!(
+            self.stop,
+            StopState::Requesting | StopState::Settling | StopState::Stopped
+        );
+        let mut groups = div()
+            .id("stop-groups")
+            .mt(px(4.))
+            .flex()
+            .flex_col()
+            .border(t().d(1.))
+            .border_color(rgb(t().p.line))
+            .rounded(t().r(8.))
+            .bg(rgb(t().p.panel))
+            .max_h(px(296.))
+            .overflow_y_scroll();
+
+        let has_any = !scope.is_empty();
+        // ── g1：这一轮（run） ──
+        if scope.run_id.is_some() || !matches!(self.stop, StopState::Idle) {
+            let (tone, status, act) = match self.stop {
+                StopState::Requesting => (Tone::Warn, "请求已发出".to_string(), "已发"),
+                StopState::Settling => (
+                    Tone::Warn,
+                    format!("收尾中 {}", crate::stop_state::clock(elapsed.unwrap_or_default())),
+                    "等终态",
+                ),
+                StopState::Stopped => (Tone::Ok, "已停止 · run 离场".to_string(), "—"),
+                StopState::Failed => (Tone::Bad, "停止没送达".to_string(), "重试"),
+                StopState::Continuing => (Tone::Warn, "继续跑".to_string(), "停止"),
+                StopState::Idle => (Tone::Warn, "可停止".to_string(), "停止"),
+            };
+            let stop_here = act == "停止" || act == "重试";
+            groups = groups.child(Self::stop_group(
+                t().p.accent,
+                Self::stop_group_head(
+                    "stop-g1-act",
+                    None,
+                    "这一轮",
+                    scope.run_id.map(|id| format!("run {id}")),
+                    (tone, status),
+                    act,
+                    stop_here.then(|| {
+                        Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.stop_generation(cx)
+                        })) as ClickHandler
+                    }),
+                ),
+                vec![
+                    Self::stop_row(
+                        "范围",
+                        format!(
+                            "run {} + 它的 run.afterRun 列；范围由引擎回答，Desk 不遍历父子。",
+                            scope
+                                .run_id
+                                .map(|id| id.to_string())
+                                .unwrap_or_else(|| "—".into())
+                        ),
+                        Tone::Neutral,
+                    ),
+                    Self::stop_note(format!(
+                        "半截 {} 字已落库 · 停止不清聊天 · 重复点击不产生新语义。",
+                        self.stop_partial
+                    )),
+                ],
+            ));
+        }
+
+        // ── g2：跑完之后（run.afterRun，随这一轮） ──
+        if !scope.after_run_lines.is_empty() {
+            let mut body: Vec<AnyElement> = Vec::new();
+            for line in &scope.after_run_lines {
+                body.push(Self::stop_row(
+                    &line.id.to_string(),
+                    format!(
+                        "{}{}",
+                        line.detail(),
+                        if line.kind.contains("afterRun") {
+                            "；答已落库、会话仍忙。same Stop 会连它一起停，不单独发一次 abort。"
+                        } else {
+                            ""
+                        }
+                    ),
+                    Tone::Neutral,
+                ));
+            }
+            groups = groups.child(Self::stop_group(
+                t().p.warn,
+                Self::stop_group_head(
+                    "stop-g2-act",
+                    Some("▾"),
+                    "跑完之后",
+                    Some(
+                        scope
+                            .after_run_lines
+                            .iter()
+                            .map(|line| format!("task {} · {}", line.id, line.kind))
+                            .collect::<Vec<_>>()
+                            .join(" / "),
+                    ),
+                    (Tone::Warn, "随这一轮".to_string()),
+                    "随 run",
+                    None,
+                ),
+                body,
+            ));
+        }
+
+        // ── g3：后台常驻（停不了；灰行自带理由） ──
+        if !scope.background.is_empty() {
+            let abort = self
+                .caps
+                .as_ref()
+                .is_some_and(crate::capability::background_tasks_abort_enabled);
+            let mut body: Vec<AnyElement> = scope
+                .background
+                .iter()
+                .map(|line| {
+                    Self::stop_row(&line.id.to_string(), line.detail(), Tone::Gray)
+                })
+                .collect();
+            body.push(Self::stop_why(if abort {
+                "引擎声明 backgroundTasks.abort = true，但单独停止的端点还没接线；这一轮只随 run 停。"
+            } else {
+                "灰的判据：backgroundTasks.abort = false —— 看得见、投得进，不等于停得掉。"
+            }));
+            groups = groups.child(Self::stop_group(
+                t().p.disabled,
+                Self::stop_group_head(
+                    "stop-g3-act",
+                    Some("⌑"),
+                    "后台常驻",
+                    Some(
+                        scope
+                            .background
+                            .iter()
+                            .map(|line| format!("task {}", line.id))
+                            .collect::<Vec<_>>()
+                            .join(" / "),
+                    ),
+                    (Tone::Gray, "停不了".to_string()),
+                    "—",
+                    None,
+                ),
+                body,
+            ));
+        }
+
+        // ── g4：排队输入（pi.inbox；withdraw / keep 两条结果） ──
+        if !scope.queue.is_empty() {
+            let mut body: Vec<AnyElement> = Vec::new();
+            for (index, line) in scope.queue.iter().enumerate() {
+                let outcome = if settled {
+                    if line.keep {
+                        " → 保留 · 下一轮作答，不重复气泡"
+                    } else {
+                        " → 已撤回 · 不进下一轮"
+                    }
+                } else {
+                    if line.keep {
+                        " → 留下下一轮答"
+                    } else {
+                        " → 撤回"
+                    }
+                };
+                body.push(Self::stop_row(
+                    &format!("#{}", index + 1),
+                    format!(
+                        "{}「{}」· onAbort: {}{}",
+                        line.mode,
+                        line.text,
+                        line.policy(),
+                        outcome
+                    ),
+                    if line.keep { Tone::Neutral } else { Tone::Gray },
+                ));
+            }
+            body.push(Self::stop_note(
+                "两条结果不同，所以停止前就能看见它们分别去哪；撤回的不留气泡、不产生第二次回答。",
+            ));
+            groups = groups.child(Self::stop_group(
+                t().p.link,
+                Self::stop_group_head(
+                    "stop-g4-act",
+                    Some("▾"),
+                    "排队输入",
+                    Some(format!("pi.inbox · {}", scope.queue.len())),
+                    (
+                        if settled { Tone::Ok } else { Tone::Warn },
+                        if settled {
+                            format!("{} 条已结算", scope.queue.len())
+                        } else {
+                            "等这一轮".to_string()
+                        },
+                    ),
+                    if settled { "撤回 / 保留" } else { "按 onAbort" },
+                    None,
+                ),
+                body,
+            ));
+        }
+
+        if !has_any {
+            groups = groups.child(
+                div()
+                    .p(t().d(10.))
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(t().p.muted))
+                    .child("没有可停对象（run 已离场，队列也空着）。"),
+            );
+        }
+        groups.into_any_element()
+    }
+
+    fn stop_group(
+        accent: u32,
+        head: AnyElement,
+        body: Vec<AnyElement>,
+    ) -> AnyElement {
+        div()
+            // 左侧那道 2px 归属色（demo 的 `::before`）。GPUI 的 `border_color` 是四边共用，
+            // 所以不再叠一条「上面 1px 浅线」—— 两道不同色的边框在这里会互相盖掉。
+            .border_l(t().d(2.))
+            .border_color(rgb(accent))
+            .child(head)
+            .child(
+                div()
+                    .px(px(11.))
+                    .pt(px(3.))
+                    .pb(px(7.))
+                    .flex()
+                    .flex_col()
+                    .children(body),
+            )
+            .into_any_element()
+    }
+
+    fn stop_group_head(
+        act_id: &'static str,
+        chevron: Option<&'static str>,
+        title: &'static str,
+        id: Option<String>,
+        (tone, status): (crate::stop_state::Tone, String),
+        action: &'static str,
+        on_action: Option<ClickHandler>,
+    ) -> AnyElement {
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(11.))
+            .py(px(5.))
+            .bg(rgb(t().p.surface))
+            .children(chevron.map(|chevron| {
+                div()
+                    .flex_none()
+                    .text_size(t().fs(9.))
+                    .text_color(rgb(t().p.muted))
+                    .child(chevron)
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(t().fs(12.))
+                    .text_color(rgb(t().p.text))
+                    .child(title),
+            );
+        if let Some(id) = id {
+            row = row.child(
+                div()
+                    .flex_none()
+                    .font_family(t().mono)
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(t().p.muted))
+                    .child(id),
+            );
+        }
+        let actionable = on_action.is_some();
+        row = row
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .flex_none()
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(crate::theme::tone_color(tone)))
+                    .child(Self::stop_dot(tone))
+                    .child(status),
+            );
+        let act = |el: Div| {
+            el.flex_none()
+                .px(px(5.))
+                .py(px(1.))
+                .rounded(t().r(3.))
+                .border(t().d(1.))
+                .border_color(rgb(if actionable {
+                    t().p.line
+                } else {
+                    t().p.line_soft
+                }))
+                .text_size(t().fs(10.))
+                .text_color(rgb(if actionable {
+                    t().p.text_2
+                } else {
+                    t().p.disabled
+                }))
+                .child(action)
+        };
+        // `.id()` 之后是 `Stateful<Div>`，不能与 `Div` 走同一个 `when_some`
+        // （分支返回类型必须一致）；所以两边各自收成 `AnyElement`。
+        let act: AnyElement = match on_action {
+            Some(handler) => act(div())
+                .id(ElementId::Name(act_id.into()))
+                .cursor_pointer()
+                .on_click(handler)
+                .into_any_element(),
+            None => act(div()).into_any_element(),
+        };
+        row = row.child(act);
+        row.into_any_element()
+    }
+
+    fn stop_row(key: &str, body: String, tone: crate::stop_state::Tone) -> AnyElement {
+        div()
+            .flex()
+            .items_start()
+            .gap(px(6.))
+            .py(px(2.))
+            .text_size(t().fs(11.))
+            .text_color(rgb(crate::theme::tone_color(tone)))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(26.))
+                    .font_family(t().mono)
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(t().p.muted))
+                    .child(key.to_string()),
+            )
+            .child(div().flex_1().min_w(px(0.)).child(body))
+            .into_any_element()
+    }
+
+    fn stop_note(text: impl Into<String>) -> AnyElement {
+        div()
+            .pl(px(32.))
+            .pt(px(2.))
+            .text_size(t().fs(10.))
+            .text_color(rgb(t().p.muted))
+            .child(text.into())
+            .into_any_element()
+    }
+
+    fn stop_why(text: &'static str) -> AnyElement {
+        div()
+            .flex()
+            .items_start()
+            .gap(px(5.))
+            .pt(px(3.))
+            .text_size(t().fs(10.))
+            .text_color(rgb(t().p.text_2))
+            .child(Self::stop_dot(crate::stop_state::Tone::Gray))
+            .child(text)
+            .into_any_element()
+    }
+
+    /// 运行台账（demo 的 08 二级台账，只读）：对象 / 状态 / 操作三列 + 排队输入。
+    /// 入口在聊天区顶栏；Esc / 点栏外收起，不给第二颗「停止」按钮。
+    fn run_ledger(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::stop_state::{StopState, Tone};
+        if !self.ledger_open {
+            return None;
+        }
+        let scope = &self.stop_scope;
+        let settled = matches!(
+            self.stop,
+            StopState::Requesting | StopState::Settling | StopState::Stopped
+        );
+        let (run_status, run_op, run_tone): (String, &str, Tone) = match self.stop {
+            StopState::Requesting => ("运行中 · abort 在飞".into(), "已发", Tone::Warn),
+            StopState::Settling => (
+                "收尾中 · abortRequested".into(),
+                "等终态",
+                Tone::Warn,
+            ),
+            StopState::Stopped => ("已离场".into(), "—", Tone::Ok),
+            StopState::Failed => (
+                "运行中 · abort 失败".into(),
+                "重试（见卡片）",
+                Tone::Bad,
+            ),
+            StopState::Continuing => ("运行中".into(), "—", Tone::Warn),
+            StopState::Idle => ("运行中".into(), "等终态", Tone::Neutral),
+        };
+
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if let Some(run) = scope.run_id {
+            rows.push(Self::ledger_row(
+                format!("run {run}"),
+                run_status,
+                run_op.to_string(),
+                run_tone,
+                false,
+            ));
+        }
+        for line in &scope.after_run_lines {
+            rows.push(Self::ledger_row(
+                format!("task {}", line.id),
+                line.detail(),
+                "随 run".into(),
+                Tone::Neutral,
+                false,
+            ));
+        }
+        for line in &scope.tools {
+            rows.push(Self::ledger_row(
+                format!("task {}", line.id),
+                line.detail(),
+                "随 run".into(),
+                Tone::Neutral,
+                false,
+            ));
+        }
+        for line in &scope.background {
+            rows.push(Self::ledger_row(
+                format!("task {}", line.id),
+                line.detail(),
+                "停不了".into(),
+                Tone::Gray,
+                true,
+            ));
+        }
+        if !scope.background.is_empty() {
+            rows.push(
+                div()
+                    .pl(px(100.))
+                    .pr(px(8.))
+                    .py(px(4.))
+                    .border_t(t().d(1.))
+                    .border_color(rgb(t().p.line))
+                    .bg(rgb(t().p.surface))
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(t().p.text_2))
+                    .child(
+                        "task 88 灰：backgroundTasks.abort=false · observe / signal 亮 ≠ abort 亮",
+                    )
+                    .into_any_element(),
+            );
+        }
+        if matches!(self.stop, StopState::Failed)
+            && let Some(TurnError::Stop(message)) = &self.turn_error
+        {
+            rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(2.))
+                    .py(px(5.))
+                    .border_t(t().d(1.))
+                    .border_color(rgb(t().p.line_soft))
+                    .text_size(t().fs(11.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(92.))
+                            .font_family(t().mono)
+                            .text_color(rgb(t().p.text))
+                            .child("abort"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_color(rgb(t().p.danger))
+                            .child(short_text(&format!("失败 · {message}"), 48)),
+                    )
+                    .child(
+                        div()
+                            .id("ledger-abort-retry")
+                            .flex_none()
+                            .text_size(t().fs(11.))
+                            .text_color(rgb(t().p.accent_fg))
+                            .cursor_pointer()
+                            .underline()
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.ledger_open = false;
+                                this.stop_generation(cx);
+                            }))
+                            .child("重试"),
+                    )
+                    .into_any_element(),
+            );
+        }
+        rows.push(
+            div()
+                .pt(px(12.))
+                .text_size(t().fs(10.))
+                .text_color(rgb(t().p.faint))
+                .child("SUBMISSIONS / PI.INBOX")
+                .into_any_element(),
+        );
+        for (index, line) in scope.queue.iter().enumerate() {
+            let (status, op) = if settled {
+                if line.keep {
+                    ("保留 · 下一轮答".to_string(), "keep".to_string())
+                } else {
+                    ("已撤回 · onAbort withdraw".to_string(), "不再排队".to_string())
+                }
+            } else if line.keep {
+                (
+                    format!("队列中 · onAbort {}", line.policy()),
+                    "留下".to_string(),
+                )
+            } else {
+                (
+                    format!("队列中 · onAbort {}", line.policy()),
+                    "随停止撤回".to_string(),
+                )
+            };
+            rows.push(Self::ledger_row(
+                format!("#{} {}", index + 1, line.mode),
+                format!("{status} · {}", line.text),
+                op,
+                if settled { Tone::Ok } else { Tone::Neutral },
+                false,
+            ));
+        }
+        if rows.is_empty() {
+            rows.push(
+                div()
+                    .p(t().d(10.))
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(t().p.muted))
+                    .child("这一轮没有可停对象。")
+                    .into_any_element(),
+            );
+        }
+
+        let sheet = div()
+            .id("run-ledger")
+            .absolute()
+            .top(px(52.))
+            .right(px(12.))
+            .bottom(px(104.))
+            .w(px(424.))
+            .flex()
+            .flex_col()
+            .bg(rgb(t().p.panel))
+            .border(t().d(1.))
+            .border_color(rgb(t().p.line_strong))
+            .rounded(t().r(11.))
+            .shadow(vec![BoxShadow::new(
+                t().d(0.),
+                t().d(26.),
+                rgba(t().p.shadow).into(),
+            )
+            .blur_radius(t().d(70.))])
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .px(px(13.))
+                    .pt(px(10.))
+                    .pb(px(8.))
+                    .border_b(t().d(1.))
+                    .border_color(rgb(t().p.line_soft))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(
+                                div()
+                                    .text_size(t().fs(14.))
+                                    .text_color(rgb(t().p.text))
+                                    .child("运行台账"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t().fs(11.))
+                                    .text_color(rgb(t().p.muted))
+                                    .child(format!(
+                                        "会话 #{} 当前会话 · 只读 · 点外面或 Esc 收起",
+                                        self.selected.unwrap_or(0)
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("run-ledger-close")
+                            .flex_none()
+                            .w(px(22.))
+                            .h(px(22.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(t().fs(12.))
+                            .text_color(rgb(t().p.muted))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(t().p.surface)))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.close_ledger(cx);
+                            }))
+                            .child("✕"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("run-ledger-scroll")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .px(px(13.))
+                    .pb(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .py(px(5.))
+                            .text_size(t().fs(10.))
+                            .text_color(rgb(t().p.faint))
+                            .child(div().flex_none().w(px(92.)).child("对象"))
+                            .child(div().flex_1().child("状态"))
+                            .child(div().child("操作")),
+                    )
+                    .children(rows),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(13.))
+                    .pt(px(7.))
+                    .pb(px(9.))
+                    .border_t(t().d(1.))
+                    .border_color(rgb(t().p.line_soft))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(5.))
+                            .text_size(t().fs(10.))
+                            .text_color(rgb(t().p.muted))
+                            .child(Self::stop_dot(Tone::Gray))
+                            .child("停止只有一个入口（输入区右下那颗键）；这里只有「恢复同一次 abort」。"),
+                    )
+                    .child(
+                        div()
+                            .pt(px(4.))
+                            .text_size(t().fs(10.))
+                            .text_color(rgb(t().p.faint))
+                            .child("跨会话只到 busy 粒度：GET /v1/sessions 给 busy，live 只在 per-session snapshot 里 —— 台账不替你算全局状态。"),
+                    ),
+            );
+
+        // 遮罩只盖聊天区（顶栏 48、输入区 104）：点它 = 关，输入区仍可点。
+        let scrim = div()
+            .id("run-ledger-scrim")
+            .absolute()
+            .top(px(48.))
+            .left(px(0.))
+            .right(px(0.))
+            .bottom(px(104.))
+            .bg(rgba(t().p.scrim))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.close_ledger(cx);
+            }));
+
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .child(scrim)
+                .child(sheet)
+                .into_any_element(),
+        )
+    }
+
+    fn ledger_row(
+        id: String,
+        status: String,
+        op: String,
+        tone: crate::stop_state::Tone,
+        gray: bool,
+    ) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .py(px(5.))
+            .border_t(t().d(1.))
+            .border_color(rgb(t().p.line_soft))
+            .text_size(t().fs(11.))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(92.))
+                    .font_family(t().mono)
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(if gray { t().p.muted } else { t().p.text }))
+                    .child(id),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .text_color(rgb(crate::theme::tone_color(tone)))
+                    .child(Self::stop_dot(tone))
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(status),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(t().p.muted))
+                    .child(op),
+            )
+            .into_any_element()
+    }
+
+    /// 停止失败（502）那张冻结卡（demo 的 04 失败壳压成两个选择）。
+    ///
+    /// 只有 `Failed` 这一态接管；「原样再发一次」= 同一个 abort（幂等），
+    /// 「让它跑完」= `give_up`（继续跑，不是重试）。
+    fn stop_failed_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::stop_state::StopState;
+        if !matches!(self.stop, StopState::Failed) {
+            return None;
+        }
+        let session = self.selected.unwrap_or(0);
+        let message = match &self.turn_error {
+            Some(TurnError::Stop(message)) => message.clone(),
+            _ => "引擎没收到这次 abort".to_string(),
+        };
+        let scope = &self.stop_scope;
+        let mut scope_rows: Vec<AnyElement> = Vec::new();
+        if let Some(run) = scope.run_id {
+            scope_rows.push(Self::freeze_scope_row(
+                true,
+                format!("run {run}"),
+                format!("半截 {} 字保留", self.stop_partial),
+                false,
+            ));
+        }
+        for line in &scope.after_run_lines {
+            scope_rows.push(Self::freeze_scope_row(
+                true,
+                format!("task {}", line.id),
+                format!("{} · 随 run", line.kind),
+                false,
+            ));
+        }
+        for line in &scope.background {
+            scope_rows.push(Self::freeze_scope_row(
+                false,
+                format!("task {}", line.id),
+                format!("{} · abort=false", line.kind),
+                true,
+            ));
+        }
+
+        let card = div()
+            .id("stop-failed")
+            .w(px(540.))
+            .max_w(px(540.))
+            .bg(rgb(t().p.panel))
+            .border(t().d(1.))
+            .border_color(rgb(t().p.line_strong))
+            .rounded(t().r(12.))
+            .px(px(20.))
+            .pt(px(18.))
+            .pb(px(14.))
+            .flex()
+            .flex_col()
+            .shadow(vec![BoxShadow::new(
+                t().d(0.),
+                t().d(30.),
+                rgba(t().p.shadow).into(),
+            )
+            .blur_radius(t().d(80.))])
+            // 顶上那条 3px 红条（demo 的 ::before）。
+            .child(
+                div()
+                    .h(px(3.))
+                    .rounded_full()
+                    .bg(rgb(t().p.danger))
+                    .mb(px(10.)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .font_family(t().mono)
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(t().p.danger))
+                    .child(Self::stop_dot(crate::stop_state::Tone::Bad))
+                    .child(format!(
+                        "ABORT · FAILED · ATTEMPT {}",
+                        self.stop_attempt.max(1)
+                    )),
+            )
+            .child(
+                div()
+                    .mt(px(6.))
+                    .text_size(t().fs(20.))
+                    .text_color(rgb(t().p.text))
+                    .child("停止没送达"),
+            )
+            .child(
+                div()
+                    .mt(px(3.))
+                    .text_size(t().fs(12.))
+                    .text_color(rgb(t().p.muted))
+                    .child("引擎没收到这次 abort；这一轮还在跑，半截正文还在长。下面的范围是刚才那一下本来会停的东西。"),
+            )
+            .child(
+                // 引擎原话那块：3 个边是 `line`、左边 3px 是 danger。GPUI 的
+                // `border_color` 四边共用，所以左侧红条用一颗独立子元素画，不靠两次覆盖。
+                div()
+                    .my(px(10.))
+                    .flex()
+                    .items_stretch()
+                    .bg(rgb(t().p.surface))
+                    .border(t().d(1.))
+                    .border_color(rgb(t().p.line))
+                    .rounded(t().r(3.))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(3.))
+                            .bg(rgb(t().p.danger)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .px(px(8.))
+                            .py(px(6.))
+                            .font_family(t().mono)
+                            .text_size(t().fs(11.))
+                            .text_color(rgb(t().p.danger))
+                            .child(format!("POST /v1/sessions/{session}/abort → {message}"))
+                            .child(
+                                div()
+                                    .mt(px(3.))
+                                    .text_size(t().fs(11.))
+                                    .text_color(rgb(t().p.text_2))
+                                    .child("引擎原话，不翻译。"),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .border(t().d(1.))
+                    .border_color(rgb(t().p.line))
+                    .px(px(8.))
+                    .py(px(7.))
+                    .mb(px(10.))
+                    .child(
+                        div()
+                            .text_size(t().fs(10.))
+                            .text_color(rgb(t().p.faint))
+                            .child("这一下会停什么"),
+                    )
+                    .children(scope_rows),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(7.))
+                    .child(
+                        div()
+                            .id("stop-failed-retry")
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(3.))
+                            .px(px(8.))
+                            .py(px(9.))
+                            .rounded(t().r(5.))
+                            .bg(rgb(t().p.danger))
+                            .text_color(rgb(t().p.on_accent))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.stop_generation(cx);
+                            }))
+                            .child(div().text_size(t().fs(12.)).child("原样再发一次"))
+                            .child(
+                                div()
+                                    .text_size(t().fs(9.))
+                                    .opacity(0.7)
+                                    .child("同一个 abort · 不带新字段"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("stop-failed-continue")
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(3.))
+                            .px(px(8.))
+                            .py(px(9.))
+                            .rounded(t().r(5.))
+                            .border(t().d(1.))
+                            .border_color(rgb(t().p.line_strong))
+                            .text_color(rgb(t().p.text_2))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(t().p.hover)))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.give_up_stop(cx);
+                            }))
+                            .child(div().text_size(t().fs(12.)).child("让它跑完"))
+                            .child(
+                                div()
+                                    .text_size(t().fs(9.))
+                                    .opacity(0.7)
+                                    .child("放弃停止 · 保留 running"),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(px(8.))
+                    .font_family(t().mono)
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(t().p.faint))
+                    .child("重放幂等 · 引擎回第一次的回执 · 不是「网络异常，请稍后再试」"),
+            );
+
+        let scrim = div()
+            .id("stop-failed-scrim")
+            .absolute()
+            .inset_0()
+            // 冻结层比普通浮层更重：这一屏接管整块聊天区，底下的键不该看着像能点。
+            .bg(rgba(t().p.scrim_strong));
+
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(t().d(18.))
+                .child(scrim)
+                .child(card)
+                .into_any_element(),
+        )
+    }
+
+    fn freeze_scope_row(
+        checked: bool,
+        id: String,
+        note: String,
+        gray: bool,
+    ) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(t().fs(11.))
+            .text_color(rgb(if gray { t().p.muted } else { t().p.text_2 }))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(11.))
+                    .h(px(11.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border(t().d(1.))
+                    .border_color(rgb(t().p.line_strong))
+                    .text_size(t().fs(8.))
+                    .text_color(rgb(t().p.panel))
+                    .when(checked, |el| {
+                        el.bg(rgb(t().p.text_2)).border_color(rgb(t().p.text_2))
+                    })
+                    .child(if checked { "✓" } else { "" }),
+            )
+            .child(
+                div()
+                    .font_family(t().mono)
+                    .text_size(t().fs(11.))
+                    .child(id),
+            )
+            .child(
+                div()
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(t().p.muted))
+                    .child(note),
+            )
+            .into_any_element()
     }
 
     /// SSE 断了 / 连不上：状态机记 `Waiting`（下次重连排多久由它算，0.8s 起封顶 10s）。
@@ -6280,44 +9434,79 @@ impl Desktop {
 
     /// 把一段 entries 画成气泡列表（含正在生成的工具和半截回答）。
     /// 主视图和抽屉共用这一套，避免两处渲染长得不一样。
-    fn nav_rows(&self, slice: &[Entry], cx: &mut Context<Self>) -> Vec<AnyElement> {
+    ///
+    /// `with_round`：这一轮的工具卡只挂在**主视图**末尾。抽屉里再画一份会跟
+    /// 主视图撞同一批 ElementId（`tools-expand` / `tool-body-*`），点一下两处一起动；
+    /// 抽屉是全量正文，不重复叙事这一轮的时间线。
+    fn nav_rows(&self, slice: &[Entry], with_round: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out: Vec<AnyElement> = slice
             .iter()
             // 空正文的气泡不画 —— 引擎对「有 entry 没内容」会给空串/null，
-            // 画出来就是一个白方块（坑.md 第 7 条）。
-            .filter(|e| entry_visible(e))
+            // 画出来就是一个白方块（坑.md 第 7 条）。已被时间线接管的正文只在主视图
+            // 隐去（抽屉是全量正文，照样画）。
+            .filter(|e| entry_visible(e) && !(with_round && self.timeline_owns(e)))
             .map(|e| self.bubble(e, cx).into_any_element())
             .collect();
-        // 正在生成这一轮调的工具：SSE 里带名字，所以是「bash · hostname; pwd」。
-        for t in &self.live_tools {
-            out.push(self.tool_card(&format!("live-{}", t.id), Some(&t.name), &t.output, cx));
+        // Desk-A2（#81）：这一轮的工具收成**一张**（折叠 = 05 式聚合卡，
+        // 展开 = 11 式时间轴）。起先是一卡一画、嵌套跳过 —— 现在叙事归时间线：
+        // 名字 / 状态 / 耗时 / 嵌套 / 诊断都从 `live.rs` 的 `ToolRun` 读，
+        // 结果 entry 的正文由时间线卡片自己接管（见 `timeline_owns`）。
+        if with_round && !self.live_tools.is_empty() {
+            out.push(self.tools_round(cx));
         }
-        // 正在生成的那条：跟助手气泡同一个样子，只是文字还在长。
-        if let Some(live) = &self.live {
-            if !live.is_empty() {
-                out.push(
-                    div()
-                        .flex()
-                        .justify_start()
-                        .px(t().d(12.))
-                        .py(t().d(4.))
-                        .child(
-                            div()
-                                .max_w(t().d(480.))
-                                .px(t().d(12.))
-                                .py(t().d(8.))
-                                .rounded(t().r(6.))
-                                .bg(rgb(t().p.bubble_other))
-                                .child(live.clone()),
-                        )
-                        .into_any_element(),
-                );
+        // 正在生成的消息：跟助手气泡同一个样子，只是文字还在长。
+        // onYield 的多段各一条（#80：一条 assistant message 结束 ≠ 整轮结束，
+        // 上一段不清、下一段不提前结束）。
+        for message in &self.live_messages {
+            let text = message.text();
+            if text.is_empty() {
+                continue;
             }
+            // Desk-A10（#89）判据 1：重连快照可能把已定稿的 assistant entry 并进了
+            // 历史（onYield 的第一段），同一段不许再以 live 气泡画第二遍。
+            if message.entry_id.as_deref().is_some_and(|id| {
+                self.entries
+                    .iter()
+                    .any(|entry| crate::history::key(entry).as_deref() == Some(id))
+            }) {
+                continue;
+            }
+            out.push(self.live_bubble(&text));
         }
         out
     }
 
+    /// 正在生成的那条助手消息的气泡：跟 `bubble` 同一个样子（同一套间距 / 圆角 /
+    /// 底色），只是文字还在长。抽出来是因为 onYield 会一次画多条。
+    fn live_bubble(&self, text: &str) -> AnyElement {
+        div()
+            .flex()
+            .justify_start()
+            .px(t().d(12.))
+            .py(t().d(4.))
+            .child(
+                div()
+                    .max_w(t().d(480.))
+                    .px(t().d(12.))
+                    .py(t().d(8.))
+                    .rounded(t().r(6.))
+                    .bg(rgb(t().p.bubble_other))
+                    .child(text.to_string()),
+            )
+            .into_any_element()
+    }
+
     // ── 会话内跳转：目录 + 历史抽屉（J + 9） ────────────────────────────
+
+    /// Desk-A10（#89）判据 5：活跃 run 期间把主视图下限往前推到这一轮起点。
+    /// 不在跑就清掉（KEEP=12 的默认裁剪照旧）。
+    fn sync_nav_floor(&mut self) {
+        self.nav.floor = if self.streaming || self.run_live {
+            crate::session_nav::active_floor(&self.entries)
+        } else {
+            None
+        };
+    }
 
     /// 目录按天分组。水位取引擎给的 `readAt`，没给就不标红点。
     fn nav_groups(&self) -> Vec<crate::session_nav::NavDay> {
@@ -6633,15 +9822,11 @@ impl Desktop {
     }
 
     fn session_row(&self, s: &Session, q: &str, cx: &mut Context<Self>) -> AnyElement {
-        // 预览是最后一条 entry 的原文，带换行/连续空白是常态（工具输出整段）。
-        // 摊平成一行，配合 `.truncate()` 才是单行摘要。
-        let preview = s
-            .last
-            .as_ref()
-            .and_then(|l| l.text.as_deref())
-            // markdown 记号在这一层摘掉：预览是给人扫的，不是给渲染器看的（`preview.rs`）。
-            .map(|t| crate::preview::plain(t))
-            .unwrap_or_default();
+        // 预览是最后一条 entry 的摘要（`history::list_preview` 唯一口径）：
+        // 工具 / reset / compaction / system 各说各的话，内部 record 不冒充聊天。
+        // 它内部已做 markdown 摘记号（`preview::plain`）+ 摊平成一行（`flat_one_line`），
+        // 配合 `.truncate()` 才是那种单行摘要。
+        let preview = crate::history::list_preview(s.last.as_ref());
         let selected = self.selected == Some(s.id);
         // `busy` 是 `"queued" | "running" | <task kind> | null`，不是布尔（`wire.md`）。
         let busy = s.busy.is_some();
@@ -7103,6 +10288,808 @@ impl Desktop {
             .into_any_element()
     }
 
+    // ── Desk-A2（#81）：工具时间线（demo 方案 12：05 聚合卡 ↔ 11 时间轴）──
+    //
+    // 语义归 `live.rs` 的 `ToolRun`（durable callId、set/append 分家、快照冻结），
+    // 口径归 `tool_ui`（纯函数：状态 → 类别 / 耗时 / park 说法 / 父子分组），
+    // 这里只画。**没有一处按到达顺序猜状态**，没有一处自己算时长。
+
+    /// 结果 entry 里的那条 durable 事实（耗时 / 名字）。
+    ///
+    /// 按 **callId** 对账，不按 entry id：嵌套调用的结果根本不在 entry 里
+    /// （`NestedCallDoc` 只在调用方进程里，`decisions.md` Desk-A2 判据 3）。
+    fn tool_fact(&self, run: &crate::live::ToolRun) -> Option<crate::history::ToolFact> {
+        self.entries.iter().find_map(|entry| {
+            crate::history::tool_fact(entry)
+                .filter(|fact| fact.call_id.as_deref() == Some(run.id.as_str()))
+        })
+    }
+
+    /// 这条历史 entry 是不是已经被本轮时间线接管了。
+    ///
+    /// Desk-A10 判据 4 的同一条道理（同一张卡不许画两遍），**方向反过来**：
+    /// 从前是「结果 entry 到了就别画 live 卡」，现在是「时间线是这一轮的呈现，
+    /// 结果 entry 的正文由时间线卡片接管」（`decisions.md` Desk-A2 判据 5）。
+    fn timeline_owns(&self, entry: &Entry) -> bool {
+        if self.live_tools.is_empty() {
+            return false;
+        }
+        crate::history::tool_fact(entry)
+            .and_then(|fact| fact.call_id)
+            .is_some_and(|call_id| self.live_tools.iter().any(|run| run.id == call_id))
+    }
+
+    /// 时间线卡片里的正文：结果 entry 到了就以它为准（原文，剥壳），
+    /// 否则用实时累积的那份（`done` 之后冻结 —— `decisions.md` Desk-A2 判据 5）。
+    ///
+    /// 借用返回（`Cow`）：实时那份是 `run.output` 本身，不每帧克隆一遍正文
+    /// （Desk-A11 判据 9 的正文是有上限的，但 16ms 一帧克隆仍是无谓的开销）。
+    fn tool_body<'a>(&'a self, run: &'a crate::live::ToolRun) -> Option<std::borrow::Cow<'a, str>> {
+        if let Some(entry) = self.entries.iter().find(|entry| {
+            crate::history::tool_fact(entry)
+                .and_then(|fact| fact.call_id)
+                .is_some_and(|call_id| call_id == run.id)
+        }) {
+            let body = crate::md::strip_harness(entry.text.as_deref().unwrap_or_default());
+            if !body.trim().is_empty() {
+                return Some(std::borrow::Cow::Owned(body));
+            }
+        }
+        if run.output.trim().is_empty() {
+            None
+        } else {
+            Some(std::borrow::Cow::Borrowed(run.output.as_str()))
+        }
+    }
+
+    /// 这张卡展开着没有：**默认按状态现算**（运行中 / 失败的展开），
+    /// `closed_tools` / `open_tools` 只记用户手动拨过的那几张。
+    fn tool_open(&self, run: &crate::live::ToolRun) -> bool {
+        if self.closed_tools.contains(&run.id) {
+            return false;
+        }
+        if self.open_tools.contains(&run.id) {
+            return true;
+        }
+        matches!(
+            crate::tool_ui::ToolState::of(run).tone(),
+            crate::tool_ui::Tone::Run | crate::tool_ui::Tone::Bad
+        )
+    }
+
+    fn tools_round(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.tools_tree_open {
+            self.tools_timeline(cx)
+        } else {
+            self.tools_aggregate(cx)
+        }
+    }
+
+    /// 折叠态 = 方案 05 的聚合卡：一张卡说完「跑了几次、几条坏、谁在等」。
+    fn tools_aggregate(&self, cx: &mut Context<Self>) -> AnyElement {
+        let account = crate::tool_ui::summary(&self.live_tools);
+        let groups = crate::tool_ui::groups(&self.live_tools);
+        let mut chips: Vec<AnyElement> = Vec::new();
+        for group in &groups {
+            chips.push(self.tool_chip(group.run, false));
+            for kid in &group.kids {
+                chips.push(self.tool_chip(kid, true));
+            }
+        }
+        let notes: Vec<AnyElement> = self
+            .live_tools
+            .iter()
+            .filter_map(crate::tool_ui::park_note)
+            .map(|note| {
+                div()
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(t().p.warn))
+                    .child(note)
+                    .into_any_element()
+            })
+            .collect();
+        let segments: Vec<AnyElement> = [
+            (crate::tool_ui::Tone::Done, ""),
+            (crate::tool_ui::Tone::Run, ""),
+            (crate::tool_ui::Tone::Park, ""),
+            (crate::tool_ui::Tone::Bad, ""),
+        ]
+        .into_iter()
+        .filter(|(tone, _)| account.ratio(*tone) > 0.0)
+        .map(|(tone, _)| {
+            div()
+                .flex_none()
+                .h_full()
+                .w(relative(account.ratio(tone)))
+                .bg(rgb(tool_tone_color(tone)))
+                .into_any_element()
+        })
+        .collect();
+        let legend = |tone: crate::tool_ui::Tone, glyph: &str, count: usize, label: &str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(t().d(4.))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(t().d(5.))
+                        .rounded(t().r(3.))
+                        .bg(rgb(tool_tone_color(tone))),
+                )
+                .child(format!("{glyph} {count} {label}"))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .mx(t().d(18.))
+            .mt(t().d(8.))
+            .mb(t().d(14.))
+            .p(t().d(11.))
+            .max_w(t().d(640.))
+            .rounded(t().r(10.))
+            .border_1()
+            .border_color(rgb(t().p.line_soft))
+            .bg(rgb(t().p.panel))
+            .shadow(vec![
+                BoxShadow::new(t().d(0.), t().d(1.), hsla(0., 0., 0., 0.04)).blur_radius(t().d(4.)),
+            ])
+            // ── 卡头：本轮执行 · 几次调用 · 几个嵌套 · [展开全部调用 ›] ──
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t().d(8.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(t().fs(13.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("本轮执行"),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(crate::board_art::mono())
+                            .text_size(t().fs(9.5))
+                            .text_color(rgb(t().p.faint))
+                            .child(format!(
+                                "{} 次调用 · {} 嵌套",
+                                account.total, account.nested
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id(ElementId::Name("tools-expand".into()))
+                            .flex_none()
+                            .ml_auto()
+                            .px(t().d(4.))
+                            .py(t().d(2.))
+                            .rounded(t().r(4.))
+                            .text_size(t().fs(10.5))
+                            .text_color(rgb(t().p.accent_fg))
+                            .cursor_pointer()
+                            .hover(|el| el.bg(rgb(t().p.accent_soft)))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.tools_tree_open = true;
+                                log::info!(
+                                    "工具时间线 -> 展开（{} 次调用）",
+                                    this.live_tools.len()
+                                );
+                                cx.notify();
+                            }))
+                            .child("展开全部调用 ›"),
+                    ),
+            )
+            // ── 分段条：完成/运行/等待/需处理 各占几成 ──
+            .child(
+                div()
+                    .flex()
+                    .h(t().d(5.))
+                    .mt(t().d(10.))
+                    .mb(t().d(6.))
+                    .rounded(t().r(3.))
+                    .bg(rgb(t().p.surface))
+                    .overflow_hidden()
+                    .children(segments),
+            )
+            // ── 图例 ──
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(t().d(11.))
+                    .text_size(t().fs(9.5))
+                    .text_color(rgb(t().p.muted))
+                    .child(legend(
+                        crate::tool_ui::Tone::Done,
+                        "✓",
+                        account.done,
+                        "完成",
+                    ))
+                    .child(legend(crate::tool_ui::Tone::Run, "▸", account.run, "运行"))
+                    .child(legend(
+                        crate::tool_ui::Tone::Park,
+                        "⏸",
+                        account.park,
+                        "等待",
+                    ))
+                    .child(legend(
+                        crate::tool_ui::Tone::Bad,
+                        "✕",
+                        account.bad,
+                        "需处理",
+                    )),
+            )
+            // ── 调用 chip（父在前，嵌套带虚线框） ──
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(t().d(5.))
+                    .mt(t().d(9.))
+                    .children(chips),
+            )
+            // ── 还在 park 的调用：谁在等什么，一眼可见 ──
+            .when(!notes.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(t().d(12.))
+                        .mt(t().d(9.))
+                        .children(notes),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// 聚合卡上的一个调用 chip。失败的给诊断码（哪种坏一眼看出），其余给耗时。
+    fn tool_chip(&self, run: &crate::live::ToolRun, nested: bool) -> AnyElement {
+        let fact = self.tool_fact(run);
+        let state = crate::tool_ui::ToolState::of(run);
+        let tone = state.tone();
+        let bad = matches!(tone, crate::tool_ui::Tone::Bad);
+        div()
+            .flex()
+            .items_center()
+            .gap(t().d(4.))
+            .px(t().d(7.))
+            .py(t().d(2.))
+            .rounded(t().r(99.))
+            .border_1()
+            .border_color(rgb(if bad { t().p.danger } else { t().p.line }))
+            .bg(rgb(if bad { t().p.danger_soft } else { t().p.panel }))
+            .text_size(t().fs(if nested { 9.5 } else { 10. }))
+            .text_color(rgb(if bad { t().p.danger_fg } else { t().p.text_2 }))
+            .child(
+                div()
+                    .flex_none()
+                    .size(t().d(5.))
+                    .rounded(t().r(3.))
+                    .bg(rgb(tool_tone_color(tone))),
+            )
+            .child(format!("{}{}", if nested { "↳ " } else { "" }, run.name))
+            .child(
+                div()
+                    .flex_none()
+                    .font_family(crate::board_art::mono())
+                    .text_color(rgb(t().p.faint))
+                    .child(crate::tool_ui::chip_suffix(run, fact.as_ref())),
+            )
+            .into_any_element()
+    }
+
+    /// 展开态 = 方案 11 的时间轴：一条竖轴串起本轮，左列是**调用顺序**（方点 = 状态），
+    /// 每块铭牌带实参 / 诊断 / 子调用子刻度。
+    ///
+    /// 左列不写墙钟：引擎的 `live.tools[]` **不给开始时刻**（没有 `startedAt`），
+    /// 编一个时间是伪造事实。轴上的刻度用序号（创建序 = 到达序，父先于子）。
+    fn tools_timeline(&self, cx: &mut Context<Self>) -> AnyElement {
+        let account = crate::tool_ui::summary(&self.live_tools);
+        let groups = crate::tool_ui::groups(&self.live_tools);
+        let mut items: Vec<AnyElement> = Vec::new();
+        for (index, group) in groups.iter().enumerate() {
+            let state = crate::tool_ui::ToolState::of(group.run);
+            let tone = state.tone();
+            items.push(
+                div()
+                    .flex()
+                    .items_start()
+                    .mb(t().d(7.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(t().d(44.))
+                            .pt(t().d(8.))
+                            .pr(t().d(4.))
+                            .text_right()
+                            .font_family(crate::board_art::mono())
+                            .text_size(t().fs(8.5))
+                            .text_color(rgb(t().p.muted))
+                            .child(format!("{:02}", index + 1)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(t().d(20.))
+                            .flex()
+                            .justify_center()
+                            .pt(t().d(9.))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .size(t().d(7.))
+                                    .rounded(t().r(1.))
+                                    .bg(rgb(tool_dot_color(tone))),
+                            ),
+                    )
+                    .child(self.tool_plate(group.run, &group.kids, false, cx))
+                    .into_any_element(),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .px(t().d(18.))
+            .pt(t().d(12.))
+            .pb(t().d(24.))
+            // ── 顶栏：这是 05 卡展开的样子，原路收回 ──
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t().d(7.))
+                    .px(t().d(8.))
+                    .py(t().d(4.))
+                    .mb(t().d(8.))
+                    .border_1()
+                    .border_color(rgb(t().p.line))
+                    .bg(rgb(t().p.panel))
+                    .font_family(crate::board_art::mono())
+                    .text_size(t().fs(8.5))
+                    .child(div().flex_none().size(t().d(5.)).bg(rgb(t().p.text)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_size(t().fs(9.))
+                            .text_color(rgb(t().p.text))
+                            .child("05 聚合卡"),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(rgb(t().p.muted))
+                            .child("已展开为完整时间轴"),
+                    )
+                    .child(
+                        div()
+                            .id(ElementId::Name("tools-collapse".into()))
+                            .flex_none()
+                            .ml_auto()
+                            .px(t().d(6.))
+                            .py(t().d(3.))
+                            .border_1()
+                            .border_color(rgb(t().p.line))
+                            .text_size(t().fs(8.5))
+                            .text_color(rgb(t().p.text))
+                            .cursor_pointer()
+                            .hover(|el| el.bg(rgb(t().p.panel_alt)))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.tools_tree_open = false;
+                                log::info!("工具时间线 -> 折叠成聚合卡");
+                                cx.notify();
+                            }))
+                            .child("▾ 折叠成聚合卡"),
+                    ),
+            )
+            // ── 台账抬头（跟 demo 的 RUN LOG 同一行） ──
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_baseline()
+                    .gap(t().d(9.))
+                    .pb(t().d(6.))
+                    .mb(t().d(5.))
+                    .border_b_1()
+                    .border_color(rgb(t().p.line))
+                    .font_family(crate::board_art::mono())
+                    .text_size(t().fs(9.))
+                    .text_color(rgb(t().p.muted))
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_size(t().fs(10.5))
+                            .text_color(rgb(t().p.text))
+                            .child("RUN LOG · TOOL AXIS"),
+                    )
+                    .child("·")
+                    .child(format!(
+                        "session {}",
+                        self.selected
+                            .map(|id| id.to_string())
+                            .unwrap_or_else(|| "—".into())
+                    ))
+                    .child("·")
+                    .child(format!("{} 次调用", account.total))
+                    .child("·")
+                    .child(format!("{} 嵌套", account.nested)),
+            )
+            .child(
+                div()
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(t().p.muted))
+                    .mb(t().d(9.))
+                    .child(
+                        "左列 = 调用顺序（引擎不给开始时刻，不编时间），方点 = 状态；\
+                         嵌套子调用在父铭牌钢架里带子刻度",
+                    ),
+            )
+            // ── 竖轴 + 铭牌 ──
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .min_w(t().d(0.))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(t().d(54.))
+                            .top(t().d(2.))
+                            .bottom(t().d(8.))
+                            .w(gpui::px(1.))
+                            .bg(rgb(t().p.faint)),
+                    )
+                    .children(items),
+            )
+            .into_any_element()
+    }
+
+    /// 一块铭牌：竖排状态钢印 | 主体（名字 / 实参 / 说明 / 输出 / 诊断）| 读数栏，
+    /// 下面挂嵌套子调用（带子刻度的钢架）。点抬头展开 / 收起正文。
+    fn tool_plate(
+        &self,
+        run: &crate::live::ToolRun,
+        kids: &[&crate::live::ToolRun],
+        nested: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let state = crate::tool_ui::ToolState::of(run);
+        let tone = state.tone();
+        let fact = self.tool_fact(run);
+        let open = self.tool_open(run);
+        let bad = matches!(tone, crate::tool_ui::Tone::Bad);
+        let key = run.id.clone();
+        let head_key = key.clone();
+        let body = if open { self.tool_body(run) } else { None };
+        let mut rows: Vec<AnyElement> = Vec::new();
+        rows.push(
+            div()
+                .flex_none()
+                .text_size(t().fs(9.5))
+                .text_color(rgb(t().p.text_2))
+                .truncate()
+                .child(
+                    // demo 的 p-args：实参在前（有就显示实参）；park 的说明归下一行 meta。
+                    crate::tool_ui::args_text(run)
+                        .or_else(|| crate::tool_ui::park_line(run))
+                        .unwrap_or_else(|| "—".to_string()),
+                )
+                .into_any_element(),
+        );
+        rows.push(
+            div()
+                .flex_none()
+                .mt(t().d(2.))
+                .text_size(t().fs(9.5))
+                .text_color(rgb(t().p.muted))
+                .child(crate::tool_ui::meta_line(run, fact.as_ref()))
+                .into_any_element(),
+        );
+        // 模型原参数 vs 实参：`beforeTool` 改写过才出这两行（否则是同一份）。
+        if crate::tool_ui::args_rewritten(run)
+            && let Some(model) = &run.model_arguments
+        {
+            rows.push(
+                div()
+                    .flex_none()
+                    .mt(t().d(2.))
+                    .font_family(crate::board_art::mono())
+                    .text_size(t().fs(9.))
+                    .text_color(rgb(t().p.faint))
+                    .child(format!(
+                        "模型参数 {} → 实参 {}（beforeTool 改写）",
+                        crate::tool_ui::json_text(model),
+                        crate::tool_ui::args_text(run).unwrap_or_default()
+                    ))
+                    .into_any_element(),
+            );
+        }
+        if let Some(text) = &body {
+            let lines = text.lines().count().max(1);
+            // 高度跟着行数走，但封顶（长输出在块里滚，别把聊天区顶穿 —— 坑.md 16）。
+            let height = (lines as f32 * 15. + 12.).clamp(36., 132.);
+            rows.push(
+                div()
+                    .id(ElementId::Name(format!("tool-body-{key}").into()))
+                    .w_full()
+                    .min_w(t().d(0.))
+                    .h(gpui::px(height))
+                    .mt(t().d(5.))
+                    .px(t().d(8.))
+                    .py(t().d(5.))
+                    .border_1()
+                    .border_color(rgb(t().p.line_soft))
+                    .bg(rgb(t().p.code_bg))
+                    .overflow_y_scroll()
+                    .whitespace_nowrap()
+                    .child(selectable_code(&format!("tl-{key}"), text))
+                    .into_any_element(),
+            );
+        }
+        // 诊断：失败的卡自己带码，不出全局模型失败红条（decisions 判据 6）。
+        if let Some(code) = crate::tool_ui::diag_code(run) {
+            rows.push(
+                div()
+                    .flex_none()
+                    .mt(t().d(4.))
+                    .font_family(crate::board_art::mono())
+                    .text_size(t().fs(9.))
+                    .text_color(rgb(t().p.danger_fg))
+                    .child(format!(
+                        "[{code}] {}",
+                        crate::tool_ui::error_text(run).unwrap_or_default()
+                    ))
+                    .into_any_element(),
+            );
+        } else if bad && let Some(reason) = crate::tool_ui::error_text(run) {
+            rows.push(
+                div()
+                    .flex_none()
+                    .mt(t().d(4.))
+                    .font_family(crate::board_art::mono())
+                    .text_size(t().fs(9.))
+                    .text_color(rgb(t().p.danger_fg))
+                    .child(reason)
+                    .into_any_element(),
+            );
+        }
+        if let Some(text) = crate::tool_ui::truncation_text(run) {
+            rows.push(
+                div()
+                    .flex_none()
+                    .mt(t().d(3.))
+                    .text_size(t().fs(9.))
+                    .text_color(rgb(t().p.warn))
+                    .child(text)
+                    .into_any_element(),
+            );
+        }
+        let earned = crate::tool_ui::duration_ms(run, fact.as_ref());
+        let readout = |label: &str, value: String| {
+            div()
+                .flex()
+                .justify_between()
+                .gap(t().d(6.))
+                .px(t().d(6.))
+                .py(t().d(1.))
+                .border_b_1()
+                .border_color(rgb(t().p.line_soft))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(t().fs(7.5))
+                        .text_color(rgb(t().p.muted))
+                        .child(label.to_string()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(rgb(t().p.text))
+                        .truncate()
+                        .child(value),
+                )
+        };
+        let main = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(t().d(0.))
+            .px(t().d(if nested { 8. } else { 10. }))
+            .py(t().d(if nested { 4. } else { 6. }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t().d(7.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(t().fs(8.))
+                            .text_color(rgb(t().p.faint))
+                            .child(if open { "▾" } else { "▸" }),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(t().fs(if nested { 10. } else { 11. }))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(run.name.to_uppercase()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .ml_auto()
+                            .font_family(crate::board_art::mono())
+                            .text_size(t().fs(8.5))
+                            .text_color(rgb(t().p.faint))
+                            .child(run.id.clone()),
+                    ),
+            )
+            .children(rows);
+        // 铭牌那一行：钢印 | 主体 | 读数栏（抬头是折叠开关，见下面的包法）。
+        let row = div()
+            .flex()
+            .items_stretch()
+            .border_1()
+            .border_color(rgb(t().p.line))
+            .bg(rgb(if bad { t().p.danger_soft } else { t().p.panel }))
+            .child(
+                // 竖排钢印（demo 用 `writing-mode: vertical-rl`；GPUI 没有，逐字竖排）。
+                div()
+                    .flex_none()
+                    .w(t().d(if nested { 22. } else { 26. }))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .py(t().d(4.))
+                    .bg(rgb(tool_strip_bg(tone)))
+                    .children(state.badge().chars().map(|ch| {
+                        div()
+                            .text_size(t().fs(if nested { 7. } else { 8. }))
+                            .text_color(rgb(t().p.on_accent))
+                            .child(ch.to_string())
+                    })),
+            )
+            .child(main)
+            .child(
+                div()
+                    .flex_none()
+                    .w(t().d(if nested { 112. } else { 128. }))
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .border_l_1()
+                    .border_color(rgb(t().p.line))
+                    .font_family(crate::board_art::mono())
+                    .text_size(t().fs(8.5))
+                    .child(readout(
+                        "TASK",
+                        match run.task_id {
+                            Some(id) => format!("#{id}"),
+                            None => "—".to_string(),
+                        },
+                    ))
+                    .child(readout("CALL", crate::tool_ui::short_call_id(&run.id)))
+                    .child(readout("DUR", crate::tool_ui::dur_text(earned)))
+                    .child(readout(
+                        "BYTES",
+                        if body.is_some() {
+                            size_text(run.output.len())
+                        } else {
+                            "—".to_string()
+                        },
+                    )),
+            );
+        // 抬头（连同正文区，跟 demo 的 `.fold-head` 一致）是折叠开关；
+        // 缩进画在钢架里。
+        let plate = div()
+            .flex_1()
+            .min_w(t().d(0.))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id(ElementId::Name(format!("tool-plate-{head_key}").into()))
+                    .flex()
+                    .items_stretch()
+                    .cursor_pointer()
+                    // 钢印只是三个字母，状态的中文说法挂在 hover 上（demo 的 title）。
+                    .tooltip({
+                        let tip = format!("{} · {}", state.zh(), run.id);
+                        move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                .build(window, cx)
+                        }
+                    })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                        if open {
+                            this.closed_tools.insert(key.clone());
+                            this.open_tools.remove(&key);
+                        } else {
+                            this.closed_tools.remove(&key);
+                            this.open_tools.insert(key.clone());
+                        }
+                        log::info!("工具铭牌 {key} -> {}", if open { "收起" } else { "展开" });
+                        cx.notify();
+                    }))
+                    .child(row),
+            )
+            .when(!kids.is_empty(), |el| {
+                el.child(
+                    div()
+                        .relative()
+                        .pt(t().d(0.))
+                        .pb(t().d(7.))
+                        .border_t_1()
+                        .border_color(rgb(t().p.line_soft))
+                        .child(
+                            div()
+                                .absolute()
+                                .left(t().d(53.))
+                                .top(t().d(0.))
+                                .bottom(t().d(7.))
+                                .w(gpui::px(1.))
+                                .bg(rgb(t().p.faint)),
+                        )
+                        .children(kids.iter().map(|kid| self.tool_kid(kid, cx))),
+                )
+            });
+        plate.into_any_element()
+    }
+
+    /// 嵌套子调用：46 格序号 + 子方点 + 更小一档的铭牌（钢架里的一条）。
+    fn tool_kid(&self, run: &crate::live::ToolRun, cx: &mut Context<Self>) -> AnyElement {
+        let tone = crate::tool_ui::ToolState::of(run).tone();
+        div()
+            .flex()
+            .items_start()
+            .mt(t().d(6.))
+            .child(
+                div()
+                    .flex_none()
+                    .w(t().d(44.))
+                    .pt(t().d(11.))
+                    .pr(t().d(4.))
+                    .text_right()
+                    .font_family(crate::board_art::mono())
+                    .text_size(t().fs(8.))
+                    .text_color(rgb(t().p.faint))
+                    .child(crate::tool_ui::short_call_id(&run.id)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(t().d(18.))
+                    .flex()
+                    .justify_center()
+                    .pt(t().d(13.))
+                    // 方点外面套一圈背景色，把竖轴盖住（demo 的 box-shadow 遮罩）。
+                    .child(
+                        div()
+                            .flex_none()
+                            .p(t().d(2.))
+                            .bg(rgb(if matches!(tone, crate::tool_ui::Tone::Bad) {
+                                t().p.danger_soft
+                            } else {
+                                t().p.panel
+                            }))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .size(t().d(5.))
+                                    .bg(rgb(tool_dot_color(tone))),
+                            ),
+                    ),
+            )
+            .child(self.tool_plate(run, &[], true, cx))
+            .into_any_element()
+    }
+
     /// 工具卡片（甲案：一行细灰条，点开在**块内**滚动）。
     ///
     /// 为什么非要卡片：工具输出是**机器说的话**，混在气泡里既读不出来，也会把聊天区撑坏
@@ -7287,6 +11274,50 @@ impl Desktop {
                 )
                 .into_any_element(),
             "pi.tool-result" => self.tool_card(&e.id.to_string(), None, &text, cx),
+            // Desk-A7（#86）判据 8：`pi.compaction` 持摘要 + firstKept，是**上下文事件**，
+            // 不冒充普通 assistant 回答。desk 侧画成一张摘要卡（方案 20 的
+            // `.entrysum`）：正文摘掉 `<summary>` 壳，脚注写 firstKept。
+            // 压缩前后的 token 数不画 —— 那是 usage 记账（判据 12 归 Desk-A8）。
+            "pi.compaction" => {
+                let first_kept = e.parent.as_ref().and_then(|p| {
+                    p.as_i64()
+                        .or_else(|| p.as_str().and_then(|s| s.parse().ok()))
+                });
+                let reason = e
+                    .extra
+                    .get("data")
+                    .and_then(|data| data.get("reason"))
+                    .and_then(|reason| reason.as_str());
+                div()
+                    .flex()
+                    .justify_start()
+                    .px(t().d(12.))
+                    .py(t().d(4.))
+                    .child(
+                        div().max_w(t().d(660.)).min_w(t().d(0.)).child(
+                            crate::compaction_ui::summary_entry(
+                                &text,
+                                &crate::history::key(e).unwrap_or_default(),
+                                first_kept,
+                                reason,
+                            ),
+                        ),
+                    )
+                    .into_any_element()
+            }
+            // Desk-A10（#89）判据 11：系统提示条不是聊天正文（原文留在导出 / 历史里）。
+            "pi.system" => div()
+                .flex()
+                .justify_center()
+                .px(t().d(12.))
+                .py(t().d(4.))
+                .child(
+                    div()
+                        .text_size(t().fs(11.))
+                        .text_color(rgb(t().p.muted))
+                        .child(crate::history::entry_preview(&e.kind, &text)),
+                )
+                .into_any_element(),
             _ => div()
                 .flex()
                 .justify_center()
@@ -7373,9 +11404,17 @@ fn resource_card_element(
 ///
 /// 抽成纯函数是因为这是这一层唯一容易写错的地方：少算一个就不响了，
 /// 多算一个就响两声，两种都只有真机等一轮跑完才会发现。
+#[cfg(test)]
 fn bumped_sessions(prev: &Unread, next: &Unread, viewing: Option<i64>) -> usize {
+    bumped_ids(prev, next, viewing).len()
+}
+
+/// 哪几条会话的未读**新**涨了（durable id）。`bumped_sessions` 只回数量；
+/// 通知要名字，所以这里回 id 单。
+fn bumped_ids(prev: &Unread, next: &Unread, viewing: Option<i64>) -> Vec<i64> {
     let viewing = viewing.map(|id| id.to_string());
-    next.0
+    let mut ids: Vec<i64> = next
+        .0
         .iter()
         .filter(|(id, st)| {
             if viewing.as_deref() == Some(id.as_str()) {
@@ -7384,7 +11423,11 @@ fn bumped_sessions(prev: &Unread, next: &Unread, viewing: Option<i64>) -> usize 
             // 表里没有的会话按 0 算 —— 引擎说"覆盖所有会话"，但别在上面押命。
             st.unread > prev.0.get(*id).map(|s| s.unread).unwrap_or(0)
         })
-        .count()
+        .filter_map(|(id, _)| id.parse::<i64>().ok())
+        .collect();
+    // 引擎是 map（无序）；测试与通知文案要稳定顺序。
+    ids.sort_unstable();
+    ids
 }
 
 /// 顶栏那行「这个会话带什么」：`deepseek-v4-flash · smart-ass · 5 技能 · 只读`。
@@ -7695,6 +11738,47 @@ fn size_text(bytes: usize) -> String {
         format!("{bytes} B")
     } else {
         format!("{:.1} KB", bytes as f64 / 1024.0)
+    }
+}
+
+/// 时间线一步的类别色（demo 05 的分段条 / chip 小点、11 的图例）。
+///
+/// 映射只有这一处：`run = 主色`（正在长）、`park = 警告`、`done = 成功`、
+/// `bad = 错误`、`other = 淡灰`（认不出的状态不假装是四类之一）。
+fn tool_tone_color(tone: crate::tool_ui::Tone) -> u32 {
+    use crate::tool_ui::Tone;
+    match tone {
+        Tone::Run => t().p.accent,
+        Tone::Park => t().p.warn,
+        Tone::Done => t().p.ok,
+        Tone::Bad => t().p.danger,
+        Tone::Other => t().p.faint,
+    }
+}
+
+/// 时间轴方点的颜色（demo 11：运行中的方点是**正文色**，不是主色 ——
+/// 主色在这个位置会跟「可点的东西」混淆；等待是空心圈，这里用警告色填小一号）。
+fn tool_dot_color(tone: crate::tool_ui::Tone) -> u32 {
+    use crate::tool_ui::Tone;
+    match tone {
+        Tone::Run => t().p.text,
+        Tone::Park => t().p.warn,
+        Tone::Done => t().p.ok,
+        Tone::Bad => t().p.danger,
+        Tone::Other => t().p.faint,
+    }
+}
+
+/// 竖排状态钢印的底色（demo 10/11 的 `.strip`）：运行 = 正文色块（白字），
+/// 完成 / 等待 / 失败各一色，认不出的状态用中性灰。
+fn tool_strip_bg(tone: crate::tool_ui::Tone) -> u32 {
+    use crate::tool_ui::Tone;
+    match tone {
+        Tone::Run => t().p.text,
+        Tone::Park => t().p.warn,
+        Tone::Done => t().p.ok,
+        Tone::Bad => t().p.danger,
+        Tone::Other => t().p.muted,
     }
 }
 
@@ -8040,6 +12124,8 @@ impl Render for Desktop {
             .children(self.cfg_overlay(window, cx))
             // 02-C：草稿历史浮层。跟配置面板同一层、同一个理由（hitbox 裁剪）。
             .children(self.drafts_overlay(window, cx))
+            // Desk-A7（#86）：自动压缩设置浮层（锚在压缩卡上）。
+            .children(self.compaction_overlay(window, cx))
             // 「≡ 更多」菜单压在最上面（它自带一层点空白收起的罩子）。
             .children(self.menu_open.then(|| self.render_menu_overlay(cx)))
             // 触发器：保存冲突（挂在整窗，坐标才是窗口坐标）。
@@ -8109,10 +12195,8 @@ impl Render for Desktop {
 /// 画出来就是一个白方块（坑.md 第 7 条）。
 /// `nav_spy` 和 `render_chat` 共用这一条，保证「滚动容器里的第几个孩子」算得对。
 fn entry_visible(e: &Entry) -> bool {
-    e.text
-        .as_deref()
-        .map(|t| !t.trim().is_empty())
-        .unwrap_or(false)
+    // Desk-A10（#89）：空正文不画（坑.md 7），内部文档 / 任务 record 也不画。
+    crate::history::chat_visible(e)
 }
 
 /// 第 `entry_index` 条历史在滚动容器里是第几个孩子。

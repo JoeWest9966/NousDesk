@@ -94,7 +94,7 @@ use nous_engine::types::ArchiveGens;
 
     fn health() -> Health {
         serde_json::from_value(serde_json::json!({
-            "tasks": {"total": 136, "byStatus": [], "stuck": [], "sleeping": [],
+            "tasks": {"total": 136, "byStatus": [], "stuck": [], "sleeping": 0,
                       "avgMs": 6838, "p95": 18254,
                       "slowest": [{"id": 11, "conv": 2, "kind": "pi.generation",
                                    "status": "terminal", "background": false,
@@ -163,13 +163,13 @@ use nous_engine::types::ArchiveGens;
     }
 
     #[test]
-    fn 十个读数一个不少而且都有值() {
+    fn 十一个读数一个不少而且都有值() {
         let f = Fixture::new();
         let rs = readings(f.snap(), Some(&f.archive));
         let keys: Vec<&str> = rs.iter().map(|r| r.key).collect();
         assert_eq!(
             keys,
-            vec!["db", "wal", "entries", "convs", "tokens", "cache", "archive", "waiting", "stuck", "docs"]
+            vec!["db", "wal", "entries", "convs", "tokens", "cache", "archive", "waiting", "stuck", "sleeping", "docs"]
         );
         assert!(rs.iter().all(|r| r.value != "—"), "全都有数据时不该出现 —");
         assert_eq!(rs[0].value, "1.1 MB");
@@ -182,7 +182,7 @@ use nous_engine::types::ArchiveGens;
     #[test]
     fn 数据没到齐时给破折号不是零() {
         let rs = readings(Snapshot::default(), None);
-        assert!(rs.iter().all(|r| r.value == "—"), "什么都没拿到时十格都该是 —");
+        assert!(rs.iter().all(|r| r.value == "—"), "什么都没拿到时十一格都该是 —");
     }
 
     #[test]
@@ -200,6 +200,7 @@ use nous_engine::types::ArchiveGens;
         assert_eq!(by("tokens"), Screen::Cost);
         assert_eq!(by("cache"), Screen::Cost);
         assert_eq!(by("stuck"), Screen::Health);
+        assert_eq!(by("sleeping"), Screen::Health);
         assert_eq!(by("archive"), Screen::Archive);
     }
 

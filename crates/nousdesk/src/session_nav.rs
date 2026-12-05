@@ -13,23 +13,43 @@ use std::collections::HashMap;
 use chrono::{Datelike as _, Local, TimeZone as _};
 use nous_engine::types::Entry;
 
+use crate::history::{BoundaryKind, Kind, classify, tool_fact};
+
 /// 目录里的一行。
+///
+/// Desk-A10（#89）起不再假设「一个用户消息 = 一轮 = 一条回答」：
+/// - `continue` 起的一轮**没有用户 entry**，用第一条公开 entry 当起点（`synthetic`）；
+/// - 同一轮可以有多条 assistant（onYield / afterRun 之后继续）；
+/// - `pi.system`（write 落地、系统提示变更）与未知公开 entry 都挂进当前轮，不丢；
+/// - 工具数按 **durable callId** 数（同一条 `pi.tool-result` 重放不涨）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavRound {
     /// 第几轮（目录序号 - 1）。
     pub index: usize,
-    /// 这轮的用户消息在 `entries` 里的下标（已翻正，旧的在前面）。
+    /// 这一轮的第一条公开 entry 在 `entries` 里的下标（已翻正，旧的在前面）。
     pub entry_index: usize,
-    /// 用户问了什么（已压成一行）。
+    /// 用户问了什么（已压成一行）；没有用户消息的轮次是「（续跑）」。
     pub text: String,
     /// 引擎给的时刻，epoch ms。**没有就是没有**。
     pub at: Option<i64>,
-    /// 这一轮里 `pi.tool-result` 的条数。
+    /// 这一轮里不同的 `pi.tool-result` callId 数（没有 callId 时按 entry 数）。
     pub tools: usize,
+    /// 这一轮里 assistant 条数（多段回答 / afterRun 续写都算）。
+    pub assistants: usize,
+    /// 这一轮里写入型 entry（`pi.system`：`write` 落地 / 系统提示变更）的条数。
+    pub writes: usize,
     /// 这一轮里回答含代码围栏的条数。
     pub codes: usize,
     /// 这一轮在读水位之后（引擎没给水位就不标）。
     pub after_read: bool,
+    /// 这一轮的起点是 `pi.reset`（新上下文）。**一轮最多一次**；保留这个布尔是为了
+    /// 已经落地的 A6 目录 chip，语义与 [`NavRound::boundary`] 的 Reset 一致。
+    pub reset: bool,
+    /// Desk-A10（#89）：这一轮的上下文边界（reset 或 compaction）。两者语义不同：
+    /// reset 开新上下文，compaction 只压缩旧上下文（旧 entry 仍在库里）。
+    pub boundary: Option<BoundaryKind>,
+    /// 这一轮不是用户发起的（`continue` / 后台任务续写），没有用户消息可跳。
+    pub synthetic: bool,
 }
 
 /// 一组（一天，或者「更早」）。
@@ -58,46 +78,135 @@ pub fn build_nav(
     read_at: Option<i64>,
     has_unread: bool,
 ) -> Vec<NavDay> {
-    let mut rounds: Vec<NavRound> = Vec::new();
-    let mut cur: Option<NavRound> = None;
+    // 一轮的构建器：`NavRound` 是输出形状，工具去重 / 计数在本地攒。
+    struct Round {
+        round: NavRound,
+        tool_keys: Vec<String>,
+    }
 
-    for (i, e) in entries.iter().enumerate() {
-        if e.kind == "pi.user" {
-            if let Some(done) = cur.take() {
-                rounds.push(done);
+    impl Round {
+        fn new(
+            index: usize,
+            entry_index: usize,
+            text: String,
+            at: Option<i64>,
+            boundary: Option<BoundaryKind>,
+            synthetic: bool,
+        ) -> Self {
+            Self {
+                round: NavRound {
+                    index,
+                    entry_index,
+                    text,
+                    at,
+                    tools: 0,
+                    assistants: 0,
+                    writes: 0,
+                    codes: 0,
+                    after_read: false,
+                    reset: boundary == Some(BoundaryKind::Reset),
+                    boundary,
+                    synthetic,
+                },
+                tool_keys: Vec::new(),
             }
-            let id = entry_key(&e.id);
-            let at = times.get(&id).copied();
-            let text = one_line(e.text.as_deref().unwrap_or(""));
+        }
+
+        fn finish(self, read_at: Option<i64>, has_unread: bool) -> NavRound {
+            let mut round = self.round;
+            round.tools = self.tool_keys.len();
+            round.after_read = has_unread
+                && read_at.is_some()
+                && round.at.is_some_and(|t| t > read_at.unwrap_or(i64::MAX));
+            round
+        }
+    }
+
+    let mut rounds: Vec<NavRound> = Vec::new();
+    let mut cur: Option<Round> = None;
+    // reset / compaction 之后的第一条公开 entry：这一轮带边界标记。边界条目不占一轮
+    // —— 它既不是用户消息也不是回答；边界信息落在「重新进场的那条」上。
+    let mut pending: Option<BoundaryKind> = None;
+
+    for (i, entry) in entries.iter().enumerate() {
+        let kind = classify(&entry.kind);
+        if kind == Kind::Internal {
+            // 文档 / 任务 record 冒进了 entries：不是聊天，不切轮、不计数。
+            continue;
+        }
+        if let Some(boundary) = kind.boundary() {
+            // 上下文边界：关掉当前轮，下一条公开 entry 带标记。
+            pending = Some(boundary);
+            if let Some(done) = cur.take() {
+                rounds.push(done.finish(read_at, has_unread));
+            }
+            continue;
+        }
+        let id = entry_key(&entry.id);
+        let at = times.get(&id).copied();
+        if kind == Kind::User {
+            if let Some(done) = cur.take() {
+                rounds.push(done.finish(read_at, has_unread));
+            }
+            let text = one_line(entry.text.as_deref().unwrap_or(""));
             // 空正文的用户消息也占一轮（引擎会给「有 entry 没内容」，坑.md 7）——
             // 目录里显示成「（空消息）」，别让它凭空消失。
-            cur = Some(NavRound {
-                index: rounds.len(),
-                entry_index: i,
-                text: if text.is_empty() {
+            cur = Some(Round::new(
+                rounds.len(),
+                i,
+                if text.is_empty() {
                     "（空消息）".into()
                 } else {
                     text
                 },
                 at,
-                tools: 0,
-                codes: 0,
-                after_read: has_unread
-                    && read_at.is_some()
-                    && at.is_some_and(|t| t > read_at.unwrap_or(i64::MAX)),
-            });
+                pending.take(),
+                false,
+            ));
             continue;
         }
-        if let Some(r) = cur.as_mut() {
-            if e.kind == "pi.tool-result" {
-                r.tools += 1;
-            } else if e.text.as_deref().is_some_and(|t| t.contains("```")) {
-                r.codes += 1;
+        // 非用户 entry：没有当前轮就表明这是 `continue` / 后台续写起的一轮
+        // （没有用户消息可挂）。目录里给它一行，而不是把这些 entry 整段吞掉。
+        if cur.is_none() {
+            cur = Some(Round::new(
+                rounds.len(),
+                i,
+                "（续跑）".into(),
+                at,
+                pending.take(),
+                true,
+            ));
+        }
+        let Some(round) = cur.as_mut() else {
+            continue;
+        };
+        match kind {
+            Kind::Assistant => {
+                round.round.assistants += 1;
+                if entry.text.as_deref().is_some_and(|t| t.contains("```")) {
+                    round.round.codes += 1;
+                }
             }
+            Kind::Tool => {
+                // 工具按 durable callId 数：同一条结果 entry 重放不涨；
+                // 没有 callId（老形状）才退化成按 entry 数。
+                let key = tool_fact(entry)
+                    .and_then(|fact| fact.call_id)
+                    .unwrap_or_else(|| format!("entry:{i}"));
+                if !round.tool_keys.contains(&key) {
+                    round.tool_keys.push(key);
+                }
+            }
+            // `write` 落地（不产生回答）与系统提示变更：挂进当前轮，算「写入」，
+            // 不冒充用户消息、也不当成 assistant 回答。
+            Kind::System => round.round.writes += 1,
+            // 未知公开 kind：保留在轮里（没有独立计数），不丢事实。
+            Kind::Unknown => {}
+            Kind::User | Kind::Reset | Kind::Compaction | Kind::Internal => unreachable!(),
         }
     }
     if let Some(done) = cur {
-        rounds.push(done);
+        rounds.push(done.finish(read_at, has_unread));
     }
 
     // 按时间顺序分组，相邻的同Label合成一组；「更早」永远排最前。
@@ -129,6 +238,30 @@ pub fn build_nav(
         );
     }
     out
+}
+
+/// 当前活跃这一轮从哪条 entry 起（KEEP=12 不许把正在跑的那轮截掉）。
+///
+/// 起点取最后一条用户消息；没有用户消息（`continue`）就退到最后一次上下文边界；
+/// 都没有就从第一条起。**这是「主视图裁剪的下限」，不是未读水位。**
+pub fn active_floor(entries: &[Entry]) -> Option<usize> {
+    entries
+        .iter()
+        .rposition(|entry| entry.kind == "pi.user")
+        .or_else(|| {
+            entries
+                .iter()
+                .rposition(|entry| matches!(classify(&entry.kind), Kind::Reset | Kind::Compaction))
+        })
+        .or_else(|| (!entries.is_empty()).then_some(0))
+}
+
+/// 主视图起点：默认只留最近 `KEEP` 条，但**活跃轮次的下限优先**（更早的仍然在抽屉里）。
+pub fn main_from_floor(len: usize, floor: Option<usize>) -> usize {
+    match floor {
+        Some(floor) => main_from(len).min(floor),
+        None => main_from(len),
+    }
 }
 
 /// 这一刻在哪一组。`None` = 「更早」，**不是**今天。
@@ -216,6 +349,39 @@ mod tests {
         }
     }
 
+    /// Desk-A6（#85）判据 9：目录轮次能表达边界 —— reset 之后的第一问带
+    /// `reset: true` 标记（目录里画边界标记）；reset 条目本身不占一轮。
+    /// compaction 的边界（`pi.compaction`）不标 —— 那是 #86 的语义。
+    #[test]
+    fn reset_之后的第一问带边界标记() {
+        let es = vec![
+            e(1, "pi.user", "旧对话"),
+            e(2, "pi.assistant", "旧回答"),
+            e(3, "pi.reset", "handoff: 继续"),
+            e(4, "pi.user", "新对话"),
+            e(5, "pi.assistant", "新回答"),
+        ];
+        let days = build_nav(&es, &HashMap::new(), None, false);
+        let mut all: Vec<_> = days.iter().flat_map(|g| g.rounds.iter()).collect();
+        all.sort_by_key(|r| r.index);
+        assert_eq!(all.len(), 2, "reset 不额外占一轮");
+        assert!(!all[0].reset, "旧上下文那轮不带标记");
+        assert!(all[1].reset, "reset 之后的第一问带边界标记");
+        assert_eq!(all[1].text, "新对话");
+        assert_eq!(all[1].entry_index, 3, "跳转到新上下文那轮的用户消息（0 起）");
+    }
+
+    /// 无交接说明的 reset（正文空）同样切轮 —— 空正文不吞边界。
+    #[test]
+    fn 无交接说明的_reset_也切轮() {
+        let es = vec![e(1, "pi.user", "旧"), e(2, "pi.reset", ""), e(3, "pi.user", "新")];
+        let days = build_nav(&es, &HashMap::new(), None, false);
+        let mut all: Vec<_> = days.iter().flat_map(|g| g.rounds.iter()).collect();
+        all.sort_by_key(|r| r.index);
+        assert_eq!(all.len(), 2);
+        assert!(all[1].reset);
+    }
+
     /// 三轮、两个工具、一个代码块、一条没时间 —— 切得对不对。
     #[test]
     fn 轮次按_user_切_标记按内容数() {
@@ -296,5 +462,138 @@ mod tests {
         all.sort_by_key(|r| r.index);
         let p = answer_preview(&es, all[0], &days).unwrap();
         assert!(p.contains("结论"), "{p:?}");
+    }
+
+    fn tool(id: i64, call: &str) -> Entry {
+        Entry {
+            id: json!(id),
+            kind: "pi.tool-result".into(),
+            text: Some("输出".into()),
+            parent: None,
+            extra: HashMap::from([(
+                "model".into(),
+                json!([{ "role": "toolResult", "toolCallId": call, "toolName": "bash" }]),
+            )]),
+        }
+    }
+
+    /// 判据：同一 run 两个 assistant + 三个工具 + afterRun 的顺序在目录里是一轮，
+    /// 两段回答都数、工具按 durable callId 去重。
+    #[test]
+    fn 一轮可以有多条_assistant_和多个工具() {
+        let es = vec![
+            e(1, "pi.user", "做两件事"),
+            e(2, "pi.assistant", "第一段"),
+            tool(3, "call-a"),
+            e(4, "pi.tool-result", "老形状没有 callId"),
+            e(5, "pi.assistant", "第二段"),
+            tool(6, "call-b"),
+            tool(7, "call-a"), // 同一 callId 的结果重放：不涨
+        ];
+        let days = build_nav(&es, &HashMap::new(), None, false);
+        let all: Vec<_> = days.iter().flat_map(|g| g.rounds.iter()).collect();
+        assert_eq!(all.len(), 1, "afterRun / 多段回答都属于同一轮");
+        assert_eq!(all[0].assistants, 2);
+        assert_eq!(all[0].tools, 3, "call-a / call-b / 无 callId 的老形状");
+        assert_eq!(all[0].text, "做两件事");
+    }
+
+    /// `continue`（没有用户 entry）起的 run 也要在目录里有一行：
+    /// 不能因为找不到 `pi.user` 就把整轮历史吞掉。
+    #[test]
+    fn 没有用户消息的续跑也占一轮() {
+        let es = vec![
+            e(1, "pi.assistant", "后台续写的回答"),
+            tool(2, "call-a"),
+            e(3, "pi.user", "下一问"),
+        ];
+        let days = build_nav(&es, &HashMap::new(), None, false);
+        let mut all: Vec<_> = days.iter().flat_map(|g| g.rounds.iter()).collect();
+        all.sort_by_key(|r| r.index);
+        assert_eq!(all.len(), 2);
+        assert!(all[0].synthetic);
+        assert_eq!(all[0].text, "（续跑）");
+        assert_eq!(all[0].entry_index, 0);
+        assert_eq!(all[0].assistants, 1);
+        assert_eq!(all[0].tools, 1);
+        assert!(!all[1].synthetic);
+    }
+
+    /// `write`（落一条 `pi.system`、不产生回答）挂在当前轮里，不自己占一轮。
+    #[test]
+    fn write_落地不冒充用户或回答() {
+        let es = vec![
+            e(1, "pi.user", "问"),
+            e(2, "pi.assistant", "答"),
+            e(3, "pi.system", "系统提示已更新"),
+            e(4, "pi.user", "再问"),
+        ];
+        let days = build_nav(&es, &HashMap::new(), None, false);
+        let mut all: Vec<_> = days.iter().flat_map(|g| g.rounds.iter()).collect();
+        all.sort_by_key(|r| r.index);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].writes, 1);
+        assert_eq!(all[0].assistants, 1);
+        assert_eq!(all[1].writes, 0);
+    }
+
+    /// compaction 是上下文边界：摘要 entry 不占一轮，下一条用户消息带
+    /// `boundary=Compaction`（与 reset 区分）。
+    #[test]
+    fn compaction_是边界_但不是_reset() {
+        let es = vec![
+            e(1, "pi.user", "旧上下文"),
+            e(2, "pi.assistant", "旧回答"),
+            e(3, "pi.compaction", "<summary>旧上下文摘要</summary>"),
+            e(4, "pi.user", "压缩后第一问"),
+        ];
+        let days = build_nav(&es, &HashMap::new(), None, false);
+        let mut all: Vec<_> = days.iter().flat_map(|g| g.rounds.iter()).collect();
+        all.sort_by_key(|r| r.index);
+        assert_eq!(all.len(), 2, "摘要 entry 不额外占一轮");
+        assert_eq!(all[1].boundary, Some(BoundaryKind::Compaction));
+        assert!(!all[1].reset, "compaction 不是 reset");
+        assert_eq!(all[1].entry_index, 3);
+    }
+
+    /// 内部文档 / 任务 record 冒进 entries：不切轮、不计数、不占一轮。
+    #[test]
+    fn 内部_record_不进目录() {
+        let es = vec![
+            e(1, "pi.user", "问"),
+            e(2, "pi.live", "{\"checkpoint\":{\"phase\":\"tools\"}}"),
+            e(3, "pi.memo", "secret"),
+            e(4, "pi.assistant", "答"),
+        ];
+        let days = build_nav(&es, &HashMap::new(), None, false);
+        let all: Vec<_> = days.iter().flat_map(|g| g.rounds.iter()).collect();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].assistants, 1);
+        assert_eq!(all[0].text, "问");
+    }
+
+    /// 判据 5：KEEP=12 的裁剪不许藏掉当前活跃 run 的起点；
+    /// 目录跳转用的 entry_index 仍是真实下标。
+    #[test]
+    fn 活跃轮次把主视图下限往前推() {
+        let mut es = vec![e(1, "pi.user", "活跃轮起点")];
+        for id in 2..=30 {
+            es.push(e(id, "pi.assistant", "中间输出"));
+        }
+        let floor = active_floor(&es).unwrap();
+        assert_eq!(floor, 0);
+        assert_eq!(main_from_floor(es.len(), Some(floor)), 0);
+        assert_eq!(main_from_floor(es.len(), None), main_from(es.len()));
+        // continue 起的一轮没有用户消息：下限落到上下文边界那条。
+        let mut after: Vec<Entry> = (2..=21)
+            .map(|id| e(id, "pi.assistant", "中间输出"))
+            .collect();
+        let boundary_at = after.len();
+        after.push(e(100, "pi.compaction", "<summary>摘要</summary>"));
+        after.push(e(101, "pi.assistant", "压缩后续写"));
+        let floor = active_floor(&after).unwrap();
+        assert_eq!(floor, boundary_at);
+        assert_eq!(main_from_floor(40, Some(floor)), 20);
+        assert!(main_from_floor(40, Some(floor)) < main_from(40));
     }
 }

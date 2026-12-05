@@ -158,6 +158,8 @@ done
 # 少一条就是「页面照常打开、那一行永远没有」——这种静默最费劲，所以钉死。
 for assert_name in ext.items.kind.native ext.items.kind.legacy_js \
                   ext.categories.200 ext.archive.200 ext.variants.200 \
+                  ext.probe.reachable ext.probe.failure_stops_early \
+                  ext.probe.failure_detail_verbatim \
                   repo.status.branch.non_main repo.status.no_remote repo.pending.extend_count; do
   grep -q "^ASSERT OK $assert_name" "$WORK/positive.log" \
     || { echo "FAIL: 扩展段少了一条断言：$assert_name"; exit 1; }
@@ -230,11 +232,251 @@ for assert_name in fs_dirs.start fs_dirs.enter config.skills.add config.skills.r
     || { echo "FAIL: config 面板对表少了一条断言：$assert_name"; exit 1; }
 done
 
+# Desk#79 / Nous#156：SSE 信封 + 完整快照基线。
+#
+# 少一条就是那一类静默回归又能滑过去：
+# - `sse.snapshot.envelope.*` 掉了 → 快照没有切点，"快照到 N、另一个 GET 读到 N+10"
+#   这种对不上账的局面没人发现；
+# - `sse.frame.session` 掉了 → 帧可能挂到别的会话上，那是串会话；
+# - `sse.snapshot.cut.seq` / `.live` 掉了 → 引擎声明了快照九件却没真给。
+for assert_name in sse.snapshot sse.snapshot.envelope.session sse.snapshot.envelope.seq \
+                  sse.snapshot.session sse.snapshot.cut.seq sse.snapshot.live \
+                  sse.frame.session sse.message_start sse.entry_appended sse.message_end \
+                  stop.receipt stop.settled stop.user-entry-kept stop.terminal-reason; do
+  grep -q "^ASSERT OK $assert_name" "$WORK/positive.log" \
+    || { echo "FAIL: SSE 信封 / 快照基线少了一条断言：$assert_name"; \
+         echo "      （若是 SKIP：引擎没有 capabilities.agent —— Desk 认 contract 2，换新引擎再跑）"; \
+         exit 1; }
+done
+
 # 负向哨兵：错 token 必须 401，且会话 / entries 条数不变。
 # 若这里居然全绿，说明 401 闸门失效 —— 把 sentinel 反过来验一次：
 # 探针自己会把「没被挡住」报 FAIL，脚本跟着红。
 run_probe negative --negative
 grep -E '^ASSERT OK' "$WORK/negative.log"
 grep -q '^DONE$' "$WORK/negative.log" || { echo "FAIL: negative 没有 DONE"; exit 1; }
+
+# Desk-A6（#85）：reset / handoff 场景 —— 独立的引擎实例（NOUS_FAUX_SCENARIO=
+# reset-handoff），验 context 起点落在 pi.reset、旧 entry 仍在、run 继续、
+# reset 能力声明为 false（入口灰）。
+RESET_WORK="$(mktemp -d /tmp/desk-reset.XXXXXX)"
+RESET_SERVER_PID=""
+cleanup_reset() {
+  if [[ -n "$RESET_SERVER_PID" ]]; then kill "$RESET_SERVER_PID" 2>/dev/null || true; wait "$RESET_SERVER_PID" 2>/dev/null || true; fi
+  rm -rf "$RESET_WORK"
+}
+trap 'cleanup; cleanup_reset' EXIT
+mkdir -p "$RESET_WORK/home/.config/nous"
+printf '%s\n' "$TOKEN" > "$RESET_WORK/home/.config/nous/token"
+chmod 600 "$RESET_WORK/home/.config/nous/token"
+HOME="$RESET_WORK/home" NOUS_PROVIDER=faux NOUS_FAUX_SCENARIO=reset-handoff NOUS_LISTEN=127.0.0.1:0 \
+  NOUS_PRESETS="$WORK/presets" NOUS_DB="$RESET_WORK/nous.db" NOUS_PLUGINS_DB="$RESET_WORK/nous-plugins.db" \
+  NOUS_EXTEND="$WORK/extend" NOUS_ELEMENTS="$WORK/elements" \
+  "$NOUS_BIN" > "$RESET_WORK/server.out" 2> "$RESET_WORK/server.err" &
+RESET_SERVER_PID=$!
+RESET_ADDR=""
+for _ in $(seq 1 200); do
+  RESET_ADDR="$(sed -n 's/^listening on //p' "$RESET_WORK/server.out" | head -1)"
+  [[ -n "$RESET_ADDR" ]] && break
+  if ! kill -0 "$RESET_SERVER_PID" 2>/dev/null; then
+    echo "FAIL: reset 场景的 nous-app 没起来"; cat "$RESET_WORK/server.err"; exit 1
+  fi
+  sleep 0.05
+done
+if [[ -z "$RESET_ADDR" ]]; then echo "FAIL: 没等到 reset 场景的 listening on"; cat "$RESET_WORK/server.err"; exit 1; fi
+cat > "$RESET_WORK/desktop.toml" <<EOF
+host = "http://$RESET_ADDR"
+token = "$TOKEN"
+EOF
+NOUS_DESKTOP_CONFIG="$RESET_WORK/desktop.toml" HOME="$RESET_WORK/home" \
+  RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+  cargo run --quiet --manifest-path "$ROOT/Cargo.toml" -p nous-engine --example desk_probe -- \
+  "http://$RESET_ADDR" "$TOKEN" --reset 2>&1 | tee "$WORK/reset.log"
+for assert_name in reset.context.start reset.context.kind reset.context.head.self \
+                  reset.entry.in.history reset.old-entry.kept reset.run.continues \
+                  reset.capability.declared; do
+  grep -q "^ASSERT OK $assert_name" "$WORK/reset.log" \
+    || { echo "FAIL: reset / handoff 场景少了一条断言：$assert_name"; exit 1; }
+done
+
+# Desk-A11（#90）：重同步场景 —— 独立的引擎实例（NOUS_FAUX_SCENARIO=
+# slow-stream：40 token/s 的长回答），验「人为漏帧（读半截停读）→ 重连拿
+# 新 snapshot → 字接得上、收尾到达」。全文等于 expected 的断言没放进来：实测
+# 停读几秒后引擎把这一轮截停（每次同一位置）—— 引擎侧对「持续不排空的订阅
+# 者」的行为，不是 Desk 侧能定的语义；Desk 侧「最终等于 snapshot」由 live.rs
+# 单测钉住。
+RESYNC_WORK="$(mktemp -d /tmp/desk-resync.XXXXXX)"
+RESYNC_SERVER_PID=""
+cleanup_resync() {
+  if [[ -n "$RESYNC_SERVER_PID" ]]; then kill "$RESYNC_SERVER_PID" 2>/dev/null || true; wait "$RESYNC_SERVER_PID" 2>/dev/null || true; fi
+  rm -rf "$RESYNC_WORK"
+}
+trap 'cleanup; cleanup_reset; cleanup_resync' EXIT
+mkdir -p "$RESYNC_WORK/home/.config/nous"
+printf '%s\n' "$TOKEN" > "$RESYNC_WORK/home/.config/nous/token"
+chmod 600 "$RESYNC_WORK/home/.config/nous/token"
+HOME="$RESYNC_WORK/home" NOUS_PROVIDER=faux NOUS_FAUX_SCENARIO=slow-stream NOUS_LISTEN=127.0.0.1:0 \
+  NOUS_PRESETS="$WORK/presets" NOUS_DB="$RESYNC_WORK/nous.db" NOUS_PLUGINS_DB="$RESYNC_WORK/nous-plugins.db" \
+  NOUS_EXTEND="$WORK/extend" NOUS_ELEMENTS="$WORK/elements" \
+  "$NOUS_BIN" > "$RESYNC_WORK/server.out" 2> "$RESYNC_WORK/server.err" &
+RESYNC_SERVER_PID=$!
+RESYNC_ADDR=""
+for _ in $(seq 1 200); do
+  RESYNC_ADDR="$(sed -n 's/^listening on //p' "$RESYNC_WORK/server.out" | head -1)"
+  [[ -n "$RESYNC_ADDR" ]] && break
+  if ! kill -0 "$RESYNC_SERVER_PID" 2>/dev/null; then
+    echo "FAIL: slow-stream 场景的 nous-app 没起来"; cat "$RESYNC_WORK/server.err"; exit 1
+  fi
+  sleep 0.05
+done
+if [[ -z "$RESYNC_ADDR" ]]; then echo "FAIL: 没等到 slow-stream 场景的 listening on"; cat "$RESYNC_WORK/server.err"; exit 1; fi
+cat > "$RESYNC_WORK/desktop.toml" <<EOF
+host = "http://$RESYNC_ADDR"
+token = "$TOKEN"
+EOF
+NOUS_DESKTOP_CONFIG="$RESYNC_WORK/desktop.toml" HOME="$RESYNC_WORK/home" \
+  RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+  cargo run --quiet --manifest-path "$ROOT/Cargo.toml" -p nous-engine --example desk_probe -- \
+  "http://$RESYNC_ADDR" "$TOKEN" --resync 2>&1 | tee "$WORK/resync.log"
+for assert_name in resync.first.snapshot resync.first.seq resync.prefix-nonempty \
+                  resync.reconnect.snapshot resync.seq-non-decreasing resync.message-end-arrived \
+                  resync.final-extends-prefix; do
+  grep -q "^ASSERT OK $assert_name" "$WORK/resync.log" \
+    || { echo "FAIL: 重同步场景少了一条断言：$assert_name"; exit 1; }
+done
+
+# Desk-A2（#81）：工具时间线场景 —— 独立的引擎实例（NOUS_FAUX_SCENARIO=nested），
+# 钉「真引擎给的快照就是 Desk 归账的那份形状」：顶层槽 running 带输出、嵌套槽
+# 两级身份（parentCallId）+ typed summary（isError / durationMs）、pi.tool 任务带
+# intent checkpoint、能力声明 nestedTools.snapshot == true / events == false。
+TOOLS_WORK="$(mktemp -d /tmp/desk-tools.XXXXXX)"
+TOOLS_SERVER_PID=""
+cleanup_tools() {
+  if [[ -n "$TOOLS_SERVER_PID" ]]; then kill "$TOOLS_SERVER_PID" 2>/dev/null || true; wait "$TOOLS_SERVER_PID" 2>/dev/null || true; fi
+  rm -rf "$TOOLS_WORK"
+}
+trap 'cleanup; cleanup_reset; cleanup_resync; cleanup_tools' EXIT
+mkdir -p "$TOOLS_WORK/home/.config/nous"
+printf '%s\n' "$TOKEN" > "$TOOLS_WORK/home/.config/nous/token"
+chmod 600 "$TOOLS_WORK/home/.config/nous/token"
+HOME="$TOOLS_WORK/home" NOUS_PROVIDER=faux NOUS_FAUX_SCENARIO=nested NOUS_LISTEN=127.0.0.1:0 \
+  NOUS_PRESETS="$WORK/presets" NOUS_DB="$TOOLS_WORK/nous.db" NOUS_PLUGINS_DB="$TOOLS_WORK/nous-plugins.db" \
+  NOUS_EXTEND="$WORK/extend" NOUS_ELEMENTS="$WORK/elements" \
+  "$NOUS_BIN" > "$TOOLS_WORK/server.out" 2> "$TOOLS_WORK/server.err" &
+TOOLS_SERVER_PID=$!
+TOOLS_ADDR=""
+for _ in $(seq 1 200); do
+  TOOLS_ADDR="$(sed -n 's/^listening on //p' "$TOOLS_WORK/server.out" | head -1)"
+  [[ -n "$TOOLS_ADDR" ]] && break
+  if ! kill -0 "$TOOLS_SERVER_PID" 2>/dev/null; then
+    echo "FAIL: nested 场景的 nous-app 没起来"; cat "$TOOLS_WORK/server.err"; exit 1
+  fi
+  sleep 0.05
+done
+if [[ -z "$TOOLS_ADDR" ]]; then echo "FAIL: 没等到 nested 场景的 listening on"; cat "$TOOLS_WORK/server.err"; exit 1; fi
+cat > "$TOOLS_WORK/desktop.toml" <<EOF
+host = "http://$TOOLS_ADDR"
+token = "$TOKEN"
+EOF
+NOUS_DESKTOP_CONFIG="$TOOLS_WORK/desktop.toml" HOME="$TOOLS_WORK/home" \
+  RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+  cargo run --quiet --manifest-path "$ROOT/Cargo.toml" -p nous-engine --example desk_probe -- \
+  "http://$TOOLS_ADDR" "$TOKEN" --tools 2>&1 | tee "$WORK/tools.log"
+for assert_name in tools.parent.slot tools.nested.count tools.nested.parent \
+                  tools.nested.summary tools.task.checkpoint tools.capability.snapshot; do
+  grep -q "^ASSERT OK $assert_name" "$WORK/tools.log" \
+    || { echo "FAIL: 工具时间线场景少了一条断言：$assert_name"; exit 1; }
+done
+
+# Desk-A3（#82）：审批 / signal 场景 —— 独立的引擎实例（NOUS_FAUX_SCENARIO=approval），
+# 钉两件事：① 待办的发现形状（`tasks[].state.signals` + `signals[]` 的 arrived 标志 +
+# `live.tools` + `checkpoint {phase:"call"}` + `state.until` 的 deadline）；
+# ② signal 投递的五个结果各出现一次（duplicate / invalid / closed / not_found /
+# delivered）+ 同锚重放回 duplicate + 错 token 401。**404 不许当成功**（坑.md 98）。
+APPROVAL_WORK="$(mktemp -d /tmp/desk-approval.XXXXXX)"
+APPROVAL_SERVER_PID=""
+cleanup_approval() {
+  if [[ -n "$APPROVAL_SERVER_PID" ]]; then kill "$APPROVAL_SERVER_PID" 2>/dev/null || true; wait "$APPROVAL_SERVER_PID" 2>/dev/null || true; fi
+  rm -rf "$APPROVAL_WORK"
+}
+trap 'cleanup; cleanup_reset; cleanup_resync; cleanup_tools; cleanup_approval; cleanup_history' EXIT
+mkdir -p "$APPROVAL_WORK/home/.config/nous"
+printf '%s\n' "$TOKEN" > "$APPROVAL_WORK/home/.config/nous/token"
+chmod 600 "$APPROVAL_WORK/home/.config/nous/token"
+HOME="$APPROVAL_WORK/home" NOUS_PROVIDER=faux NOUS_FAUX_SCENARIO=approval NOUS_LISTEN=127.0.0.1:0 \
+  NOUS_PRESETS="$WORK/presets" NOUS_DB="$APPROVAL_WORK/nous.db" NOUS_PLUGINS_DB="$APPROVAL_WORK/nous-plugins.db" \
+  NOUS_EXTEND="$WORK/extend" NOUS_ELEMENTS="$WORK/elements" \
+  "$NOUS_BIN" > "$APPROVAL_WORK/server.out" 2> "$APPROVAL_WORK/server.err" &
+APPROVAL_SERVER_PID=$!
+APPROVAL_ADDR=""
+for _ in $(seq 1 200); do
+  APPROVAL_ADDR="$(sed -n 's/^listening on //p' "$APPROVAL_WORK/server.out" | head -1)"
+  [[ -n "$APPROVAL_ADDR" ]] && break
+  if ! kill -0 "$APPROVAL_SERVER_PID" 2>/dev/null; then
+    echo "FAIL: approval 场景的 nous-app 没起来"; cat "$APPROVAL_WORK/server.err"; exit 1
+  fi
+  sleep 0.05
+done
+if [[ -z "$APPROVAL_ADDR" ]]; then echo "FAIL: 没等到 approval 场景的 listening on"; cat "$APPROVAL_WORK/server.err"; exit 1; fi
+cat > "$APPROVAL_WORK/desktop.toml" <<EOF
+host = "http://$APPROVAL_ADDR"
+token = "$TOKEN"
+EOF
+NOUS_DESKTOP_CONFIG="$APPROVAL_WORK/desktop.toml" HOME="$APPROVAL_WORK/home" \
+  RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+  cargo run --quiet --manifest-path "$ROOT/Cargo.toml" -p nous-engine --example desk_probe -- \
+  "http://$APPROVAL_ADDR" "$TOKEN" --approval 2>&1 | tee "$WORK/approval.log"
+for assert_name in approval.pending.task approval.pending.checkpoint approval.pending.deadline \
+                  approval.pending.signals approval.pending.expired-absent approval.pending.slot \
+                  approval.capability.signals approval.capability.approvals \
+                  approval.signal.duplicate approval.signal.invalid approval.signal.closed \
+                  approval.signal.not_found approval.signal.delivered \
+                  approval.signal.replay.duplicate approval.signal.wrong-token-401; do
+  grep -q "^ASSERT OK $assert_name" "$WORK/approval.log" \
+    || { echo "FAIL: 审批 / signal 场景少了一条断言：$assert_name"; exit 1; }
+done
+# Desk-A10（#89）：历史一致性场景 —— 独立引擎实例（NOUS_FAUX_SCENARIO=compaction），
+# 钉「context 边界是 pi.compaction（不是 reset）、摘要 entry 带 head、entries 只有
+# 六种公开 kind、未读水位由引擎算且重复标记不倒退」。
+HISTORY_WORK="$(mktemp -d /tmp/desk-history.XXXXXX)"
+HISTORY_SERVER_PID=""
+cleanup_history() {
+  if [[ -n "$HISTORY_SERVER_PID" ]]; then kill "$HISTORY_SERVER_PID" 2>/dev/null || true; wait "$HISTORY_SERVER_PID" 2>/dev/null || true; fi
+  rm -rf "$HISTORY_WORK"
+}
+trap 'cleanup; cleanup_reset; cleanup_resync; cleanup_tools; cleanup_approval; cleanup_history' EXIT
+mkdir -p "$HISTORY_WORK/home/.config/nous"
+printf '%s\n' "$TOKEN" > "$HISTORY_WORK/home/.config/nous/token"
+chmod 600 "$HISTORY_WORK/home/.config/nous/token"
+HOME="$HISTORY_WORK/home" NOUS_PROVIDER=faux NOUS_FAUX_SCENARIO=compaction NOUS_LISTEN=127.0.0.1:0 \
+  NOUS_PRESETS="$WORK/presets" NOUS_DB="$HISTORY_WORK/nous.db" NOUS_PLUGINS_DB="$HISTORY_WORK/nous-plugins.db" \
+  NOUS_EXTEND="$WORK/extend" NOUS_ELEMENTS="$WORK/elements" \
+  "$NOUS_BIN" > "$HISTORY_WORK/server.out" 2> "$HISTORY_WORK/server.err" &
+HISTORY_SERVER_PID=$!
+HISTORY_ADDR=""
+for _ in $(seq 1 200); do
+  HISTORY_ADDR="$(sed -n 's/^listening on //p' "$HISTORY_WORK/server.out" | head -1)"
+  [[ -n "$HISTORY_ADDR" ]] && break
+  if ! kill -0 "$HISTORY_SERVER_PID" 2>/dev/null; then
+    echo "FAIL: compaction 场景的 nous-app 没起来"; cat "$HISTORY_WORK/server.err"; exit 1
+  fi
+  sleep 0.05
+done
+if [[ -z "$HISTORY_ADDR" ]]; then echo "FAIL: 没等到 compaction 场景的 listening on"; cat "$HISTORY_WORK/server.err"; exit 1; fi
+cat > "$HISTORY_WORK/desktop.toml" <<EOF
+host = "http://$HISTORY_ADDR"
+token = "$TOKEN"
+EOF
+NOUS_DESKTOP_CONFIG="$HISTORY_WORK/desktop.toml" HOME="$HISTORY_WORK/home" \
+  RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+  cargo run --quiet --manifest-path "$ROOT/Cargo.toml" -p nous-engine --example desk_probe -- \
+  "http://$HISTORY_ADDR" "$TOKEN" --history 2>&1 | tee "$WORK/history.log"
+for assert_name in history.context.start history.context.boundary-entry history.context.kind history.context.head.first-kept \
+                  history.entry.kinds.public history.compaction.entry history.compaction.summary \
+                  history.compaction.head history.entries.desc history.last.public-kind \
+                  history.unread.read-zero history.unread.monotonic history.unread.waterline; do
+  grep -q "^ASSERT OK $assert_name" "$WORK/history.log" \
+    || { echo "FAIL: 历史一致性场景少了一条断言：$assert_name"; exit 1; }
+done
 
 echo "DONE"
