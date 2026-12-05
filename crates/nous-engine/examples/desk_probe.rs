@@ -592,6 +592,22 @@ async fn reset_scenario_checks(client: &EngineClient) {
         "reset.run.continues",
         "handoff 落地不停 run（不能因 reset entry 出现就停止 streaming）"
     );
+    // 判据（#99）：reset 之后历史保留（旧 entry 10 + reset entry 12 都在），
+    // 并且会话列表说人话 —— `last.kind` 是 `pi.reset`，不是内部 record `pi.live`。
+    let kept = client.entries(1).await.expect("entries 可读");
+    let sessions = client.sessions().await.expect("sessions 可读");
+    let row = sessions.items.iter().find(|s| s.id == 1).expect("会话 1");
+    let kept_ids: Vec<String> = kept.items.iter().map(|e| e.id.to_string()).collect();
+    assert_line(
+        kept.items.iter().any(|e| e.id == serde_json::json!(10))
+            && kept
+                .items
+                .iter()
+                .any(|e| e.id == serde_json::json!(12) && e.kind == "pi.reset")
+            && row.last.as_ref().is_some_and(|last| last.kind == "pi.reset"),
+        "reset.sessions.last-not-live",
+        format!("entries={kept_ids:?}, last={:?}", row.last),
+    );
     // 能力门（判据：入口灰不灰按引擎声明）：今天部署引擎 reset = false
     // （只有库面，没有 /v1 入口）—— 入口灰，引擎接线翻 true 才亮。
     let caps = client.capabilities().await.expect("capabilities 可读");
@@ -704,6 +720,65 @@ async fn history_scenario_checks(client: &EngineClient) {
             .is_some_and(|last| PUBLIC.contains(&last.kind.as_str())),
         "history.last.public-kind",
         format!("{:?}", row.last),
+    );
+    // 判据（#99）：重复帧幂等 —— 同一份快照重放（另开一条 SSE 重连）不长第二条
+    // 历史、不重复回答。Desk 侧按 durable entry id 合并（`history::merge`），
+    // 这里钉引擎侧的前提：重放回来的就是同一份 id、`GET /v1/entries` 的条数不动。
+    let first_ids: Vec<String> = snapshot.entries.iter().map(|e| e.key()).collect();
+    let mut replayed = client.events(1).await.expect("重连 SSE 200").boxed_local();
+    let second: Frame = tokio::time::timeout(Duration::from_secs(5), replayed.next())
+        .await
+        .expect("重连首帧及时")
+        .expect("重连有首帧")
+        .expect("重连首帧可解析");
+    let SseEvent::Snapshot(replay) = &second.event else {
+        panic!("重连首帧不是 snapshot");
+    };
+    let replay_ids: Vec<String> = replay.entries.iter().map(|e| e.key()).collect();
+    let after_replay = client.entries(1).await.expect("重放后 entries 可读");
+    let after_ids: Vec<String> = after_replay
+        .items
+        .iter()
+        .map(|e| e.id.to_string())
+        .collect();
+    let unique_after: std::collections::HashSet<&String> = after_ids.iter().collect();
+    assert_line(
+        replay_ids == first_ids
+            && ids.len() == entries.items.len()
+            && after_ids.len() == entries.items.len()
+            && unique_after.len() == after_ids.len(),
+        "history.frame.replay.idempotent",
+        format!(
+            "快照 {:?} → 重放 {:?}；entries {} → {}",
+            first_ids,
+            replay_ids,
+            entries.items.len(),
+            after_ids.len()
+        ),
+    );
+    // 判据（#99）：导出负向哨兵 —— 内部 state / checkpoint 只在 `tasks` / `documents`
+    // 里，不进 `entries`。Desk 的导出只吃 entries（`history::is_internal` 再兜一层），
+    // 这里钉「导出源里根本没有它们」。
+    let state_in_tasks = snapshot.tasks.iter().any(|task| {
+        task.state
+            .as_ref()
+            .is_some_and(|state| state.checkpoint.is_some())
+    });
+    let live_document = snapshot.documents.iter().any(|doc| doc.kind == "pi.live");
+    // `Entry` 只反序列化（客户端吃引擎的形状），导出源就按「正文 + 透传字段」扫一遍：
+    // 内部 record 的 checkpoint / pi.live 载荷一旦混进 entries，这里会照出来。
+    let leaked = entries.items.iter().find_map(|entry| {
+        let payload = format!("{}{:?}", entry.text.as_deref().unwrap_or(""), entry.extra);
+        (payload.contains("checkpoint") || payload.contains("pi.live"))
+            .then_some((entry.kind.clone(), payload))
+    });
+    assert_line(
+        state_in_tasks && live_document && leaked.is_none(),
+        "history.export.no-internal-state",
+        format!(
+            "tasks.checkpoint={state_in_tasks} pi.live={live_document} entries={} 条, leak={leaked:?}",
+            entries.items.len()
+        ),
     );
     // 未读水位（判据 7）：引擎算，客户端不数；重复标记不倒退。
     let read = client.mark_read(1).await.expect("mark_read 可读");

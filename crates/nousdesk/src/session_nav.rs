@@ -596,4 +596,28 @@ mod tests {
         assert_eq!(main_from_floor(40, Some(floor)), 20);
         assert!(main_from_floor(40, Some(floor)) < main_from(40));
     }
+
+    /// 判据 3（#99）：`continue` 起的一轮（「（续跑）」）没有用户消息可跳 ——
+    /// 起点必须落在**一条可见的公开 entry**（压缩后的第一段回答）上。
+    /// 空正文的用户消息轮次起点不可见，跳转由 `nearest_visible` 往后找回答；
+    /// 这里钉「续跑这轮本来就有东西可跳」，不是每轮都靠兜底。
+    #[test]
+    fn 续跑轮次的起点是可跳转的可见_entry() {
+        let es = vec![
+            e(1, "pi.compaction", ""),
+            e(2, "pi.assistant", "压缩后续写"),
+            e(3, "pi.assistant", "afterRun 又一段"),
+        ];
+        let days = build_nav(&es, &HashMap::new(), None, false);
+        let all: Vec<_> = days.iter().flat_map(|g| g.rounds.iter()).collect();
+        assert_eq!(all.len(), 1, "续跑不按 assistant 再切轮");
+        assert!(all[0].synthetic);
+        assert_eq!(all[0].text, "（续跑）");
+        assert_eq!(all[0].entry_index, 1, "起点是压缩后的第一条公开 entry");
+        assert_eq!(all[0].assistants, 2);
+        assert!(
+            crate::history::chat_visible(&es[all[0].entry_index]),
+            "目录点的那个 entry 在聊天里画得出来"
+        );
+    }
 }

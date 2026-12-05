@@ -6802,10 +6802,13 @@ impl Desktop {
     /// **不能拿 entry 下标直接当孩子下标**：空正文的气泡被跳过（坑.md 7），
     /// 主视图前面还挂着「更早 N 条」和一行说明，抽屉前面挂着一条提示。
     /// 不对齐的话跳转会偏到别的轮次 —— 这是「目录点一下跳歪」的根因。
+    ///
+    /// `entry_index` 本身不画（空消息 / 内部 record）时先往后找最近的可见 entry
+    /// （[`nearest_visible`]），找不到才 `None`。
     fn nav_child_of(&self, entry_index: usize, drawer: bool) -> Option<usize> {
-        if entry_index >= self.entries.len() || !entry_visible(&self.entries[entry_index]) {
-            return None;
-        }
+        // 判据 3（#99）：目标不可见（空消息 / 内部 record）就往后找最近的可见 entry，
+        // 找不到才放弃。`nav_child_index` 的语义不动 —— 这里只决定「换成哪一条」。
+        let entry_index = nearest_visible(&self.entries, entry_index)?;
         nav_child_index(
             &self.entries,
             entry_index,
@@ -7750,9 +7753,10 @@ impl Desktop {
                 )
                 .into_any_element(),
             "pi.tool-result" => self.tool_card(&e.id.to_string(), None, &text, cx),
-            // Desk-A10（#89）判据 3 / 11：上下文边界与系统提示条**不是**聊天正文。
-            // 摘要 / 系统提示原文再长，也只画一行人话（原文留在导出 / 历史里）。
-            "pi.compaction" | "pi.system" => div()
+            // Desk-A10（#89 判据 3 / 11 + #99 判据 2）：上下文边界与系统提示条**不是**
+            // 聊天正文。摘要 / 系统提示原文再长，也只画一行人话（原文留在导出 / 历史里）；
+            // `pi.reset` 走同一条 —— 空正文的 reset 也有可读边界，不落 `_` 兜底照抄空串。
+            "pi.compaction" | "pi.system" | "pi.reset" => div()
                 .flex()
                 .justify_center()
                 .px(t().d(12.))
@@ -7761,7 +7765,7 @@ impl Desktop {
                     div()
                         .text_size(t().fs(11.))
                         .text_color(rgb(t().p.muted))
-                        .child(crate::history::entry_preview(&e.kind, &text)),
+                        .child(boundary_notice(&e.kind, &text).unwrap_or_default()),
                 )
                 .into_any_element(),
             _ => div()
@@ -8594,12 +8598,37 @@ impl Render for Desktop {
     }
 }
 
+/// 聊天里画成「居中人话」的条目：context 边界（reset / compaction）与系统提示。
+///
+/// **唯一的摘要口径是 `history::entry_preview`** —— 这几种 kind 全走它，
+/// 不各自拼字符串（reset 以前落 `_` 兜底，空正文就只剩一行空白）。
+/// 不是这几种就返回 `None`，交给普通气泡 / 工具卡。
+fn boundary_notice(kind: &str, text: &str) -> Option<String> {
+    matches!(kind, "pi.compaction" | "pi.system" | "pi.reset")
+        .then(|| crate::history::entry_preview(kind, text))
+}
+
 /// 空正文的气泡不画 —— 引擎对「有 entry 没内容」会给空串/null，
 /// 画出来就是一个白方块（坑.md 第 7 条）。
 /// `nav_spy` 和 `render_chat` 共用这一条，保证「滚动容器里的第几个孩子」算得对。
 fn entry_visible(e: &Entry) -> bool {
     // Desk-A10（#89）：空正文不画（坑.md 7），内部文档 / 任务 record 也不画。
     crate::history::chat_visible(e)
+}
+
+/// 目标 entry 在滚动容器里不可见时，向后（索引增大 = 同一轮更晚的条目）找最近
+/// 一个可见 entry。
+///
+/// 为什么是向后：目录的一轮起点可能是「（空消息）」用户 entry（空正文不画，
+/// 坑.md 7）或内部 record；用户点这一轮想看的是**接下来的回答**，往前跳会跳到
+/// 上一轮去（坑.md 41）。找不到就放弃 —— 宁可不动，不要跳错。
+fn nearest_visible(entries: &[Entry], entry_index: usize) -> Option<usize> {
+    entries
+        .iter()
+        .enumerate()
+        .skip(entry_index)
+        .find(|(_, entry)| entry_visible(entry))
+        .map(|(index, _)| index)
 }
 
 /// 第 `entry_index` 条历史在滚动容器里是第几个孩子。
@@ -8643,8 +8672,9 @@ fn nav_child_index(
 mod tests {
     use super::{
         Bar, ListIndex, NoticeKind, NoticeState, Recent, VerifyHook, apply_default_receipt,
-        brief_of, bumped_sessions, error_notice, nav_child_index, next_selection_after_archive,
-        order_ids, short_cwd, short_model, sort_sessions, when_text,
+        boundary_notice, brief_of, bumped_sessions, error_notice, nav_child_index,
+        nearest_visible, next_selection_after_archive, order_ids, short_cwd, short_model,
+        sort_sessions, when_text,
     };
     use nous_engine::EngineError;
     use nous_engine::types::{Entry, Session, Unread, UnreadState};
@@ -9204,6 +9234,54 @@ b
         assert_eq!(pop_narrow(NarrowCol::Items), NarrowCol::Tree, "③ 退回 ②");
         assert_eq!(pop_narrow(NarrowCol::Tree), NarrowCol::List, "② 退回 ①");
         assert_eq!(pop_narrow(NarrowCol::List), NarrowCol::List, "① 到头就停");
+    }
+
+    /// Desk-A10（#99）判据 2：reset / compaction / system 都走 `entry_preview`
+    /// 那条居中人话；reset **不再**落 `_` 通用兜底（正文照抄）。空正文的 reset
+    /// 也有可读边界（坑.md「空正文跳过把 reset 边界一起吞掉」）。
+    #[test]
+    fn reset_边界走_entry_preview_兜底() {
+        assert_eq!(
+            boundary_notice("pi.reset", ""),
+            Some("上下文已重置".into())
+        );
+        assert_eq!(
+            boundary_notice("pi.reset", "handoff: 继续做 Phase 2"),
+            Some("上下文已重置 · handoff: 继续做 Phase 2".into())
+        );
+        assert_eq!(
+            boundary_notice("pi.compaction", "<summary>旧上下文摘要</summary>"),
+            Some("上下文已压缩 · 旧上下文摘要".into())
+        );
+        assert_eq!(
+            boundary_notice("pi.system", "你是助手"),
+            Some("系统提示已更新".into())
+        );
+        // 普通正文不在这条路上：它画气泡，不是居中人话。
+        assert_eq!(boundary_notice("pi.assistant", "普通回答"), None);
+        assert_eq!(boundary_notice("pi.user", "问"), None);
+    }
+
+    /// Desk-A10（#99）判据 3：目标 entry 不可见（空消息 / 内部 record）时，
+    /// 向后（索引增大 = 同一轮更晚）找最近一个可见 entry；找不到才放弃。
+    /// `nav_child_index` 的语义不动，只给它一个「换到哪个 entry」的纯函数。
+    #[test]
+    fn 空消息轮次向后找最近可见_entry() {
+        let es = vec![
+            e(1, "pi.user", Some("问")),
+            e(2, "pi.user", None),
+            e(3, "pi.assistant", Some("答")),
+        ];
+        // 空正文的用户 entry（目录里显示「（空消息）」）本身不画，往后找到回答。
+        assert_eq!(nearest_visible(&es, 1), Some(2));
+        // 本来就可见：原样返回，不多跳。
+        assert_eq!(nearest_visible(&es, 0), Some(0));
+        // 最后一条也不可见（空回复）：没有更晚的可见 entry，放弃（不往前跳）。
+        let tail = vec![e(1, "pi.user", Some("问")), e(2, "pi.assistant", None)];
+        assert_eq!(nearest_visible(&tail, 1), None);
+        // 换到的 entry 照样算孩子下标：from=0 时前面没有「更早」行，
+        // 只有第 0 条可见 entry 排在它前面 → 孩子下标 1。
+        assert_eq!(nav_child_index(&es, 2, 0, false, false), Some(1));
     }
 }
 
