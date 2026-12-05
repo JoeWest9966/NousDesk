@@ -3540,12 +3540,42 @@ terminate 轮 run.last）未由产物覆盖，如实记。
 如果引擎提供「entry 页码 + 稳定 offset」的事件流，`follow_bottom` 的滚动锚可以
 从「贴底才跟随」升级成「按 entry id 恢复」。
 
-**待 demo 定案（外观，未动 Rust）**：`demo/desk-a10-consistency/preview.html` ——
-目录轮次的三种标法（A1 小 chip / A2 点 + 右侧计数 / A3 边界成行）、未读角标的三种形态
-（B1 绿色数字 pill / B2 软底细描边 / B3 圆点 + 幽灵数字）、搜索 / 列表预览的两种表达
-（C1 前缀式 / C2 类型标签 + 正文）。**选完写这里再动 `nav_ui` / 角标 / 列表行的 Rust。**
+**外观定案（#101，2026-12-09）**：demo 十案里选 **01「目录账本」**
+（`demo/desk-a10-consistency/preview.html` 的 `#s01` + `roundMarks()`；demo 在
+`feat/desk-a10-history` 的 be8aa50，不进构建）。落在 `nav_ui.rs` 的 `nav_row` /
+`row_marks` / `row_chips` / `at_hhmm`，只动目录行，不加新页面、不改骨架。
+
+1. **目录行两行**：第一行 = 序号 + 问题（截断）+ **未读红点**；第二行 = 计数 chip
+   + 时刻（`at` → 当地 `%H:%M`，`at` 没有就不画，不编）。行内未读与计数分家，
+   避免「红点混在一排 chip 里认不出是未读还是计数」。
+2. **计数口径 = demo `roundMarks()` 的顺序**：边界 →「续跑」（`synthetic`）→「N 段」
+   （`assistants > 1`）→「N 工具」（`tools > 0`）→「写 N」（`writes > 0`）。
+   **目录显示 assistants / writes 计数**（票面待拍板项 1 = 显示）。一条 `assistants == 1`
+   是常态，不占 chip。
+3. **未读形态 = B 组圆点**（票面待拍板项 2）：5px `badge` 色圆点贴在问题后面，
+   不进第二行。未读只认 `NavRound::after_read`（引擎水位），不按本地条数数。
+4. **列表 / 搜索预览维持 C1 前缀式**（票面待拍板项 3）：`history::list_preview`
+   的「工具输出 · …」「上下文已重置 · handoff」等前缀同一来源给列表第二行与搜索预览，
+   不改。
+5. **边界 chip 仍按 #99 的定案**：reset / compaction 同形不同字，文案只认
+   `BoundaryKind::label()`（`新上下文` / `上下文已压缩`），**不抄 demo 的「已压缩」**
+   —— 文案口径一处，改字先改那里。demo 给 compaction 的 warn 色也没抄（同形 chip）。
+6. **代码块 chip 从目录行撤掉**（demo `roundMarks()` 里没有）：`codes` 仍进悬停浮窗
+   的 `meta_line`（「含代码块」），只是不占目录那排 chip —— 第二行要留给计数，
+   一段回答常带代码块，chip 会一直亮着、失去信息量。
+
+**为什么 01**：目录的职责是「这趟聊了什么、哪轮有几个工具」，两行式把「问题」和
+「账目」分开——单行里计数 chip 一多就把问题挤没了；红点又在第一行原位（微信肌肉记忆
+里的角标位置），不用重新学。
+
+**反悔点**：如果目录列宽变窄（< 220px）或某轮 chip 超过 4 个导致第二行换行，
+先回到 demo 补一个「+N」折叠方案再改 `row_chips`；如果用户要「边界成行」（demo A3）
+或「点 + 右侧计数」（A2），先改 demo 再改 `nav_ui`，别在 `chips()` 里就地画；
+如果产品要恢复「含代码块」chip，改 `roundMarks` 口径（decisions 先写）而不是只在
+`chip_element` 里加一条。
 
 **边界标记定案（#99）**：目录边界 chip 用 **demo A1 的小 chip**，与已经落地的 reset
 chip 同一形态、只换文案（`BoundaryKind::label()`：`新上下文` / `上下文已压缩`）——
 **不是新外观**，不加控件、不加行、不加右侧计数。反悔点：将来要「边界成行」（A3）或
-「点 + 右侧计数」（A2），先改 demo 再改 `nav_ui::row_marks`，别在 `marks()` 里就地画。
+「点 + 右侧计数」（A2），先改 demo 再改 `nav_ui::row_chips`（#101 之后计数 chip 全在第二行），
+别在 `chips()` 里就地画。
