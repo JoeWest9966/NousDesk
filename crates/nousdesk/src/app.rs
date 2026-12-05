@@ -5396,12 +5396,18 @@ impl Desktop {
                             // 没有新事件：「这一轮没起来」是唯一还剩的看门狗。
                             // 流断着的时候不判：没输出是因为连接没了，不是模型卡住
                             // （Desk#62：那种时候该出现的是状态条上的倒计时）。
-                            // 看门狗：8 秒没动静 + 快照明说没有 run。
+                            // 看门狗：没动静 + 快照明说没有 run。
                             // 秒回场景（从没见过 run = 订阅时已答完）：按「本轮已收场」重拉历史，
                             // 引擎若已落库回复，历史版会把它画出来；没有回复历史也是干净的。
                             // 真·卡死（见过 run 之后又没了）：保持报错 + 红条。
+                            // 阈值：秒回只需短短确认（2s），真卡死给模型充分时间（8s）。
+                            let watchdog_after = if ever_saw_run {
+                                Duration::from_secs(8)
+                            } else {
+                                Duration::from_secs(2)
+                            };
                             if this.streaming && this.link.is_online() && idle_snapshot
-                                && last_change.elapsed() > Duration::from_secs(8)
+                                && last_change.elapsed() > watchdog_after
                             {
                                 this.live_messages.clear();
                                 this.streaming = false;
