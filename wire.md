@@ -1258,6 +1258,14 @@ GET  …/upstream/diff?name=&from=&to=  两个版本之间的文件级增删改�
 2，所以旧 Desk 会出横幅**。这是有意的：`#156` 明确说 `contract` 升到 2，旧客户端不该假装
 兼容。真要长期共存，只能在引擎侧给旧客户端一个 contract 1 的投影 —— 那不在本票边界里。
 
+**「旧引擎 × 新 Desk」那一格已由真产物验过**（2026-12-12，#91）：`nous-app 0.1.45`
+（build `07a93784`，contract 1）现抓的 `capabilities` 与四帧真流当夹具
+（`crates/nous-engine/tests/fixtures/old-engine-0.1.45/`，sha256 与重抓步骤在那边 `README.md`），
+`crates/nousdesk/src/compat_tests.rs` 逐格钉住。抓的时候发现那一格**以前是坏的**：
+`ingest_frame` 把「没有 `sessionId`」当成「不是这条会话」整条丢 —— 旧引擎连首帧快照都进不来
+（正文 / 历史 / 收尾全不动），不是上面写的「一字不变」。修法与回归见 `坑.md` 2026-12-12。
+另两格（旧 Desk × 新引擎 / 旧 Desk × 旧引擎）仍要跑旧客户端 GUI，**未验**。
+
 ### #79「契约承接」的依据（版本 / contract / 票据）
 
 这条票说的是「承接 Nous#156 的契约」，所以必须写清依据是哪一份，以及**哪些已被真产物确认、
@@ -1302,6 +1310,12 @@ GET  …/upstream/diff?name=&from=&to=  两个版本之间的文件级增删改�
 | `compaction.json` | `compaction` | `live.compactions` / `compactionFailure` / `pi.compaction` 的 `firstKept` 边界 |
 | `recovered.json` | `recovered` | kill -9 之后**收尾的**现场：历史里只有一个 assistant 气泡，`generation` 已清 |
 | `slow-stream.json` | `slow-stream` | 空会话的首帧（40 token/s 的多帧序列另有一条断言） |
+
+**旧引擎那一格的真产物**（不是新引擎的加法键）：
+
+| 目录 | 产物 | 能画什么 |
+|---|---|---|
+| `old-engine-0.1.45/` | `nous-app 0.1.45`（build `07a93784`，contract **1**，**无 `agent` 块**） | `capabilities.json` 原样（16 个模块全 enabled、`resources` 缺键）+ `frames.ndjson` 四帧真流（snapshot 只有 `session` + `entries`，**每帧都没有 `sessionId` / `seq`**）。读它的是 `crates/nousdesk/src/compat_tests.rs`：横幅、十项全灰、页面门表、端点灰理由、**无信封帧照进**（#91 抓到的真 bug） |
 
 复现（远程开发机，`nous-app` 0.1.50）：
 

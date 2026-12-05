@@ -100,6 +100,9 @@ mod session_state;
 mod compaction_state;
 mod compaction_ui;
 mod commands;
+// #91 矩阵 19：三向兼容矩阵的 Desk 侧真产物（旧引擎 0.1.45 现抓的 caps + SSE 帧）。
+#[cfg(test)]
+mod compat_tests;
 mod settings;
 mod sound;
 mod slash;

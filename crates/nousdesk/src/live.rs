@@ -541,8 +541,15 @@ impl Live {
     pub fn ingest_frame(&self, frame: &nous_engine::Frame) {
         let mut state = self.0.lock().unwrap();
         // 切会话之后旧会话的回包（重连竞态 / 重放帧）：身份对不上就整条丢弃。
+        //
+        // **「没有信封」不是「别的会话」**：老引擎（0.1.45 一类，contract 1）一帧都不带
+        // `sessionId` —— 那是「这条流没有身份」，按 `wire.md` 的新旧矩阵退回按到达顺序
+        // 处理。写成 `frame.session_id() != Some(bound)` 会把 `None` 判成不相等，
+        // 于是旧引擎的**每一帧**（连首帧快照）都被丢掉：新 Desk 连旧引擎时正文、
+        // 历史、收尾一个字都不动（2026-12-12 抓到的假「能跑」）。
+        // 判据：`没有信封的帧不算别的会话` + 真产物 `compat_tests.rs`。
         if let Some(bound) = state.session
-            && frame.session_id() != Some(bound)
+            && frame.session_id().is_some_and(|session| session != bound)
         {
             log::debug!(
                 "不属于当前会话的帧（session {:?} != {bound}，type={}）：丢弃",
@@ -2601,6 +2608,66 @@ mod tests {
         // 第二份一模一样的快照照样吃（不去重），状态照旧。
         assert!(live.drain().is_some(), "一模一样的快照也当变化吃");
         assert_eq!(live.stats().frames, 0, "快照不进帧计数");
+    }
+
+    /// 信封语义（#91 矩阵 19 抓到的 bug）：**没有 `sessionId`** 不等于「不是这条会话」。
+    ///
+    /// 老引擎（contract 1）一帧都不带信封；写成 `!= Some(bound)` 时 `None` 恒不等，
+    /// 于是绑了会话之后旧引擎的每一帧都被当「别的会话」丢掉。这里把两半钉在一起：
+    /// 无信封 → 进；带了**别的**会话 id → 仍然整条丢（隔离不能因为这次修复放宽）。
+    #[test]
+    fn 没有信封的帧不算别的会话() {
+        let live = Live::new();
+        live.bind_session(1);
+        live.ingest_frame(&nous_engine::Frame::new(assistant_start()));
+        live.ingest(&text_delta(0, "旧引擎的字"));
+        let d = live.drain().expect("没有信封的帧必须进");
+        assert_eq!(d.state.messages[0].text(), "旧引擎的字");
+
+        let before = live.stats().frames;
+        live.ingest_frame(&nous_engine::Frame::with_envelope(
+            assistant_start(),
+            nous_engine::Envelope {
+                session_id: Some(2),
+                seq: Some(9),
+                seq_from: None,
+            },
+        ));
+        assert_eq!(live.stats().frames, before, "信封说是别的会话 → 照旧丢");
+        assert!(live.drain().is_none(), "丢掉之后没有新变化");
+    }
+
+    /// 矩阵 16（#91）：group commit 合帧可以**跨提交**（`seqFrom` = 第一条，`seq` = 最后一条）。
+    /// Desk 只按身份去重，**不拿 seq 判连续性**：5 → 7 之间那两条提交没产帧，不是丢帧；
+    /// 同一条合帧重放只归账一次；它之后的 9（跳号）也照吃。
+    #[test]
+    fn 合帧跨提交的_seqFrom_不参与连续性判断() {
+        let live = Live::new();
+        live.ingest_frame(&nous_engine::Frame::new(assistant_start()));
+        let merged = |text: &str| {
+            nous_engine::Frame::with_envelope(
+                text_delta(0, text),
+                nous_engine::Envelope {
+                    session_id: None,
+                    seq: Some(7),
+                    seq_from: Some(5),
+                },
+            )
+        };
+        live.ingest_frame(&merged("合帧"));
+        live.ingest_frame(&merged("合帧")); // 同一份提交重放 = 逐字节相同的帧
+        live.ingest_frame(&nous_engine::Frame::with_envelope(
+            text_delta(0, "之后"),
+            nous_engine::Envelope {
+                session_id: None,
+                seq: Some(9),
+                seq_from: None,
+            },
+        ));
+        let d = live.drain().expect("合帧照常归账");
+        assert_eq!(d.state.messages[0].text(), "合帧之后", "重放不多字、跳号不丢字");
+        assert_eq!(live.stats().dupes_dropped, 1, "同一条合帧只吃一次");
+        assert!(live.take_resync().is_none(), "cross-submission 合帧不许触发重拉");
     }
 
     /// 判据 2：`seq` 跳号不是丢帧（一条提交可以产 0 帧）。不许因为 1 → 5
