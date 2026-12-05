@@ -5354,6 +5354,9 @@ impl Desktop {
             // 收到过「此刻没在生成」的快照。上游报错时失败事件可能早于我们订阅，
             // 之后这条流只剩一个空 snapshot —— 不设上限就会永远停在「停止」。
             let mut idle_snapshot = false;
+            // 这轮**有没有见过 run**：秒回场景订阅时 run 已收场，从没见过；
+            // 见过 run 之后又变 idle 才是真·卡死，那时该报错而不是静默重拉。
+            let mut ever_saw_run = false;
             // Desk-A11（#90）判据：60 秒工具持续输出下记录帧数 / 内存（可解释的测量）。
             let mut last_perf_log = std::time::Instant::now();
             loop {
@@ -5393,14 +5396,24 @@ impl Desktop {
                             // 没有新事件：「这一轮没起来」是唯一还剩的看门狗。
                             // 流断着的时候不判：没输出是因为连接没了，不是模型卡住
                             // （Desk#62：那种时候该出现的是状态条上的倒计时）。
+                            // 看门狗：8 秒没动静 + 快照明说没有 run。
+                            // 秒回场景（从没见过 run = 订阅时已答完）：按「本轮已收场」重拉历史，
+                            // 引擎若已落库回复，历史版会把它画出来；没有回复历史也是干净的。
+                            // 真·卡死（见过 run 之后又没了）：保持报错 + 红条。
                             if this.streaming && this.link.is_online() && idle_snapshot
                                 && last_change.elapsed() > Duration::from_secs(8)
                             {
                                 this.live_messages.clear();
                                 this.streaming = false;
-                                if !this.user_stopped {
+                                this.optimistic.clear();
+                                this.live_tools.clear();
+                                this.sync_nav_floor();
+                                if !ever_saw_run {
+                                    this.flush_outbox(cx);
+                                    reload = true;
+                                    log::info!("看门狗：从没见过 run（秒回场景），按「本轮已收场」重拉历史");
+                                } else if !this.user_stopped {
                                     log::warn!("这一轮没有跑起来（引擎那边没有正在生成的消息）");
-                                    // 你看着屏幕时，红条自己会跳出来；不看着才需要声音。
                                     crate::sound::chime(
                                         this.sound,
                                         crate::sound::Cue::Error,
@@ -5408,12 +5421,14 @@ impl Desktop {
                                     );
                                     this.turn_error = Some(TurnError::Message("这一轮没有跑起来，可以重试".to_string()));
                                 }
-                                cx.notify();
                             }
                             return true;
                         };
                         last_change = std::time::Instant::now();
                         idle_snapshot = drained.state.idle_snapshot;
+                        if drained.state.run.is_some() {
+                            ever_saw_run = true;
+                        }
                         // Desk-A7（#86）：压缩观察面（进行中 / 失败 / 边界）整份跟着
                         // 快照走 —— 这里只抄，不判（三触发器与失败保留归状态机）。
                         let compaction_now = drained.state.compaction().clone();
@@ -5497,6 +5512,41 @@ impl Desktop {
                             }
                             crate::history::merge(&mut this.entries, history);
                             this.sync_nav_floor();
+                        }
+                        // ── 秒回收场（#80 补丁）──
+                        // desk 的 SSE 连接建立**晚于**「一轮秒回」时（固定问候 / 缓存命中），
+                        // 首帧快照里 run 已经收场，desk 从没见过 `had_run`，`run_settled` 永不发；
+                        // 旧逻辑会等 8 秒看门狗报「这一轮没跑起来」并清空消息区，回复闪一下就没。
+                        // 判据：还在等这一轮 + 快照已 idle（run / generation 都不在）+ 从没见过 run
+                        // + 本地已经有回复内容（live 定稿气泡或历史里末条 assistant）→
+                        // 立即按「本轮收场」结算并重拉历史（引擎已落库，历史版会画出来）。
+                        if this.streaming
+                            && idle_snapshot
+                            && !ever_saw_run
+                            && !this.user_stopped
+                            && (this.live_messages.iter().any(|m| !m.text().trim().is_empty())
+                                || this.entries.last().is_some_and(|e| {
+                                    e.kind == "pi.assistant"
+                                        && e.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+                                }))
+                        {
+                            this.streaming = false;
+                            this.optimistic.clear();
+                            this.live_messages.clear();
+                            this.live_tools.clear();
+                            this.sync_nav_floor();
+                            if !matches!(this.stop, crate::stop_state::StopState::Stopped) {
+                                this.stop = crate::stop_state::StopState::default();
+                                this.stop_began = None;
+                            }
+                            this.flush_outbox(cx);
+                            crate::sound::chime(
+                                this.sound,
+                                crate::sound::Cue::Done,
+                                !this.focused,
+                            );
+                            reload = true;
+                            log::info!("秒回收场：快照已 idle 且本地有回复，按「本轮收场」重拉历史");
                         }
                         // Desk-A5（#84）：run 在场与否 + 任务带 `abortRequested` ——
                         // 停止状态机的 durable 证据（重连 / Desk 重启 / 引擎重启后
