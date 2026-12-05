@@ -424,10 +424,16 @@ NOUS_DESKTOP_CONFIG="$HISTORY_WORK/desktop.toml" HOME="$HISTORY_WORK/home" \
   RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
   cargo run --quiet --manifest-path "$ROOT/Cargo.toml" -p nous-engine --example desk_probe -- \
   "http://$HISTORY_ADDR" "$TOKEN" --history 2>&1 | tee "$WORK/history.log"
+# Desk#100：分页（`?limit=&cursor=`）—— 小 limit 逐页拉全 = 一次性拉全（顺序唯一，
+# 所以 Desk 前插之后目录 `entry_index` 不会错位）；伪造游标 / limit=0 必须 400。
 for assert_name in history.context.start history.context.boundary-entry history.context.kind history.context.head.first-kept \
                   history.entry.kinds.public history.compaction.entry history.compaction.summary \
                   history.compaction.head history.entries.desc history.last.public-kind \
-                  history.unread.read-zero history.unread.monotonic history.unread.waterline; do
+                  history.unread.read-zero history.unread.monotonic history.unread.waterline \
+                  history.page.pages history.page.first-has-next history.page.desc-per-page \
+                  history.page.count history.page.no-duplicate history.page.concat-equals-full \
+                  history.page.last-short history.page.oldest-public-kind history.page.limit-cap \
+                  history.page.bad-cursor-400 history.page.zero-limit-400; do
   grep -q "^ASSERT OK $assert_name" "$WORK/history.log" \
     || { echo "FAIL: 历史一致性场景少了一条断言：$assert_name"; exit 1; }
 done
