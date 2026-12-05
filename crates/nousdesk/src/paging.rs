@@ -38,16 +38,15 @@ pub fn at_top(offset_y: f32) -> bool {
     offset_y >= -TOP_PX
 }
 
-/// 引擎的 `next` 是不透明串：`null` / 空串 = 没有下一页，其余原样回传。
+/// 引擎的 `next` 是不透明串：**只有非空字符串才算**游标。
 ///
-/// **不改写形状**：引擎哪天给对象游标，这里也照样 `to_string()` 带回去（协议是哑的，
-/// 不认识的字段原样透传）；只是今天它给的是字符串。
+/// `null` / 空串 / 别的形状（对象、数字…）一律当「没有下一页」：客户端不认识的
+/// 东西**不猜、不序列化、不回传** —— `wire.md` 的规矩是游标原样回传，所以
+/// 客户端自己 `to_string()` 一个形状就是自造契约。
 pub fn cursor_text(next: &Option<Value>) -> Option<String> {
     match next.as_ref() {
-        None | Some(Value::Null) => None,
-        Some(Value::String(text)) if text.is_empty() => None,
-        Some(Value::String(text)) => Some(text.clone()),
-        Some(other) => Some(other.to_string()),
+        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        _ => None,
     }
 }
 
@@ -194,10 +193,27 @@ pub fn restore_offset(viewport_top: f32, child_top: f32, residual: f32) -> f32 {
     viewport_top - child_top + residual
 }
 
-/// 历史前插 `added` 条之后，一个**下标**（`nav.main_from` / 目录的 `entry_index`）
-/// 要往后挪多少 —— 下标跟的是位置，内容前插了位置就变了。
-pub fn shift_index(index: usize, added: usize) -> usize {
-    index.saturating_add(added)
+/// 历史前插 `added` 条之后，**主视图窗口的起点**（`nav.main_from`）。
+///
+/// #100 修订：往上读 = **窗口向上扩**，不是把窗口跟着前插往后挪 —— 后者会让
+/// 新拉到的旧页永远待在窗口上面、用户根本滚不到（实现证明过，见 `decisions.md`）。
+/// 所以前插之后窗口一律从 0 起（已加载的历史整段摆开），顶栏「收起」
+/// （`SessionNav::is_short` / `nav_ui::collapse_button`）负责还原成最近 `KEEP` 条。
+/// `added == 0`（重叠页 / 一条都不新）→ 窗口不动。
+pub fn main_from_after_prepend(current: Option<usize>, added: usize) -> Option<usize> {
+    if added == 0 {
+        return current;
+    }
+    Some(0)
+}
+
+/// 前插之后要不要把视口钉回去：锚定那行在**新布局**里的孩子下标。
+///
+/// `None`（锚被挤出窗口 / 找不到）或跟旧值一样（这一行在滚动容器里没动过）
+/// → 不碰用户的偏移，动了就是抢。#100 的实现 bug 正是这里：窗口跟着前插往后挪时
+/// 孩子下标永远不变，`arm_anchor` 每次都提前 return、滚动锚成了死代码。
+pub fn rearmed_child(old_child: usize, new_child: Option<usize>) -> Option<usize> {
+    new_child.filter(|child| *child != old_child)
 }
 
 #[cfg(test)]
@@ -294,12 +310,21 @@ mod tests {
     }
 
     #[test]
-    fn 游标不是字符串也原样带回去() {
-        // 今天的引擎给字符串（`d<base36>`）；哪天换了形状，这里不许 panic 也不许丢。
+    fn 游标不是字符串也不猜() {
+        // 今天的引擎给字符串（`d<base36>`）；别的形状 = 不认识 = 当没有下一页。
+        // 客户端**不** `to_string()` 自造游标（`wire.md`：游标是不透明串，原样回传）。
+        assert_eq!(cursor_text(&Some(json!({"after": 7}))), None, "对象也不猜");
+        assert_eq!(cursor_text(&Some(json!(7))), None, "数字也不猜");
+        assert_eq!(cursor_text(&Some(json!(null))), None);
+        assert_eq!(cursor_text(&Some(json!(""))), None, "空串 = 没有了");
+        assert_eq!(cursor_text(&Some(json!("d3f"))).as_deref(), Some("d3f"));
+        assert_eq!(cursor_text(&None), None);
+
+        // 状态机跟着走：形状不认识 = 没有下一页，不去问一个编出来的游标。
         let mut paging = Paging::default();
         paging.reset(&Some(json!({"after": 7})));
-        assert_eq!(paging.begin().as_deref(), Some("{\"after\":7}"));
-        assert_eq!(cursor_text(&Some(json!(""))), None, "空串 = 没有了");
+        assert!(!paging.has_more());
+        assert_eq!(paging.begin(), None);
     }
 
     // ── 触发条件 / 滚动锚 ───────────────────────────────────
@@ -326,11 +351,36 @@ mod tests {
     }
 
     #[test]
-    fn 下标前插之后跟着挪() {
-        assert_eq!(shift_index(988, 100), 1088);
-        assert_eq!(shift_index(0, 100), 100);
-        assert_eq!(shift_index(5, 0), 5);
-        assert_eq!(shift_index(usize::MAX, 1), usize::MAX, "饱和，不 panic");
+    fn 前插后主视图窗口从_0_起() {
+        assert_eq!(main_from_after_prepend(Some(988), 100), Some(0), "旧页要真的进视窗");
+        assert_eq!(main_from_after_prepend(None, 100), Some(0));
+        assert_eq!(main_from_after_prepend(Some(0), 100), Some(0), "已经在最上面");
+        assert_eq!(
+            main_from_after_prepend(Some(988), 0),
+            Some(988),
+            "重叠页一条不新 → 窗口不动"
+        );
+        assert_eq!(main_from_after_prepend(None, 0), None);
+    }
+
+    /// `from_of` 才是主视图真正的起点：前插 100 条之后必须覆盖到第 0 条，
+    /// 而顶栏「收起」仍能还原成最近 `KEEP` 条。
+    #[test]
+    fn 前插后窗口把已加载的历史整段摆开() {
+        let mut nav = crate::nav_ui::SessionNav::new();
+        assert_eq!(nav.from_of(1200), crate::session_nav::main_from(1200));
+        nav.main_from = main_from_after_prepend(nav.main_from, 100);
+        assert_eq!(nav.from_of(1300), 0, "整段已加载的历史都摆开（能往上读）");
+        nav.main_from = None; // 顶栏「收起」
+        assert!(nav.is_short(1300));
+        assert_eq!(nav.from_of(1300), crate::session_nav::main_from(1300));
+    }
+
+    #[test]
+    fn 锚行孩子下标变了才要钉回去() {
+        assert_eq!(rearmed_child(4, Some(190)), Some(190), "往后挪 = 要钉");
+        assert_eq!(rearmed_child(7, Some(7)), None, "没动过就别抢用户的偏移");
+        assert_eq!(rearmed_child(7, None), None, "锚被挤出窗口 → 什么都不做");
     }
 
     #[test]
@@ -368,21 +418,21 @@ mod tests {
     /// `entries` 还是引擎那个升序、不重不漏。
     #[test]
     fn 一千条逐页拉全_目录下标不错位() {
-        // 300 轮：每轮 user + assistant + tool-result（轮内还夹一条 reset 边界）。
+        // 495 轮 × 2（问 + 答）= 990，每 50 轮一条 compaction = 10，**正好 1000 条**。
         let mut all: Vec<Entry> = Vec::new();
         let mut id = 0i64;
-        for round in 0..334 {
+        for round in 0..495 {
             id += 1;
             all.push(e(id, "pi.user", &format!("第 {round} 问")));
             id += 1;
             all.push(e(id, "pi.assistant", &format!("第 {round} 答")));
-            if round % 50 == 7 {
+            if round % 50 == 0 {
                 id += 1;
                 all.push(e(id, "pi.compaction", "<summary>压缩</summary>"));
             }
         }
         let total = all.len();
-        assert!(total > PAGE, "要能翻页：{total}");
+        assert_eq!(total, 1000, "票面验的是 1000 条（990 聊天 + 10 边界），别少造");
 
         let mut entries: Vec<Entry> = Vec::new();
         let mut paging = Paging::default();
@@ -406,10 +456,10 @@ mod tests {
         assert_eq!(entries.len(), total);
         let ids: Vec<i64> = entries.iter().filter_map(|e| e.id.as_i64()).collect();
         assert_eq!(ids, (1..=total as i64).collect::<Vec<_>>(), "升序 + 不重不漏");
-        assert_eq!(paging.pages(), total.div_ceil(PAGE));
+        assert_eq!(paging.pages(), 10, "1000 条 / 一页 {PAGE} 条 = 正好 10 页");
 
         // 2) 目录：每一轮的 `entry_index` 必须正好落在它那条 user entry 上。
-        //    期望值独立算（第 k 轮的 user 在 `3k + 边界条数`），不是拿代码反推。
+        //    期望值是独立扫出来的（谁 `pi.user` 谁开一轮），不是拿代码反推。
         let mut expected: Vec<usize> = Vec::new();
         let mut boundaries = 0usize;
         for (i, entry) in entries.iter().enumerate() {
