@@ -1,12 +1,13 @@
 {
-  "_captured_at": "2026-12-03",
-  "_engine_version": "0.1.50",
+  "_captured_at": "2026-12-09",
+  "_engine_version": "0.1.50 build bb04cfac",
   "_provenance": {
     "source": "GET /v1/capabilities 的 `agent` 键（现抓，逐字节）",
     "repo": "JoeWest9966/Nous",
-    "commit": "0.1.50 build f555d43a（Nous main @ #156 合入之后）",
+    "commit": "0.1.50 build bb04cfac（Nous integration/pi-durable-align @ #163 全部合入之后）",
     "host": "远程开发机 cnb.space（临时库）",
-    "environment": "faux 引擎（NOUS_PROVIDER=faux）+ 空库"
+    "environment": "faux 引擎（NOUS_PROVIDER=faux）+ 空库",
+    "note": "2026-12-09 重抓：agent.features.contextExclusions 由缺省（=否）变成 true（内核 Nous#167 落活）"
   },
   "agent": {
     "contract": 2,
@@ -57,6 +58,7 @@
         "auto": false,
         "triggers": []
       },
+      "contextExclusions": true,
       "nestedTools": {
         "snapshot": true,
         "events": false

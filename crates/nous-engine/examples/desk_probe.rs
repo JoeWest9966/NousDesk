@@ -311,10 +311,10 @@ async fn context_exclusions_checks(client: &EngineClient) {
         ),
     );
     assert_line(
-        !live,
+        live,
         "context.dead-path.not-live",
-        "当前产物没有这条端点 → 等票台账（Nous#167）保持；它上线后把 dead_paths.rs 那条\
-         搬进 ENGINE_ROUTES 并重抓夹具",
+        "内核 Nous#167 已落活：这条端点必须真在 _routes 里（不在 = 等票台账该保持，\
+         在 = dead_paths.rs 该把它搬进 ENGINE_ROUTES）",
     );
 }
 
@@ -459,7 +459,7 @@ async fn fs_dirs_checks(client: &EngineClient) {
 
 fn usage() -> ! {
     eprintln!(
-        "用法: desk_probe <host> <token> [--negative] [--reset] [--resync] [--tools] [--approval] [--history] [--elements <私库根>] [--docs]"
+        "用法: desk_probe <host> <token> [--negative] [--reset] [--resync] [--tools] [--approval] [--history] [--context] [--chaos] [--elements <私库根>] [--docs]"
     );
     std::process::exit(2);
 }

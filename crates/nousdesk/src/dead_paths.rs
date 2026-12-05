@@ -87,14 +87,6 @@ pub const DEAD_PATHS: &[DeadPath] = &[
     // 引擎侧只有库面（`features.reset = false`，没有 /v1 入口）—— 等上游接线
     // （#137 收口时未含 HTTP 面）。接线翻 true 后从等票台账移进 ENGINE_ROUTES。
     DeadPath::wait("POST", "v1/sessions/{id}/reset", "Nous#137"),
-    // 上下文条目级排除（Desk-A6R1 / #93）：Desk 侧的哑客户端已写好
-    // （`EngineClient::set_context_exclusions` + `nous_engine::context` 的形状），
-    // 引擎侧的内核实现还在 Nous#167 上（`POST /v1/sessions/{id}/context/exclusions`）——
-    // 部署引擎（0.1.50）的 `/v1/_routes` 与 capabilities 都还没有它，
-    // `agent.features.contextExclusions` 也尚未声明（缺省即否 = 入口灰）。
-    // 接线落地后：**整条搬进 `ENGINE_ROUTES`**，不改成第四种状态；
-    // 同时重抓 `routes.json` 与 `fixtures/agent/capabilities-agent.json`（不手改夹具）。
-    DeadPath::wait("POST", "v1/sessions/{id}/context/exclusions", "Nous#167"),
     // 「转附件」Desk#73 已随 Nous#123 落活（三条移进 `ENGINE_ROUTES`，客户端这半也接上）；
     // `GET v1/fs/dirs` 也已在 #77 从灰账移进 `ENGINE_ROUTES`（Nous#68 时期的老账）。
     // 两条都不留。
@@ -147,6 +139,10 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("POST", "v1/sessions/{id}/pin"),
     // #77：配置写 `POST /v1/sessions/:id/config` 早已落活，从死路径账本移回活路由表。
     ("POST", "v1/sessions/{id}/config"),
+    // Desk-A6R1（#93）：上下文**条目级排除**（exclude / restore）随内核 Nous#167 落活
+    // （`_routes` 与 `agent.features.contextExclusions=true` 在 0.1.50 build bb04cfac 上
+    // 同时为真，夹具已整份重抓）。从等票台账搬到这里 —— 不改成第四种状态。
+    ("POST", "v1/sessions/{id}/context/exclusions"),
     ("GET", "v1/device"),
     // #77：目录页读面 `GET /v1/fs/dirs` 早已落活（Nous#68 的老账误记灰），从死路径账本移回活路由表。
     ("GET", "v1/fs/dirs"),
@@ -406,28 +402,27 @@ mod tests {
         );
     }
 
-    /// Desk-A6R1（#93）：上下文条目级排除的**客户端已写好、引擎还没上线**。
+    /// Desk-A6R1（#93）：上下文条目级排除的**已随内核 Nous#167 落活**。
     ///
     /// 三条一起钉（票面判据「死路径不计通过」）：
-    /// 1. 等票 `Nous#167`，票号必填（空号 = 非法）；
-    /// 2. **不许**同时登记进 `ENGINE_ROUTES` —— 引擎 `/v1/_routes` 与
-    ///    `routes.json` 夹具里都还没有这条，登记成活路由会让「夹具对表」放过它
-    ///    （那正是这条票要防的假绿）；引擎接线后整条搬过去，不改成第四种状态；
+    /// 1. 不再是等票：台账里不许再挂它；
+    /// 2. **必须**登记进 `ENGINE_ROUTES` 且与真产物夹具对得上 —— 夹具是 0.1.50
+    ///    build bb04cfac 现抓的 192 条，里面确实有这条；
     /// 3. 路径归属仍然认得出来（`feature_for_path` 靠的就是这两张表），门是
     ///    `Feature::ContextExclusions`（能力级），不是 Sessions 模块门。
     #[test]
-    fn context_exclusions_waits_for_the_kernel_ticket() {
-        let entry = DEAD_PATHS
-            .iter()
-            .find(|e| e.method == "POST" && e.path == "v1/sessions/{id}/context/exclusions")
-            .expect("等票台账里要有这条");
-        assert_eq!(entry.disposition, Disposition::WaitTicket);
-        assert_eq!(entry.ticket, Some("Nous#167"), "等的是内核那条端点");
+    fn context_exclusions_is_a_live_route_after_the_kernel_ticket() {
         assert!(
-            !ENGINE_ROUTES
+            !DEAD_PATHS
+                .iter()
+                .any(|e| e.method == "POST" && e.path == "v1/sessions/{id}/context/exclusions"),
+            "内核 Nous#167 已落活，不许还挂在死路径台账里"
+        );
+        assert!(
+            ENGINE_ROUTES
                 .iter()
                 .any(|(m, p)| *m == "POST" && *p == "v1/sessions/{id}/context/exclusions"),
-            "引擎没上线时不许登记成活路由：夹具对表会把这条当成已通"
+            "落活后必须登记进活路由表，否则「夹具对表」会把它当成漏账"
         );
         for path in [
             "/v1/sessions/7/context/exclusions",
@@ -582,18 +577,16 @@ mod tests {
         assert!(!captured.is_empty(), "夹具缺 _captured_at");
         assert!(!version.is_empty(), "夹具缺 _engine_version");
         // 数字改一次就要问一次「为什么」：这条断言是防「夹具被悄悄裁掉一半」的。
-        // 2026-12-03：**整份按 0.1.50 真产物重抓**（Desk#79 / Nous#156 落地之后），
-        // 187 → 191。此前 18 条是手加的（每一条都带「等真产物复核」的欠账），这一次
-        // 全部由真产物取代，欠账结清。
+        // 2026-12-09：**整份按 0.1.50 build bb04cfac 真产物重抓**（Nous #163 全五票
+        // 合入之后），191 → 192，新增 `POST /v1/sessions/:id/context/exclusions`
+        // （Nous#167 的 entry 级上下文排除 / 恢复）。此前 18 条手加的欠账早在
+        // 2026-12-03 那次整份重抓里结清了。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            191,
-            "0.1.50（build f555d43a）现抓整份 191 条：\
-             187（上一版，含 18 条手加）→ 191，新增 \
-             `POST /v1/tasks/:id/signal`（Nous#139 B2，Desk#79 接的第一条 signal 端点）、\
-             `GET /v1/models/elements`、`GET /v1/resources/:id/content`、\
-             `PUT /v1/providers/:id/secret`。\
-             路径参数统一成 `:id` 形态（旧夹具里手加的那几条是 `{{id}}`）"
+            192,
+            "0.1.50（build bb04cfac）现抓整份 192 条：\
+             191（上一版）→ 192，新增 `POST /v1/sessions/:id/context/exclusions`\
+             （Nous#167 entry 级上下文排除 / 恢复，Desk-A6R1 #93）"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }
@@ -693,19 +686,19 @@ mod tests {
     fn catalog_covers_every_dead_path_family() {
         assert_eq!(
             DEAD_PATHS.len(),
-            16,
+            15,
             "17 条减 Desk#73 落活的转附件 1 条、减 #77 抽走的 fs/dirs 与 sessions/config 两条\
              （都早已落活）；更早还减过触发器工程面 11 条（Nous#95，移进 ENGINE_ROUTES）；\
              Desk-A6（#85）加回 reset 等票 1 条（引擎只有库面）；\
-             Desk-A6R1（#93）加回 context/exclusions 等票 1 条（内核 Nous#167 未上线）"
+             Desk-A6R1（#93）的 context/exclusions 已随内核 Nous#167 落活，移进 ENGINE_ROUTES"
         );
         // 转附件（Desk#73）已落活：`POST /v1/resources` 与 `GET /v1/resources/:id`
         // 在 `ENGINE_ROUTES` 与夹具里都不许再挂灰账。
         assert_eq!(
             DEAD_PATHS.iter().filter(|e| e.disposition == Disposition::WaitTicket).count(),
-            4,
-            "剩 presets 2 条等票 + Desk-A6 的 reset 1 条（引擎只有库面，等 Nous#137 的 HTTP 接线）\
-             + Desk-A6R1 的 context/exclusions 1 条（等 Nous#167）；\
+            3,
+            "剩 presets 2 条等票 + Desk-A6 的 reset 1 条（引擎只有库面，等 Nous#137 的 HTTP 接线）；\
+             Desk-A6R1 的 context/exclusions 已落活；\
              Desk#43 probe 是夹具手加的活路由，不进死路径台账"
         );
         assert_eq!(

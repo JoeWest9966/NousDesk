@@ -222,11 +222,12 @@ body `{ content, requestId?, waitMs?, whenBusy?, onAbort? }`。
 - **usage**：不记账（排除 / 恢复不产生 token）。把当前活动窗口**全部**排除，下一轮可能
   收敛成 `unanswered`（`reason: "nothing_to_answer"`）—— 那是调用方自己的选择，不是引擎坏了。
 
-⚠ **今天部署引擎（0.1.50）没有这条端点**：`/v1/_routes` 与 `capabilities` 里都没有，
-`agent.features.contextExclusions` 未声明（缺省即否）。Desk 的入口按声明灰掉
-（`capability.rs` 的 `Feature::ContextExclusions`，理由走「服务端未声明这个功能」），
-客户端方法已写好（`EngineClient::set_context_exclusions`），等票登记在 `dead_paths.rs`
-（`Nous#167`）—— 引擎上线后整条搬进 `ENGINE_ROUTES` 并**重抓夹具**，不改成第四种状态。
+✅ **这条端点已落活**（2026-12-09 核对）：`nous-app 0.1.50 build bb04cfac` 的
+`/v1/_routes`（192 条）里有它，`agent.features.contextExclusions` 声明为 `true`。
+Desk 侧入口的门仍是 `capability.rs` 的 `Feature::ContextExclusions`（**只读声明，不靠
+404 猜**）：老引擎没声明 / 声明 false 时入口与键盘 Action 一起灰掉。`dead_paths.rs`
+那条等票已整条搬进 `ENGINE_ROUTES`，`routes.json` 与 `capabilities-agent.json`
+两份夹具同场按真产物重抓（191 → 192、features 多一格 `contextExclusions`）。
 
 ### GET /v1/sessions/:id/events —— SSE
 
@@ -1181,6 +1182,7 @@ GET  …/upstream/diff?name=&from=&to=  两个版本之间的文件级增删改�
     "reset": false,
     "handoff": false,
     "compaction": { "configure": true, "manual": false, "auto": false, "triggers": [] },
+    "contextExclusions": true,
     "nestedTools": { "snapshot": true, "events": false },
     "backgroundTasks": { "observe": true, "signal": true, "abort": false }
   },
