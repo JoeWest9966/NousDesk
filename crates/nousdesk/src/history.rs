@@ -66,10 +66,6 @@ pub enum BoundaryKind {
 }
 
 impl BoundaryKind {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "目录边界 chip 等外观 demo 定案")
-    )]
     pub fn label(self) -> &'static str {
         match self {
             Self::Reset => "新上下文",
@@ -599,6 +595,14 @@ mod tests {
             ))),
             "上下文已压缩 · 旧上下文摘要"
         );
+    }
+
+    /// 判据 2：空正文的边界也有可读边界（reset 以前落 `_` 兜底只剩空串）。
+    #[test]
+    fn 空正文的边界也有可读边界() {
+        assert_eq!(entry_preview("pi.reset", ""), "上下文已重置");
+        assert_eq!(entry_preview("pi.compaction", ""), "上下文已压缩");
+        assert_eq!(entry_preview("pi.system", ""), "系统提示已更新");
     }
 
     /// 工具身份从结果 entry 的 `model[0]` 读；嵌套调用靠 callId 两级身份认出来。
