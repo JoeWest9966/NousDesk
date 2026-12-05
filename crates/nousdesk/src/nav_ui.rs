@@ -19,6 +19,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use nous_engine::types::Entry;
 
+use crate::history::BoundaryKind;
 use crate::session_nav::{
     NavDay, NavRound, answer_preview, build_nav, main_from, main_from_floor, one_line,
 };
@@ -524,13 +525,53 @@ fn meta_line(r: &NavRound, day: &str) -> String {
     bits.join(" · ")
 }
 
-fn marks(r: &NavRound) -> Vec<AnyElement> {
+/// 目录一行上的小标记。**纯数据**：`marks()` 只按这个顺序画，标签口径不在这里。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mark {
+    /// 上下文边界（reset / compaction 同一形态，文案来自 [`BoundaryKind::label`]）。
+    Boundary(&'static str),
+    /// 这一轮的工具调用数。
+    Tools(usize),
+    /// 含代码块。
+    Codes,
+    /// 未读从这里开始。
+    Unread,
+}
+
+/// `NavRound` → 目录行的标记序列（纯函数，单测在 `nav_ui_tests.rs`）。
+///
+/// Desk-A10（#99）：reset 与 compaction 都是上下文边界，走**同一个** chip
+/// （A6 已落地的小 chip 形态，demo A1）；`reset` 布尔不再单独判，避免两条分支漂。
+pub(crate) fn row_marks(r: &NavRound) -> Vec<Mark> {
     let mut out = Vec::new();
-    if r.reset {
-        // Desk-A6（#85）：这一轮是新上下文的第一问 —— 目录里画边界标记，
-        // 「旧轮与新一轮怎么分」在目录里也说清楚。
-        out.push(
-            div()
+    if let Some(label) = boundary_chip(r) {
+        out.push(Mark::Boundary(label));
+    }
+    if r.tools > 0 {
+        out.push(Mark::Tools(r.tools));
+    }
+    if r.codes > 0 {
+        out.push(Mark::Codes);
+    }
+    if r.after_read {
+        out.push(Mark::Unread);
+    }
+    out
+}
+
+/// 这一轮的边界 chip 文案。**口径只有 [`BoundaryKind::label`] 一处**：
+/// `pi.reset` → 新上下文，`pi.compaction` → 上下文已压缩。
+pub(crate) fn boundary_chip(r: &NavRound) -> Option<&'static str> {
+    r.boundary.map(BoundaryKind::label)
+}
+
+fn marks(r: &NavRound) -> Vec<AnyElement> {
+    row_marks(r)
+        .into_iter()
+        .map(|chip| match chip {
+            // Desk-A6（#85）+ Desk-A10（#99）：边界标记沿用同一形态（小 chip），
+            // 「旧轮与新一轮怎么分」在目录里也说清楚。
+            Mark::Boundary(label) => div()
                 .flex_none()
                 .px(t().d(3.))
                 .py(t().d(1.))
@@ -538,27 +579,18 @@ fn marks(r: &NavRound) -> Vec<AnyElement> {
                 .bg(rgb(t().p.code_bg))
                 .text_size(t().fs(10.))
                 .text_color(rgb(t().p.accent))
-                .child("新上下文".to_string())
+                .child(label.to_string())
                 .into_any_element(),
-        );
-    }
-    if r.tools > 0 {
-        out.push(mark(r.tools.to_string()));
-    }
-    if r.codes > 0 {
-        out.push(mark("{}".into()));
-    }
-    if r.after_read {
-        out.push(
-            div()
+            Mark::Tools(count) => mark(count.to_string()),
+            Mark::Codes => mark("{}".into()),
+            Mark::Unread => div()
                 .flex_none()
                 .size(t().d(5.))
                 .rounded(t().r(3.))
                 .bg(rgb(t().p.badge))
                 .into_any_element(),
-        );
-    }
-    out
+        })
+        .collect()
 }
 
 fn mark(text: String) -> AnyElement {

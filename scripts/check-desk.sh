@@ -294,7 +294,7 @@ NOUS_DESKTOP_CONFIG="$RESET_WORK/desktop.toml" HOME="$RESET_WORK/home" \
   "http://$RESET_ADDR" "$TOKEN" --reset 2>&1 | tee "$WORK/reset.log"
 for assert_name in reset.context.start reset.context.kind reset.context.head.self \
                   reset.entry.in.history reset.old-entry.kept reset.run.continues \
-                  reset.capability.declared; do
+                  reset.sessions.last-not-live reset.capability.declared; do
   grep -q "^ASSERT OK $assert_name" "$WORK/reset.log" \
     || { echo "FAIL: reset / handoff 场景少了一条断言：$assert_name"; exit 1; }
 done
@@ -427,6 +427,7 @@ NOUS_DESKTOP_CONFIG="$HISTORY_WORK/desktop.toml" HOME="$HISTORY_WORK/home" \
 for assert_name in history.context.start history.context.boundary-entry history.context.kind history.context.head.first-kept \
                   history.entry.kinds.public history.compaction.entry history.compaction.summary \
                   history.compaction.head history.entries.desc history.last.public-kind \
+                  history.frame.replay.idempotent history.export.no-internal-state \
                   history.unread.read-zero history.unread.monotonic history.unread.waterline; do
   grep -q "^ASSERT OK $assert_name" "$WORK/history.log" \
     || { echo "FAIL: 历史一致性场景少了一条断言：$assert_name"; exit 1; }
