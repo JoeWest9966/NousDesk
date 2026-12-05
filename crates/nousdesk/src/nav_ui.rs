@@ -638,20 +638,26 @@ pub(crate) fn boundary_chip(r: &NavRound) -> Option<&'static str> {
     r.boundary.map(BoundaryKind::label)
 }
 
-/// 第一行的标记：眼下只有未读红点（票 #101 B 组圆点形态）。
+/// 第一行的未读红点（票 #101 B 组圆点形态，5px `badge` 色）。
+fn unread_dot() -> AnyElement {
+    div()
+        .flex_none()
+        .size(t().d(5.))
+        .rounded(t().r(3.))
+        .bg(rgb(t().p.badge))
+        .into_any_element()
+}
+
+/// 第一行的标记。
+///
+/// `row_marks` 只产 `Mark::Unread`（计数一律在第二行，[`row_chips`]），所以这里
+/// **只认未读**，不再留一条「其余变体画成普通 chip」的兜底 arm —— 那条永远走不到，
+/// 摆在那里只会让人以为第一行还会出别的东西。
 fn marks(r: &NavRound) -> Vec<AnyElement> {
     row_marks(r)
         .into_iter()
-        .map(|chip| match chip {
-            Mark::Unread => div()
-                .flex_none()
-                .size(t().d(5.))
-                .rounded(t().r(3.))
-                .bg(rgb(t().p.badge))
-                .into_any_element(),
-            // 其余变体属于第二行（`chips()`）；防御性兜底：画成普通 chip。
-            other => chip_element(other),
-        })
+        .filter(|chip| matches!(chip, Mark::Unread))
+        .map(|_| unread_dot())
         .collect()
 }
 
@@ -678,12 +684,7 @@ fn chip_element(chip: Mark) -> AnyElement {
         Mark::Assistants(n) => mark(format!("{n} 段")),
         Mark::Tools(count) => mark(format!("{count} 工具")),
         Mark::Writes(n) => mark(format!("写 {n}")),
-        Mark::Unread => div()
-            .flex_none()
-            .size(t().d(5.))
-            .rounded(t().r(3.))
-            .bg(rgb(t().p.badge))
-            .into_any_element(),
+        Mark::Unread => unread_dot(),
     }
 }
 

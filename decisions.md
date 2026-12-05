@@ -3608,6 +3608,34 @@ terminate 轮 run.last）未由产物覆盖，如实记。
 不要直接改 `KEEP` / `main_from`。③ 主视图没有虚拟化（跟抽屉一样整段渲染）：真遇到过
 千条会话卡顿，先做 `nav_rows` 的窗口化，再谈把 `PAGE` 调大。
 
+**修订（2026-12-09，`fix/desk-a10-review`）——上面第 3 条「不自动展开主视图」作废**
+（原行保留在上面，不删；反悔点 ② 正是这次触发的那一条）：
+
+- **症状（实现证明与票面冲突）**：`load_older_page` 用 `shift_main_from` 把
+  `nav.main_from` 跟着前插条数往后挪，`nav.from_of(len)` 仍是原来那最近 12 条 ——
+  新拉到的旧页永远待在窗口上面，主视图里**根本滚不到**（#100 票面要的「往上读」没
+  实现）；同时 `capture_anchor` 抓到的 entry 前插后孩子下标不变，`arm_anchor` 必然
+  `child == anchor.child` 提前 return，滚动锚 / `flush_anchor` 是死代码。
+- **改为**：前插之后窗口**向上扩到第 0 条**（`paging::main_from_after_prepend`），
+  已加载的历史整段摆开，用户真的能往上滚着读；顶栏既有的「收起」
+  （`SessionNav::is_short` / `nav_ui::collapse_button`）负责还原成最近 `KEEP=12` 条。
+  A6 那条「主视图**默认** 12 行」没变，变的是「拉回旧页之后允许它变长」。
+- **删掉的工具**：`paging::shift_index` + `app::shift_main_from`（不再拿下标挪窗口）；
+  原单测「下标前插之后跟着挪」换成 `前插后主视图窗口从_0_起` /
+  `前插后窗口把已加载的历史整段摆开`，另把「孩子下标没变就别动视口」这条判据抽成
+  纯函数 `paging::rearmed_child`（`锚行孩子下标变了才要钉回去` +
+  `app::tests::前插之后锚行孩子下标往后挪_不再提前_返回`）。
+- **第 5 条部分收窄**：「下标型的指针跟着 entries 挪」只对**目录高亮**有效（仍按
+  durable id 重绑，`rebind_nav_current`）；`main_from` 不再「挪」，而是「扩」。
+- **第 2 条补一句**：`paging::cursor_text` 只把**非空字符串**当游标，`null` / 空串 /
+  对象 / 数字一律当「没有下一页」—— 原先 `other.to_string()` 是把不认识的形状序列化
+  回传，那是自造契约（`wire.md` 只要求「原样回传」，没让客户端改形状）。
+- **反悔点**：① 千条会话展开后真卡顿了（主视图没有虚拟化），先做窗口化，再谈把窗口
+  收窄 —— 不许拿「把旧页藏起来」当性能手段。② 用户嫌「一往上滚就多出 100 行」，先按
+  仓库规矩出 HTML demo 拍板（滑到顶自动展开 vs 顶栏插一条「已加载更早 100 条，点开读」），
+  别直接回退 `shift_main_from`。③ 若真机验出「视口钉回原位」抖（GPUI `scroll_to_top_of_item`
+  + `flush_anchor` 那两帧），先量再改 `flush_anchor` 的帧号，别把 `arm_anchor` 关掉。
+
 ## Desk-A10 边界标记（#99）
 
 **边界标记定案（#99）**：目录边界 chip 用 **demo A1 的小 chip**，与已经落地的 reset

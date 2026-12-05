@@ -4426,26 +4426,29 @@ impl Desktop {
                             }
                             // Desk#100：快照 / 别的客户端的写入也可能**前插**旧账
                             // （重连基线比手上这份长）。前插只干两件事：把视口钉在
-                            // 原来那条 entry 上、把「下标型的指针」跟着挪 —— 追加
-                            // （最常见）一律走原路，不给每帧加活。
+                            // 原来那条 entry 上（`paging::Anchor`）、把窗口向上扩到
+                            // 第 0 条让旧账能往上读；追加（最常见）一律走原路，
+                            // 不给每帧加活。
                             let prepends = this.entries.first().is_some_and(|first| {
                                 history
                                     .iter()
                                     .any(|entry| crate::history::entry_order(entry, first).is_lt())
                             });
-                            let head = prepends
-                                .then(|| this.entries.first().and_then(crate::history::key))
-                                .flatten();
                             let current = prepends.then(|| this.current_round_id()).flatten();
                             let anchor = if prepends && !follow {
                                 this.capture_anchor()
                             } else {
                                 None
                             };
-                            crate::history::merge(&mut this.entries, history);
+                            let report = crate::history::merge(&mut this.entries, history);
                             this.sync_nav_floor();
                             if prepends {
-                                this.shift_main_from(head.as_deref());
+                                // #100 修订：前插 → 窗口向上扩到第 0 条（旧账能往上读），
+                                // 不再把 `main_from` 跟着前插往后挪。
+                                this.nav.main_from = crate::paging::main_from_after_prepend(
+                                    this.nav.main_from,
+                                    report.added,
+                                );
                                 if let Some(id) = current.as_deref() {
                                     this.rebind_nav_current(id);
                                 }
@@ -6348,7 +6351,8 @@ impl Desktop {
         // 四张卡看起来只是建会话时的一次性表单。
         let brief = session.map(brief_of).unwrap_or_default();
 
-        // 9 号方案：主视图只留最近 KEEP 条。`nav.main_from` 被抽屉的桥往前推时才会变长，
+        // 9 号方案：主视图只留最近 KEEP 条。`nav.main_from` 被抽屉的桥往前推、
+        // 或被分页前插向上扩到 0 时才会变长（#100 修订：旧页拉回来要能往上读），
         // 顶栏给一颗「收起」把它还原。
         let from = self.nav.from_of(self.entries.len());
         let older = from;
@@ -6897,8 +6901,9 @@ impl Desktop {
     /// 三条前置：没开抽屉（抽屉里是另一套滚动句柄）、首屏已经到手、引擎还给了
     /// `next`。游标是引擎给的不透明串，原样回传（`paging::Paging` 里没有页码）。
     ///
-    /// **不改变用户看到的行**：`main_from` 是 entry 下标，前插之后跟着挪；
-    /// 视口顶上那条 entry 由 [`Self::arm_anchor`] 钉回原位。
+    /// **#100 修订：拉到的旧页要真的能看见** —— 前插之后主视图窗口向上扩到第 0 条
+    /// （`paging::main_from_after_prepend`），视口顶上那条 entry 由
+    /// [`Self::arm_anchor`] 钉回原位；想还原来回最近 12 条就用顶栏的「收起」。
     pub(crate) fn paging_scroll(&mut self, cx: &mut Context<Self>) {
         if self.nav.drawer_open || self.entries_loading || self.selected.is_none() {
             return;
@@ -6930,7 +6935,6 @@ impl Desktop {
         };
         // 锚 / 下标都在**请求之前**抓：这一刻的布局还是用户看到的那一屏。
         let anchor = self.capture_anchor();
-        let head = self.entries.first().and_then(crate::history::key);
         let current = self.current_round_id();
         cx.spawn(async move |this, cx| {
             let result = handle
@@ -6964,7 +6968,10 @@ impl Desktop {
                 let older: Vec<Entry> = page.items.into_iter().rev().collect();
                 let report = crate::history::merge(&mut this.entries, &older);
                 this.sync_nav_floor();
-                this.shift_main_from(head.as_deref());
+                // #100 修订：窗口**向上扩**到第 0 条，刚拉到的旧页真的进主视图；
+                // 顶栏那颗「收起」再把它还原成最近 12 条。
+                this.nav.main_from =
+                    crate::paging::main_from_after_prepend(this.nav.main_from, report.added);
                 if let Some(current) = current.as_deref() {
                     this.rebind_nav_current(current);
                 }
@@ -7018,9 +7025,11 @@ impl Desktop {
         let Some(child) = self.nav_child_of(index, false) else {
             return;
         };
-        if child == anchor.child {
-            return; // 这一行在滚动容器里没动过，别碰用户的偏移
-        }
+        // 孩子下标变了才动视口：没变说明这一行没挪过，别碰用户的偏移（#100 的
+        // 死代码 bug 就死在这条判据上，判据本身收在 `paging::rearmed_child`）。
+        let Some(child) = crate::paging::rearmed_child(anchor.child, Some(child)) else {
+            return;
+        };
         self.scroll.scroll_to_top_of_item(child);
         self.anchor_frame = self.frame;
         self.anchor = Some(crate::paging::Anchor { child, ..anchor });
@@ -7051,20 +7060,6 @@ impl Desktop {
         }
         let y = crate::paging::restore_offset(top, child_top, anchor.px);
         self.scroll.set_offset(point(px(0.), px(y)));
-    }
-
-    /// 历史前插之后把「主视图从哪条开始」跟着挪。
-    ///
-    /// `nav.main_from` 存的是 **entry 下标**，不是内容：前插 100 条之后同一个下标
-    /// 已经是另一条消息了 —— 不挪，主视图会自己往上滑一屏（#100 判据 3）。
-    fn shift_main_from(&mut self, head_before: Option<&str>) {
-        let (Some(index), Some(head)) = (self.nav.main_from, head_before) else {
-            return;
-        };
-        let Some(at) = crate::paging::index_of(&self.entries, head) else {
-            return;
-        };
-        self.nav.main_from = Some(crate::paging::shift_index(index, at));
     }
 
     /// 目录当前高亮那一轮的起点 entry（durable id）。前插之后按它重绑下标。
@@ -9275,6 +9270,46 @@ mod tests {
         assert_eq!(entry_at_child(&es, 1, 0, true), Some(0));
         // 越界不 panic。
         assert_eq!(entry_at_child(&es, 99, 0, false), None);
+    }
+
+    /// Desk#100 修订：前插 100 条旧账之后，锚定那行在滚动容器里的孩子下标**必须变**。
+    ///
+    /// 旧实现（`shift_main_from` 把 `main_from` 跟着前插往后挪）孩子下标永远不变，
+    /// `arm_anchor` 每次都提前 return —— 滚动锚 / `flush_anchor` 是死代码。
+    /// 现在窗口向上扩到 0：锚那行前面多了「原来在窗口上面、已加载」的那些 entry
+    /// 和刚前插的一整页，孩子下标自然往后挪，钉回原位才有意义。
+    #[test]
+    fn 前插之后锚行孩子下标往后挪_不再提前_返回() {
+        let all: Vec<Entry> = (1..=200)
+            .map(|i| e(i, "pi.assistant", Some("…")))
+            .collect();
+        // 手上只有最近 100 条（ids 101..=200）。
+        let mut entries: Vec<Entry> = all[100..].to_vec();
+        let from = crate::session_nav::main_from(entries.len());
+        assert_eq!(from, 88, "KEEP=12");
+        let anchor_index = 90;
+        let old = nav_child_index(&entries, anchor_index, from, false, false).expect("锚行可见");
+        assert_eq!(old, 4, "「更早」+ 说明两行 + 88..90 的两条");
+        assert_eq!(entry_at_child(&entries, old, from, false), Some(anchor_index));
+
+        // 前插 100 条更旧的（`history::merge` 的 prepend 语义：更早、排在前面）。
+        crate::history::merge(&mut entries, &all[..100]);
+        assert_eq!(entries.len(), 200);
+        let window = crate::paging::main_from_after_prepend(Some(from), 100);
+        assert_eq!(window, Some(0), "拉到的旧页真的进主视图");
+        let new_from = window.unwrap_or(from);
+        let new_index = anchor_index + 100;
+        assert_eq!(entries[new_index].id, json!(191), "还是原来那条 entry");
+
+        let new = nav_child_index(&entries, new_index, new_from, false, false).expect("还在窗口里");
+        // 补偿是诚实的：装饰那两行没了（-2），前面多了旧的 88 条 + 前插的 100 条。
+        assert_eq!(new, old - 2 + 88 + 100, "孩子下标往后挪了");
+        assert!(
+            crate::paging::rearmed_child(old, Some(new)).is_some(),
+            "`arm_anchor` 不许在孩子下标没变时提前 return"
+        );
+        // 钉回去的落点还是同一条 entry —— 「眼睛看到的画面不动」的判据。
+        assert_eq!(entry_at_child(&entries, new, new_from, false), Some(new_index));
     }
 
     /// 时间列的三档：今天给钟点、昨天给「昨天」、今年更早给月日。
