@@ -459,7 +459,7 @@ async fn fs_dirs_checks(client: &EngineClient) {
 
 fn usage() -> ! {
     eprintln!(
-        "用法: desk_probe <host> <token> [--negative] [--reset] [--resync] [--tools] [--approval] [--history] [--context] [--chaos] [--elements <私库根>] [--docs]"
+        "用法: desk_probe <host> <token> [--negative] [--reset] [--resync] [--tools] [--approval] [--history] [--context] [--chaos-seed] [--chaos-check <会话> <最少条数>] [--elements <私库根>] [--docs]"
     );
     std::process::exit(2);
 }
@@ -1368,6 +1368,105 @@ async fn resync_scenario_checks(client: &EngineClient) {
     let _ = expected;
 }
 
+/// Desk-A12（#91）：chaos 验收的**引擎侧存活判据**。
+///
+/// 票面第 1/4 条要的是「kill -9 之后重开，snapshot / 历史 / 工具 / inbox 一致」。
+/// 这里只钉**能机器判的那一半**：
+///
+/// - `--chaos-seed`：建一条会话 + 两句话（真准入、真提交），把 id 打到 stdout
+///   （`SEEDED session=<id> entries=<n>`），给 `check-desk.sh` 记下来；
+/// - `--chaos-check <session>`：重开之后读同一条会话，断言会话还在、`entries`
+///   条数只增不减（不回退成空）、公开 entry 的 kind 仍在那七种里、且
+///   `GET /v1/sessions` 的 `last` 不变成 `pi.live`。
+///
+/// **不判**：「kill 那一瞬间正在跑的那一轮是否续跑」—— 那要引擎侧的任务矩阵
+/// （Nous 仓 `fixspec_e2e` / `g160_worker_kill` 已在测），Desk 这边没有独立真相，
+/// 记成待验，不写成绿。
+async fn chaos_seed(client: &EngineClient) {
+    let created = client
+        .create(&CreateSession { name: Some("desk-chaos".into()), ..Default::default() })
+        .await
+        .expect("建会话 201");
+    let id = created.id;
+    for (n, text) in ["chaos 第一句", "chaos 第二句"].iter().enumerate() {
+        client
+            .send_message(id, text, &format!("desk-chaos-{n}"), None, None)
+            .await
+            .expect("发消息 202");
+    }
+    // 等准入落盘（placed → 至少一条 user entry 在历史里）。
+    let mut entries = 0usize;
+    for _ in 0..200 {
+        entries = client
+            .entries(id)
+            .await
+            .map(|page| page.items.len())
+            .unwrap_or(0);
+        if entries >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    println!("SEEDED session={id} entries={entries}");
+}
+
+async fn chaos_check(client: &EngineClient, session: i64, expected_min: usize) {
+    const PUBLIC: [&str; 7] = [
+        "pi.user",
+        "pi.assistant",
+        "pi.system",
+        "pi.tool-result",
+        "pi.reset",
+        "pi.compaction",
+        "pi.context-edit",
+    ];
+    let page = client.entries(session).await.expect("重开后 entries 仍可读");
+    assert_line(
+        page.items.len() >= expected_min,
+        "chaos.entries-survived",
+        format!("kill 前 {expected_min} 条 → 重开 {} 条（只增不减）", page.items.len()),
+    );
+    let kinds: Vec<&str> = page.items.iter().map(|e| e.kind.as_str()).collect();
+    assert_line(
+        kinds.iter().all(|kind| PUBLIC.contains(kind)),
+        "chaos.entries-public-kinds",
+        format!("{kinds:?}"),
+    );
+    let sessions = client.sessions().await.expect("重开后 sessions 仍可读");
+    let row = sessions
+        .items
+        .iter()
+        .find(|s| s.id == session)
+        .expect("会话在重开后还在");
+    assert_line(
+        row.last.as_ref().is_none_or(|last| last.kind != "pi.live"),
+        "chaos.last-not-live",
+        format!("{:?}", row.last),
+    );
+    // 重开之后的 SSE 首帧仍是 snapshot（断线重连的权威恢复面还在）。
+    let mut stream = client.events(session).await.expect("重开后 SSE 200").boxed_local();
+    let first: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("重开后 SSE 首帧及时")
+        .expect("重开后 SSE 有首帧")
+        .expect("首帧可解析");
+    assert_line(
+        first.is_snapshot(),
+        "chaos.reconnect.snapshot",
+        first.event.type_name(),
+    );
+    let SseEvent::Snapshot(snapshot) = &first.event else {
+        unreachable!()
+    };
+    let ids: Vec<String> = snapshot.entries.iter().map(|e| e.key()).collect();
+    let unique: std::collections::HashSet<&String> = ids.iter().collect();
+    assert_line(
+        unique.len() == ids.len(),
+        "chaos.snapshot-no-duplicate",
+        format!("快照 {} 条 entry，去重后 {} 条", ids.len(), unique.len()),
+    );
+}
+
 /// assistant message 的正文（`content` 里 text 块的拼接）。
 fn message_text(message: &serde_json::Value) -> Option<String> {
     let content = message.get("content")?.as_array()?;
@@ -1411,6 +1510,9 @@ async fn main() {
     // Desk-A6R1（#93）：`--context` 只跑上下文排除那两条对表（声明 / 路由 / 等票台账）。
     // 单独成一个模式是为了能对着**任何版本**的引擎单跑：两条断言与版本无关。
     let mut context_mode = false;
+    // Desk-A12（#91）：chaos 的两半 —— 种一条会话 / kill -9 之后核同一份状态。
+    let mut chaos_seed_mode = false;
+    let mut chaos_check_args: Option<(i64, usize)> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--negative" => negative = true,
@@ -1420,6 +1522,18 @@ async fn main() {
             "--approval" => approval_mode = true,
             "--history" => history_mode = true,
             "--context" => context_mode = true,
+            "--chaos-seed" => chaos_seed_mode = true,
+            "--chaos-check" => {
+                let session: i64 = args
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or_else(|| usage());
+                let min: usize = args
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or_else(|| usage());
+                chaos_check_args = Some((session, min));
+            }
             "--elements" => elements_repo = args.next(),
             "--docs" => docs_ready = true,
             _ => usage(),
@@ -1525,6 +1639,18 @@ async fn main() {
     // ── Desk-A6R1（#93）：上下文排除的声明 / 路由 / 等票台账对表（`--context`） ──
     if context_mode {
         context_exclusions_checks(&good).await;
+        println!("DONE");
+        return;
+    }
+
+    // ── Desk-A12（#91）：chaos 的两半（`--chaos-seed` / `--chaos-check`） ──
+    if chaos_seed_mode {
+        chaos_seed(&good).await;
+        println!("DONE");
+        return;
+    }
+    if let Some((session, min)) = chaos_check_args {
+        chaos_check(&good, session, min).await;
         println!("DONE");
         return;
     }

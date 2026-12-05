@@ -501,4 +501,82 @@ for assert_name in history.context.start history.context.boundary-entry history.
     || { echo "FAIL: 历史一致性场景少了一条断言：$assert_name"; exit 1; }
 done
 
+# ── Desk-A12（#91）：chaos 段 —— 真 `kill -9`，不模拟 ────────────────────────
+#
+# 票面第 1/4 条：「generation 各相位 kill -9 引擎再恢复」+「杀 Desk / 杀整个引擎；
+# 重开后 snapshot / 历史 / 工具 / inbox 一致」。机器能判的那一半在这里：
+# 真进程、真 SIGKILL、真重启（同一个 NOUS_DB），然后核同一份状态。
+#
+# **不判**：「kill 那一瞬间正在跑的那一轮是否续跑」—— 那要引擎侧的任务矩阵
+# （Nous 仓 `fixspec_e2e` / `g160_worker_kill` 已经在测），Desk 这边没有独立真相，
+# 记进 `验证.md` 的待验清单，不写成绿。
+CHAOS_WORK="$(mktemp -d /tmp/desk-chaos.XXXXXX)"
+CHAOS_SERVER_PID=""
+cleanup_chaos() {
+  if [[ -n "$CHAOS_SERVER_PID" ]]; then kill -9 "$CHAOS_SERVER_PID" 2>/dev/null || true; wait "$CHAOS_SERVER_PID" 2>/dev/null || true; fi
+  rm -rf "$CHAOS_WORK"
+}
+trap 'cleanup; cleanup_reset; cleanup_resync; cleanup_chaos' EXIT
+mkdir -p "$CHAOS_WORK/home/.config/nous"
+printf '%s\n' "$TOKEN" > "$CHAOS_WORK/home/.config/nous/token"
+chmod 600 "$CHAOS_WORK/home/.config/nous/token"
+
+start_chaos_engine() {
+  HOME="$CHAOS_WORK/home" NOUS_PROVIDER=faux NOUS_LISTEN=127.0.0.1:0 \
+    NOUS_PRESETS="$WORK/presets" NOUS_DB="$CHAOS_WORK/nous.db" NOUS_PLUGINS_DB="$CHAOS_WORK/nous-plugins.db" \
+    NOUS_EXTEND="$WORK/extend" NOUS_ELEMENTS="$WORK/elements" \
+    "$NOUS_BIN" > "$CHAOS_WORK/server.out" 2> "$CHAOS_WORK/server.err" &
+  CHAOS_SERVER_PID=$!
+  CHAOS_ADDR=""
+  for _ in $(seq 1 200); do
+    CHAOS_ADDR="$(sed -n 's/^listening on //p' "$CHAOS_WORK/server.out" | head -1)"
+    [[ -n "$CHAOS_ADDR" ]] && break
+    if ! kill -0 "$CHAOS_SERVER_PID" 2>/dev/null; then
+      echo "FAIL: chaos 段的 nous-app 没起来"; cat "$CHAOS_WORK/server.err"; exit 1
+    fi
+    sleep 0.05
+  done
+  if [[ -z "$CHAOS_ADDR" ]]; then echo "FAIL: 没等到 chaos 段的 listening on"; cat "$CHAOS_WORK/server.err"; exit 1; fi
+}
+
+chaos_probe() {
+  NOUS_DESKTOP_CONFIG="$CHAOS_WORK/desktop.toml" HOME="$CHAOS_WORK/home" \
+    RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+    cargo run --quiet --manifest-path "$ROOT/Cargo.toml" -p nous-engine --example desk_probe -- \
+    "http://$CHAOS_ADDR" "$TOKEN" "$@" 2>&1
+}
+
+start_chaos_engine
+printf 'host = "http://%s"\ntoken = "%s"\n' "$CHAOS_ADDR" "$TOKEN" > "$CHAOS_WORK/desktop.toml"
+
+# 1) 种现场：真建会话 + 真发两句（真准入、真提交），记下 id 与 entry 条数。
+SEED_LOG="$CHAOS_WORK/seed.log"
+chaos_probe --chaos-seed > "$SEED_LOG" 2>&1 || true
+SEED_LINE="$(grep -E '^SEEDED ' "$SEED_LOG" | head -1)"
+if [[ -z "$SEED_LINE" ]]; then
+  echo "FAIL: chaos 种现场没打出 SEEDED"; cat "$SEED_LOG"; exit 1
+fi
+CHAOS_SESSION="$(sed -n 's/^SEEDED session=\([0-9]*\).*/\1/p' <<<"$SEED_LINE")"
+CHAOS_ENTRIES="$(sed -n 's/.*entries=\([0-9]*\).*/\1/p' <<<"$SEED_LINE")"
+echo "── chaos：种下会话 $CHAOS_SESSION（$CHAOS_ENTRIES 条 entry）"
+
+# 2) 真 kill -9（不是 kill、不是 TERM）→ 同一个库重开。
+kill -9 "$CHAOS_SERVER_PID" 2>/dev/null || true
+wait "$CHAOS_SERVER_PID" 2>/dev/null || true
+CHAOS_SERVER_PID=""
+echo "── chaos：kill -9 已发，同一个 NOUS_DB 重开"
+start_chaos_engine
+printf 'host = "http://%s"\ntoken = "%s"\n' "$CHAOS_ADDR" "$TOKEN" > "$CHAOS_WORK/desktop.toml"
+
+# 3) 重开后核同一份状态：会话还在、entries 只增不减、kind 仍公开、last 不是 pi.live、
+#    重连首帧仍是 snapshot 且无重复 id。
+chaos_probe --chaos-check "$CHAOS_SESSION" "$CHAOS_ENTRIES" > "$WORK/chaos.log" 2>&1 || true
+grep -E '^ASSERT OK' "$WORK/chaos.log"
+grep -q '^DONE$' "$WORK/chaos.log" || { echo "FAIL: chaos 段没有 DONE"; cat "$WORK/chaos.log"; exit 1; }
+for assert_name in chaos.entries-survived chaos.entries-public-kinds chaos.last-not-live \
+                  chaos.reconnect.snapshot chaos.snapshot-no-duplicate; do
+  grep -q "^ASSERT OK $assert_name" "$WORK/chaos.log" \
+    || { echo "FAIL: chaos 段少了一条断言：$assert_name"; cat "$WORK/chaos.log"; exit 1; }
+done
+
 echo "DONE"
