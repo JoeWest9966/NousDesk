@@ -98,6 +98,16 @@ struct LiveState {
     frames: u64,
     /// 去重窗口里命中了几帧（同一份提交重放 = 逐字节相同的帧，#156）。
     dupes: u64,
+    /// 这一分钟吃过**哪些**帧（`type_name` → 次数）。`PERF` 打一行后清空。
+    ///
+    /// 为什么非有不可：只记总数分不清「引擎没发正文帧」和「发了但被丢掉」——
+    /// 前者是引擎/连接的问题，后者是客户端的 reducer 问题，修法完全不同（坑 242）。
+    frame_types: HashMap<String, u64>,
+    /// 因信封身份对不上而丢掉的帧数（累计）。
+    dropped_session: u64,
+    /// 因 round 对不上而丢掉的帧数（累计）。理论上恒为 0（与 `state.round` 同锁），
+    /// 一旦不是 0 就说明有第二条写 `round` 的路。
+    dropped_round: u64,
     /// 有界去重窗口（Desk-A11：重复帧按 durable id 锚去重）。
     dedup: Dedup,
     /// 有没有新变化，UI 取走之后清掉。
@@ -575,11 +585,17 @@ impl Live {
         if let Some(bound) = state.session
             && frame.session_id().is_some_and(|session| session != bound)
         {
-            log::debug!(
-                "不属于当前会话的帧（session {:?} != {bound}，type={}）：丢弃",
-                frame.session_id(),
-                frame.event.type_name()
-            );
+            // 整条流一个字都不动时，用户看到的就是「不回复」—— 这条不是噪音，
+            // 前 3 条 + 每 100 条打一行 warn，够定位又不刷屏（坑 242）。
+            state.dropped_session += 1;
+            if state.dropped_session <= 3 || state.dropped_session % 100 == 0 {
+                log::warn!(
+                    "不属于当前会话的帧（session {:?} != {bound}，type={}，累计 {}）：丢弃",
+                    frame.session_id(),
+                    frame.event.type_name(),
+                    state.dropped_session
+                );
+            }
             return;
         }
         // 去重 / 重拉判定 / 搬运都在 `ingest_keyed`（`ingest` 裸事件那条共用）。
@@ -614,6 +630,10 @@ impl Live {
         // 帧计数只记增量（快照是基线，不是流上的帧）。
         if !frame.is_snapshot() {
             state.frames += 1;
+            *state
+                .frame_types
+                .entry(frame.event.type_name().to_string())
+                .or_insert(0) += 1;
         }
         // Desk-A8（#87）：`usage_changed` 只驱动软失效（`usage_dirty`），**不重连** ——
         // 它虽落在 `usage_` 关键族里，但账单屏软失效就够了，重连一次几十 KB 不值。
@@ -691,6 +711,18 @@ impl Live {
         touched
     }
 
+    /// 取走「这段时间吃过哪些帧」的直方图（次数降序），并清空。
+    ///
+    /// 与 [`Self::stats`] 分开：那份是累计账，这份按 60 秒窗口滚动，
+    /// 才能看出「窗口里突然没有正文帧了」这一刻发生了什么（坑 242）。
+    pub fn take_frame_types(&self) -> Vec<(String, u64)> {
+        let mut state = self.0.lock().unwrap();
+        let taken = std::mem::take(&mut state.frame_types);
+        let mut out: Vec<(String, u64)> = taken.into_iter().collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        out
+    }
+
     /// Desk-A11 的性能账（判据：60 秒工具持续输出下记录帧数 / 内存）。
     /// 只读不取走 —— 每 60 秒打一行日志用，不触发任何请求。
     pub fn stats(&self) -> LiveStats {
@@ -698,6 +730,8 @@ impl Live {
         LiveStats {
             frames: state.frames,
             dupes_dropped: state.dupes,
+            session_dropped: state.dropped_session,
+            round_dropped: state.dropped_round,
             tool_runs: state.tools.iter().filter(|run| !run.is_nested()).count(),
             tool_bytes: state
                 .tools
@@ -873,6 +907,10 @@ pub struct LiveStats {
     pub frames: u64,
     /// 去重窗口命中的重复帧数。
     pub dupes_dropped: u64,
+    /// 信封 `sessionId` 对不上而丢掉的帧数（诊断）。
+    pub session_dropped: u64,
+    /// round 对不上而丢掉的帧数（诊断，理论上恒为 0）。
+    pub round_dropped: u64,
     /// 这一轮攒了几张工具卡。
     pub tool_runs: usize,
     /// 工具卡正文总字节（内存上限在 `MAX_TOOL_OUTPUT`）。
@@ -1052,6 +1090,11 @@ fn ingest_into(state: &mut LiveState, event: &SseEvent, envelope: Envelope) {
                 state.pending_history.push(entry_of_kind(entry));
                 state.history_dirty = true;
                 state.dirty = true;
+            }
+            // 老轮的迟到事件由 reducer 那只 guard 挡；这里把「挡了几条」也记下来 ——
+            // 挡太多就是「帧全到、界面不动」的形状，日志里得看得见（坑 242）。
+            if state.round != state.state.round() {
+                state.dropped_round += 1;
             }
             if state.state.apply_event(event, state.round) {
                 state.dirty = true;
@@ -2694,7 +2737,40 @@ mod tests {
             },
         ));
         assert_eq!(live.stats().frames, before, "信封说是别的会话 → 照旧丢");
+        assert_eq!(
+            live.stats().session_dropped,
+            1,
+            "丢掉要记账：界面一个字不动时，日志里得看得见是身份挡的（坑 242）"
+        );
         assert!(live.drain().is_none(), "丢掉之后没有新变化");
+    }
+
+    /// 坑 242 的诊断：光有「吃了 N 帧」分不清「引擎没发正文帧」与「发了但被丢掉」——
+    /// 前者改连接，后者改 reducer。直方图按 60 秒窗口滚动（`take` 后清空）。
+    #[test]
+    fn 帧类型直方图按窗口滚动() {
+        let live = Live::new();
+        live.ingest(&assistant_start());
+        live.ingest(&text_delta(0, "半"));
+        live.ingest(&text_delta(1, "句"));
+        assert_eq!(
+            live.take_frame_types(),
+            vec![
+                ("message_update".to_string(), 2),
+                ("message_start".to_string(), 1)
+            ],
+            "按次数降序"
+        );
+        assert!(
+            live.take_frame_types().is_empty(),
+            "取走后清空：下一个 60 秒窗口从零数"
+        );
+        live.ingest(&text_delta(2, "再"));
+        assert_eq!(
+            live.take_frame_types(),
+            vec![("message_update".to_string(), 1)]
+        );
+        assert_eq!(live.stats().frames, 4, "`stats` 是累计账，不随窗口清");
     }
 
     /// 矩阵 16（#91）：group commit 合帧可以**跨提交**（`seqFrom` = 第一条，`seq` = 最后一条）。

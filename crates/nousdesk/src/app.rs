@@ -5468,8 +5468,25 @@ impl Desktop {
                 // 「一帧都没有」本身就是证据（没流量 vs 有流量要能分辨）。
                 if last_perf_log.elapsed() >= Duration::from_secs(60) {
                     let stats = live.stats();
+                    // 帧类型直方图（Diagnostic，取走后清空）：「吃了 20 帧」分不清
+                    // 「引擎没发正文帧」与「发了但被 reducer 丢掉」，两者修法不同（坑 242）。
+                    let types = live.take_frame_types();
+                    let histogram = if types.is_empty() {
+                        "无".to_string()
+                    } else {
+                        types
+                            .iter()
+                            .take(6)
+                            .map(|(name, n)| format!("{name}:{n}"))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    };
+                    let dropped = format!(
+                        "会话身份 {} / 旧轮 {}",
+                        stats.session_dropped, stats.round_dropped
+                    );
                     log::info!(
-                        "PERF SSE 会话 {id} · 60s 帧 {}（去重 {}）· 工具卡 {} 张 / {} 字节（截断 {}）· 嵌套 {} 个 / {} 字节",
+                        "PERF SSE 会话 {id} · 60s 帧 {}（去重 {}）· 类型 {histogram} · 丢弃 {dropped} · 工具卡 {} 张 / {} 字节（截断 {}）· 嵌套 {} 个 / {} 字节",
                         stats.frames,
                         stats.dupes_dropped,
                         stats.tool_runs,

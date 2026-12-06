@@ -282,7 +282,6 @@ impl SessionState {
     }
 
     /// 这一轮的 round 号（`Live` 拿去和迟到事件比对）。
-    #[cfg_attr(not(test), expect(dead_code, reason = "Live 侧比对 + Desk-A2/A4 查询"))]
     pub fn round(&self) -> u64 {
         self.round
     }
@@ -494,7 +493,9 @@ impl SessionState {
     /// 返回这一条有没有改状态（噪音事件回 false，`Live` 据此决定 dirty）。
     pub fn apply_event(&mut self, event: &SseEvent, round: u64) -> bool {
         if round != self.round {
-            log::debug!(
+            // warn 不 debug：这条一出现就是「帧到了、界面却不动」，用户看到的是
+            // 「不回复」。降成 debug 等于把这个 bug 再藏一遍（坑 242）。
+            log::warn!(
                 "迟到事件（round {round} != 本轮 {}，type={}）：丢弃",
                 self.round,
                 event.type_name()
