@@ -842,6 +842,15 @@ impl Live {
         } else {
             None
         };
+        // 诊断（临时）：谁能真的从 `drain` 拿到变化。
+        if state.expecting {
+            log::info!(
+                "drain 交付：帧 {} · 快照 {} · 空闲={}",
+                state.frames,
+                state.snapshots,
+                state.state.idle_snapshot
+            );
+        }
         Some(Drained {
             state: state.state.clone(),
             notices: state.state.take_notices(),
@@ -1125,7 +1134,16 @@ fn ingest_into(state: &mut LiveState, event: &SseEvent, envelope: Envelope) {
             if state.round != state.state.round() {
                 state.dropped_round += 1;
             }
-            if state.state.apply_event(event, state.round) {
+            let changed = state.state.apply_event(event, state.round);
+            // 诊断（临时）：reducer 说没变 = `dirty` 不置位 = UI 这一拍拿不到东西。
+            if state.expecting {
+                log::info!(
+                    "reducer：{} 改了状态={}",
+                    event.type_name(),
+                    changed
+                );
+            }
+            if changed {
                 state.dirty = true;
             }
         }
