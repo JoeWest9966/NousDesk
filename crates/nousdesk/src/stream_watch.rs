@@ -38,6 +38,20 @@ pub fn frame_wait(awaiting: bool) -> Duration {
     if awaiting { WAIT_FRAME_LIMIT } else { IDLE_LIMIT }
 }
 
+/// 读流那边多久复核一次静默。
+///
+/// 上限**不能只在 `await` 开始那一刻采样**：一次等待可能挂上十几分钟，而这十几分钟里
+/// 「在不在等数据」会变。2026-12-06 两头都抓到过（`坑.md` 246）：
+/// 一轮发出去时挂着的还是空闲期的 900 秒，真哑了要等 14 分钟；
+/// 反过来 60 秒挂上去、这一轮 2 秒就收场了，刀不撤，60 秒后又白断一次。
+/// 一秒一拍，代价可以忽略，换的是「上限永远按此刻的状态算」。
+pub const SILENCE_TICK: Duration = Duration::from_secs(1);
+
+/// 静了 `silence` 这么久，是不是该按**此刻**的状态断流重连。
+pub fn overdue(silence: Duration, awaiting: bool) -> bool {
+    silence >= frame_wait(awaiting)
+}
+
 /// 「这一轮已收场」的静默阈值（UI 侧看门狗，与上面那条**读流上限分家**）。
 ///
 /// 三个输入，两档数：
@@ -54,7 +68,9 @@ pub fn settle_after(saw_run: bool, in_flight: bool) -> Duration {
 
 #[cfg(test)]
 mod tests {
-    use super::{IDLE_LIMIT, WAIT_FRAME_LIMIT, frame_wait, settle_after};
+    use super::{
+        IDLE_LIMIT, SILENCE_TICK, WAIT_FRAME_LIMIT, frame_wait, overdue, settle_after,
+    };
     use std::time::Duration;
 
     #[test]
@@ -75,6 +91,21 @@ mod tests {
     fn 短的那条一定比长的那条短() {
         assert!(WAIT_FRAME_LIMIT < IDLE_LIMIT);
         assert!(frame_wait(true) < frame_wait(false));
+    }
+
+    /// 上限按**此刻**的状态判，不按「开始等那一刻」采样（`坑.md` 246）。
+    #[test]
+    fn 静默上限跟着此刻的状态走() {
+        // 等数据：59 秒不算，60 秒算。
+        assert!(!overdue(Duration::from_secs(59), true));
+        assert!(overdue(Duration::from_secs(60), true));
+        // 同一段时间，闲着不算 —— 这一轮已经收场了，那把 60 秒的刀就该过期。
+        assert!(!overdue(Duration::from_secs(60), false));
+        assert!(!overdue(Duration::from_secs(180), false));
+        // 真·半死连接还是要断（15 分钟）。
+        assert!(overdue(IDLE_LIMIT, false));
+        // 复核间隔必须比短上限小一个量级，不然「60 秒」实际会是 60~120 秒。
+        assert!(SILENCE_TICK * 5 <= WAIT_FRAME_LIMIT);
     }
 
     /// 收场看门狗的两档：见过 run / 回执在路上都走 8 秒；秒回才用 2 秒。

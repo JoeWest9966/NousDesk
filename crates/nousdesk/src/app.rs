@@ -5326,14 +5326,33 @@ impl Desktop {
                             // 会话 139294 卡了 16 分钟一次都没点火。断开重连必带一帧
                             // 新 `snapshot`，那才是「这一轮在不在跑 / 回复落库没有」的
                             // 权威答案（快照是替换基线）。
-                            let limit = crate::stream_watch::frame_wait(live.expecting());
-                            let item = match tokio::time::timeout(limit, stream.next()).await {
-                                Ok(item) => item,
-                                Err(_) => {
-                                    return Some(ReadOutcome::Transport(format!(
-                                        "{} 秒一帧没有（这一轮在等数据）：主动断开重连拿新快照",
-                                        limit.as_secs()
-                                    )));
+                            // 上限**每一拍重取**，不钉在这一次 `await` 上：钉死会两头坏
+                            // （2026-12-06 20:12 假引擎实验 + 真机日志都抓到过）——
+                            //   · 这条 `await` 是上一段空闲期挂上去的（900s），这一轮发出去了
+                            //     它还挂着 → 真哑了得多等 14 分钟；
+                            //   · 反过来 60s 那把刀挂上去之后，这一轮 2 秒就收场了（看门狗 /
+                            //     引擎补帧），刀不撤 → 没事也断一次，日志里全是假的「一帧没有」。
+                            let mut silence = Duration::ZERO;
+                            let item = loop {
+                                match tokio::time::timeout(
+                                    crate::stream_watch::SILENCE_TICK,
+                                    stream.next(),
+                                )
+                                .await
+                                {
+                                    Ok(item) => break item,
+                                    Err(_) => {
+                                        silence += crate::stream_watch::SILENCE_TICK;
+                                        let awaiting = live.expecting();
+                                        if crate::stream_watch::overdue(silence, awaiting) {
+                                            return Some(ReadOutcome::Transport(format!(
+                                                "{} 秒一帧没有（{}）：主动断开重连拿新快照",
+                                                crate::stream_watch::frame_wait(awaiting)
+                                                    .as_secs(),
+                                                if awaiting { "这一轮在等数据" } else { "闲着" }
+                                            )));
+                                        }
+                                    }
                                 }
                             };
                             let Some(item) = item else { break };
