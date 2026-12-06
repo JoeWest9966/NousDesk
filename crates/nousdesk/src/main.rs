@@ -97,6 +97,7 @@ mod search;
 mod session_nav;
 mod stop_state;
 mod session_state;
+mod stream_watch;
 mod compaction_state;
 mod compaction_ui;
 mod commands;

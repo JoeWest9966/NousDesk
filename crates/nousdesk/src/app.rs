@@ -5308,7 +5308,25 @@ impl Desktop {
                         // 冷却 3 秒 + 「同一条 seq 只认一次」（`resync.rs` 的纯状态机）：
                         // 引擎若每次提交都发一条我们不认识的 `run_*`，不冷却就是 10 次/秒
                         // 的重连风暴。
-                        while let Some(item) = stream.next().await {
+                        loop {
+                            // ── 静默上限（`stream_watch`）：等数据 60s / 闲着 15 分钟 ──
+                            //
+                            // 别指望引擎心跳（它没有：连上只来一帧 `snapshot` 就静了），
+                            // 也别指望 reqwest 的 `read_timeout(180s)` —— 2026-12-06
+                            // 会话 139294 卡了 16 分钟一次都没点火。断开重连必带一帧
+                            // 新 `snapshot`，那才是「这一轮在不在跑 / 回复落库没有」的
+                            // 权威答案（快照是替换基线）。
+                            let limit = crate::stream_watch::frame_wait(live.expecting());
+                            let item = match tokio::time::timeout(limit, stream.next()).await {
+                                Ok(item) => item,
+                                Err(_) => {
+                                    return Some(ReadOutcome::Transport(format!(
+                                        "{} 秒一帧没有（这一轮在等数据）：主动断开重连拿新快照",
+                                        limit.as_secs()
+                                    )));
+                                }
+                            };
+                            let Some(item) = item else { break };
                             match item {
                                 // 带信封的帧（`sessionId` + `seq`）。
                                 Ok(frame) => {
@@ -5434,12 +5452,18 @@ impl Desktop {
             let mut last_perf_log = std::time::Instant::now();
             loop {
                 Timer::after(Duration::from_millis(16)).await;
-                let alive = this
-                    .update(cx, |this, _| this.stream_for == Some(id))
-                    .unwrap_or(false);
-                if !alive {
+                // 这一轮在不在等数据：唯一口径是 UI 的 `streaming`（发送置真、
+                // 结算置假），每 16ms 抄给读流任务一次 —— `stream_watch` 的上限靠
+                // 这一行才有输入。两件事一起读，不住这个循环里再 update 一次。
+                let Some(streaming) = this
+                    .update(cx, |this, _| {
+                        (this.stream_for == Some(id)).then_some(this.streaming)
+                    })
+                    .unwrap_or(None)
+                else {
                     break;
-                }
+                };
+                live.set_expecting(streaming);
                 // 每 60 秒一行性能账：帧数 / 去重命中 / 工具卡内存。静止时也打 ——
                 // 「一帧都没有」本身就是证据（没流量 vs 有流量要能分辨）。
                 if last_perf_log.elapsed() >= Duration::from_secs(60) {

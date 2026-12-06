@@ -114,6 +114,13 @@ struct LiveState {
     /// 全量历史（都按 durable id 在 UI 侧幂等合并）。只在有变化时交给 UI。
     pending_history: Vec<Entry>,
     history_dirty: bool,
+    /// 这一轮**在等数据**（发出去了、还没结算）。读流任务唯一的上限输入
+    /// （`stream_watch::frame_wait`）。
+    ///
+    /// 谁写：`reset_round()`（置真，发送那一刻）与 `app.rs` 的 16ms 循环
+    /// （每帧抄一次 `streaming`，结算后置假）。为什么不让读流任务自己判断：
+    /// 它手上没有 UI 的 `streaming`，而「这一轮发出去没有」只有 UI 知道。
+    expecting: bool,
 }
 
 /// 一次工具调用的完整现场（Desk-A2 #81 时间线：按 durable callId 幂等归账）。
@@ -515,6 +522,12 @@ impl Live {
         let mut state = self.0.lock().unwrap();
         state.round += 1;
         state.state = SessionState::new(state.round);
+        // 新一轮 = 从这一刻开始**等数据**（`stream_watch::frame_wait` 的短上限）。
+        // 注意 `SessionState::new` 会把 `idle_snapshot` 清成 false：连接时那帧快照的
+        // 「此刻没有生成」不能拿来给这一轮收尾（发了就可能有 run 了）。所以那一轮
+        // 真的一帧都不来时，唯一能救的路是读流侧超时重连拿**新**快照 —— 这里
+        // 就是那个判据的起点（2026-12-06 会话 139294 卡 16 分钟的那次）。
+        state.expecting = true;
         state.tools.clear();
         state.tools_dirty = false;
         // `#79`：**重拉请求必须清**。它是「上一条流」里某帧的身份（`sessionId` + `seq`），
@@ -527,6 +540,17 @@ impl Live {
         // 换一轮不清时间：目录按天分组靠它，清了会闪回「更早」。
         // 也不清 `snapshot`：它是**最近一次权威基线**，清掉只会让读它的人（状态机）
         // 看不到任何事实。新一轮的 run 由随后的帧 + 下一次快照校正。
+    }
+
+    /// 这一轮在不在等数据：**唯一的写入方**是 `reset_round`（置真）与 `app.rs`
+    /// 的 16ms 循环（抄 `streaming`，结算后置假）。读流任务只读（`expecting`）。
+    pub fn set_expecting(&self, on: bool) {
+        self.0.lock().unwrap().expecting = on;
+    }
+
+    /// 这一轮在不在等数据（读流任务每取一帧之前问一次）。
+    pub fn expecting(&self) -> bool {
+        self.0.lock().unwrap().expecting
     }
 
     /// 这两份 `Live` 是不是**同一轮**（每次 `send()` 都会换一个新的）。
@@ -1867,6 +1891,42 @@ mod tests {
         assert!(live.take_resync().is_some());
         live.reset_round();
         assert!(live.take_resync().is_none(), "换轮之后不该还挂着上一条流的请求");
+    }
+
+    /// 2026-12-06（会话 139294，回复在库里、界面卡了 16 分钟）：
+    /// `reset_round()` 之后**不能再拿**连接时那帧快照的「idle」结论给这一轮收尾。
+    /// `SessionState::new` 把它清成 false 是有意的（发出去了就可能有 run 了）；
+    /// 代价是「这一轮一帧都不来」时看门狗永不点火 —— 救场的是读流侧的静默超时，
+    /// 而它唯一的输入就是这里钉住的 `expecting`。
+    #[test]
+    fn 换轮之后在等数据_但上一份快照的_idle_不再算数() {
+        let live = Live::new();
+        // 连着（还没发）：快照说「此刻没在生成」。
+        feed(&live, snapshot(None, vec![], vec![]), 1);
+        assert!(live.drain().expect("快照算一次变化").state.idle_snapshot);
+        assert!(!live.expecting(), "没在等数据时不许催读流");
+
+        // 发出去 → 新一轮：从这一刻起在等数据。
+        live.reset_round();
+        assert!(live.expecting(), "发送那一刻起就是在等数据");
+
+        // 之后的第一次 drain：上一份快照的 idle 结论**不许**驮给这一轮。
+        feed(
+            &live,
+            SseEvent::Other {
+                type_name: "usage_changed".into(),
+                payload: serde_json::json!({}),
+            },
+            2,
+        );
+        assert!(
+            !live.drain().expect("有变化就该给").state.idle_snapshot,
+            "换轮之后没有权威快照：这就是为什么不能只靠「快照已 idle」的看门狗"
+        );
+
+        // 结算（app 侧把 `streaming` 抄下来）之后，读流任务回到长上限。
+        live.set_expecting(false);
+        assert!(!live.expecting());
     }
 
     /// 老引擎一帧都不带信封：`ingest` 这条路照样工作（不许因为缺 `seq` 就罢工）。
