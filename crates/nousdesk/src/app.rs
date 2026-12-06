@@ -4295,11 +4295,15 @@ impl Desktop {
                 return;
             };
             let mut attempts_done: u32 = 0;
+            // 回执延迟（送达时记）：真机排查的第一现场 —— 回答已经到了、回执晚几秒，
+            // 界面就会被秒回看门狗判「本轮已收场」（坑 243）。
+            let mut receipt_ms: f64 = 0.0;
             let end = loop {
                 // 一次 `send_message` = 一次 HTTP：循环在**这一层**，不塞进协议层
                 // （塞进去的话 `Submission` 回执会被循环吞掉，发件箱的送达确认就没了）。
                 // 三分支与锚的复制都收在 `retry::send_once`（和发件箱那条循环共用）。
                 // Desk-A4：忙时策略原样带进每次重发（同锚同策略，重放不落第二条）。
+                let started = std::time::Instant::now();
                 let outcome = crate::retry::send_once(
                     handle.clone(),
                     engine.clone(),
@@ -4310,6 +4314,10 @@ impl Desktop {
                     Some(abort.as_str().to_string()),
                 )
                 .await;
+                if matches!(outcome, crate::retry::Outcome::Delivered(_)) {
+                    receipt_ms = started.elapsed().as_secs_f64() * 1000.0;
+                    log::info!("发送回执：{receipt_ms:.0}ms（锚 {anchor}）");
+                }
                 let err = match outcome {
                     // 送达：正文走 SSE，这一轮的回执不用。
                     crate::retry::Outcome::Delivered(submission) => {
@@ -4362,7 +4370,9 @@ impl Desktop {
                 // 可能已经开张 —— 这时候 `retry.idle()` 会清掉别人的状态，`streaming`
                 // / `live` 也会扣到别人头上。对不上就一个字都不改。
                 if !this.retry.alive(token) {
-                    log::info!("这一轮已经作废，收尾时不再改状态（锚 {anchor}）");
+                    log::info!(
+                        "这一轮已经作废，收尾时不再改状态（锚 {anchor} · 回执 {receipt_ms:.0}ms 才到）"
+                    );
                     return;
                 }
                 this.retry.idle();
@@ -5308,7 +5318,25 @@ impl Desktop {
                         // 冷却 3 秒 + 「同一条 seq 只认一次」（`resync.rs` 的纯状态机）：
                         // 引擎若每次提交都发一条我们不认识的 `run_*`，不冷却就是 10 次/秒
                         // 的重连风暴。
-                        while let Some(item) = stream.next().await {
+                        loop {
+                            // ── 静默上限（`stream_watch`）：等数据 60s / 闲着 15 分钟 ──
+                            //
+                            // 别指望引擎心跳（它没有：连上只来一帧 `snapshot` 就静了），
+                            // 也别指望 reqwest 的 `read_timeout(180s)` —— 2026-12-06
+                            // 会话 139294 卡了 16 分钟一次都没点火。断开重连必带一帧
+                            // 新 `snapshot`，那才是「这一轮在不在跑 / 回复落库没有」的
+                            // 权威答案（快照是替换基线）。
+                            let limit = crate::stream_watch::frame_wait(live.expecting());
+                            let item = match tokio::time::timeout(limit, stream.next()).await {
+                                Ok(item) => item,
+                                Err(_) => {
+                                    return Some(ReadOutcome::Transport(format!(
+                                        "{} 秒一帧没有（这一轮在等数据）：主动断开重连拿新快照",
+                                        limit.as_secs()
+                                    )));
+                                }
+                            };
+                            let Some(item) = item else { break };
                             match item {
                                 // 带信封的帧（`sessionId` + `seq`）。
                                 Ok(frame) => {
@@ -5432,20 +5460,61 @@ impl Desktop {
             let mut ever_saw_run = false;
             // Desk-A11（#90）判据：60 秒工具持续输出下记录帧数 / 内存（可解释的测量）。
             let mut last_perf_log = std::time::Instant::now();
+            // 上一拍 `streaming` 是什么。**换轮检测**用（坑 244）：一轮刚开始的那一刻
+            // `last_change` / `idle_snapshot` 都还是上一段空闲期的残值 —— 不重置的话，
+            // 「上一段静默已经超过阈值」会让看门狗在发出那一刻的下一拍就判收场。
+            let mut was_streaming = false;
+            // 「快照/事件说空闲」从哪一刻开始算。秒回收场要一个**短缓冲**：
+            // onYield 的续跑是「message_end 之后再 message_start」，判早了会把下一段
+            // 掐死（判据：第一段不被清）。1 秒内没有新帧才认这是真收场。
+            let mut idle_since: Option<std::time::Instant> = None;
             loop {
                 Timer::after(Duration::from_millis(16)).await;
-                let alive = this
-                    .update(cx, |this, _| this.stream_for == Some(id))
-                    .unwrap_or(false);
-                if !alive {
+                // 这一轮在不在等数据：唯一口径是 UI 的 `streaming`（发送置真、
+                // 结算置假），每 16ms 抄给读流任务一次 —— `stream_watch` 的上限靠
+                // 这一行才有输入。两件事一起读，不住这个循环里再 update 一次。
+                let Some(streaming) = this
+                    .update(cx, |this, _| {
+                        (this.stream_for == Some(id)).then_some(this.streaming)
+                    })
+                    .unwrap_or(None)
+                else {
                     break;
+                };
+                // 新一轮开张：静默计时与「快照说空闲」**从这一该重新算**。
+                // 这两个变量都是上一轮/上一段空闲期的残值（`reset_round` 清了状态机里的
+                // `idle_snapshot`，但循环里这份局部副本没人清）—— 不清就抢跑：真机
+                // 抓到过静默 13.9s 的旧残值让看门狗在发送**9ms 后**就判「本轮已收场」（坑 244）。
+                if streaming && !was_streaming {
+                    last_change = std::time::Instant::now();
+                    idle_snapshot = false;
+                    idle_since = None;
                 }
+                was_streaming = streaming;
+                live.set_expecting(streaming);
                 // 每 60 秒一行性能账：帧数 / 去重命中 / 工具卡内存。静止时也打 ——
                 // 「一帧都没有」本身就是证据（没流量 vs 有流量要能分辨）。
                 if last_perf_log.elapsed() >= Duration::from_secs(60) {
                     let stats = live.stats();
+                    // 帧类型直方图（Diagnostic，取走后清空）：「吃了 20 帧」分不清
+                    // 「引擎没发正文帧」与「发了但被 reducer 丢掉」，两者修法不同（坑 242）。
+                    let types = live.take_frame_types();
+                    let histogram = if types.is_empty() {
+                        "无".to_string()
+                    } else {
+                        types
+                            .iter()
+                            .take(6)
+                            .map(|(name, n)| format!("{name}:{n}"))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    };
+                    let dropped = format!(
+                        "会话身份 {} / 旧轮 {}",
+                        stats.session_dropped, stats.round_dropped
+                    );
                     log::info!(
-                        "PERF SSE 会话 {id} · 60s 帧 {}（去重 {}）· 工具卡 {} 张 / {} 字节（截断 {}）· 嵌套 {} 个 / {} 字节",
+                        "PERF SSE 会话 {id} · 60s 帧 {}（去重 {}）· 类型 {histogram} · 丢弃 {dropped} · 工具卡 {} 张 / {} 字节（截断 {}）· 嵌套 {} 个 / {} 字节",
                         stats.frames,
                         stats.dupes_dropped,
                         stats.tool_runs,
@@ -5474,11 +5543,12 @@ impl Desktop {
                             // 引擎若已落库回复，历史版会把它画出来；没有回复历史也是干净的。
                             // 真·卡死（见过 run 之后又没了）：保持报错 + 红条。
                             // 阈值：秒回只需短短确认（2s），真卡死给模型充分时间（8s）。
-                            let watchdog_after = if ever_saw_run {
-                                Duration::from_secs(8)
-                            } else {
-                                Duration::from_secs(2)
-                            };
+                            // 还有一条同样算「不能说已收场」：**我们自己的提交回执还没回来**
+                            // （`retry.in_flight`）—— 引擎已经把回答染完了、只差一张回执
+                            // （2026-12-06 真机：回执晚几秒，看门狗把刚画好的回答整段清掉）
+                            let in_flight = this.retry.in_flight();
+                            let watchdog_after =
+                                crate::stream_watch::settle_after(ever_saw_run, in_flight);
                             if this.streaming && this.link.is_online() && idle_snapshot
                                 && last_change.elapsed() > watchdog_after
                             {
@@ -5490,7 +5560,10 @@ impl Desktop {
                                 if !ever_saw_run {
                                     this.flush_outbox(cx);
                                     reload = true;
-                                    log::info!("看门狗：从没见过 run（秒回场景），按「本轮已收场」重拉历史");
+                                    log::info!(
+                                        "看门狗：从没见过 run（秒回场景），按「本轮已收场」重拉历史（静默 {:.1}s · 回执在路上={in_flight}）",
+                                        last_change.elapsed().as_secs_f64()
+                                    );
                                 } else if !this.user_stopped {
                                     log::warn!("这一轮没有跑起来（引擎那边没有正在生成的消息）");
                                     crate::sound::chime(
@@ -5505,6 +5578,11 @@ impl Desktop {
                         };
                         last_change = std::time::Instant::now();
                         idle_snapshot = drained.state.idle_snapshot;
+                        if idle_snapshot {
+                            idle_since.get_or_insert_with(std::time::Instant::now);
+                        } else {
+                            idle_since = None;
+                        }
                         if drained.state.run.is_some() {
                             ever_saw_run = true;
                         }
@@ -5629,8 +5707,14 @@ impl Desktop {
                         // 判据：还在等这一轮 + 快照已 idle（run / generation 都不在）+ 从没见过 run
                         // + 本地已经有回复内容（live 定稿气泡或历史里末条 assistant）→
                         // 立即按「本轮收场」结算并重拉历史（引擎已落库，历史版会画出来）。
+                        // 缓冲 1 秒（`坑.md` 245）：`idle_snapshot` 现在也会由事件重算，
+                        // `message_end` 一到就是「没 run、没未定稿消息」—— 直接收场会把
+                        // onYield 的第二段掐死。1 秒内没有新帧才认这一轮真的完了。
+                        let idle_quiet = idle_since
+                            .is_some_and(|t| t.elapsed() >= Duration::from_secs(1));
                         if this.streaming
                             && idle_snapshot
+                            && idle_quiet
                             && !ever_saw_run
                             && !this.user_stopped
                             && (this.live_messages.iter().any(|m| !m.text().trim().is_empty())

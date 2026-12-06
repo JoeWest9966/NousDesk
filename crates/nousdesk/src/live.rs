@@ -98,6 +98,16 @@ struct LiveState {
     frames: u64,
     /// 去重窗口里命中了几帧（同一份提交重放 = 逐字节相同的帧，#156）。
     dupes: u64,
+    /// 这一分钟吃过**哪些**帧（`type_name` → 次数）。`PERF` 打一行后清空。
+    ///
+    /// 为什么非有不可：只记总数分不清「引擎没发正文帧」和「发了但被丢掉」——
+    /// 前者是引擎/连接的问题，后者是客户端的 reducer 问题，修法完全不同（坑 242）。
+    frame_types: HashMap<String, u64>,
+    /// 因信封身份对不上而丢掉的帧数（累计）。
+    dropped_session: u64,
+    /// 因 round 对不上而丢掉的帧数（累计）。理论上恒为 0（与 `state.round` 同锁），
+    /// 一旦不是 0 就说明有第二条写 `round` 的路。
+    dropped_round: u64,
     /// 有界去重窗口（Desk-A11：重复帧按 durable id 锚去重）。
     dedup: Dedup,
     /// 有没有新变化，UI 取走之后清掉。
@@ -114,6 +124,13 @@ struct LiveState {
     /// 全量历史（都按 durable id 在 UI 侧幂等合并）。只在有变化时交给 UI。
     pending_history: Vec<Entry>,
     history_dirty: bool,
+    /// 这一轮**在等数据**（发出去了、还没结算）。读流任务唯一的上限输入
+    /// （`stream_watch::frame_wait`）。
+    ///
+    /// 谁写：`reset_round()`（置真，发送那一刻）与 `app.rs` 的 16ms 循环
+    /// （每帧抄一次 `streaming`，结算后置假）。为什么不让读流任务自己判断：
+    /// 它手上没有 UI 的 `streaming`，而「这一轮发出去没有」只有 UI 知道。
+    expecting: bool,
 }
 
 /// 一次工具调用的完整现场（Desk-A2 #81 时间线：按 durable callId 幂等归账）。
@@ -515,6 +532,12 @@ impl Live {
         let mut state = self.0.lock().unwrap();
         state.round += 1;
         state.state = SessionState::new(state.round);
+        // 新一轮 = 从这一刻开始**等数据**（`stream_watch::frame_wait` 的短上限）。
+        // 注意 `SessionState::new` 会把 `idle_snapshot` 清成 false：连接时那帧快照的
+        // 「此刻没有生成」不能拿来给这一轮收尾（发了就可能有 run 了）。所以那一轮
+        // 真的一帧都不来时，唯一能救的路是读流侧超时重连拿**新**快照 —— 这里
+        // 就是那个判据的起点（2026-12-06 会话 139294 卡 16 分钟的那次）。
+        state.expecting = true;
         state.tools.clear();
         state.tools_dirty = false;
         // `#79`：**重拉请求必须清**。它是「上一条流」里某帧的身份（`sessionId` + `seq`），
@@ -527,6 +550,17 @@ impl Live {
         // 换一轮不清时间：目录按天分组靠它，清了会闪回「更早」。
         // 也不清 `snapshot`：它是**最近一次权威基线**，清掉只会让读它的人（状态机）
         // 看不到任何事实。新一轮的 run 由随后的帧 + 下一次快照校正。
+    }
+
+    /// 这一轮在不在等数据：**唯一的写入方**是 `reset_round`（置真）与 `app.rs`
+    /// 的 16ms 循环（抄 `streaming`，结算后置假）。读流任务只读（`expecting`）。
+    pub fn set_expecting(&self, on: bool) {
+        self.0.lock().unwrap().expecting = on;
+    }
+
+    /// 这一轮在不在等数据（读流任务每取一帧之前问一次）。
+    pub fn expecting(&self) -> bool {
+        self.0.lock().unwrap().expecting
     }
 
     /// 这两份 `Live` 是不是**同一轮**（每次 `send()` 都会换一个新的）。
@@ -551,11 +585,17 @@ impl Live {
         if let Some(bound) = state.session
             && frame.session_id().is_some_and(|session| session != bound)
         {
-            log::debug!(
-                "不属于当前会话的帧（session {:?} != {bound}，type={}）：丢弃",
-                frame.session_id(),
-                frame.event.type_name()
-            );
+            // 整条流一个字都不动时，用户看到的就是「不回复」—— 这条不是噪音，
+            // 前 3 条 + 每 100 条打一行 warn，够定位又不刷屏（坑 242）。
+            state.dropped_session += 1;
+            if state.dropped_session <= 3 || state.dropped_session % 100 == 0 {
+                log::warn!(
+                    "不属于当前会话的帧（session {:?} != {bound}，type={}，累计 {}）：丢弃",
+                    frame.session_id(),
+                    frame.event.type_name(),
+                    state.dropped_session
+                );
+            }
             return;
         }
         // 去重 / 重拉判定 / 搬运都在 `ingest_keyed`（`ingest` 裸事件那条共用）。
@@ -590,6 +630,10 @@ impl Live {
         // 帧计数只记增量（快照是基线，不是流上的帧）。
         if !frame.is_snapshot() {
             state.frames += 1;
+            *state
+                .frame_types
+                .entry(frame.event.type_name().to_string())
+                .or_insert(0) += 1;
         }
         // Desk-A8（#87）：`usage_changed` 只驱动软失效（`usage_dirty`），**不重连** ——
         // 它虽落在 `usage_` 关键族里，但账单屏软失效就够了，重连一次几十 KB 不值。
@@ -667,6 +711,18 @@ impl Live {
         touched
     }
 
+    /// 取走「这段时间吃过哪些帧」的直方图（次数降序），并清空。
+    ///
+    /// 与 [`Self::stats`] 分开：那份是累计账，这份按 60 秒窗口滚动，
+    /// 才能看出「窗口里突然没有正文帧了」这一刻发生了什么（坑 242）。
+    pub fn take_frame_types(&self) -> Vec<(String, u64)> {
+        let mut state = self.0.lock().unwrap();
+        let taken = std::mem::take(&mut state.frame_types);
+        let mut out: Vec<(String, u64)> = taken.into_iter().collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        out
+    }
+
     /// Desk-A11 的性能账（判据：60 秒工具持续输出下记录帧数 / 内存）。
     /// 只读不取走 —— 每 60 秒打一行日志用，不触发任何请求。
     pub fn stats(&self) -> LiveStats {
@@ -674,6 +730,8 @@ impl Live {
         LiveStats {
             frames: state.frames,
             dupes_dropped: state.dupes,
+            session_dropped: state.dropped_session,
+            round_dropped: state.dropped_round,
             tool_runs: state.tools.iter().filter(|run| !run.is_nested()).count(),
             tool_bytes: state
                 .tools
@@ -849,6 +907,10 @@ pub struct LiveStats {
     pub frames: u64,
     /// 去重窗口命中的重复帧数。
     pub dupes_dropped: u64,
+    /// 信封 `sessionId` 对不上而丢掉的帧数（诊断）。
+    pub session_dropped: u64,
+    /// round 对不上而丢掉的帧数（诊断，理论上恒为 0）。
+    pub round_dropped: u64,
     /// 这一轮攒了几张工具卡。
     pub tool_runs: usize,
     /// 工具卡正文总字节（内存上限在 `MAX_TOOL_OUTPUT`）。
@@ -1028,6 +1090,11 @@ fn ingest_into(state: &mut LiveState, event: &SseEvent, envelope: Envelope) {
                 state.pending_history.push(entry_of_kind(entry));
                 state.history_dirty = true;
                 state.dirty = true;
+            }
+            // 老轮的迟到事件由 reducer 那只 guard 挡；这里把「挡了几条」也记下来 ——
+            // 挡太多就是「帧全到、界面不动」的形状，日志里得看得见（坑 242）。
+            if state.round != state.state.round() {
+                state.dropped_round += 1;
             }
             if state.state.apply_event(event, state.round) {
                 state.dirty = true;
@@ -1869,6 +1936,42 @@ mod tests {
         assert!(live.take_resync().is_none(), "换轮之后不该还挂着上一条流的请求");
     }
 
+    /// 2026-12-06（会话 139294，回复在库里、界面卡了 16 分钟）：
+    /// `reset_round()` 之后**不能再拿**连接时那帧快照的「idle」结论给这一轮收尾。
+    /// `SessionState::new` 把它清成 false 是有意的（发出去了就可能有 run 了）；
+    /// 代价是「这一轮一帧都不来」时看门狗永不点火 —— 救场的是读流侧的静默超时，
+    /// 而它唯一的输入就是这里钉住的 `expecting`。
+    #[test]
+    fn 换轮之后在等数据_但上一份快照的_idle_不再算数() {
+        let live = Live::new();
+        // 连着（还没发）：快照说「此刻没在生成」。
+        feed(&live, snapshot(None, vec![], vec![]), 1);
+        assert!(live.drain().expect("快照算一次变化").state.idle_snapshot);
+        assert!(!live.expecting(), "没在等数据时不许催读流");
+
+        // 发出去 → 新一轮：从这一刻起在等数据。
+        live.reset_round();
+        assert!(live.expecting(), "发送那一刻起就是在等数据");
+
+        // 之后的第一次 drain：上一份快照的 idle 结论**不许**驮给这一轮。
+        feed(
+            &live,
+            SseEvent::Other {
+                type_name: "usage_changed".into(),
+                payload: serde_json::json!({}),
+            },
+            2,
+        );
+        assert!(
+            !live.drain().expect("有变化就该给").state.idle_snapshot,
+            "换轮之后没有权威快照：这就是为什么不能只靠「快照已 idle」的看门狗"
+        );
+
+        // 结算（app 侧把 `streaming` 抄下来）之后，读流任务回到长上限。
+        live.set_expecting(false);
+        assert!(!live.expecting());
+    }
+
     /// 老引擎一帧都不带信封：`ingest` 这条路照样工作（不许因为缺 `seq` 就罢工）。
     #[test]
     fn 没有信封的老帧照样工作() {
@@ -2634,7 +2737,40 @@ mod tests {
             },
         ));
         assert_eq!(live.stats().frames, before, "信封说是别的会话 → 照旧丢");
+        assert_eq!(
+            live.stats().session_dropped,
+            1,
+            "丢掉要记账：界面一个字不动时，日志里得看得见是身份挡的（坑 242）"
+        );
         assert!(live.drain().is_none(), "丢掉之后没有新变化");
+    }
+
+    /// 坑 242 的诊断：光有「吃了 N 帧」分不清「引擎没发正文帧」与「发了但被丢掉」——
+    /// 前者改连接，后者改 reducer。直方图按 60 秒窗口滚动（`take` 后清空）。
+    #[test]
+    fn 帧类型直方图按窗口滚动() {
+        let live = Live::new();
+        live.ingest(&assistant_start());
+        live.ingest(&text_delta(0, "半"));
+        live.ingest(&text_delta(1, "句"));
+        assert_eq!(
+            live.take_frame_types(),
+            vec![
+                ("message_update".to_string(), 2),
+                ("message_start".to_string(), 1)
+            ],
+            "按次数降序"
+        );
+        assert!(
+            live.take_frame_types().is_empty(),
+            "取走后清空：下一个 60 秒窗口从零数"
+        );
+        live.ingest(&text_delta(2, "再"));
+        assert_eq!(
+            live.take_frame_types(),
+            vec![("message_update".to_string(), 1)]
+        );
+        assert_eq!(live.stats().frames, 4, "`stats` 是累计账，不随窗口清");
     }
 
     /// 矩阵 16（#91）：group commit 合帧可以**跨提交**（`seqFrom` = 第一条，`seq` = 最后一条）。

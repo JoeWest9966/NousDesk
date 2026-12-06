@@ -97,6 +97,7 @@ mod search;
 mod session_nav;
 mod stop_state;
 mod session_state;
+mod stream_watch;
 mod compaction_state;
 mod compaction_ui;
 mod commands;
@@ -161,7 +162,8 @@ fn init_log() {
                 return;
             }
             let line = format!(
-                "[{}] {} ({})\n",
+                "[{}] [{}] {} ({})\n",
+                stamp(chrono::Local::now()),
                 record.level(),
                 record.args(),
                 record.target()
@@ -190,6 +192,14 @@ fn init_log() {
         also_console: cfg!(debug_assertions),
     }));
     log::set_max_level(log::LevelFilter::Info);
+}
+
+/// 日志行的时间戳：`18:52:13.123`（本地时区，毫秒）。
+///
+/// 为什么非有不可：排查「帧到了 / 看门狗判收场」这类抢跑，秒级不够 —— 两件事
+/// 常常只差几十毫秒，没时间戳就只能猜谁先到（坑 243 的最后一环就是卡在这里）。
+fn stamp(now: chrono::DateTime<chrono::Local>) -> String {
+    now.format("%H:%M:%S%.3f").to_string()
 }
 
 /// 打开日志文件。拿不到目录、没权限 → None：日志丢了也不能拦住启动。
@@ -342,4 +352,20 @@ fn main() {
             })
             .expect("Failed to open window");
         });
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    /// 毫秒必须真的在：秒级时间戳对不齐「帧到了」与「看门狗判收场」之间那几十毫秒
+    /// （坑 243 的最后一环就是卡在这里，只能猜谁先到）。
+    #[test]
+    fn 时间戳带毫秒且是本地时分秒() {
+        let text = super::stamp(chrono::Local::now());
+        assert_eq!(text.len(), 12, "HH:MM:SS.mmm 恰好 12 个字符，拿到 {text}");
+        assert_eq!(text.as_bytes()[2], b':');
+        assert_eq!(text.as_bytes()[5], b':');
+        assert_eq!(text.as_bytes()[8], b'.', "第 9 位是毫秒前的小数点");
+        let ms: u32 = text[9..].parse().expect("毫秒是三位数字");
+        assert!(ms < 1000, "毫秒不会超过 999，拿到 {ms}");
+    }
 }
