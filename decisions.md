@@ -4214,3 +4214,20 @@ GitHub 的这个功能**只认 PR**（把 PR 标题按 label 分组）。我们�
 但必须保证 tick ≪ `WAIT_FRAME_LIMIT`（单测钉了 `SILENCE_TICK * 5 <= WAIT_FRAME_LIMIT`）。
 ② `stream.next()` 每秒被重建一次：现在这条流的缓冲在 `bytes_stream` 里、不在 future 里，
 所以取消是安全的；换 SSE 实现（自带跨 poll 状态的）前先确认取消语义。
+
+## 2026-12-06 · 正文气泡由 `message_update` 开，不由 `message_start` 开
+
+**背景**：部署引擎（0.1.52 / build d620bd60）**只发 `role: "user"` 的 `message_start`**，
+assistant 那条一帧都不发。旧 reducer 在 `message_update` 上找不到可写气泡就丢帧，
+于是整轮流式正文一个字都不显示，收场还得靠看门狗抢跑后重拉历史（`坑.md` 247）。
+`wire.md` 只写了「user/system 也发」，从没保证 assistant 先到。
+
+**决定**：`message_update` 是正文的第一手事实 —— 没有未定稿气泡就现开一个。
+`message_start(role != assistant)` 仍然不开气泡（那是用户自己那句，历史由 `entry_appended` 管）。
+看门狗的静默改按**最后一帧到手**（`Live::silence()`）计时，不按 `drain` 是否有交付：
+「帧在来但没东西可画」不是静默。
+
+**反悔点**：① 引擎哪天补发 assistant 的 `message_start`，这条现开的逻辑要保留（幂等、
+只是少走一次分支），别删 —— 删了又回到「引擎不发就没有正文」。② `silence()` 只看帧到没到，
+不看帧有没有意义；若将来出现「引擎每 50ms 发一帧垃圾帧」的长连接，看门狗会失效 ——
+那时要加「有意义帧」的判据，别把 `silence` 改成 `drain`。
