@@ -98,6 +98,12 @@ struct LiveState {
     frames: u64,
     /// 去重窗口里命中了几帧（同一份提交重放 = 逐字节相同的帧，#156）。
     dupes: u64,
+    /// 吃进几帧快照（基线 + 引擎在轮内补的「run 离场」那一帧，Nous#170）。
+    ///
+    /// 为什么单独记：`frames` / `frame_types` 都**排除快照**（它是替换基线），于是
+    /// 「引擎到底补没补那帧终态」在 PERF 里看不出来 —— 2026-12-06 部署引擎补帧后
+    /// 客户端仍按 2 秒看门狗收场，光看日志分不清「引擎没发」和「发了客户端没吃」。
+    snapshots: u64,
     /// 这一分钟吃过**哪些**帧（`type_name` → 次数）。`PERF` 打一行后清空。
     ///
     /// 为什么非有不可：只记总数分不清「引擎没发正文帧」和「发了但被丢掉」——
@@ -124,6 +130,13 @@ struct LiveState {
     /// 全量历史（都按 durable id 在 UI 侧幂等合并）。只在有变化时交给 UI。
     pending_history: Vec<Entry>,
     history_dirty: bool,
+    /// 最近一次**收到帧**的时刻（不论吃下还是丢掉）。
+    ///
+    /// 与「最近一次 `drain` 交付」是两件事：帧到了但状态没变（重复帧、
+    /// 用户消息的 `message_start`、看不懂但无害的帧）时 `dirty` 不置位，
+    /// `drain` 就是空的 —— 拿它当「静默」会在一轮流式正文正爽时判收场
+    /// （2026-12-06 真机：帧 2→8 一直在来，`看门狗` 却在 2.0 秒抢跑）。
+    last_frame: Option<std::time::Instant>,
     /// 这一轮**在等数据**（发出去了、还没结算）。读流任务唯一的上限输入
     /// （`stream_watch::frame_wait`）。
     ///
@@ -574,6 +587,8 @@ impl Live {
     /// tokio 侧：吃一帧 SSE（事件体 + 信封）。**不许在这里碰 UI。**
     pub fn ingest_frame(&self, frame: &nous_engine::Frame) {
         let mut state = self.0.lock().unwrap();
+        // 「线上还有东西来」的证据：进门就记，不管后面吃不吃得下。
+        state.last_frame = Some(std::time::Instant::now());
         // 切会话之后旧会话的回包（重连竞态 / 重放帧）：身份对不上就整条丢弃。
         //
         // **「没有信封」不是「别的会话」**：老引擎（0.1.45 一类，contract 1）一帧都不带
@@ -627,8 +642,10 @@ impl Live {
                 return;
             }
         }
-        // 帧计数只记增量（快照是基线，不是流上的帧）。
-        if !frame.is_snapshot() {
+        // 帧计数只记增量（快照是基线，不是流上的帧）；快照另有自己的账。
+        if frame.is_snapshot() {
+            state.snapshots += 1;
+        } else {
             state.frames += 1;
             *state
                 .frame_types
@@ -656,6 +673,28 @@ impl Live {
             return;
         }
         ingest_into(state, &frame.event, frame.envelope);
+        // 引擎在轮内补的那帧快照（`run` 离场那一刻，`wire.md`「轮内终态信号」）
+        // —— 这是「这一轮真的完了」的权威信号。只在这一轮还在等数据时记一行：
+        // 订阅首帧、重连快照都别刷屏。
+        if frame.is_snapshot() && state.expecting && state.state.idle_snapshot {
+            log::info!(
+                "引擎补帧：轮内快照，run 已离场（会话 {:?} seq {:?}）：这一轮该收场了",
+                frame.session_id(),
+                frame.seq()
+            );
+        }
+    }
+
+    /// 距离**上一帧到手**过了多久（一帧都没收到过 = `None`）。
+    ///
+    /// UI 看门狗用它判「这一轮是不是真的静了」：`drain` 有没有交付不算数 ——
+    /// 帧在来就说明引擎在跑，哪怕这一拍没有可画的东西。
+    pub fn silence(&self) -> Option<std::time::Duration> {
+        self.0
+            .lock()
+            .unwrap()
+            .last_frame
+            .map(|at| at.elapsed())
     }
 
     /// 取走那条重拉请求（读流那只 tokio 任务用：它决定断开重连，取走之后不重复触发）。
@@ -729,6 +768,7 @@ impl Live {
         let state = self.0.lock().unwrap();
         LiveStats {
             frames: state.frames,
+            snapshots: state.snapshots,
             dupes_dropped: state.dupes,
             session_dropped: state.dropped_session,
             round_dropped: state.dropped_round,
@@ -760,6 +800,7 @@ impl Live {
     #[cfg_attr(not(test), expect(dead_code, reason = "裸事件入口：生产走 ingest_frame，单测用这条"))]
     pub fn ingest(&self, event: &SseEvent) {
         let mut state = self.0.lock().unwrap();
+        state.last_frame = Some(std::time::Instant::now());
         let frame = nous_engine::Frame::new(event.clone());
         self.ingest_keyed(&mut state, &frame);
     }
@@ -905,6 +946,8 @@ pub struct Drained {
 pub struct LiveStats {
     /// 吃进的增量帧数（快照除外）。
     pub frames: u64,
+    /// 吃进的快照帧数（首帧基线 + 引擎轮内补的「run 离场」帧）。
+    pub snapshots: u64,
     /// 去重窗口命中的重复帧数。
     pub dupes_dropped: u64,
     /// 信封 `sessionId` 对不上而丢掉的帧数（诊断）。
@@ -1727,6 +1770,47 @@ mod tests {
         assert!(d.state.idle_snapshot);
         assert!(d.state.open_message().is_none());
         assert!(!d.notices.run_settled);
+    }
+
+    #[test]
+    fn 快照单独记账_不进增量帧数() {
+        let live = Live::new();
+        live.ingest(&snapshot(None, vec![], vec![]));
+        live.ingest(&snapshot(None, vec![], vec![]));
+        let stats = live.stats();
+        assert_eq!(
+            stats.snapshots, 2,
+            "快照要有自己的计数 —— 引擎补没补「run 离场」那一帧，PERF 得看得出来"
+        );
+        assert_eq!(stats.frames, 0, "快照是替换基线，不算流上的增量帧");
+    }
+
+    /// 「静了多久」按**最后一帧到手**算：帧在来就说明引擎在跑，哪怕这一拍没有
+    /// 可画的东西（2026-12-06 真机：帧 2→8 一路在来，看门狗却在 2.0 秒抢跑）。
+    #[test]
+    fn 静默按最后一帧算不是按交付算() {
+        let live = Live::new();
+        assert!(live.silence().is_none(), "一帧都没来过：没有「静默」可言");
+
+        live.ingest(&assistant_start());
+        let _ = live.drain();
+        assert!(
+            live.silence().unwrap() < std::time::Duration::from_secs(2),
+            "刚吃完一帧：静默要接近零"
+        );
+
+        // 用户消息的 `message_start`：吃进去了但不产交付（不该开助手气泡）。
+        live.ingest(&SseEvent::MessageStart {
+            message: Some(nous_engine::sse::RoleMessage {
+                role: Some("user".into()),
+            }),
+            message_id: None,
+        });
+        assert!(live.drain().is_none(), "这一帧本来就不该产交付");
+        assert!(
+            live.silence().unwrap() < std::time::Duration::from_millis(100),
+            "交付是空的，但线上明明有帧：静默必须被重置，否则看门狗会在正文流里抢跑"
+        );
     }
 
     #[test]

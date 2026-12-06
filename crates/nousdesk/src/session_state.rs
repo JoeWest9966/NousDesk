@@ -521,8 +521,17 @@ impl SessionState {
                 }
             }
             SseEvent::MessageUpdate { changes, .. } => {
+                // 正文的第一手事实是 `message_update`，不是 `message_start`：
+                // 部署引擎（0.1.52 / build d620bd60）**只发 `role: "user"` 的
+                // `message_start`**，assistant 那条一帧都不发（`wire.md` 只说
+                // 「user/system 也发」，没保证 assistant 先到）。所以没有可写的
+                // 气泡就现开一个 —— 旧写法在这里 `return false`，于是每帧正文都被
+                // 丢掉：界面全程没有流式正文，`idle_snapshot` 从第一拍就是 true，
+                // 看门狗 2 秒抢跑，回答只能等收场后重拉历史才出现（2026-12-06 真机）。
+                if self.messages.last().is_none_or(|m| m.finalized) {
+                    self.messages.push(MessageState::default());
+                }
                 let Some(message) = self.messages.last_mut() else {
-                    log::debug!("message_update 早于 message_start（丢弃）");
                     return false;
                 };
                 for change in changes {
@@ -984,6 +993,32 @@ mod tests {
                 delta: delta.into(),
             }],
         }
+    }
+
+    /// 部署引擎只发 `role: "user"` 的 `message_start`：正文第一帧就必须开口，
+    /// 否则这一轮流式正文全丢（2026-12-06 真机，见 `message_update` 那段的注释）。
+    #[test]
+    fn 没有_assistant_message_start_也能开口() {
+        let mut state = SessionState::new(1);
+        // 真机帧序：message_start(role=user) → entry_appended → message_update…
+        assert!(!state.apply_event(
+            &SseEvent::MessageStart {
+                message: Some(nous_engine::sse::RoleMessage {
+                    role: Some("user".into()),
+                }),
+                message_id: None,
+            },
+            1
+        ));
+        assert!(state.messages.is_empty(), "user 的 message_start 不开助手气泡");
+        assert!(
+            state.apply_event(&text_delta(0, "你好"), 1),
+            "正文第一帧必须收下 —— 丢了就等于这一轮没有流式正文"
+        );
+        assert_eq!(state.open_message().unwrap().text(), "你好");
+        assert!(!state.idle_snapshot, "正在写的这一轮不算收场");
+        assert!(state.apply_event(&assistant_end("e9"), 1));
+        assert!(state.idle_snapshot, "message_end 之后才算收场");
     }
 
     /// 坑 245：一轮之内引擎不再发快照，`idle_snapshot` 只在 `apply_snapshot` 里算就
