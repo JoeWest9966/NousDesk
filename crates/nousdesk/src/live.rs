@@ -667,10 +667,18 @@ impl Live {
         // 引擎在轮内补的那帧快照（`run` 离场那一刻，Nous#170 / `wire.md`「轮内终态信号」）
         // —— 这是「这一轮真的完了」的权威信号。只在这一轮还在等数据时记一行：
         // 订阅首帧、重连快照都别刷屏。
-        if frame.is_snapshot() && state.expecting && state.state.idle_snapshot {
+        // 诊断（临时，一次验收后删）：把「这一轮到底收到什么、按什么时刻」钉死到毫秒。
+        if frame.is_snapshot() {
             log::info!(
-                "引擎补帧：轮内快照，run 已离场（会话 {:?} seq {:?}）：这一轮该收场了",
-                frame.session_id(),
+                "快照到达：seq {:?} 空闲={} 在等={}",
+                frame.seq(),
+                state.state.idle_snapshot,
+                state.expecting
+            );
+        } else if state.expecting {
+            log::info!(
+                "帧 {} seq {:?}（在等）",
+                frame.event.type_name(),
                 frame.seq()
             );
         }
