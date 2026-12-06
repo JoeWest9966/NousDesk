@@ -98,6 +98,12 @@ struct LiveState {
     frames: u64,
     /// 去重窗口里命中了几帧（同一份提交重放 = 逐字节相同的帧，#156）。
     dupes: u64,
+    /// 吃进几帧快照（基线 + 引擎在轮内补的「run 离场」那一帧，Nous#170）。
+    ///
+    /// 为什么单独记：`frames` / `frame_types` 都**排除快照**（它是替换基线），于是
+    /// 「引擎到底补没补那帧终态」在 PERF 里看不出来 —— 2026-12-06 部署引擎补帧后
+    /// 客户端仍按 2 秒看门狗收场，光看日志分不清「引擎没发」和「发了客户端没吃」。
+    snapshots: u64,
     /// 这一分钟吃过**哪些**帧（`type_name` → 次数）。`PERF` 打一行后清空。
     ///
     /// 为什么非有不可：只记总数分不清「引擎没发正文帧」和「发了但被丢掉」——
@@ -627,8 +633,10 @@ impl Live {
                 return;
             }
         }
-        // 帧计数只记增量（快照是基线，不是流上的帧）。
-        if !frame.is_snapshot() {
+        // 帧计数只记增量（快照是基线，不是流上的帧）；快照另有自己的账。
+        if frame.is_snapshot() {
+            state.snapshots += 1;
+        } else {
             state.frames += 1;
             *state
                 .frame_types
@@ -656,6 +664,16 @@ impl Live {
             return;
         }
         ingest_into(state, &frame.event, frame.envelope);
+        // 引擎在轮内补的那帧快照（`run` 离场那一刻，Nous#170 / `wire.md`「轮内终态信号」）
+        // —— 这是「这一轮真的完了」的权威信号。只在这一轮还在等数据时记一行：
+        // 订阅首帧、重连快照都别刷屏。
+        if frame.is_snapshot() && state.expecting && state.state.idle_snapshot {
+            log::info!(
+                "引擎补帧：轮内快照，run 已离场（会话 {:?} seq {:?}）：这一轮该收场了",
+                frame.session_id(),
+                frame.seq()
+            );
+        }
     }
 
     /// 取走那条重拉请求（读流那只 tokio 任务用：它决定断开重连，取走之后不重复触发）。
@@ -729,6 +747,7 @@ impl Live {
         let state = self.0.lock().unwrap();
         LiveStats {
             frames: state.frames,
+            snapshots: state.snapshots,
             dupes_dropped: state.dupes,
             session_dropped: state.dropped_session,
             round_dropped: state.dropped_round,
@@ -905,6 +924,8 @@ pub struct Drained {
 pub struct LiveStats {
     /// 吃进的增量帧数（快照除外）。
     pub frames: u64,
+    /// 吃进的快照帧数（首帧基线 + 引擎轮内补的「run 离场」帧）。
+    pub snapshots: u64,
     /// 去重窗口命中的重复帧数。
     pub dupes_dropped: u64,
     /// 信封 `sessionId` 对不上而丢掉的帧数（诊断）。
@@ -1727,6 +1748,19 @@ mod tests {
         assert!(d.state.idle_snapshot);
         assert!(d.state.open_message().is_none());
         assert!(!d.notices.run_settled);
+    }
+
+    #[test]
+    fn 快照单独记账_不进增量帧数() {
+        let live = Live::new();
+        live.ingest(&snapshot(None, vec![], vec![]));
+        live.ingest(&snapshot(None, vec![], vec![]));
+        let stats = live.stats();
+        assert_eq!(
+            stats.snapshots, 2,
+            "快照要有自己的计数 —— 引擎补没补「run 离场」那一帧，PERF 得看得出来"
+        );
+        assert_eq!(stats.frames, 0, "快照是替换基线，不算流上的增量帧");
     }
 
     #[test]

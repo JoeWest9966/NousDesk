@@ -5533,9 +5533,10 @@ impl Desktop {
                         stats.session_dropped, stats.round_dropped
                     );
                     log::info!(
-                        "PERF SSE 会话 {id} · 60s 帧 {}（去重 {}）· 类型 {histogram} · 丢弃 {dropped} · 工具卡 {} 张 / {} 字节（截断 {}）· 嵌套 {} 个 / {} 字节",
+                        "PERF SSE 会话 {id} · 60s 帧 {}（去重 {}）· 快照 {} · 类型 {histogram} · 丢弃 {dropped} · 工具卡 {} 张 / {} 字节（截断 {}）· 嵌套 {} 个 / {} 字节",
                         stats.frames,
                         stats.dupes_dropped,
+                        stats.snapshots,
                         stats.tool_runs,
                         stats.tool_bytes,
                         stats.truncated,
