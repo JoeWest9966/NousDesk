@@ -5460,6 +5460,10 @@ impl Desktop {
             let mut ever_saw_run = false;
             // Desk-A11（#90）判据：60 秒工具持续输出下记录帧数 / 内存（可解释的测量）。
             let mut last_perf_log = std::time::Instant::now();
+            // 上一拍 `streaming` 是什么。**换轮检测**用（坑 244）：一轮刚开始的那一刻
+            // `last_change` / `idle_snapshot` 都还是上一段空闲期的残值 —— 不重置的话，
+            // 「上一段静默已经超过阈值」会让看门狗在发出那一刻的下一拍就判收场。
+            let mut was_streaming = false;
             loop {
                 Timer::after(Duration::from_millis(16)).await;
                 // 这一轮在不在等数据：唯一口径是 UI 的 `streaming`（发送置真、
@@ -5473,6 +5477,15 @@ impl Desktop {
                 else {
                     break;
                 };
+                // 新一轮开张：静默计时与「快照说空闲」**从这一该重新算**。
+                // 这两个变量都是上一轮/上一段空闲期的残值（`reset_round` 清了状态机里的
+                // `idle_snapshot`，但循环里这份局部副本没人清）—— 不清就抢跑：真机
+                // 抓到过静默 13.9s 的旧残值让看门狗在发送**9ms 后**就判「本轮已收场」（坑 244）。
+                if streaming && !was_streaming {
+                    last_change = std::time::Instant::now();
+                    idle_snapshot = false;
+                }
+                was_streaming = streaming;
                 live.set_expecting(streaming);
                 // 每 60 秒一行性能账：帧数 / 去重命中 / 工具卡内存。静止时也打 ——
                 // 「一帧都没有」本身就是证据（没流量 vs 有流量要能分辨）。
@@ -5529,11 +5542,8 @@ impl Desktop {
                             // （`retry.in_flight`）—— 引擎已经把回答染完了、只差一张回执
                             // （2026-12-06 真机：回执晚几秒，看门狗把刚画好的回答整段清掉）
                             let in_flight = this.retry.in_flight();
-                            let watchdog_after = if ever_saw_run || in_flight {
-                                Duration::from_secs(8)
-                            } else {
-                                Duration::from_secs(2)
-                            };
+                            let watchdog_after =
+                                crate::stream_watch::settle_after(ever_saw_run, in_flight);
                             if this.streaming && this.link.is_online() && idle_snapshot
                                 && last_change.elapsed() > watchdog_after
                             {

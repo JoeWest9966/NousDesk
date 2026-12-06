@@ -38,9 +38,23 @@ pub fn frame_wait(awaiting: bool) -> Duration {
     if awaiting { WAIT_FRAME_LIMIT } else { IDLE_LIMIT }
 }
 
+/// 「这一轮已收场」的静默阈值（UI 侧看门狗，与上面那条**读流上限分家**）。
+///
+/// 三个输入，两档数：
+/// - `saw_run`（见过 `run`）或 `in_flight`（我们自己的提交回执还在路上）→ 8 秒：
+///   这两件事都说明「引擎正忙 / 字可能已经在路上」，判早了会清掉刚画好的回答；
+/// - 都没见过 → 2 秒：订阅时就已经答完的秒回场景，短短确认一下就行。
+pub fn settle_after(saw_run: bool, in_flight: bool) -> Duration {
+    if saw_run || in_flight {
+        Duration::from_secs(8)
+    } else {
+        Duration::from_secs(2)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{IDLE_LIMIT, WAIT_FRAME_LIMIT, frame_wait};
+    use super::{IDLE_LIMIT, WAIT_FRAME_LIMIT, frame_wait, settle_after};
     use std::time::Duration;
 
     #[test]
@@ -61,5 +75,15 @@ mod tests {
     fn 短的那条一定比长的那条短() {
         assert!(WAIT_FRAME_LIMIT < IDLE_LIMIT);
         assert!(frame_wait(true) < frame_wait(false));
+    }
+
+    /// 收场看门狗的两档：见过 run / 回执在路上都走 8 秒；秒回才用 2 秒。
+    /// 真机教训（`坑.md` 244）：这档数本身没错，错的是「静默计时带着上一段的残值」。
+    #[test]
+    fn 收场看门狗按_见过run_与_回执在路上_分档() {
+        assert_eq!(settle_after(false, false), Duration::from_secs(2));
+        assert_eq!(settle_after(false, true), Duration::from_secs(8));
+        assert_eq!(settle_after(true, false), Duration::from_secs(8));
+        assert_eq!(settle_after(true, true), Duration::from_secs(8));
     }
 }
