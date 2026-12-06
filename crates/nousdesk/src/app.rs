@@ -5359,6 +5359,13 @@ impl Desktop {
                             match item {
                                 // 带信封的帧（`sessionId` + `seq`）。
                                 Ok(frame) => {
+                                    // 诊断（临时）：线上到手的每一帧先记一条，过滤之前。
+                                    log::info!(
+                                        "原始帧 {} seq {:?} session={:?}",
+                                        frame.event.type_name(),
+                                        frame.seq(),
+                                        frame.session_id()
+                                    );
                                     live.ingest_frame(&frame);
                                     // 取走（不是窥视）：重连之后不该被同一条请求再踢一次。
                                     if let Some(request) = live.take_resync() {
@@ -5487,6 +5494,7 @@ impl Desktop {
             // onYield 的续跑是「message_end 之后再 message_start」，判早了会把下一段
             // 掐死（判据：第一段不被清）。1 秒内没有新帧才认这是真收场。
             let mut idle_since: Option<std::time::Instant> = None;
+            let mut hb = std::time::Instant::now();
             loop {
                 Timer::after(Duration::from_millis(16)).await;
                 // 这一轮在不在等数据：唯一口径是 UI 的 `streaming`（发送置真、
@@ -5511,6 +5519,19 @@ impl Desktop {
                 }
                 was_streaming = streaming;
                 live.set_expecting(streaming);
+                // 诊断（临时）：这一轮里每 400ms 记一拍「静默多久 / 空闲 / 账上多少帧」，
+                // 看门狗为什么提前点火一看曲线就知道。
+                if streaming && hb.elapsed() >= Duration::from_millis(400) {
+                    let st = live.stats();
+                    log::info!(
+                        "回合心跳：静默 {:.2}s · 空闲={} · 帧 {} · 快照 {}",
+                        last_change.elapsed().as_secs_f64(),
+                        idle_snapshot,
+                        st.frames,
+                        st.snapshots
+                    );
+                    hb = std::time::Instant::now();
+                }
                 // 每 60 秒一行性能账：帧数 / 去重命中 / 工具卡内存。静止时也打 ——
                 // 「一帧都没有」本身就是证据（没流量 vs 有流量要能分辨）。
                 if last_perf_log.elapsed() >= Duration::from_secs(60) {
