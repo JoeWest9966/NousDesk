@@ -4622,6 +4622,46 @@ impl Desktop {
     ///
     /// **只在 `Link` 跃迁到 `Online` 的那一次调**（`link_up`）—— 不另起轮询，
     /// 不自己在在线状态里存第二份真相（Desk#62）。
+    /// 「秒回收场」（#80 补丁 / `坑.md` 245、248）：这一轮已经 idle 满一秒、从没见过
+    /// `run`、本地又有回复 → 按「本轮收场」结算并让调用方重拉历史。
+    ///
+    /// 判据为什么不写成「有新帧才判」：它等的是**时间**（静默满 1 秒），帧不来就永远
+    /// 轮不到它 —— 真机里看门狗（2 秒）以 1 秒之差先开火，收场从 1 秒变 2 秒。
+    /// 返回 `true` = 结算了（调用方负责 `reload`）。
+    fn settle_quiet(
+        &mut self,
+        idle_since: Option<std::time::Instant>,
+        ever_saw_run: bool,
+        idle_snapshot: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // 缓冲 1 秒（`坑.md` 245）：`idle_snapshot` 也会由事件重算，`message_end` 一到
+        // 就是「没 run、没未定稿消息」—— 直接收场会把 onYield 的第二段掐死。
+        let idle_quiet = idle_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(1));
+        let has_reply = self.live_messages.iter().any(|m| !m.text().trim().is_empty())
+            || self.entries.last().is_some_and(|e| {
+                e.kind == "pi.assistant" && e.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+            });
+        if !(self.streaming && idle_snapshot && idle_quiet && !ever_saw_run && !self.user_stopped
+            && has_reply)
+        {
+            return false;
+        }
+        self.streaming = false;
+        self.optimistic.clear();
+        self.live_messages.clear();
+        self.live_tools.clear();
+        self.sync_nav_floor();
+        if !matches!(self.stop, crate::stop_state::StopState::Stopped) {
+            self.stop = crate::stop_state::StopState::default();
+            self.stop_began = None;
+        }
+        self.flush_outbox(cx);
+        crate::sound::chime(self.sound, crate::sound::Cue::Done, !self.focused);
+        log::info!("秒回收场：快照已 idle 且本地有回复，按「本轮收场」重拉历史");
+        true
+    }
+
     fn flush_outbox(&mut self, cx: &mut Context<Self>) {
         if self.outbox_busy || self.outbox.is_empty() {
             return;
@@ -5566,6 +5606,12 @@ impl Desktop {
                             // 还有一条同样算「不能说已收场」：**我们自己的提交回执还没回来**
                             // （`retry.in_flight`）—— 引擎已经把回答染完了、只差一张回执
                             // （2026-12-06 真机：回执晚几秒，看门狗把刚画好的回答整段清掉）
+                            // 秒回收场（1 秒）先于看门狗（2 秒 / 8 秒）：两条都是兜底，
+                            // 但「这一轮在等 + 已 idle + 有回复」这条判据更具体。
+                            if this.settle_quiet(idle_since, ever_saw_run, idle_snapshot, cx) {
+                                reload = true;
+                                return true;
+                            }
                             let in_flight = this.retry.in_flight();
                             let watchdog_after =
                                 crate::stream_watch::settle_after(ever_saw_run, in_flight);
@@ -5725,45 +5771,12 @@ impl Desktop {
                             }
                         }
                         // ── 秒回收场（#80 补丁）──
-                        // desk 的 SSE 连接建立**晚于**「一轮秒回」时（固定问候 / 缓存命中），
-                        // 首帧快照里 run 已经收场，desk 从没见过 `had_run`，`run_settled` 永不发；
-                        // 旧逻辑会等 8 秒看门狗报「这一轮没跑起来」并清空消息区，回复闪一下就没。
-                        // 判据：还在等这一轮 + 快照已 idle（run / generation 都不在）+ 从没见过 run
-                        // + 本地已经有回复内容（live 定稿气泡或历史里末条 assistant）→
-                        // 立即按「本轮收场」结算并重拉历史（引擎已落库，历史版会画出来）。
-                        // 缓冲 1 秒（`坑.md` 245）：`idle_snapshot` 现在也会由事件重算，
-                        // `message_end` 一到就是「没 run、没未定稿消息」—— 直接收场会把
-                        // onYield 的第二段掐死。1 秒内没有新帧才认这一轮真的完了。
-                        let idle_quiet = idle_since
-                            .is_some_and(|t| t.elapsed() >= Duration::from_secs(1));
-                        if this.streaming
-                            && idle_snapshot
-                            && idle_quiet
-                            && !ever_saw_run
-                            && !this.user_stopped
-                            && (this.live_messages.iter().any(|m| !m.text().trim().is_empty())
-                                || this.entries.last().is_some_and(|e| {
-                                    e.kind == "pi.assistant"
-                                        && e.text.as_deref().is_some_and(|t| !t.trim().is_empty())
-                                }))
-                        {
-                            this.streaming = false;
-                            this.optimistic.clear();
-                            this.live_messages.clear();
-                            this.live_tools.clear();
-                            this.sync_nav_floor();
-                            if !matches!(this.stop, crate::stop_state::StopState::Stopped) {
-                                this.stop = crate::stop_state::StopState::default();
-                                this.stop_began = None;
-                            }
-                            this.flush_outbox(cx);
-                            crate::sound::chime(
-                                this.sound,
-                                crate::sound::Cue::Done,
-                                !this.focused,
-                            );
+                        //
+                        // **每一拍都要判**（`坑.md` 248）：它的输入是「静默满 1 秒」这个
+                        // 时间条件，只在「有新帧」这条分支里判的话，下一帧不来就永远轮不到
+                        // 它 —— 真机就是看门狗（2 秒）以 1 秒之差先开了火。
+                        if this.settle_quiet(idle_since, ever_saw_run, idle_snapshot, cx) {
                             reload = true;
-                            log::info!("秒回收场：快照已 idle 且本地有回复，按「本轮收场」重拉历史");
                         }
                         // Desk-A5（#84）：run 在场与否 + 任务带 `abortRequested` ——
                         // 停止状态机的 durable 证据（重连 / Desk 重启 / 引擎重启后
