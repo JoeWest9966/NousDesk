@@ -245,8 +245,14 @@ pub struct SessionState {
     compaction: crate::compaction_state::CompactionState,
     /// 最近一次快照的切点（诊断与去重用）。
     pub last_seq: Option<i64>,
-    /// 快照说「此刻没有 run、没有正在生成的消息」。看门狗只认这一条。
+    /// 「此刻没有 run、没有正在生成的消息」。看门狗与秒回收场只认这一条。
+    ///
+    /// 两个来源：快照（`apply_snapshot`，权威）与**事件**（`apply_event` 尾部重算）。
+    /// 只认快照是不够的 —— 引擎在一轮之内不再发快照（`坑.md` 245）。
     pub idle_snapshot: bool,
+    /// 这一轮动过工具（`tool_execution_start`）。动过就不按事件判「已收场」：
+    /// 引擎不发 `tool_execution_end`，工具在跑的那段和「答完了」长得一模一样。
+    round_had_tool: bool,
     /// 攒着、等 16ms 合帧取走的 UI 通知。
     notices: UiNotices,
 }
@@ -265,6 +271,7 @@ impl SessionState {
             compaction: crate::compaction_state::CompactionState::new(),
             last_seq: None,
             idle_snapshot: false,
+            round_had_tool: false,
             notices: UiNotices::default(),
         }
     }
@@ -502,7 +509,7 @@ impl SessionState {
             );
             return false;
         }
-        match event {
+        let touched = match event {
             SseEvent::MessageStart { message, .. } => {
                 if message.as_ref().and_then(|m| m.role.as_deref()) == Some("assistant") {
                     // 新开一段：onYield 的续跑会再发一条 message_start，上一段
@@ -671,6 +678,8 @@ impl SessionState {
             }
             SseEvent::ToolExecutionStart { .. } | SseEvent::ToolExecutionUpdate { .. } => {
                 // 工具时间线归 Desk-A2（#81）；这里不重复存一份。
+                // 但「这一轮动过工具」要记：动过就不按事件收场（见 `idle_snapshot`）。
+                self.round_had_tool = true;
                 false
             }
             SseEvent::Other { type_name, .. } => {
@@ -679,7 +688,18 @@ impl SessionState {
                 log::debug!("不认识的事件（忽略）：{type_name}");
                 false
             }
+        };
+        // 「此刻没有正在生成」也要**按事件重算**（`坑.md` 245）：引擎一轮之内不再发
+        // 快照，只在 `apply_snapshot` 里算的话 `idle_snapshot` 永远是 false —— 这一轮
+        // 只能等读流上限断开重连、拿到新快照才收场（真机：每句都停在「停止」60 秒）。
+        //
+        // 动过工具的那一轮**不算**：引擎不发 `tool_execution_end`，工具在跑和答完了
+        // 长得一样，按事件判就会把工具的中间态当成收场；那种轮次退回快照那条路
+        // （反悔点写在 `decisions.md` 2026-12-06）。
+        if !self.round_had_tool {
+            self.idle_snapshot = self.run.is_none() && !self.messages.iter().any(|m| !m.finalized);
         }
+        touched
     }
 
     /// 传输层 / 4xx 发件失败等「这一轮根本没起来」：前台错误 + 本轮收场。
@@ -964,6 +984,47 @@ mod tests {
                 delta: delta.into(),
             }],
         }
+    }
+
+    /// 坑 245：一轮之内引擎不再发快照，`idle_snapshot` 只在 `apply_snapshot` 里算就
+    /// 永远是 false —— 界面只能等读流上限（60 秒）断开重连才收场。纯文本的一轮必须
+    /// 在 `message_end` 之后自己认「已收场」。
+    #[test]
+    fn 纯文本一轮在_message_end_之后算空闲() {
+        let mut state = SessionState::new(1);
+        assert!(!state.idle_snapshot, "刚换轮：什么都不知道，不算空闲");
+        assert!(state.apply_event(&assistant_start(), 1));
+        assert!(
+            !state.idle_snapshot,
+            "正在生成的那条还没定稿：这一轮不算收场"
+        );
+        assert!(state.apply_event(&text_delta(0, "答"), 1));
+        assert!(!state.idle_snapshot);
+        assert!(state.apply_event(&assistant_end("e1"), 1));
+        assert!(state.idle_snapshot, "定稿之后没有 run、没有未定稿消息 = 收场");
+    }
+
+    /// 动过工具的那一轮**不按事件**判收场：引擎不发 `tool_execution_end`，
+    /// 工具在跑和「答完了」长得一模一样（错误：把工具中间态当收场）。
+    #[test]
+    fn 动过工具的一轮不按事件判收场() {
+        let mut state = SessionState::new(1);
+        state.apply_event(&assistant_start(), 1);
+        state.apply_event(&assistant_end("e1"), 1);
+        assert!(state.idle_snapshot, "先确认纯文本那条会收场");
+        // 换轮之后动一次工具：即使消息定稿，也不认「已收场」。
+        let mut state = SessionState::new(2);
+        assert!(!state.apply_event(
+            &SseEvent::ToolExecutionStart {
+                tool_call_id: "t1".into(),
+                tool_name: Some("bash".into()),
+                parent_call_id: None,
+            },
+            2
+        ));
+        state.apply_event(&assistant_start(), 2);
+        state.apply_event(&assistant_end("e2"), 2);
+        assert!(!state.idle_snapshot, "动过工具：退回快照那条路判收场");
     }
 
     fn assistant_end(entry_id: &str) -> SseEvent {

@@ -5464,6 +5464,10 @@ impl Desktop {
             // `last_change` / `idle_snapshot` 都还是上一段空闲期的残值 —— 不重置的话，
             // 「上一段静默已经超过阈值」会让看门狗在发出那一刻的下一拍就判收场。
             let mut was_streaming = false;
+            // 「快照/事件说空闲」从哪一刻开始算。秒回收场要一个**短缓冲**：
+            // onYield 的续跑是「message_end 之后再 message_start」，判早了会把下一段
+            // 掐死（判据：第一段不被清）。1 秒内没有新帧才认这是真收场。
+            let mut idle_since: Option<std::time::Instant> = None;
             loop {
                 Timer::after(Duration::from_millis(16)).await;
                 // 这一轮在不在等数据：唯一口径是 UI 的 `streaming`（发送置真、
@@ -5484,6 +5488,7 @@ impl Desktop {
                 if streaming && !was_streaming {
                     last_change = std::time::Instant::now();
                     idle_snapshot = false;
+                    idle_since = None;
                 }
                 was_streaming = streaming;
                 live.set_expecting(streaming);
@@ -5573,6 +5578,11 @@ impl Desktop {
                         };
                         last_change = std::time::Instant::now();
                         idle_snapshot = drained.state.idle_snapshot;
+                        if idle_snapshot {
+                            idle_since.get_or_insert_with(std::time::Instant::now);
+                        } else {
+                            idle_since = None;
+                        }
                         if drained.state.run.is_some() {
                             ever_saw_run = true;
                         }
@@ -5697,8 +5707,14 @@ impl Desktop {
                         // 判据：还在等这一轮 + 快照已 idle（run / generation 都不在）+ 从没见过 run
                         // + 本地已经有回复内容（live 定稿气泡或历史里末条 assistant）→
                         // 立即按「本轮收场」结算并重拉历史（引擎已落库，历史版会画出来）。
+                        // 缓冲 1 秒（`坑.md` 245）：`idle_snapshot` 现在也会由事件重算，
+                        // `message_end` 一到就是「没 run、没未定稿消息」—— 直接收场会把
+                        // onYield 的第二段掐死。1 秒内没有新帧才认这一轮真的完了。
+                        let idle_quiet = idle_since
+                            .is_some_and(|t| t.elapsed() >= Duration::from_secs(1));
                         if this.streaming
                             && idle_snapshot
+                            && idle_quiet
                             && !ever_saw_run
                             && !this.user_stopped
                             && (this.live_messages.iter().any(|m| !m.text().trim().is_empty())
