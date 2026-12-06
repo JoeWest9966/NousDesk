@@ -4098,3 +4098,29 @@ chip 同一形态、只换文案（`BoundaryKind::label()`：`新上下文` / `�
 误伤（同提交续流的帧、`seq` 回退的引擎实现），挡不住真问题。会话隔离靠信封 `sessionId`，
 重复靠 durable 身份去重（`#90`）。反悔点：真出现「旧流与新流并存」或引擎承认 `seq` 会回退，
 先改引擎语义再谈闸门；`capability.agent.events.seq.gapsAreLossless` 是这条的唯一依据。
+
+## Release 正文用 tag 注释，不用 `generate_release_notes`（2026-12-06）
+
+**症状**：v0.9.49 / v0.9.50 的 GitHub Release 页面只有两个安装包，正文只有一条 PR 的
+「What's Changed」。用户对比 pi 的 Release（完整中文清单）后问：为什么我们什么都没有。
+
+**根因**：`linux.yml` 的 `softprops/action-gh-release` 开着 `generate_release_notes: true`，
+GitHub 的这个功能**只认 PR**（把 PR 标题按 label 分组）。我们的流程是本地
+`git merge --no-ff` 直接推 `main`（AGENTS.md 的「做完就停」+ 用户人工验过才合并），
+大部分改动从来没有 PR —— v0.9.50 那 48 个提交里只有一个走了 PR（#98），于是正文就只剩那一行。
+
+**改为**：正文取 **annotated tag 的注释**（`git tag -l --format='%(contents)'`）。
+我们每次发版都写 `git tag -a` 的说明（v0.9.49 / v0.9.50 都是完整中文清单），
+那是**已有的、写得更准**的发布说明，只是 CI 没用它。配套三处：
+- `actions/checkout@v4` 加 `fetch-tags: true`（默认 `fetch-depth: 1` 不拉 tag），
+  再加 `git fetch --force --tags origin` 兜底 —— 浅克隆实测：不 fetch 时 `git tag -l`
+  为空，fetch 后 `%(contents)` 能读全。
+- 空注释时退回 `git log -1` 的提交信息并打 `::warning::`，不让 Release 页面空着。
+- 删掉 `generate_release_notes` —— 两个来源并存会互相覆盖，留一个。
+- 多行输出用 `body<<RELEASE_NOTES_EOF` / `RELEASE_NOTES_EOF`（顶格，`$GITHUB_OUTPUT` 的硬要求）。
+
+**反悔点**：① 如果以后真改成「所有改动走 PR」（`gh pr create` + `gh pr merge --merge`，
+仓库没有 branch protection，技术上没有阻碍），可以退回 `generate_release_notes: true`
++ `.github/release.yml` 按 label 分组 —— 那时 PR 标题就是正文来源，比手写 tag 注释更省事；
+但在那之前别两头都开。② 如果 tag 注释越来越长（现在 v0.9.50 是 8 行），考虑把正文搬进
+`CHANGELOG.md` 的对应小节、tag 注释只留标题 —— 但别在 CI 里解析 Markdown，那是另一种脆。
