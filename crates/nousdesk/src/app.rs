@@ -4295,11 +4295,15 @@ impl Desktop {
                 return;
             };
             let mut attempts_done: u32 = 0;
+            // 回执延迟（送达时记）：真机排查的第一现场 —— 回答已经到了、回执晚几秒，
+            // 界面就会被秒回看门狗判「本轮已收场」（坑 243）。
+            let mut receipt_ms: f64 = 0.0;
             let end = loop {
                 // 一次 `send_message` = 一次 HTTP：循环在**这一层**，不塞进协议层
                 // （塞进去的话 `Submission` 回执会被循环吞掉，发件箱的送达确认就没了）。
                 // 三分支与锚的复制都收在 `retry::send_once`（和发件箱那条循环共用）。
                 // Desk-A4：忙时策略原样带进每次重发（同锚同策略，重放不落第二条）。
+                let started = std::time::Instant::now();
                 let outcome = crate::retry::send_once(
                     handle.clone(),
                     engine.clone(),
@@ -4310,6 +4314,10 @@ impl Desktop {
                     Some(abort.as_str().to_string()),
                 )
                 .await;
+                if matches!(outcome, crate::retry::Outcome::Delivered(_)) {
+                    receipt_ms = started.elapsed().as_secs_f64() * 1000.0;
+                    log::info!("发送回执：{receipt_ms:.0}ms（锚 {anchor}）");
+                }
                 let err = match outcome {
                     // 送达：正文走 SSE，这一轮的回执不用。
                     crate::retry::Outcome::Delivered(submission) => {
@@ -4362,7 +4370,9 @@ impl Desktop {
                 // 可能已经开张 —— 这时候 `retry.idle()` 会清掉别人的状态，`streaming`
                 // / `live` 也会扣到别人头上。对不上就一个字都不改。
                 if !this.retry.alive(token) {
-                    log::info!("这一轮已经作废，收尾时不再改状态（锚 {anchor}）");
+                    log::info!(
+                        "这一轮已经作废，收尾时不再改状态（锚 {anchor} · 回执 {receipt_ms:.0}ms 才到）"
+                    );
                     return;
                 }
                 this.retry.idle();
@@ -5515,7 +5525,11 @@ impl Desktop {
                             // 引擎若已落库回复，历史版会把它画出来；没有回复历史也是干净的。
                             // 真·卡死（见过 run 之后又没了）：保持报错 + 红条。
                             // 阈值：秒回只需短短确认（2s），真卡死给模型充分时间（8s）。
-                            let watchdog_after = if ever_saw_run {
+                            // 还有一条同样算「不能说已收场」：**我们自己的提交回执还没回来**
+                            // （`retry.in_flight`）—— 引擎已经把回答染完了、只差一张回执
+                            // （2026-12-06 真机：回执晚几秒，看门狗把刚画好的回答整段清掉）
+                            let in_flight = this.retry.in_flight();
+                            let watchdog_after = if ever_saw_run || in_flight {
                                 Duration::from_secs(8)
                             } else {
                                 Duration::from_secs(2)
@@ -5531,7 +5545,10 @@ impl Desktop {
                                 if !ever_saw_run {
                                     this.flush_outbox(cx);
                                     reload = true;
-                                    log::info!("看门狗：从没见过 run（秒回场景），按「本轮已收场」重拉历史");
+                                    log::info!(
+                                        "看门狗：从没见过 run（秒回场景），按「本轮已收场」重拉历史（静默 {:.1}s · 回执在路上={in_flight}）",
+                                        last_change.elapsed().as_secs_f64()
+                                    );
                                 } else if !this.user_stopped {
                                     log::warn!("这一轮没有跑起来（引擎那边没有正在生成的消息）");
                                     crate::sound::chime(

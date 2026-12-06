@@ -169,6 +169,17 @@ impl State {
     pub(crate) fn active(&self) -> bool {
         self.session.is_some() && self.attempt > 0
     }
+
+    /// 这一轮的**提交还在路上**（`begin` 之后、回执处理之前）。
+    ///
+    /// 跟 [`Self::active`] 分家：那是「↻ 重试中」（`attempt > 0`），这是「回执还没回来」。
+    /// 秒回看门狗靠它分辨两件长得一模一样、处理却相反的事：
+    /// - 订阅时就已经答完（没有在路上提交）→ 2 秒就可以判「本轮已收场」；
+    /// - 我们刚发出去、引擎已经在答题（回执晚到）→ **不许**判收场，
+    ///   否则刚画好的回答会被清掉、界面停在「生成中」（坑 243）。
+    pub(crate) fn in_flight(&self) -> bool {
+        self.session.is_some()
+    }
 }
 
 #[cfg(test)]
@@ -300,6 +311,7 @@ mod tests {
         let first = st.begin(Some(7));
         assert!(st.alive(first));
         assert!(!st.active(), "刚发出去还没重试过，不该画「↻」");
+        assert!(st.in_flight(), "提交在路上：回执还没回来");
 
         assert!(st.note(first, 1), "第一次退避该记得住");
         assert!(st.active(), "重试中要画「↻」");
@@ -316,5 +328,6 @@ mod tests {
         st.idle();
         assert!(!st.alive(second));
         assert!(!st.active());
+        assert!(!st.in_flight(), "回执处理完 / 收摊之后就没有在路上的提交了");
     }
 }
