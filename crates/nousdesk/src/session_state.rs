@@ -678,10 +678,15 @@ impl SessionState {
                 let status = match record.status.as_deref() {
                     Some("placed") => SubmissionStatus::Placed,
                     Some("unanswered") => {
+                        // **`reason` 优先**（引擎的归因枚举），`detail` 只是补充说明。
+                        // 反过来读会出事：`reason: "model_error"` +
+                        // `detail: "abort error: Request aborted"` —— 拿 detail 先分类，
+                        // 见到 "abort" 就判成「用户停止」，红条、错误音全都不出，
+                        // 界面只剩一条没人回答的问句（2026-12-07 真机，见 坑.md 152）。
                         let why = record
-                            .detail
+                            .reason
                             .clone()
-                            .or_else(|| record.reason.clone())
+                            .or_else(|| record.detail.clone())
                             .unwrap_or_default();
                         SubmissionStatus::Unanswered(UnansweredReason::classify(&why))
                     }
@@ -842,6 +847,17 @@ impl SessionState {
             self.notices.foreground_error = Some(format!("生成失败：{message}"));
             self.notices.run_settled = true;
             self.notices.answered = self.messages.iter().any(|m| m.finalized);
+            return true;
+        }
+        // 我们**手上还有没结算的提交**（刚发出去、还 queued/placed）：这条
+        // task_failed 就是前台这一轮的失败，哪怕 run / 任务表里都还没来得及记它。
+        // 典型场景：任务从排队到失败不到 1 秒，Desk 一个快照都没拿到 run，于是
+        // `is_generation` 判不出来、`tasks` 里也没有它 —— 旧代码把这条当「旧 task
+        // 的迟到事件」丢掉，界面就是「发出去了、没反应」（2026-12-07 真机）。
+        if self.pending_submission() {
+            self.notices.foreground_error = Some(format!("生成失败：{message}"));
+            self.notices.run_settled = true;
+            self.notices.answered = self.messages.iter().any(|message| message.finalized);
             return true;
         }
         if let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) {
@@ -2524,5 +2540,58 @@ mod tests {
             signals: snap.signals.clone(),
             context: snap.context.clone(),
         }
+    }
+
+    /// 2026-12-07 真机：引擎给 `reason: "model_error"` + `detail: "abort error:
+    /// Request aborted"`。**按范围分类要看 reason** —— 拿 detail 先分类会把「模型
+    /// 挂了」判成「用户按了停止」，红条与错误音全都不出，界面只剩一条没人回答的问句。
+    #[test]
+    fn 中止的_detail_不许盖掉_model_error_的归因() {
+        let mut state = SessionState::new(1);
+        state.apply_event(
+            &SseEvent::Submission {
+                record: Some(nous_engine::sse::SubmissionRecord {
+                    status: Some("unanswered".into()),
+                    reason: Some("model_error".into()),
+                    detail: Some("abort error: Request aborted".into()),
+                }),
+                submission_id: Some(serde_json::json!(77)),
+                request_id: Some("req-77".into()),
+            },
+            1,
+        );
+        let notices = state.take_notices();
+        assert_eq!(
+            notices.foreground_error.as_deref(),
+            Some("生成失败，可以重试"),
+            "model_error 是**故障**：要红条，不是「被中止了」"
+        );
+        assert!(notices.run_settled, "这一轮要收场，composer 回到能发的样子");
+    }
+
+    /// 2026-12-07 真机：任务从排队到失败不到 1 秒 —— Desk 一个快照都没拿到 run，
+    /// `task_failed` 的 taskId 自然不在活任务表里。旧代码把它当「旧 task 的迟到
+    /// 事件」丢掉，界面于是「发出去了、没反应」。判据：手上还有没结算的提交，
+    /// 这个失败就是前台的。
+    #[test]
+    fn 还没见到_run_的前台失败也要出红条() {
+        let mut state = SessionState::new(1);
+        // 刚发出去：收据记了一笔（A4 的 `note_submission`），引擎还没放进 run。
+        state.note_submission(Some(88), "anchor-88");
+        // 失败先到，taskId 是我们没见过的 1001。
+        assert!(state.attribute_failure(Some(&serde_json::json!(1001)), "任务 1001 失败：abort error: Request aborted"));
+        let notices = state.take_notices();
+        assert!(
+            notices
+                .foreground_error
+                .as_deref()
+                .is_some_and(|text| text.starts_with("生成失败：")),
+            "前台这一轮得看见红条，而不是一条没人回答的问句"
+        );
+        assert!(notices.run_settled, "要收场，别让 composer 卡在「停止」");
+        assert!(
+            notices.background_failures.is_empty(),
+            "不是后台任务失败，别记到后台账上"
+        );
     }
 }

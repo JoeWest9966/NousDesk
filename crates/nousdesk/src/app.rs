@@ -10204,6 +10204,23 @@ impl Desktop {
         }
     }
 
+    /// 折 / 摊一条灰带（点带头的任意处）。纯本地视图态，不发请求。
+    pub(crate) fn nav_toggle_band(&mut self, segment: usize, cx: &mut Context<Self>) {
+        self.nav.toggle_band(segment);
+        cx.notify();
+    }
+
+    /// 鼠标停在带头上（`true`）还是走开（`false`）—— 带头右端那颗动作钮靠它显隐。
+    ///
+    /// 240 宽塞不下常驻按钮；而「恢复整段」是重量级动作，藏着比常驻更安全。
+    pub(crate) fn nav_band_hover(&mut self, segment: usize, hovered: bool, cx: &mut Context<Self>) {
+        let was = self.nav.band_hover;
+        self.nav.band_hover = hovered.then_some(segment);
+        if was != self.nav.band_hover {
+            cx.notify();
+        }
+    }
+
     /// 勾选一轮（目录行的勾选框）。**只是本地选择态**，不发请求。
     pub(crate) fn context_pick(&mut self, ids: &[i64], cx: &mut Context<Self>) {
         if !self.ctxedit.picking.on {
@@ -14147,6 +14164,7 @@ impl Render for Desktop {
                         let gate = self
                             .disabled_reason(crate::capability::Feature::ContextExclusions);
                         let busy_pill = self.context_busy_pill();
+                        let stats = self.context_stats();
                         crate::nav_ui::nav_column(
                             &self.entries,
                             &groups,
@@ -14155,6 +14173,7 @@ impl Render for Desktop {
                             self.bar(Bar::Nav),
                             &self.ctxedit,
                             &ctx_map,
+                            stats,
                             gate,
                             busy_pill,
                             cx,

@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>NousDesk · A6R 灰带合并 · 四方案（真四栏 · 240 栏宽 · 真字号）</title>
+<style>
+  /* 真四栏骨架快照：图标条 56 / 会话 253 / 目录 240 / 聊天余下；默认窗口 1280×900。
+     颜色、字号全部照 crates/nousdesk/src/theme.rs 默认皮与 nav_ui.rs 的实参。 */
+  :root{
+    --panel:#ffffff; --chat:#ededed; --line:#e6e6e6; --line-soft:#eeeeee;
+    --text:#1a1a1a; --text2:#333333; --faint:#aaaaaa; --muted:#999999;
+    --accent:#07c160; --accent-fg:#0a7a3f; --accent-soft:#e8f7ee;
+    --warn:#c77700; --warn-soft:#fff8ee; --hover:#f2f2f2; --sel:#d9d9d9;
+    --code:#f4f4f4; --disabled:#b2b2b2;
+    --sans:"Inter","Manrope","Noto Sans SC","Source Han Sans SC","PingFang SC",system-ui,sans-serif;
+    --mono:"JetBrains Mono","DejaVu Sans Mono","Noto Sans Mono",monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:#f6f6f4;color:var(--text);font:400 13px/1.6 var(--sans);-webkit-font-smoothing:antialiased}
+  .page{max-width:1360px;margin:0 auto;padding:26px 24px 70px}
+  h1{font-size:19px;font-weight:600;letter-spacing:-.01em;margin:0 0 6px}
+  .lede{color:#666;font-size:12.5px;max-width:1010px;margin:0 0 16px}
+  .lede b{color:var(--text)}
+  .bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 18px}
+  .bar .lbl{font-size:11px;color:var(--muted);margin-right:2px}
+  button.chip{font:500 12px/1 var(--sans);padding:6px 10px;border-radius:6px;border:1px solid #ddd;background:#fff;color:#333;cursor:pointer}
+  button.chip:hover{background:#fafafa}
+  button.chip.on{background:var(--accent-soft);border-color:#bfe6cd;color:var(--accent-fg)}
+  .stack{display:flex;gap:22px;align-items:flex-start}
+  .col{flex:none}
+  .col .cap{margin:0 0 8px;display:flex;gap:7px;align-items:baseline}
+  .col .no{font:600 11px/1 var(--mono);color:#fff;background:#1a1a1a;border-radius:4px;padding:3px 5px}
+  .col .nm{font-size:13px;font-weight:600}
+  .col .want{font-size:11.5px;color:#777;margin:0 0 9px;height:32px}
+  .app{width:240px;background:var(--panel);border:1px solid var(--line);border-radius:8px;overflow:hidden;
+       display:flex;flex-direction:column;height:660px;box-shadow:0 1px 0 rgba(0,0,0,.03)}
+  /* ── 目录列本体（真 240 宽） ── */
+  .navhead{display:flex;align-items:center;gap:6px;padding:8px 8px 7px;font-size:11.5px;color:var(--text2)}
+  .navhead .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .navhead .t em{font-style:normal;color:var(--faint);font-size:10.5px}
+  .navhead .fold{color:var(--faint);font-size:12px}
+  .toggles{display:flex;flex-wrap:wrap;gap:5px;padding:6px 8px;border-bottom:1px solid var(--line-soft)}
+  .tg{font-size:10.5px;line-height:1;padding:3px 6px;border-radius:10px;border:1px solid var(--line-soft);color:var(--text2);background:#fff;cursor:default}
+  .tg.on{background:var(--accent-soft);border-color:#cdebd9;color:var(--accent-fg)}
+  .tg.pick{background:var(--accent-soft);border-color:#cdebd9;color:var(--accent-fg);font-weight:600}
+  .tg.dim{background:var(--disabled);border-color:var(--disabled);color:#fff}
+  .body{flex:1;overflow:hidden;position:relative}
+  .day{display:flex;align-items:center;gap:5px;padding:7px 8px 3px;font-size:10.5px;color:var(--faint)}
+  .day .c{margin-left:auto}
+  .row{display:flex;gap:6px;padding:5px 8px 6px;border-radius:6px}
+  .row:hover{background:var(--hover)}
+  .row .box{flex:none;width:11px;height:11px;margin-top:2px;border:1px solid #c9c9c9;border-radius:2px;background:#fff}
+  .row .box.on{border-color:var(--accent);background:var(--accent);color:#fff;font:700 9px/11px var(--mono);text-align:center}
+  .row .n{flex:none;width:11px;font:400 9.5px/1.55 var(--mono);color:var(--faint);text-align:right}
+  .row .main{flex:1;min-width:0}
+  .row .tx{font-size:11.5px;line-height:1.45;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .row .meta{display:flex;gap:3px;align-items:center;padding-left:0;margin-top:2px;font-size:9.5px;color:var(--faint)}
+  .row .meta .at{margin-left:auto;font-family:var(--mono);font-size:9px}
+  .tag{flex:none;padding:1px 3px;border-radius:3px;background:var(--code);color:var(--accent-fg);font-size:9.5px;line-height:1.4}
+  .tag.warn{color:var(--warn)}
+  .tag.faint{color:var(--faint)}
+  .tag.cur{background:transparent;color:var(--accent-fg)}
+  .q{flex:none;width:14px;text-align:center;color:var(--warn);font-size:11px;opacity:0}
+  .row:hover .q{opacity:1}
+  .row.grey .tx{color:var(--faint)}
+  .row.grey .n{color:#d3d3d3}
+  .row.grey .meta{color:#cfcfcf}
+  /* ── 灰带三种画法 ── */
+  .band{margin:2px 0}
+  .band-h{display:flex;align-items:center;gap:5px;cursor:default}
+  .band-h:hover{background:var(--hover)}
+  .band .cv{flex:none;width:9px;color:var(--faint);font-size:9px}
+  .band .bi{flex:none;width:11px;text-align:center;font-size:10.5px;color:var(--warn)}
+  .band .bh{flex:1;min-width:0}
+  .band .acts{display:flex;gap:3px;flex:none;opacity:0}
+  .band-h:hover .acts{opacity:1}
+  body.force-hover .band .acts{opacity:1}
+  .mini{font:500 9.5px/1 var(--sans);padding:3px 5px;border-radius:3px;border:1px solid var(--line);background:#fff;color:var(--text2)}
+  .band-b{overflow:hidden}
+  .band-b .row{padding-left:8px}
+  .band-b .rule{margin-left:14px;border-left:2px solid var(--line-soft);padding-left:2px}
+  /* A 单行折带 */
+  .vA .band-h{padding:5px 8px}
+  .vA .b1{font-size:10.5px;color:var(--text2)}
+  .vA .b1 b{font-weight:600;color:var(--text)}
+  .vA .b1 .range,.vA .b1 .cnt{font-family:var(--mono);font-size:9.5px;color:var(--muted);margin-left:3px}
+  /* B 双行摘要 */
+  .vB .band{margin:3px 8px;border:1px solid var(--line-soft);border-radius:6px;background:#fcfcfb}
+  .vB .band-h{padding:6px 7px;align-items:flex-start}
+  .vB .b1{display:flex;align-items:baseline;gap:5px;font-size:11px;color:var(--text)}
+  .vB .b1 b{font-weight:600}
+  .vB .b1 .range{margin-left:auto;font-family:var(--mono);font-size:9.5px;color:var(--muted)}
+  .vB .b2{display:flex;align-items:center;margin-top:4px;font-size:9.5px;color:var(--muted)}
+  .vB .b2 .acts{opacity:1;margin-left:auto}
+  .vB .band-b .rule{margin-left:14px}
+  /* C 薄灰条：整块浅底 + 只有箭头；动作在带内第一行 */
+  .vC .band{margin:1px 0;background:#fafafa;border-top:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft)}
+  .vC .band-h{padding:3px 8px;gap:4px;align-items:center}
+  .vC .b1{font-size:10px;color:var(--muted);display:flex;align-items:center;gap:4px}
+  .vC .b1 .cnt{font-family:var(--mono);font-size:9px}
+  .vC .band-b{margin:0 8px 3px 14px;border-left:1px solid #ebebeb;padding-left:2px}
+  .vC .band-b .row{padding:4px 4px 5px}
+  .band-act{display:flex;align-items:center;gap:5px;padding:3px 2px 4px;font-size:9.5px;color:var(--muted)}
+  .band-act .txt{margin-right:auto}
+  /* D = A 的头 + C 的整块浅底 */
+  .vD .band{background:#fafafa;border-top:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft);margin:1px 0}
+  .vD .band-h{padding:5px 8px}
+  .vD .b1{font-size:10.5px;color:var(--text2)}
+  .vD .b1 b{font-weight:600;color:var(--text)}
+  .vD .b1 .range,.vD .b1 .cnt{font-family:var(--mono);font-size:9.5px;color:var(--muted);margin-left:3px}
+  .vD .band-b{border-left:2px solid #ececec;margin-left:14px;padding-left:1px}
+  /* ── 底栏 ── */
+  .foot{border-top:1px solid var(--line-soft);padding:6px 8px;font-size:10px;color:var(--faint);display:flex;align-items:center;gap:4px}
+  .foot b{font-weight:600;color:var(--text2)}
+  .foot .tok{margin-left:auto;font-family:var(--mono);font-size:9px}
+  .selbar{display:flex;align-items:center;gap:5px;padding:6px 8px;border-top:1px solid var(--line-soft);font-size:10.5px;color:var(--text2)}
+  .selbar b{font-weight:600;color:var(--text)}
+  .selbar .tok{font-family:var(--mono);font-size:9px;color:var(--muted)}
+  .selbar .sp{flex:1}
+  .btn{font:500 10px/1 var(--sans);padding:4px 6px;border-radius:4px;border:1px solid var(--line);background:#fff;color:var(--text2);white-space:nowrap}
+  .btn.pri{background:var(--accent);border-color:var(--accent);color:#fff}
+  /* 说明块 */
+  .notes{margin:26px 0 0;display:grid;grid-template-columns:repeat(4,1fr);gap:16px;max-width:1010px}
+  .note{background:#fff;border:1px solid var(--line);border-radius:8px;padding:12px 13px}
+  .note h3{margin:0 0 6px;font-size:12.5px;font-weight:600}
+  .note p{margin:0 0 6px;font-size:11.5px;color:#666}
+  .note ul{margin:0;padding-left:16px;font-size:11.5px;color:#666}
+  .note li{margin:2px 0}
+  .note code{font-family:var(--mono);font-size:10.5px;background:var(--code);padding:1px 3px;border-radius:3px}
+  .kv{margin:22px 0 0;max-width:1010px;font-size:11.5px;color:#666}
+  .kv table{border-collapse:collapse;width:100%;margin-top:6px}
+  .kv th,.kv td{border-bottom:1px solid var(--line-soft);padding:5px 8px;text-align:left;font-weight:400}
+  .kv th{color:var(--muted);font-size:11px}
+  .kv td.mono{font-family:var(--mono);font-size:10.5px}
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Desk-A6R · 灰带合并长什么样（四方案）</h1>
+  <p class="lede">
+    同一份真实数据、真 240 宽目录列、真字号（行 11.5 / 元信息 9.5 / 开关 10.5）· 颜色照 <b>theme.rs 默认皮</b>。
+    灰带的活是 demo 01 里那句 <b>「连续、同成因的灰轮合并成一条带；中间夹非灰轮或换成因就断段」</b> ——
+    现在 Desk 里是每轮各画各的灰，带根本没画。前三套只换「折叠头」的画法，D = A 的头 + C 的整块浅底；展开后的带内行、底栏、批量条一致。
+  </p>
+
+  <div class="bar">
+    <span class="lbl">控制</span>
+    <button class="chip" id="t-expand">全部展开带</button>
+    <button class="chip" id="t-pick">进勾选模式</button>
+    <span class="lbl">带内</span>
+    <span style="font-size:11.5px;color:#777">▾ 展开 / ▸ 折叠 · 悬停带头上出「恢复整段 / 看边界」</span>
+  </div>
+
+  <div class="stack">
+    <!-- ══ A ══ -->
+    <div class="col vA">
+      <p class="cap"><span class="no">A</span><span class="nm">单行折带</span></p>
+      <p class="want">把一整段灰收成一行，目录长度不变、一眼能数。</p>
+      <div class="app" data-v="A">
+        <div class="navhead"><span class="t">你问过的 <em>按天 · 8 条</em></span><span class="fold">‹</span></div>
+        <div class="toggles"><span class="tg">折叠旧组</span><span class="tg">自动展开</span><span class="tg">悬停预览</span><span class="tg pick">选择</span></div>
+        <div class="body"></div>
+        <div class="footslot"></div>
+      </div>
+    </div>
+    <!-- ══ B ══ -->
+    <div class="col vB">
+      <p class="cap"><span class="no">B</span><span class="nm">双行摘要</span></p>
+      <p class="want">成因和「能恢复吗」常驻写在带头上，不用悬停猜。</p>
+      <div class="app" data-v="B">
+        <div class="navhead"><span class="t">你问过的 <em>按天 · 8 条</em></span><span class="fold">‹</span></div>
+        <div class="toggles"><span class="tg">折叠旧组</span><span class="tg">自动展开</span><span class="tg">悬停预览</span><span class="tg pick">选择</span></div>
+        <div class="body"></div>
+        <div class="footslot"></div>
+      </div>
+    </div>
+    <!-- ══ C ══ -->
+    <div class="col vC">
+      <p class="cap"><span class="no">C</span><span class="nm">薄灰条</span></p>
+      <p class="want">灰带压到 20px 一条，动作全进悬停 —— 最省目录高度。</p>
+      <div class="app" data-v="C">
+        <div class="navhead"><span class="t">你问过的 <em>按天 · 8 条</em></span><span class="fold">‹</span></div>
+        <div class="toggles"><span class="tg">折叠旧组</span><span class="tg">自动展开</span><span class="tg">悬停预览</span><span class="tg pick">选择</span></div>
+        <div class="body"></div>
+        <div class="footslot"></div>
+      </div>
+    </div>
+    <!-- ══ D ══ -->
+    <div class="col vD">
+      <p class="cap"><span class="no">D</span><span class="nm">折带 · 浅底块</span></p>
+      <p class="want">A 的单行头（成因 + 范围 + 条数都在字上）+ C 的整块浅底，灰段在目录里是一块「区域」而不是几行字。</p>
+      <div class="app" data-v="D">
+        <div class="navhead"><span class="t">你问过的 <em>按天 · 8 条</em></span><span class="fold">‹</span></div>
+        <div class="toggles"><span class="tg">折叠旧组</span><span class="tg">自动展开</span><span class="tg">悬停预览</span><span class="tg pick">选择</span></div>
+        <div class="body"></div>
+        <div class="footslot"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note">
+      <h3>A · 单行折带</h3>
+      <p>折叠头 26px：<code>▸ ⊘ 已排除 3 轮 12–14 9 条</code>，右边悬停出<code>恢复整段</code>。</p>
+      <ul>
+        <li>目录高度不涨：8 轮从 8 行变 6 行 + 1 行</li>
+        <li>和现有行内 ⊘/↺ 同一套字号，不新增视觉层</li>
+        <li>「12–14」用等宽，轮次号对得齐</li>
+      </ul>
+    </div>
+    <div class="note">
+      <h3>B · 双行摘要</h3>
+      <p>带外有一圈 1px 边 + 浅底，头部两行：轮次范围 / 成因与动作常驻。</p>
+      <ul>
+        <li>最「看得懂」：不需要悬停就知道能不能恢复</li>
+        <li>代价是每条带 42px，8 条里两条带就吃掉 84px</li>
+        <li>目录列只有 240，长了容易像第二个列表</li>
+      </ul>
+    </div>
+    <div class="note">
+      <h3>C · 薄灰条</h3>
+      <p>20px 薄条、整块浅底，只留箭头；展开后带内<strong>第一行</strong>才是操作行。</p>
+      <ul>
+        <li>最省空间，接近一个「分割线」</li>
+        <li>「◫ 边界前」和「⊘ 已排除」只靠图标分辨，得记符号</li>
+        <li>折叠时完全看不到「能恢复吗」，要多点一下才知道</li>
+      </ul>
+    </div>
+    <div class="note">
+      <h3>D · 折带 + 浅底块（A+C）</h3>
+      <p>A 的单行头（成因 / 范围 / 条数一行读完）+ C 的整块浅底。</p>
+      <ul>
+        <li>灰段是一块「区域」，扫目录时不用读字就能看出「这一段发生过什么」</li>
+        <li>折叠态高度仍是 26px，跟 A 一样不涨</li>
+        <li>代价：浅底 + 上下各一条 1px 线，目录里会多一层块感（连两条带挨着时像分隔）</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="kv">
+    <b>落地口径</b>（选定后写进 decisions.md，再动 Rust）
+    <table>
+      <tr><th>带的分段</th><td>连续、同成因的灰轮；中间夹非灰轮，或成因从 <code>Excluded</code> 换成 <code>Reset</code> → 断段（算法已在 <code>context_edit.rs</code> 的 <code>Map::band</code>，目前零调用）</td></tr>
+      <tr><th>带宽的三处数</th><td class="mono">N 轮 · 首–末轮次号 · M 条</td></tr>
+      <tr><th>带的动作</th><td><code>Excluded</code> → 「恢复整段」（一次 restore 全部条目）；<code>Reset</code> → 「看边界」（只在聊天区把那条边界展开，**不是** restore）</td></tr>
+      <tr><th>默认状态</th><td>折叠。展开态按会话记忆（同一段带同一次会话里不反复折）</td></tr>
+      <tr><th>底栏</th><td class="mono">排除 N · reset 前 M · 上下文 K 条 ← context_edit::stats()（也是零调用）</td></tr>
+      <tr><th>勾选模式</th><td>开关字变「勾选中」；批量条 <span class="mono">已勾 N 条 · −X tokens</span>，右侧「排除所选 / 恢复所选 / 取消」</td></tr>
+    </table>
+  </div>
+</div>
+
+<script>
+// ── 真数据（照 test6 那 8 轮，成因混着来，正好演示断段） ──
+const ROUNDS = [
+  { no: 1, tx: "请用 bash 分三步做，每一步都必须…", meta: ["4 段", "3 工具", "写 1"], at: "20:21", gray: null },
+  { no: 2, tx: "Really run: bash sleep 35 then echo…", meta: ["2 段", "1 工具"], at: "20:31", gray: null },
+  { no: 3, tx: "把刚才那三段粘成一份报告放进 /tmp", meta: ["3 段", "1 工具"], at: "20:44", gray: "excluded" },
+  { no: 4, tx: "再跑一次，这次每一步停 10 秒", meta: ["2 段", "2 工具"], at: "20:51", gray: "excluded" },
+  { no: 5, tx: "把 step-2 的输出单独摘出来", meta: ["1 段"], at: "20:58", gray: "excluded" },
+  { no: 6, tx: "好，那条报错是哪一版开始的？", meta: ["2 段", "1 工具"], at: "21:04", gray: null },
+  { no: 7, tx: "重置上下文之前的那个问题", meta: ["2 段"], at: "21:11", gray: "reset" },
+  { no: 8, tx: "摘要：三段都跑完了，总计 90 秒", meta: ["1 段", "写 1"], at: "21:18", gray: "reset" },
+];
+const SEG = n => Math.min(n, 14);
+
+function rowHtml(r, v, indented) {
+  const box = state.pick ? `<span class="box${r.sel ? " on" : ""}">${r.sel ? "✓" : ""}</span>` : "";
+  const tags = (r.meta || []).map(m => `<span class="tag">${m}</span>`).join("");
+  const grayTag = r.gray === "excluded" ? `<span class="tag warn">⊘ 已排除</span>`
+    : r.gray === "reset" ? `<span class="tag faint">◫ 边界前</span>` : "";
+  const q = r.gray ? "" : `<span class="q">⊘</span>`;
+  return `<div class="row${r.gray ? " grey" : ""}">${box}<span class="n">${r.no}</span>
+    <div class="main"><div class="tx">${r.tx}</div>
+      <div class="meta">${tags}${grayTag}<span class="at">${r.at}</span></div></div>${q}</div>`;
+}
+
+function bandHead(seg, v) {
+  const first = seg.rounds[0].no, last = seg.rounds[seg.rounds.length - 1].no;
+  const n = seg.rounds.length, cnt = seg.rounds.reduce((t, r) => t + (r.ents || 0), 0) || 0;
+  const excl = seg.cause === "excluded";
+  const icon = excl ? "⊘" : "◫";
+  const name = excl ? "已排除" : "边界前";
+  const act = excl ? `<button class="mini">恢复整段</button>` : `<button class="mini">看边界</button>`;
+  const open = state.expanded.has(v) ? "▾" : "▸";
+  if (v === "A" || v === "D") {
+    return `<div class="band-h"><span class="cv">${open}</span><span class="bi">${icon}</span>
+      <div class="bh"><span class="b1"><b>${name}</b> ${n} 轮<span class="range">${first}–${last}</span><span class="cnt">${cnt} 条</span></span></div>
+      <span class="acts">${act}</span></div>`;
+  }
+  if (v === "B") {
+    return `<div class="band-h"><span class="cv">${open}</span><span class="bi">${icon}</span>
+      <div class="bh"><div class="b1"><b>${name}</b>·${n} 轮<span class="range">${first}–${last}</span></div>
+        <div class="b2"><span>${cnt} 条</span><span class="acts">${act}</span></div></div></div>`;
+  }
+  return `<div class="band-h"><span class="cv">${open}</span><span class="bi">${icon}</span>
+    <div class="bh"><span class="b1">${n} 轮<span class="cnt">${cnt} 条</span></span></div></div>`;
+}
+
+function navHtml(v) {
+  const out = [`<div class="day">▾ 今天<span class="c">8</span></div>`];
+  let i = 0;
+  while (i < ROUNDS.length) {
+    const r = ROUNDS[i];
+    if (!r.gray) { out.push(rowHtml(r, v)); i++; continue; }
+    const seg = { cause: r.gray, rounds: [] };
+    while (i < ROUNDS.length && ROUNDS[i].gray === seg.cause) { seg.rounds.push(ROUNDS[i]); i++; }
+    const open = state.expanded.has(v);
+    const acts = v === "C"
+      ? `<div class="band-act"><span class="txt">${seg.cause === "excluded" ? "整段可以放回上下文" : "只能 fork / 往回翻"}</span>${v === "C" ? (seg.cause === "excluded" ? '<button class="mini">恢复整段</button>' : '<button class="mini">看边界</button>') : ""}</div>`
+      : "";
+    const inner = acts + seg.rounds.map(x => rowHtml(x, v, true)).join("");
+    out.push(`<div class="band"><div class="band-h-wrap">${bandHead(seg, v)}</div>
+      <div class="band-b"${open ? "" : ' style="display:none"'}><div class="rule">${inner}</div></div></div>`);
+  }
+  return out.join("");
+}
+
+function footHtml() {
+  if (state.pick) {
+    const n = ROUNDS.filter(r => r.sel).length;
+    const tok = (n * 1.2).toFixed(1);
+    return `<div class="selbar"><span>已勾 <b>${n}</b> 条</span><span class="tok">−${tok}k tokens</span>
+      <span class="sp"></span><button class="btn${n ? " pri" : ""}">排除所选</button><button class="btn">取消</button></div>`;
+  }
+  return `<div class="foot"><span>排除 <b>9</b> · reset 前 <b>4</b></span><span class="tok">上下文 23 条</span></div>`;
+}
+
+// 直达：?pick=1 进勾选模式 · ?expand=abc 全部展开 · ?hover=1 让 A/B 的头动作常显（截图用）
+const Q = new URLSearchParams(location.search);
+const state = {
+  expanded: new Set(Q.get("expand") === "all" ? ["A", "B", "C", "D"] : (Q.get("expand") || "AD").split("").filter(Boolean)),
+  pick: Q.get("pick") === "1",
+};
+function render() {
+  document.querySelectorAll(".app").forEach(app => {
+    app.querySelector(".body").innerHTML = navHtml(app.dataset.v);
+    app.querySelector(".footslot").innerHTML = footHtml();
+  });
+  document.getElementById("t-pick").classList.toggle("on", state.pick);
+  document.getElementById("t-pick").textContent = state.pick ? "退出勾选模式" : "进勾选模式";
+  document.body.classList.toggle("force-hover", Q.get("hover") === "1");
+  document.getElementById("t-expand").classList.toggle("on", state.expanded.size > 0);
+  document.getElementById("t-expand").textContent = state.expanded.size > 0 ? "全部折叠带" : "全部展开带";
+  // 勾选模式下开关字要变「勾选中」
+  document.querySelectorAll(".tg.pick").forEach(el => el.textContent = state.pick ? "勾选中" : "选择");
+}
+// 每条带默认条数（真实里由投影算）
+ROUNDS.forEach(r => r.ents = r.gray === "excluded" ? 3 : r.gray === "reset" ? 2 : 1);
+
+document.getElementById("t-expand").addEventListener("click", () => {
+  if (state.expanded.size) state.expanded.clear(); else ["A","B","C","D"].forEach(v => state.expanded.add(v));
+  render();
+});
+document.getElementById("t-pick").addEventListener("click", () => {
+  state.pick = !state.pick;
+  if (state.pick) { ROUNDS[5].sel = true; ROUNDS[5].sel && 0; ROUNDS[2].sel = false; }
+  render();
+});
+// 点行 = 勾选（勾选模式下）
+document.addEventListener("click", e => {
+  const row = e.target.closest(".row");
+  if (!state.pick || !row) return;
+  const n = +row.querySelector(".n").textContent;
+  const r = ROUNDS.find(x => x.no === n);
+  if (r) { r.sel = !r.sel; render(); }
+});
+// 点带头 = 折叠/展开（本列）
+document.addEventListener("click", e => {
+  const h = e.target.closest(".band-h");
+  if (!h) return;
+  const v = h.closest(".app").dataset.v;
+  state.expanded.has(v) ? state.expanded.delete(v) : state.expanded.add(v);
+  render();
+});
+render();
+</script>
+</body>
+</html>

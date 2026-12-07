@@ -153,7 +153,12 @@ pub fn build_nav(
             }
         }
 
-        /// 记账一条正文条目的灰态（#94）：整轮灰才给 `gray`，部分排除只报条数。
+        /// 记账一条**上下文正文**条目的灰态（#94）：整轮灰才给 `gray`，部分排除只报条数。
+        ///
+        /// 只给「模型看得到的正文」记账（user / assistant / tool-result）：
+        /// `pi.system` 那种写入 record 挂在轮里是为了数「写 N」，它本身不在上下文里，
+        /// 不该把整轮挡在「灰」外面 —— 2026-12-07 真机：8 条正文全排除 + 1 条 write
+        /// record，目录里就一直是「⊘ 8」而不是一条灰带。
         fn account(&mut self, cause: Option<GrayCause>) {
             self.chat_entries += 1;
             let Some(cause) = cause else { return };
@@ -239,7 +244,10 @@ pub fn build_nav(
         let Some(round) = cur.as_mut() else {
             continue;
         };
-        round.account(gray);
+        // 只有上下文正文才参与「整轮灰」的记账（见 `account` 的注释）。
+        if is_context_body(kind) {
+            round.account(gray);
+        }
         match kind {
             Kind::User => {}
             Kind::Assistant => {
@@ -331,6 +339,14 @@ pub fn build_nav(
 /// `snapshot.context.startEntryId` 那一个下界（reset / compaction 共用）。
 /// #95 起也由 `context_edit.rs` 复用（目录勾选 / 气泡灰标 / 可恢复集合都得跟
 /// 这里判同一个成因），所以是 `pub(crate)` —— **判定只有这一份**。
+/// 这条 entry 是不是**模型看得到的上下文正文**（user / assistant / tool-result）。
+///
+/// 目录「整轮灰」的记账只认这类：`pi.system` 写入 record、审计 / 内部 record 都
+/// 不是模型上下文的一部分，它们在场不该把一轮挡成「部分排除」。
+pub(crate) fn is_context_body(kind: Kind) -> bool {
+    matches!(kind, Kind::User | Kind::Assistant | Kind::Tool)
+}
+
 pub(crate) fn gray_cause(entry: &Entry, context_start: Option<i64>) -> Option<GrayCause> {
     if let (Some(start), Some(id)) = (context_start, entry.id.as_i64())
         && id < start
@@ -886,5 +902,23 @@ mod tests {
             crate::history::chat_visible(&es[all[0].entry_index]),
             "目录点的那个 entry 在聊天里画得出来"
         );
+    }
+
+    /// 2026-12-07 真机形状：一整轮正文全被排除，但这一轮里还挂着一条
+    /// `pi.system`（`write` 落地 record）—— **它不该把整轮挡在灰外面**。
+    #[test]
+    fn 写入_record_不挡整轮灰() {
+        let es = vec![
+            gray(e(1, "pi.user", "问"), 50),
+            gray(e(2, "pi.assistant", "答"), 50),
+            e(3, "pi.system", "write 落地"),
+        ];
+        let days = build_nav(&es, &HashMap::new(), None, false, None);
+        let all = rounds_of(&days);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].gray, Some(GrayCause::Excluded), "正文全排除 = 灰轮");
+        assert_eq!(all[0].gray_segment, Some(0), "于是它进灰带");
+        assert_eq!(all[0].excluded, 2, "排除条数只数正文");
+        assert_eq!(all[0].writes, 1, "write 照旧数进「写 N」");
     }
 }
