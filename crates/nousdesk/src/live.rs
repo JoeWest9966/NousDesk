@@ -1517,6 +1517,72 @@ enum ToolUpdateKind {
     Append,
 }
 
+/// Desk-A2（#81）历史重建：一串历史 entry → 这一轮工具调用的 `ToolRun`。
+///
+/// 为什么要这一层：`live_tools` 只活在内存里的**当前轮**，收场 / 换会话 / 重启就没了 ——
+/// 那时一轮工具会退回「每个结果一张小卡」，A2 在历史里等于不存在（2026-12-17 真机）。
+/// 所以历史按**结果 entry** 反推同一份 [`ToolRun`]，卡片渲染只认这一份形状，
+/// 实时与历史共用一套画法（`app.rs::tools_round`）。
+///
+/// 只用引擎给过的事实：
+/// - 名字 / `isError` / `durationMs` / callId ← `pi.tool-result` 的 `model[0]`（`history::tool_fact`）
+/// - 实参 ← assistant entry 里同 callId 的 `toolCall` 块（模型发的那份）
+/// - 开始时刻 ← 结果 entry 的 `timestamp - durationMs`（两个真值相减，不编）
+/// - 嵌套 ← callId 带 `/`（durable 的两级身份，`history::tool_fact.nested`），父 id 取前缀
+pub fn history_runs(entries: &[nous_engine::types::Entry]) -> Vec<ToolRun> {
+    let args = crate::history::tool_arguments(entries);
+    let mut out: Vec<ToolRun> = Vec::new();
+    for entry in entries {
+        let Some(fact) = crate::history::tool_fact(entry) else {
+            continue;
+        };
+        let Some(id) = fact.call_id.clone() else {
+            continue;
+        };
+        let dur = fact.duration_ms.map(|ms| ms.max(0) as u64);
+        let finished = crate::history::entry_time(entry);
+        let started_at = finished.map(|at| at - dur.unwrap_or(0) as i64);
+        let text = entry.text.clone().unwrap_or_default();
+        out.push(ToolRun {
+            id: id.clone(),
+            name: fact.name.clone().unwrap_or_else(|| "工具".into()),
+            // 历史里的结果 entry 只有两个结局：成功 / 这次调用失败（不是整轮失败）。
+            status: if fact.is_error { "blocked".into() } else { "done".into() },
+            parent_call_id: fact
+                .nested
+                .then(|| id.rsplit_once('/').map(|(parent, _)| parent.to_string()))
+                .flatten(),
+            parent_task_id: None,
+            task_id: None,
+            model_arguments: args.get(&id).cloned(),
+            arguments: args.get(&id).cloned(),
+            output: text.clone(),
+            summary: Some(nous_engine::sse::NestedToolSummary {
+                is_error: fact.is_error,
+                duration_ms: dur,
+                usage: None,
+                error: fact.is_error.then(|| text.clone()).filter(|t| !t.is_empty()),
+                extra: Default::default(),
+            }),
+            details: None,
+            diagnostics: Vec::new(),
+            entry: None,
+            started_at,
+            seen_at: None,
+            unoffered: false,
+            park_deadline: None,
+            park_signals: Vec::new(),
+            park_on: Vec::new(),
+            park_policy: None,
+            park_phase: None,
+            dropped_bytes: None,
+            dropped_lines: None,
+            truncated: false,
+        });
+    }
+    out
+}
+
 /// 任务 id → 开始时刻（epoch 毫秒）。快照的 `tasks[]` 里有 `startedAt`，
 /// 工具槽只带 `taskId`：对上就是引擎真相，对不上就是 `None`（不编）。
 fn task_started_at(snap: &SnapshotState, task_id: Option<i64>) -> Option<i64> {

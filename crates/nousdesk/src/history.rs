@@ -553,6 +553,67 @@ pub fn tool_fact(entry: &Entry) -> Option<ToolFact> {
     })
 }
 
+/// assistant entry 里 `toolCall` 块的实参：callId → arguments。
+///
+/// Desk-A2（#81）历史重建用：结果 entry 只有身份与结果，模型当时要什么参数
+/// 在 assistant 的 `content[].toolCall` 里（`beforeTool` 改写后的实参只有 live 有，
+/// 历史不编一份）。同一 callId 只取第一次出现的。
+pub fn tool_arguments(entries: &[Entry]) -> std::collections::HashMap<String, serde_json::Value> {
+    let mut out = std::collections::HashMap::new();
+    for entry in entries {
+        if classify(&entry.kind) != Kind::Assistant {
+            continue;
+        }
+        let Some(model) = entry.extra.get("model").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        for message in model {
+            let Some(blocks) = message.get("content").and_then(serde_json::Value::as_array) else {
+                continue;
+            };
+            for block in blocks {
+                if block.get("type").and_then(serde_json::Value::as_str) != Some("toolCall") {
+                    continue;
+                }
+                let Some(id) = block.get("id").and_then(serde_json::Value::as_str) else {
+                    continue;
+                };
+                if let Some(args) = block.get("arguments") {
+                    out.entry(id.to_string()).or_insert_with(|| args.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Desk-A2（#81）：把历史切成「轮」，每轮带上它的工具调用。
+///
+/// 一轮 = 一条 `pi.user` 起到下一条 `pi.user` 之前（engine 的对话形状）。
+/// 返回 `(user 下标, 该轮工具调用)`；工具调用为空的轮不出卡。
+pub fn rounds_with_tools(entries: &[Entry]) -> Vec<(usize, Vec<crate::live::ToolRun>)> {
+    let mut out: Vec<(usize, Vec<crate::live::ToolRun>)> = Vec::new();
+    let mut start: Option<usize> = None;
+    for (index, entry) in entries.iter().enumerate() {
+        if classify(&entry.kind) == Kind::User {
+            if let Some(at) = start {
+                let runs = crate::live::history_runs(&entries[at..index]);
+                if !runs.is_empty() {
+                    out.push((at, runs));
+                }
+            }
+            start = Some(index);
+        }
+    }
+    if let Some(at) = start {
+        let runs = crate::live::history_runs(&entries[at..]);
+        if !runs.is_empty() {
+            out.push((at, runs));
+        }
+    }
+    out
+}
+
 /// entry 自己的时刻（`model[].timestamp`，epoch ms）。`GET /v1/entries` 不投影时间，
 /// 只有快照与 `entry_appended` 的原始 record 带 —— 有就补进目录的 `times` 表，
 /// 没有就不编日期（归「更早」）。
