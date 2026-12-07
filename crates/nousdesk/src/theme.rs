@@ -893,7 +893,10 @@ impl Skin {
             t.colors.accent = rgb(p.accent_soft).into();
             t.colors.accent_foreground = rgb(p.accent).into();
             t.colors.ring = rgb(p.accent).into();
-            t.colors.selection = rgb(p.accent_soft).into();
+            // 选区底色：`accent_soft`（#e8f7ee）配白底等于没有 —— 真机上「拖选不出字」
+            // 有一半是它：选中是真的（Ctrl+C 拿得到），但屏幕上一点反馈都没有。
+            // 用强调色压 32% 不透明度，落在白底上是能看见的浅绿（2026-12-18 真机）。
+            t.colors.selection = rgba((p.accent << 8) | 0x52).into();
             t.colors.caret = rgb(p.accent).into();
             t.colors.danger = rgb(p.danger).into();
             t.colors.danger_foreground = rgb(p.on_accent).into();

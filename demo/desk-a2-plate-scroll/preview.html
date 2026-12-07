@@ -1,0 +1,502 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Desk-A2 · 条里不塞实参（统一长度）+ 浮层滚动条 · 三套</title>
+<style>
+:root{
+  --sidebar:#2e2e2e; --sidebar-idle:#9a9a9a;
+  --list-bg:#f7f7f7; --chat-bg:#ededed; --panel:#ffffff; --panel-alt:#fafafa;
+  --surface:#f6f6f6; --bubble-me:#95ec69; --bubble-other:#ffffff;
+  --text:#1a1a1a; --text-2:#333333; --muted:#999999; --faint:#aaaaaa;
+  --line:#e6e6e6; --line-soft:#eeeeee; --hover:#f2f2f2; --selected:#d9d9d9;
+  --accent:#07c160; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
+  --danger:#d32f2f; --danger-soft:#fff1f0; --danger-fg:#c0392b; --ok:#079c50;
+  --code-bg:#f4f4f4;
+  --mono: ui-monospace,"DejaVu Sans Mono","Liberation Mono",Consolas,monospace;
+  --sans: -apple-system,"Inter","Noto Sans CJK SC","Source Han Sans SC",sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:#f2f3f5;color:var(--text);font:13px/1.55 var(--sans)}
+
+/* ── demo 顶栏 ─────────────────────────────────────────────────────── */
+.top{position:sticky;top:0;z-index:40;background:#fff;border-bottom:1px solid var(--line);
+     padding:10px 16px;display:flex;flex-wrap:wrap;gap:14px;align-items:center}
+.top .name{font-weight:650;font-size:13.5px;letter-spacing:-.01em}
+.top .name span{color:var(--muted);font-weight:400;margin-left:8px;font-size:12.5px}
+.grp{display:flex;align-items:center;gap:6px}
+.grp>label{font:500 9.5px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.btn{border:1px solid var(--line);background:#fff;color:var(--text-2);padding:4px 10px;border-radius:6px;
+     font:12px/1.4 var(--sans);cursor:pointer;white-space:nowrap}
+.btn:hover{background:var(--hover)}
+.btn.on{background:#1a1a1a;border-color:#1a1a1a;color:#fff}
+.why{width:100%;font-size:12.5px;color:var(--muted);line-height:1.65}
+.why b{color:var(--text)}
+.why .k{font:600 10px var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--accent-fg)}
+
+/* ── 舞台 ──────────────────────────────────────────────────────────── */
+.stage{padding:14px 16px 20px;overflow-x:auto}
+.app{display:flex;height:660px;border:1px solid #d9dade;border-radius:10px;overflow:hidden;
+     background:#fff;box-shadow:0 8px 28px rgba(0,0,0,.07);width:max-content}
+.rail{width:56px;flex:none;background:var(--sidebar);display:flex;flex-direction:column;align-items:center;padding:12px 0;gap:20px}
+.rail i{width:20px;height:20px;border-radius:5px;background:var(--sidebar-idle);opacity:.55}
+.rail i.on{background:#fff;opacity:.95}
+.rail .sp{flex:1}
+.list{width:253px;flex:none;background:var(--list-bg);border-right:1px solid var(--line);display:flex;flex-direction:column}
+.list .hd{padding:10px 12px;border-bottom:1px solid var(--line-soft);display:flex}
+.list .hd .sb{flex:1;height:26px;border-radius:6px;background:#fff;border:1px solid var(--line);
+              display:flex;align-items:center;padding:0 8px;color:var(--muted);font-size:12px}
+.list .rows{flex:1;overflow:hidden}
+.row{padding:9px 12px;display:flex;flex-direction:column;gap:3px;border-bottom:1px solid var(--line-soft)}
+.row.sel{background:var(--selected)}
+.row .t{display:flex;gap:8px;align-items:baseline}
+.row .n{font-size:13px;font-weight:500}
+.row .tm{margin-left:auto;font:10px var(--mono);color:var(--faint)}
+.row .p{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nav{width:240px;flex:none;background:#fff;border-right:1px solid var(--line)}
+.nav .hd{padding:11px 12px;border-bottom:1px solid var(--line-soft);font-size:12.5px;color:var(--text-2)}
+.nav .sub{padding:8px 12px;font:9.5px var(--mono);color:var(--faint);letter-spacing:.06em;text-transform:uppercase}
+.nav .it{padding:7px 12px;display:flex;gap:8px;font-size:12.5px;color:var(--text-2)}
+.nav .it .n{font:10px var(--mono);color:var(--faint);min-width:22px}
+.nav .it.sel{background:var(--hover)}
+.chat{display:flex;flex-direction:column;background:var(--chat-bg);border-left:1px solid var(--line);flex:none}
+.chat .chd{height:48px;flex:none;display:flex;align-items:center;gap:9px;padding:0 12px;
+           background:var(--list-bg);border-bottom:1px solid var(--line)}
+.chat .chd .ti{font-size:13.5px;font-weight:500}
+.chat .chd .me{font:10px var(--mono);color:var(--faint)}
+.chat .chd .rt{margin-left:auto;display:flex;gap:6px}
+.chat .chd .rt .b{border:1px solid var(--line);background:#fff;border-radius:6px;padding:3px 9px;font-size:12px;color:var(--text-2)}
+.chat .chd .rt .b.g{background:var(--accent-soft);border-color:var(--accent-soft);color:var(--accent-fg)}
+.chat .body{flex:1;overflow-y:auto;padding:14px 0 22px;display:flex;flex-direction:column}
+.bwrap{display:flex;padding:0 12px;margin-bottom:12px}
+.bwrap.me{justify-content:flex-end}
+.bubble{max-width:min(78%,640px);background:var(--bubble-other);border-radius:8px;padding:9px 12px;
+        font-size:13px;line-height:1.62}
+.bwrap.me .bubble{background:var(--bubble-me)}
+.bubble p{margin:6px 0}
+
+/* ── 时间轴 + B 块（统一长度）────────────────────────────────────────── */
+.tlbar{display:flex;align-items:center;gap:7px;border:1px solid var(--line);background:var(--panel);
+       padding:4px 8px;margin:0 12px 8px;font:8.5px var(--mono);color:var(--muted);flex-wrap:wrap}
+.tlbar .sq{width:5px;height:5px;background:var(--text)}
+.tlbar b{font:600 9px var(--mono);color:var(--text);letter-spacing:.06em;text-transform:uppercase}
+.tlbar .ex{margin-left:auto;border:1px solid var(--line);padding:3px 6px;font:8.5px var(--mono);cursor:pointer}
+.axis{margin:0 12px;position:relative;padding-left:72px}
+.axis .line{position:absolute;left:62px;top:2px;bottom:8px;width:1px;background:var(--faint)}
+.item{position:relative;margin-bottom:6px}
+.item .tm{position:absolute;left:0;width:52px;text-align:right;font:8.5px var(--mono);color:var(--muted);
+          padding-top:13px;padding-right:4px}
+.item .dotw{position:absolute;left:62px;width:20px;display:flex;justify-content:center;padding-top:14px}
+.item .dot{width:7px;height:7px;border-radius:1px;flex:none}
+
+/* ★ 条 = 固定高度，不管实参多长都这么大 */
+.item .plate{margin-left:14px;height:46px;border:1px solid var(--line);background:var(--panel);
+             display:flex;align-items:stretch;cursor:pointer;overflow:hidden}
+.item .plate:hover{border-color:var(--muted);background:var(--panel-alt)}
+.item .plate.bad{background:var(--danger-soft)}
+.item .seal{flex:none;width:26px;display:flex;align-items:center;justify-content:center;
+            font:8px var(--mono);color:#fff;letter-spacing:2px;writing-mode:vertical-rl;
+            text-orientation:mixed;overflow:hidden;background:#1a1a1a}
+.item .main{flex:1;min-width:0;padding:6px 10px;display:flex;flex-direction:column;justify-content:center;gap:1px}
+.item .main .l1{display:flex;align-items:baseline;gap:8px;min-width:0}
+.item .main .nm{font-size:11px;font-weight:600;white-space:nowrap;flex:none}
+.item .main .res{font:9.5px var(--mono);color:var(--text-2);overflow:hidden;text-overflow:ellipsis;
+                 white-space:nowrap;min-width:0;flex:1}
+.item .main .res.badres{color:var(--danger-fg)}
+.item .main .l2{font:9px/1.4 var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item .main .l2 .sep{color:var(--line-strong);padding:0 4px}
+.item .see{align-self:center;flex:none;font:7.5px var(--mono);color:var(--faint);letter-spacing:.06em;
+           padding:0 8px;white-space:nowrap}
+.item .plate:hover .see{color:var(--accent-fg)}
+
+/* 现状复刻：实参在条里（会撑长 / 出屏） */
+.legacy .item .plate{height:auto;min-height:46px}
+.legacy .item .main .res{display:none}
+.item .main .args{display:none}
+.legacy .item .main .args{display:block;font:9.5px var(--mono);color:var(--text-2);
+  white-space:nowrap;overflow:visible;text-overflow:clip;min-width:0;flex:1}
+.legacy .item .main .l2{display:none}
+
+/* ══ 浮层（整窗一个滚动容器，S2 滚动条贴在弹窗右缘）══════════════════ */
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.3);display:none;align-items:center;justify-content:center;z-index:60}
+.sheet.on{display:flex}
+.sheet .box{background:#fff;border-radius:12px;width:min(700px,94vw);height:min(640px,86vh);
+            display:flex;flex-direction:column;box-shadow:0 22px 60px rgba(0,0,0,.26);overflow:hidden}
+.hh{display:flex;align-items:center;gap:8px;padding:11px 14px;border-bottom:1px solid var(--line);flex:none}
+.hh .nm{font-size:13px;font-weight:650}
+.hh .cid{font:9px var(--mono);color:var(--faint)}
+.hh .x{margin-left:auto;cursor:pointer;color:var(--muted);font-size:13px;padding:0 4px}
+.hh .x:hover{color:var(--text)}
+/* 整窗滚动区：原生条藏掉，自绘在右缘 */
+.boxscroll{position:relative;flex:1;min-height:0;overflow-y:auto;scrollbar-width:none;-ms-overflow-style:none}
+.boxscroll::-webkit-scrollbar{display:none}
+.bd{padding:12px 14px 0}
+.kv{display:grid;grid-template-columns:64px 1fr;gap:3px 10px;font:9.5px/1.65 var(--mono);color:var(--text-2)}
+.kv span{color:var(--muted);font-size:8.5px;letter-spacing:.04em;text-transform:uppercase}
+.kv .arg{border:1px solid var(--line-soft);background:var(--code-bg);border-radius:4px;padding:4px 7px;
+         white-space:pre-wrap;word-break:break-all;color:var(--text);font-size:10px}
+.outhead{display:flex;align-items:center;gap:8px;padding:12px 14px 5px;
+         font:9px var(--mono);color:var(--muted);letter-spacing:.06em;text-transform:uppercase}
+.outhead .sp{flex:1}
+.outhead .cnt{font-size:8.5px;color:var(--faint);text-transform:none;letter-spacing:0}
+.out{margin:0 14px;border:1px solid var(--line-soft);background:var(--code-bg);border-radius:6px;
+     padding:9px 12px;font:9.5px/1.6 var(--mono);color:var(--text-2);white-space:pre-wrap;
+     word-break:break-all}
+.out .ln{color:var(--faint);user-select:none;padding-right:8px}
+.out.ctx{font-family:var(--sans);font-size:11px;line-height:1.7;color:var(--text-2)}
+.sibs{margin:0 14px 16px;border:1px solid var(--line-soft);border-radius:6px;overflow:hidden}
+.sibs .row2{display:flex;align-items:center;gap:8px;padding:5px 9px;border-bottom:1px solid var(--line-soft);
+            font:9.5px var(--mono);color:var(--text-2)}
+.sibs .row2:last-child{border-bottom:0}
+.sibs .row2 .t{color:var(--muted);font-size:8.5px;width:58px;flex:none}
+.sibs .row2 .n{font-weight:600;font-size:9px;text-transform:uppercase;width:38px;flex:none}
+.sibs .row2 .r{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sibs .row2 .d{color:var(--faint);font-size:8.5px;flex:none}
+.sibs .row2.me{background:var(--accent-soft)}
+.sibs .row2.me .n::after{content:" · 这一条"}
+
+/* ── 滚动条：轨道常显（不靠 hover 才出现）─────────────────────────── */
+.sb{position:absolute;top:0;right:0;bottom:0;width:12px;cursor:default}
+.sb .rail{position:absolute;top:6px;bottom:6px;right:3px;width:3px;border-radius:3px;
+          background:#e4e4e4;transition:background .18s ease,width .18s ease}
+.sb .th{position:absolute;right:2px;top:6px;width:5px;border-radius:3px;background:#bdbdbd;
+        transition:width .16s ease,background .16s ease,right .16s ease,box-shadow .2s ease}
+.vp:hover .sb .th{width:8px;right:1px;background:#9e9e9e}
+.sb:hover .th{width:8px;right:1px;background:var(--text)}
+.sb .th.drag{width:8px;right:1px;background:var(--accent)}
+.sb .pct{position:absolute;right:16px;top:0;font:8px var(--mono);color:#fff;background:rgba(20,20,20,.85);
+         padding:1px 5px;border-radius:3px;opacity:0;transition:opacity .18s ease;white-space:nowrap;pointer-events:none}
+.sb:hover .pct,.sb .th.drag~.pct{opacity:1}
+
+/* ── S2「刻度」：轨道是 7px 一格的仪表刻度，方块滑块 ───────────────── */
+body.s2 .sb{width:16px}
+body.s2 .sb .rail{width:7px;right:5px;border-radius:1px;
+  background:repeating-linear-gradient(to bottom,#d8d8d8 0 1px,transparent 1px 7px)}
+body.s2 .vp:hover .sb .rail{background:repeating-linear-gradient(to bottom,#c4c4c4 0 1px,transparent 1px 7px)}
+body.s2 .sb .th{width:9px;right:4px;border-radius:0;background:var(--text);box-shadow:0 0 0 1.5px #fff}
+body.s2 .sb:hover .th,body.s2 .sb .th.drag{width:11px;right:3px;background:var(--text)}
+body.s2 .sb .pct{right:22px;background:var(--text);border-radius:0}
+
+/* ── S3「胶囊」：绿色胶囊滑块 + 轨道两端渐隐 + 拖动呼吸 ─────────────── */
+body.s3 .sb{width:16px}
+body.s3 .sb .rail{width:8px;right:3px;border-radius:999px;
+  background:linear-gradient(to bottom,#e9e9e9,#efefef);border:1px solid #e6e6e6}
+body.s3 .vp:hover .sb .rail{background:linear-gradient(to bottom,#e2e2e2,#eaeaea)}
+body.s3 .sb .th{width:8px;right:3px;border-radius:999px;border:1px solid #05a352;
+  background:linear-gradient(to bottom,var(--accent),#05a352);
+  box-shadow:0 0 0 0 rgba(7,193,96,.34)}
+body.s3 .sb:hover .th,body.s3 .sb .th.drag{width:10px;right:2px;
+  box-shadow:0 0 0 5px rgba(7,193,96,.18)}
+body.s3 .sb .pct{right:22px;background:var(--accent-fg);border-radius:999px}
+
+/* 宽度 */
+.chat.w960{width:960px} .chat.w731{width:731px} .chat.w520{width:520px} .chat.w400{width:400px}
+
+/* 底栏「实情」 */
+.facts{margin:8px 16px 30px;border-top:1px dashed #d9dade;padding-top:12px;max-width:1100px;
+       font-size:12.5px;line-height:1.7;color:var(--text-2)}
+.facts .h{font:600 10px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
+.facts b{color:var(--text)}
+.facts code{font:11px var(--mono);background:#eef0f2;border-radius:3px;padding:0 4px}
+</style>
+</head>
+<body class="s2">
+
+<div class="top">
+  <div class="name">Desk-A2 <span>真数据：test5（139651）最近 6 次调用 · 条统一 46px · 浮层滚动条三套</span></div>
+  <div class="grp">
+    <label>滚动条</label>
+    <button class="btn" data-s="s1">S1 墨线</button>
+    <button class="btn on" data-s="s2">S2 刻度</button>
+    <button class="btn" data-s="s3">S3 胶囊</button>
+  </div>
+  <div class="grp">
+    <label>聊天区</label>
+    <button class="btn on" data-w="960">960</button>
+    <button class="btn" data-w="731">731</button>
+    <button class="btn" data-w="520">520</button>
+    <button class="btn" data-w="400">400</button>
+  </div>
+  <div class="grp">
+    <label>对照</label>
+    <button class="btn" data-old="1">现状（实参在条里）</button>
+  </div>
+  <div class="why">
+    <b>问题 1</b>：条里原来放实参，长命令把条撑得比其他条高一倍（甚至出屏），一列看起来参差不齐。
+    <b>改法</b>：条固定 <code>46px</code>，只留「名字 + 结果摘要」「体积 · 用时 · callId」，<b>实参一律进浮层</b>。
+    <b>问题 2</b>：浮层里输出几百行，原生滚动条又细又滑。
+    <b>S1</b> 墨线：平时 2px 轨道，hover 滑块 4→7px，带百分比；
+    <b>S2</b> 刻度：轨道是 7px 一格的仪表刻度，方块滑块；
+    <b>S3</b> 胶囊：绿色胶囊 + 外发光，拖动时「呼吸」。<br>想玩滚动条：点 <b>4.9 KB · 365 ms</b> 那条（12:29:48，真实 Bing 页面输出，折行后两三百行）。
+  </div>
+</div>
+
+<div class="stage">
+  <div class="app">
+    <div class="rail"><i class="on"></i><i></i><i></i><div class="sp"></div><i></i></div>
+    <div class="list">
+      <div class="hd"><div class="sb">搜索</div></div>
+      <div class="rows">
+        <div class="row sel"><div class="t"><div class="n">test5</div><div class="tm">14:02</div></div>
+          <div class="p">dmesg 里有几处 AER 报错，帮我看看</div></div>
+        <div class="row"><div class="t"><div class="n">test5 · 从 bash 分叉</div><div class="tm">13:58</div></div>
+          <div class="p">⑂ 分叉自 test5 #139809</div></div>
+        <div class="row"><div class="t"><div class="n">testA2</div><div class="tm">昨天</div></div>
+          <div class="p">历史两轮工具卡</div></div>
+      </div>
+    </div>
+    <div class="nav">
+      <div class="hd">历史与目录</div>
+      <div class="sub">本轮 · 12 次调用</div>
+      <div class="it sel"><div class="n">01</div><div>dmesg 里有几处 AER 报错…</div></div>
+      <div class="it"><div class="n">02</div><div>把原始输出原样给我</div></div>
+      <div class="it"><div class="n">03</div><div>只留 AER 那几行</div></div>
+    </div>
+    <div class="chat w960" id="chat">
+      <div class="chd"><div class="ti">test5</div><div class="me">139651</div>
+        <div class="rt"><span class="b g">分支</span><span class="b">历史与目录</span></div></div>
+      <div class="body" id="body"></div>
+    </div>
+  </div>
+</div>
+
+<div class="sheet" id="sheet"><div class="box" id="box"></div></div>
+
+<div class="facts">
+  <div class="h">实情</div>
+  1. 条高统一 <code>46px</code>，长实参不再改布局；点任意一条 = 浮层，实参在浮层第一段（可换行、不截断）。<br>
+  2. 滚动条是自绘的（原生条<code>scrollbar-width:none</code> 藏掉），三套都支持：hover 加宽、拖动、百分比读数、滚轮。<br>
+  3. 落地成本：浮层多两处状态（滑块位置 / 拖动中），都是本地的，不碰协议层。
+</div>
+
+<script>
+const RUNS = [
+ {
+  "seal": "BASH",
+  "name": "bash",
+  "res": "exit 0 · 1 行",
+  "bytes": "53 B",
+  "dur": "39 ms",
+  "tm": "12:08:56",
+  "call": "48e53407d07e",
+  "args": "dmesg | tail -80",
+  "out": "dmesg: read kernel buffer failed: 不允许的操作\n",
+  "bad": false,
+  "ask": "用工具运行 dmesg | tail -80，把原始输出原样给我",
+  "after": "```\ndmesg: read kernel buffer failed: 不允许的操作\n```"
+ },
+ {
+  "seal": "BASH",
+  "name": "bash",
+  "res": "exit 0 · 1 行",
+  "bytes": "11 B",
+  "dur": "15.1 s",
+  "tm": "12:29:47",
+  "call": "23e1f5942add",
+  "args": "curl -sL --max-time 15 \"https://html.duckduckgo.com/html/?q=pi+durable\" | head -c 5000",
+  "out": "(no output)",
+  "bad": false,
+  "ask": "你看下现在pi durable官方是什么版本了 出了哪些功能 你全网调查下",
+  "after": "搜索结果不明确,继续确认「pi durable」具体指什么产品。"
+ },
+ {
+  "seal": "BASH",
+  "name": "bash",
+  "res": "exit 0 · 1 行",
+  "bytes": "11 B",
+  "dur": "334 ms",
+  "tm": "12:29:48",
+  "call": "e1763dde6031",
+  "args": "curl -sL --max-time 15 \"https://www.google.com/search?q=pi+durable\" | head -c 5000",
+  "out": "(no output)",
+  "bad": false,
+  "ask": "你看下现在pi durable官方是什么版本了 出了哪些功能 你全网调查下",
+  "after": "搜索结果不明确,继续确认「pi durable」具体指什么产品。"
+ },
+ {
+  "seal": "BASH",
+  "name": "bash",
+  "res": "exit 0 · 9 行",
+  "bytes": "4.9 KB",
+  "dur": "365 ms",
+  "tm": "12:29:48",
+  "call": "3b7e9ef20785",
+  "args": "curl -sL --max-time 15 \"https://www.bing.com/search?q=pi+durable\" | head -c 5000",
+  "out": "<!DOCTYPE html><html dir=\"ltr\" lang=\"zh\" xml:lang=\"zh\" xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:Web=\"http://schemas.live.com/Web/\"><script type=\"text/javascript\" nonce=\"1YCI1EeMpZqwjY5Yd73lGyuBJOi+EGkKld8P2CIGVEU=\" >\"use strict\";//<![CDATA[\nwindow.si_ST=new Date\n//]]><\/script><head><!--pc--><title>pi durable - 搜索<\/title><meta content=\"text/html; charset=utf-8\" http-equiv=\"content-type\" /><meta name=\"referrer\" content=\"origin-when-cross-origin\" /><meta property=\"og:description\" content=\"通过必应的智能搜索，可以更轻松地快速查找所需内容并获得奖励。\" /><meta property=\"og:site_name\" content=\"必应\" /><meta property=\"og:title\" content=\"pi durable - 必应\" /><meta property=\"og:url\" content=\"https://cn.bing.com/search?q=pi+durable\" /><meta property=\"fb:app_id\" content=\"3732605936979161\" /><meta property=\"og:image\" content=\"http://www.bing.com/sa/simg/facebook_sharing_5.png\" /><meta property=\"og:type\" content=\"website\" /><meta property=\"og:image:width\" content=\"600\" /><meta property=\"og:image:height\" content=\"315\" /><link rel=\"alternate\"\n                      href=\"/search?format=rss&amp;q=pi+durable\"title='XML'type='text/xml' /><link rel=\"alternate\"\n                      href=\"/search?format=rss&amp;q=pi+durable\"title='RSS'type='application/rss+xml' /><link rel=\"icon\"\n                      href=\"/sa/simg/favicon-trans-bg-blue-mg.ico\" /><link rel=\"preconnect\" href=\"https://r.bing.com\" /><link rel=\"preconnect\" href=\"https://r.bing.com\" crossorigin/><link rel=\"dns-prefetch\" href=\"https://r.bing.com\" /><link rel=\"dns-prefetch\" href=\"https://r.bing.com\" crossorigin/><link rel=\"preconnect\" href=\"https://th.bing.com\" /><link rel=\"preconnect\" href=\"https://th.bing.com\" crossorigin/><link rel=\"dns-prefetch\" href=\"https://th.bing.com\" /><link rel=\"dns-prefetch\" href=\"https://th.bing.com\" crossorigin/><script type=\"text/javascript\" nonce=\"1YCI1EeMpZqwjY5Yd73lGyuBJOi+EGkKld8P2CIGVEU=\">//<![CDATA[\n\"use strict\";\nwindow._G={Region:\"CN\",Lang:\"zh-CN\",ST:(typeof si_ST!=='undefined'?si_ST:new Date),Mkt:\"zh-CN\",RevIpCC:\"cn\",RTL:false,Ver:\"50\",IG:\"32B65C7BC15E4086AC32F2D295F87C9D\",EventID:\"6b16363c8ff04e568a407abfbdf67b0c\",V:\"web\",P:\"SERP\",DA:\"HKGE01\",CID:\"2860CAC003B560962455D2E802676183\",SUIH:\"jsHmqv5_yYfk9HngqJ7CwA\",adc:\"b_ad\",EF:{bmasynctrigger:1,getslctspt:1,clicktodynevent:1,newtabsloppyclick:1,chevroncheckmousemove:1,sharepreview:1,shareoutimage:1,sharefixreadnum:1,clickbackRSAfterOnP1:1,clickbackRSonTopW:1,cbRSHoveronTopW:1,clickbackRSonAdAlgo:1,cbrsmoprssup:1,enableClickbackRSInTab:1,isClickbackRSInTab:1,adscbajax:1,algocbrsboprs:1,enableMultiCBRS:1,sharepreviewthumbnailid:1,shareencodefix:1,chatskip2content:1,fablogfix:1,uaclickbackas:1,uaasnodisappear:1,hoverlinkoriginal:1,hoverlinkexclpa:1,hoverlinkexclbop:1,clearuspreo:1,noreidhv1:1,ftsa:1,bmbu:1,hideasbfr:1,noresbfv4:1,noresbfv6:1,noresbfrefocus:1,noresbfrequery:1,norescp:1,qserrfix:1,ajaxbfprstrm:1},gpUrl:\"\\/fd\\/ls\\/GLinkPing.aspx?\",Salt:\"CfDJ8IPh-nrhE-BJpQLhd2GHDYFGOke25wrvSZqvagqzhHmzzG7FsCogzqVmNY-qofICVtc4fEM89A6mM7XiVZk2f9wU2VFq5BKXk8XyyCmmQYMNwL1-tUE2AC2Z1BeN8ADGP8FkfHRm7EI6kUZy7uXdY7KXlwy-p-bkeCzbr8fvl901ZURWQPm_4m-Hi8_PhpIIqg\", }; _G.lsUrl=\"/fd/ls/l?IG=\"+_G.IG+\"&CID=\"+_G.CID ;window.curUrl=\"https:\\/\\/cn.bing.com\\/search\";_G.EnableCompression=true;_G.XLSC=\"\\/web\\/xlsc.aspx\"; _G.XLS=\"\\/web\\/xls.aspx\"; _G.XLSM=\"\\/threshold\\/xls.aspx\";_G.XLSOvr=8;_G.XLSThrottle=500;_G.XLSNoFlush=true; _G.DirectLogFlight=3; function directLog(d,g,f){if(window.Log&&Log.DirectLog){Log.DirectLog(d,g,f);}else if (window.sj_gx){var x=sj_gx();x.open('GET',_G.lsUrl+\"&Type=Event.ClientInst&DATA=\"+d+\"&dl=4\");x.send()}}; _G.LSP = \"/fd/ls/lsp.aspx?dl=3\";_G.DLPState = 1;function si_T(a){var ig='';if(!(a.length>2&&a.substring(0,3)===\"IG=\")){ig='IG='+_G.IG;}if(document.images){_G.GPImg=new Image;_G.GPImg.src=_G.gpUrl+ig+'&CID='+_G.CID+'&'+a;}return true;}_G.BAT=\"0\";_G.NTT=\"600000\";_G.RTO=\"86400000\";_G.CTT=\"3000\";_G.BNFN=\"BuyNowL1\";_G.LG=\"160\";_G.CBRSHT=\"400\";_G.CBRSHTAM=\"400\";_G.BDVFY=true;_G.multiCBRSType=\"3\";_G.maxMultiCBRS=\"4\";_G.RMHGTLOG=true;;_G.SID='360DCAA21EBF682C0FD0D28A1F6D6966';_G.InpOpt=true;;_G.TranslationINPOpt=true;;_G.EnableRMSINPOpt=true;;\n//]]><\/script><link rel=\"stylesheet\" href=\"/rp/qWiwW31pHZDf-FzVBLsHWs4iOoE.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/1vfy3VQlz8OBDgnbPUFd_XjVy_Q.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/inJpmcYIJ_PtzRPudu2LD4Q-yes.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/4cDnXWshmAgiq_zbVMKwV_TIOnA.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/MgdwfzTxRICu9vE_A626lmtKcmY.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/CK7ONy9GI-7bjbAtuJ4V6bf-iLI.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/Fpyj2hMvCztpvDkKZ63rFMZ2Lj4.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/IIdiv5oK0hq-Yxv-6ZUiXLiLkLs.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/XMgyqR5k_uBVDN07FJnVbIqe4ZA.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/m-0YEH4k9pO5hiSgeZFzh",
+  "bad": false,
+  "ask": "你看下现在pi durable官方是什么版本了 出了哪些功能 你全网调查下",
+  "after": "搜索结果不明确,继续确认「pi durable」具体指什么产品。"
+ },
+ {
+  "seal": "BASH",
+  "name": "bash",
+  "res": "exit 0 · 10 行",
+  "bytes": "528 B",
+  "dur": "442 ms",
+  "tm": "12:29:52",
+  "call": "e86f31ccca81",
+  "args": "curl -sL --max-time 15 \"https://www.bing.com/search?q=%22pi+durable%22\" | grep -oP '<h2[^>]*>.*?<\/h2>' | sed 's/<[^>]*>//g' | head -20",
+  "out": "Pi Durable：让 Agent 在中断后继续工作\nPi Durable: Guides, Videos &amp; Recovery Demo\npi/packages/durable at main &#183; earendil-works/pi &#183; GitHub\npi-durable-book/README.md at main &#183; robotbird/pi-durable-book\nPi Durable | Earendil\n从 Pi 到 Pi Durable：极简 Agent Harness，如何让智能体 ...\nPi Durable | Pi Coding Agent 学习蓝皮书\nPi 1.0 正式发布：原生 MCP + Pi Durable，终端编程代理的 ...\npi-durable-subagents &#183; Packages &#183; Pi\npi-durable-bot &#183; Packages &#183; Pi\n",
+  "bad": false,
+  "ask": "你看下现在pi durable官方是什么版本了 出了哪些功能 你全网调查下",
+  "after": "已定位到 Pi Coding Agent 官方仓库与站点,现在查官方版本和功能。"
+ },
+ {
+  "seal": "BASH",
+  "name": "bash",
+  "res": "exit 0 · 10 行",
+  "bytes": "528 B",
+  "dur": "383 ms",
+  "tm": "12:29:52",
+  "call": "af221f80f059",
+  "args": "curl -sL --max-time 15 \"https://www.bing.com/search?q=%22pi+durable%22+site%3Api.network\" | grep -oP '<h2[^>]*>.*?<\/h2>' | sed 's/<[^>]*>//g' | head -20",
+  "out": "Pi Durable：让 Agent 在中断后继续工作\nPi Durable: Guides, Videos &amp; Recovery Demo\npi/packages/durable at main &#183; earendil-works/pi &#183; GitHub\npi-durable-book/README.md at main &#183; robotbird/pi-durable-book\nPi Durable | Earendil\n从 Pi 到 Pi Durable：极简 Agent Harness，如何让智能体 ...\nPi Durable | Pi Coding Agent 学习蓝皮书\nPi 1.0 正式发布：原生 MCP + Pi Durable，终端编程代理的 ...\npi-durable-subagents &#183; Packages &#183; Pi\npi-durable-bot &#183; Packages &#183; Pi\n",
+  "bad": false,
+  "ask": "你看下现在pi durable官方是什么版本了 出了哪些功能 你全网调查下",
+  "after": "已定位到 Pi Coding Agent 官方仓库与站点,现在查官方版本和功能。"
+ }
+];
+
+function item(r, i){
+  return `
+  <div class="item">
+    <div class="tm">${r.tm}</div>
+    <div class="dotw"><span class="dot" style="background:${r.bad?'var(--danger)':'var(--ok)'}"></span></div>
+    <div class="plate ${r.bad?'bad':''}" data-run="${i}">
+      <div class="seal">${r.seal}</div>
+      <div class="main">
+        <div class="l1"><span class="nm">${r.name}</span><span class="res ${r.bad?'badres':''}">${r.res}</span></div>
+        <div class="l2">${r.bytes}<span class="sep">|</span>${r.dur}<span class="sep">|</span>${r.call}</div>
+        <div class="args">${r.args}</div>
+      </div>
+      <div class="see">看明细</div>
+    </div>
+  </div>`;
+}
+
+function render(){
+  document.getElementById('body').innerHTML = `
+    <div class="bwrap me"><div class="bubble">dmesg 里有几处 AER 报错，帮我看看是哪块 PCIe 在刷，别贴全部输出</div></div>
+    <div class="tlbar"><span class="sq"></span><b>本轮执行</b><span>12 次调用 · 4 嵌套</span>
+      <span class="ex" onclick="collapse()">收起成摘要卡</span></div>
+    <div class="axis"><div class="line"></div>${RUNS.map(item).join('')}</div>
+    <div class="bwrap"><div class="bubble">
+      <p>四块都是 <b>Corrected AER</b>，源头是 <code>0000:00:1c.0</code> 这条根端口下的 <code>00:00.0</code>，不是设备掉链。</p>
+      <p>先别动硬件：把 <code>/var/log/kern.log</code> 里 24 小时内的 AER 计数拉出来，超过 100 再谈换线。</p>
+    </div></div>`;
+  document.querySelectorAll('.plate').forEach(el=> el.onclick = ()=> openSheet(+el.dataset.run));
+}
+function collapse(){ /* demo 里不做摘要卡 */ }
+
+function openSheet(i){
+  const r = RUNS[i]; if(!r) return;
+  const lines = (r.out || '').replace(/\n$/, '').split('\n');
+  const sibs = RUNS.map((x, k)=>{
+    if (k === i) return '';
+    return `<div class="row2"><span class="t">${x.tm}</span><span class="n">${x.name}</span>
+      <span class="r">${x.res} · ${x.args}</span><span class="d">${x.dur}</span></div>`;
+  }).join('');
+  document.getElementById('box').innerHTML = `
+    <div class="hh"><span class="nm">${r.name}</span><span class="cid">${r.call}</span>
+      <span class="x" onclick="closeSheet()">✕</span></div>
+    <div class="boxscroll" id="bs">
+      <div class="bd">
+        <div class="kv">
+          <span>实参</span><div class="arg">${r.args}</div>
+          <span>结果</span><div>${r.res}</div>
+          <span>用量</span><div>${r.bytes} · ${r.dur} · ${lines.length} 行</div>
+        </div>
+      </div>
+      <div class="outhead"><span>输出</span><span class="sp"></span><span class="cnt">${lines.length} 行</span></div>
+      <pre class="out">${lines.map((l,k)=>`<span class="ln">${String(k+1).padStart(3,' ')}</span>${escapeHtml(l)}`).join('\n')}</pre>
+      <div class="outhead"><span>这一条之前的提问</span><span class="sp"></span><span class="cnt">pi.user</span></div>
+      <div class="out ctx">${escapeHtml(r.ask || '（无）')}</div>
+      <div class="outhead"><span>这一条之后的回答</span><span class="sp"></span><span class="cnt">pi.assistant</span></div>
+      <div class="out ctx">${escapeHtml(r.after || '（无）')}</div>
+      <div class="outhead"><span>本轮其他调用</span><span class="sp"></span><span class="cnt">${RUNS.length-1} 次</span></div>
+      <div class="sibs">${sibs}</div>
+      <div class="sb" id="sb"><div class="rail"></div><div class="th" id="th"></div><div class="pct" id="pct">0%</div></div>
+    </div>`;
+  document.getElementById('sheet').classList.add('on');
+  initBar(document.getElementById('bs'), document.getElementById('sb'), document.getElementById('th'), document.getElementById('pct'));
+}
+function escapeHtml(t){ return t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function closeSheet(){ document.getElementById('sheet').classList.remove('on'); }
+document.getElementById('sheet').addEventListener('click', e=>{ if(e.target.id==='sheet') closeSheet(); });
+
+/* S2 滚动条：轨道 = 7px 一格的刻度，滑块 = 方块，右缘贴边；滚轮 / 拖滑块 / 点轨道 */
+function initBar(sc, sb, th, pct){
+  if(!sc || !sb || !th) return;
+  const pad = 6;
+  const thumbH = ()=> Math.max(26, Math.round((sb.clientHeight - pad*2) * sc.clientHeight / Math.max(1, sc.scrollHeight)));
+  const upd = ()=>{
+    const track = sb.clientHeight - pad*2;
+    const h = thumbH();
+    const max = Math.max(1, sc.scrollHeight - sc.clientHeight);
+    const p = sc.scrollTop / max;
+    th.style.height = h + 'px';
+    th.style.top = (pad + p * (track - h)) + 'px';
+    pct.textContent = Math.round(p*100) + '%';
+  };
+  sc.onscroll = upd;
+  window.addEventListener('resize', upd, {passive:true});
+  setTimeout(upd, 0);
+  th.onmousedown = ev=>{
+    ev.preventDefault(); th.classList.add('drag');
+    const startY = ev.clientY, startTop = sc.scrollTop;
+    const ratio = sc.scrollHeight / Math.max(1, sc.clientHeight);
+    const track = sb.clientHeight - pad*2;
+    const h = thumbH();
+    const move = e=>{ sc.scrollTop = startTop + (e.clientY - startY) * ratio * (track / Math.max(1, track - h)); };
+    const up = ()=>{ th.classList.remove('drag'); window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+  };
+  sb.onclick = ev=>{
+    if(ev.target === th) return;
+    const rect = sb.getBoundingClientRect();
+    const p = (ev.clientY - rect.top - pad) / Math.max(1, rect.height - pad*2);
+    sc.scrollTop = p * Math.max(1, sc.scrollHeight - sc.clientHeight);
+  };
+}
+
+let scheme='s2', width=960, legacy=false;
+function sync(){
+  document.body.className = scheme + (legacy ? ' legacy' : '');
+  document.getElementById('chat').className = 'chat w' + width;
+  document.querySelectorAll('.grp .btn').forEach(b=>{
+    if(b.dataset.s) b.classList.toggle('on', b.dataset.s===scheme);
+    if(b.dataset.w) b.classList.toggle('on', +b.dataset.w===width);
+  });
+  render();
+}
+document.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>{scheme=b.dataset.s; sync();});
+document.querySelectorAll('[data-w]').forEach(b=>b.onclick=()=>{width=+b.dataset.w; sync();});
+document.querySelector('[data-old]').onclick=()=>{legacy=!legacy; sync();};
+const q=new URLSearchParams(location.search);
+if(q.get('s')) scheme=q.get('s');
+if(q.get('w')) width=+q.get('w');
+if(q.get('old')) legacy=true;
+sync();
+if(q.get('open')) setTimeout(()=>openSheet(+q.get('open')), 60);
+
+if(q.get('probe')){
+  setTimeout(()=>{
+    const sc=document.getElementById('bs'), sb=document.getElementById('sb'), th=document.getElementById('th');
+    const r=el=>{ if(!el) return 'none'; const b=el.getBoundingClientRect();
+      return [Math.round(b.x),Math.round(b.y),Math.round(b.width),Math.round(b.height)].join(','); };
+    const cs = th ? getComputedStyle(th) : null;
+    document.title = 'PROBE ' + JSON.stringify({
+      cls: document.body.className, box: r(document.querySelector('.box')), hdr: r(document.querySelector('.hh')),
+      sc: r(sc), sb: r(sb), th: r(th),
+      thBg: cs ? (cs.backgroundImage !== 'none' ? 'grad' : cs.backgroundColor) : 'none',
+      scH: sc && sc.clientHeight, scSH: sc && sc.scrollHeight,
+      scrollTop: sc && Math.round(sc.scrollTop), thTop: th && th.style.top, thH: th && th.style.height,
+      plates: Array.from(document.querySelectorAll('.item .plate')).map(e=>Math.round(e.getBoundingClientRect().height)).join('/')
+    });
+  }, 250);
+}
+
+</script>
+</body>
+</html>

@@ -679,6 +679,29 @@ mod tests {
         }
     }
 
+    /// 2026-12-18 真机 bug 的判据：主视图按 KEEP 硬切会落在最后一轮**中间**，
+    /// 那片里没有 `pi.user` → `rounds_with_tools` 返回空 → 整轮的卡凭空消失。
+    /// 从「最后一轮起点」切，卡必须在。
+    #[test]
+    fn 从最后一轮起点切_卡还在_切在轮中间就没有() {
+        let entries = vec![
+            e(json!(1), "pi.user", "第一句"),
+            tool(2, "call_a", "bash", false),
+            e(json!(3), "pi.user", "第二句"),
+            tool(4, "call_b", "bash", false),
+            tool(5, "call_c", "read", false),
+        ];
+        let from = crate::session_nav::active_floor(&entries).expect("有用户消息");
+        assert_eq!(from, 2);
+        let rounds = rounds_with_tools(&entries[from..]);
+        assert_eq!(rounds.len(), 1, "最后一轮整轮在场就必须有一张卡");
+        assert_eq!(rounds[0].1.len(), 2);
+
+        // 切在轮中间（用户消息被切掉）：这就是旧行为，卡没了。钉住它，
+        // 免得以后又把主视图裁剪写成「按条数硬切」。
+        assert!(rounds_with_tools(&entries[3..]).is_empty());
+    }
+
     fn tool(id: i64, call: &str, name: &str, error: bool) -> Entry {
         Entry {
             id: json!(id),
