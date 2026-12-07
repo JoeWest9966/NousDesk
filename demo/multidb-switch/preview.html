@@ -1,0 +1,1450 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NousDesk #104 · 库选择 / 切换 UI · 三套概念稿 A/B/C</title>
+<style>
+/* ══════════════════════════════════════════════════════════════════════════════
+   NousDesk #104 · 库选择 / 切换 UI —— 纯外观概念稿，**不写 Rust**。
+   字体走系统栈（与 demo/server-management/preview.html 同一口径，无外部请求）。
+   色彩 token 逐值复刻 crates/nousdesk/src/theme.rs · Palette::DEFAULT。
+   窗口 1280×800（真栏宽：rail 60 / 列表 280 / 主区 940），12.5–13px 正文。
+   ══════════════════════════════════════════════════════════════════════════════ */
+@font-face { font-family: InterFallback; src: local("Inter"), local("Manrope"), local("Noto Sans CJK SC"), local("Source Han Sans SC"); }
+:root{
+  --rail:#2e2e2e; --rail-hover:#3a3a3a; --rail-idle:#9a9a9a;
+  --list:#f7f7f7; --chat:#ededed; --panel:#ffffff; --panel-alt:#fafafa; --surface:#f6f6f6;
+  --text:#1a1a1a; --text2:#333333; --muted:#999999; --faint:#aaaaaa;
+  --line:#e6e6e6; --line-soft:#eeeeee; --line-strong:#e2e2e2;
+  --accent:#07c160; --accent-hover:#06ad56; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
+  --sel:#d9d9d9; --hover:#f0f0f0; --badge:#fa5151;
+  --bubble-me:#95ec69; --bubble-other:#ffffff;
+  --danger:#d32f2f; --danger-soft:#fff1f0; --danger-fg:#c0392b;
+  --warn:#c77700; --warn-soft:#fff8ee; --ok:#079c50;
+  --concept:#b45309; --concept-bg:#fff8ee; --concept-line:#e8c98a;
+  --mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,"Noto Sans Mono CJK SC",monospace;
+  --sans:InterFallback,"PingFang SC","Noto Sans CJK SC","Hiragino Sans GB","Microsoft YaHei",-apple-system,"Segoe UI",sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{
+  background:#e9e9e9;font-family:var(--sans);color:var(--text);
+  font-size:13px;-webkit-font-smoothing:antialiased;
+  overflow-x:auto;padding-top:44px;
+}
+b{font-weight:600}
+.mono{font-family:var(--mono)}
+
+/* ═══════════ HUD（固定顶条：方案切换 + 状态回放） ═══════════ */
+#hud{
+  position:fixed;top:0;left:0;right:0;height:44px;z-index:60;
+  display:flex;align-items:center;gap:12px;padding:0 14px;
+  background:#dfdfdf;border-bottom:1px solid var(--line);user-select:none;
+  overflow-x:auto;
+}
+#hud::-webkit-scrollbar{height:0}
+#hud-title{font-size:12.5px;font-weight:600;color:var(--text2);white-space:nowrap}
+#hud-sub{font-size:10.5px;color:var(--muted);white-space:nowrap}
+.scheme-tabs{display:flex;gap:6px;flex:none}
+stab{
+  display:inline-block;font-family:var(--sans);font-size:11.5px;color:var(--text2);
+  background:#f7f7f7;border:1px solid var(--line);border-radius:6px;padding:4px 12px;cursor:pointer;
+  transition:background .15s,border-color .15s,color .15s;white-space:nowrap;
+}
+stab:hover{background:#efefef;border-color:#d5d5d5}
+stab.on{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+stab .k{font-family:var(--mono);font-size:9.5px;opacity:.65;margin-right:5px}
+#hud-right{margin-left:auto;display:flex;gap:6px;flex:none;align-items:center}
+#hud-right .lbl{font-size:9.5px;font-weight:600;letter-spacing:.1em;color:var(--faint);margin-right:2px}
+.hbtn{
+  font-family:var(--sans);font-size:11px;color:var(--text2);background:#fff;
+  border:1px solid var(--line);border-radius:6px;padding:4px 10px;cursor:pointer;white-space:nowrap;
+  transition:background .15s,border-color .15s;
+}
+.hbtn:hover{background:var(--hover);border-color:#d5d5d5}
+.hbtn.warn{color:var(--warn);border-color:#ecd9ae;background:var(--warn-soft)}
+.hbtn.dang{color:var(--danger-fg);border-color:#f0c8c8;background:var(--danger-soft)}
+
+/* ═══════════ 页首说明 ═══════════ */
+#lede{margin:0 auto;padding:22px 0 6px;width:min(1280px,calc(100vw - 40px))}
+#lede h1{font-size:18px;font-weight:600;letter-spacing:-.01em;margin-bottom:6px}
+#lede h1 .mono{font-size:12px;color:var(--muted);font-weight:500;margin-left:8px}
+#lede p{font-size:12.5px;color:#555;line-height:1.75;max-width:1080px}
+#lede .legend{display:flex;gap:16px;margin-top:10px;font-size:11.5px;color:var(--muted);flex-wrap:wrap}
+#lede .legend .lp{color:var(--concept)}
+
+/* ═══════════ 场景 / 窗口外壳 ═══════════ */
+.scene{display:none;padding:10px 0 26px}
+.scene.on{display:block}
+.scene-lede{width:min(1280px,calc(100vw - 40px));margin:0 auto 10px;display:flex;align-items:flex-start;gap:10px;font-size:12px;line-height:1.7;color:#444}
+.scene-lede .sk{
+  flex:none;font-family:var(--mono);font-size:10px;letter-spacing:.06em;color:#fff;background:#1a1a1a;
+  border-radius:4px;padding:2px 6px;margin-top:2px;
+}
+.scene-lede .tgt{flex:1;min-width:0}
+.scene-lede .tgt b{color:var(--text)}
+
+.desk{
+  width:min(1280px,calc(100vw - 40px));height:800px;margin:0 auto;background:var(--list);
+  border-radius:8px;overflow:hidden;position:relative;
+  box-shadow:0 18px 50px rgba(0,0,0,.28),0 2px 8px rgba(0,0,0,.16);
+  display:flex;flex-direction:column;
+}
+.tbar{
+  height:34px;flex:none;background:var(--list);border-bottom:1px solid var(--line-soft);
+  display:flex;align-items:center;padding:0 12px;gap:10px;user-select:none;
+}
+.tbar-brand{font-size:12.5px;font-weight:600;color:var(--text2)}
+.demo-tag{
+  font-size:9.5px;color:var(--concept);background:var(--concept-bg);
+  border:1px solid var(--concept-line);border-radius:3px;padding:0 5px;font-weight:500;
+}
+.tbar-mid{font-size:10.5px;color:var(--faint);font-family:var(--mono)}
+.tbar-right{margin-left:auto;display:flex;gap:8px;align-items:center}
+.tbar-btn{width:12px;height:12px;border-radius:50%;background:#c8c8c8;cursor:pointer}
+.tbar-btn:hover{background:#b0b0b0}
+.dbody{flex:1;display:flex;min-height:0;position:relative}
+
+/* 窄图标条 · 60px */
+.rail{width:60px;flex:none;background:var(--rail);display:flex;flex-direction:column;align-items:center;padding:10px 0;gap:4px}
+.rail-btn{
+  width:40px;height:40px;border-radius:8px;display:flex;align-items:center;justify-content:center;
+  color:var(--rail-idle);cursor:pointer;transition:background .15s,color .15s;position:relative;
+}
+.rail-btn:hover{background:var(--rail-hover)}
+.rail-btn.on{color:var(--accent)}
+.rail-btn svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.rail-btn .num{position:absolute;bottom:2px;right:4px;font-size:7.5px;font-family:var(--mono);line-height:1;color:var(--rail-idle)}
+.rail-btn.on .num{color:var(--accent)}
+.rail-btn.new{color:#c7c7c7}
+.rail-btn.new::after{content:"新";position:absolute;top:2px;right:2px;font-size:7px;background:var(--concept);color:#fff;border-radius:2px;padding:0 2px}
+.rail-spacer{flex:1}
+
+/* 列表列 · 280px */
+.listcol{
+  width:280px;flex:none;background:var(--list);display:flex;flex-direction:column;
+  min-height:0;border-right:1px solid var(--line-soft);position:relative;
+}
+.lc-top{padding:10px 12px 0;display:flex;flex-direction:column;gap:8px}
+.lc-search{display:flex;align-items:center;gap:6px;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:5px 9px}
+.lc-search svg{width:13px;height:13px;flex:none;opacity:.45;fill:none;stroke:currentColor;stroke-width:1.7}
+.lc-search input{border:none;outline:none;background:transparent;font-size:12px;color:var(--text);width:100%;font-family:var(--sans)}
+.lc-search input::placeholder{color:var(--faint)}
+.lc-cap{padding:10px 14px 4px;font-size:9.5px;font-weight:600;letter-spacing:.12em;color:var(--faint);display:flex;align-items:center;gap:6px}
+.lc-cap .add{margin-left:auto;font-size:11px;color:var(--accent-fg);cursor:pointer;letter-spacing:0;font-weight:500;display:flex;align-items:center;gap:3px}
+.lc-cap .add:hover{text-decoration:underline}
+.lc-list{flex:1;overflow-y:auto;min-height:0;padding:0 8px 14px}
+.lc-list::-webkit-scrollbar{width:0}
+.lrow{
+  display:flex;flex-direction:column;justify-content:center;gap:3px;min-height:52px;padding:6px 10px;
+  border-left:2px solid transparent;cursor:pointer;transition:background .12s;position:relative;
+}
+.lrow:hover{background:var(--hover)}
+.lrow.sel{background:var(--sel)}
+.lrow.sel::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:2px;background:var(--accent);border-radius:2px}
+.lrow .r1{display:flex;align-items:center;gap:6px}
+.lrow .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px;font-weight:500}
+.lrow.sel .nm{font-weight:600;color:var(--accent-fg)}
+.lrow .r2{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted)}
+.lrow .r2 .mono{font-family:var(--mono);font-size:10.5px;color:var(--faint)}
+.lrow .badge{
+  font-size:9.5px;font-weight:600;color:#fff;background:var(--badge);border-radius:9px;
+  min-width:16px;height:16px;display:flex;align-items:center;justify-content:center;padding:0 4px;flex:none;
+}
+.lrow .pin-dot{width:6px;height:6px;border-radius:50%;background:var(--ok);flex:none}
+
+/* 主内容区 */
+.main{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--chat);position:relative;overflow:visible}
+
+/* 页头「库」条（方案 A 的落点） */
+.libbar{
+  height:40px;flex:none;display:flex;align-items:center;gap:10px;padding:0 16px;
+  background:var(--panel);border-bottom:1px solid var(--line-soft);
+}
+.libbtn{
+  display:flex;align-items:center;gap:7px;cursor:pointer;border-radius:6px;padding:3px 8px 3px 6px;
+  transition:background .14s,border-color .14s;border:1px solid transparent;
+}
+.libbtn:hover{background:var(--hover);border-color:var(--line)}
+.libbtn svg{width:15px;height:15px;fill:none;stroke:var(--text2);stroke-width:1.7;stroke-linejoin:round}
+.libbtn .t{font-size:12.5px;font-weight:600;color:var(--text)}
+.libbtn .id{font-family:var(--mono);font-size:10.5px;color:var(--faint)}
+.libbtn .caret{font-size:9.5px;color:var(--muted);margin-left:1px}
+.libbar .sep{flex:1}
+.libbar .hint{font-size:10.5px;color:var(--faint);white-space:nowrap}
+
+/* 会话标题条 */
+.chat-head{
+  height:52px;flex:none;display:flex;align-items:center;gap:10px;padding:0 18px;
+  background:var(--list);border-bottom:1px solid var(--line-soft);
+}
+.chat-head .tt{font-size:13.5px;font-weight:600;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chat-head .sub{font-size:10.5px;color:var(--faint);font-family:var(--mono);white-space:nowrap}
+.chat-head .sp{flex:1}
+.iconbtn{
+  width:28px;height:28px;border-radius:6px;border:1px solid transparent;background:transparent;
+  color:var(--muted);cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:13px;
+}
+.iconbtn:hover{background:var(--hover);border-color:var(--line);color:var(--text2)}
+
+/* 消息区 */
+.msgs{flex:1;overflow-y:auto;min-height:0;padding:20px 24px 8px;display:flex;flex-direction:column;gap:14px}
+.msgs::-webkit-scrollbar{width:0}
+.msg{display:flex;gap:8px;max-width:78%}
+.msg.me{align-self:flex-end;flex-direction:row-reverse}
+.msg .av{width:26px;height:26px;border-radius:7px;flex:none;font-size:10px;display:flex;align-items:center;justify-content:center;font-family:var(--mono)}
+.msg.me .av{background:#e2f6d8;color:#3f6b25}
+.msg.ai .av{background:#ececec;color:var(--text2)}
+.bubble{padding:9px 12px;border-radius:9px;font-size:12.5px;line-height:1.65;color:var(--text)}
+.msg.me .bubble{background:var(--bubble-me);border-top-right-radius:3px}
+.msg.ai .bubble{background:var(--bubble-other);border:1px solid var(--line-soft);border-top-left-radius:3px}
+.bubble .mono{font-size:11px;background:rgba(0,0,0,.05);border-radius:3px;padding:1px 4px}
+.msg .tm{font-size:9.5px;color:var(--faint);align-self:flex-end;font-family:var(--mono);padding-bottom:2px}
+
+/* 输入区 */
+.composer{flex:none;padding:10px 18px 12px;background:var(--panel);border-top:1px solid var(--line-soft)}
+.cbox{border:1px solid var(--line);border-radius:8px;background:var(--surface);padding:9px 11px;min-height:64px;display:flex;flex-direction:column;gap:8px}
+.cbox .ph{font-size:12.5px;color:var(--faint);flex:1}
+.cfoot{display:flex;align-items:center;gap:8px}
+.cfoot .hint{font-size:10.5px;color:var(--faint);font-family:var(--mono)}
+.cfoot .sp{flex:1}
+.primary{
+  font-family:var(--sans);font-size:12px;font-weight:600;color:#fff;background:var(--accent);
+  border:none;border-radius:6px;padding:6px 14px;cursor:pointer;white-space:nowrap;
+}
+.primary:hover{background:var(--accent-hover)}
+.primary:disabled{background:#c9c9c9;cursor:not-allowed}
+.ghost{
+  font-family:var(--sans);font-size:12px;color:var(--text2);background:#fff;border:1px solid var(--line);
+  border-radius:6px;padding:5px 12px;cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s;
+}
+.ghost:hover{background:var(--hover);border-color:#d5d5d5}
+.ghost.sm{font-size:11px;padding:4px 10px}
+.ghost.danger{color:var(--danger-fg);border-color:#f0c8c8}
+.ghost.danger:hover{background:var(--danger-soft)}
+.danger{
+  font-family:var(--sans);font-size:12px;font-weight:600;color:#fff;background:var(--danger);
+  border:none;border-radius:6px;padding:6px 14px;cursor:pointer;white-space:nowrap;
+}
+.danger:disabled{background:#d8d8d8;color:#fff;cursor:not-allowed}
+
+/* 状态条 */
+.linkbar{
+  height:26px;flex:none;display:flex;align-items:center;gap:10px;padding:0 18px;
+  background:var(--panel-alt);border-top:1px solid var(--line-soft);
+  font-size:10.5px;color:var(--muted);font-family:var(--mono);white-space:nowrap;
+}
+.linkbar .dot{width:6px;height:6px;border-radius:50%;background:var(--ok);flex:none}
+.linkbar .sp{flex:1}
+
+/* ═══════════ 标注（概念稿专用 · 琥珀色，别和界面对色混） ═══════════ */
+.pin{
+  display:inline-flex;align-items:center;justify-content:center;flex:none;
+  width:15px;height:15px;border-radius:50%;border:1px solid var(--concept);
+  color:var(--concept);font-family:var(--mono);font-size:9px;line-height:1;
+  margin-left:4px;vertical-align:1px;
+}
+.concept-tag{
+  font-size:9.5px;font-weight:500;color:var(--concept);background:var(--concept-bg);
+  border:1px solid var(--concept-line);border-radius:3px;padding:0 5px;letter-spacing:.03em;white-space:nowrap;
+}
+
+/* ═══════════ 浮层：菜单 / 抽屉 / 面板 / 确认卡 / toast ═══════════ */
+.ov{display:none}
+.ov.on{display:block}
+.ov.on.fade{animation:ovfade .14s ease both}
+@keyframes ovfade{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+
+.scrim{position:absolute;inset:0;background:rgba(0,0,0,.18);z-index:8}
+.scrim.clear{background:transparent}
+
+.menu{
+  position:absolute;z-index:9;width:352px;background:var(--panel);
+  border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 34px rgba(0,0,0,.14);
+  padding:6px 0 0;overflow:hidden;
+}
+.menu-h{display:flex;align-items:baseline;gap:8px;padding:8px 13px 7px}
+.menu-h .lbl{font-size:9.5px;font-weight:600;letter-spacing:.12em;color:var(--faint)}
+.menu-h .hint{font-size:10px;color:var(--faint);white-space:nowrap;margin-left:auto}
+.menu-list{padding:0 6px}
+.librow{
+  display:flex;align-items:center;gap:8px;padding:8px 8px;border-radius:7px;cursor:pointer;
+  transition:background .12s;position:relative;
+}
+.librow:hover{background:var(--hover)}
+.librow.on{background:var(--accent-soft)}
+.librow.on .lname{font-weight:600;color:var(--accent-fg)}
+.librow .fold{width:14px;height:14px;flex:none;fill:none;stroke:var(--muted);stroke-width:1.7;stroke-linejoin:round}
+.librow.on .fold{stroke:var(--accent-fg)}
+.librow .lname{font-size:12.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:132px}
+.librow .lid{font-family:var(--mono);font-size:10px;color:var(--faint)}
+.librow .lmeta{margin-left:auto;font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.librow .tick{font-size:11px;color:var(--accent-fg);flex:none;width:12px;text-align:center}
+.librow.dis{cursor:not-allowed;opacity:.62}
+.librow.dis:hover{background:transparent}
+.librow .busy-badge{
+  font-size:9px;font-weight:600;color:var(--warn);background:var(--warn-soft);
+  border:1px solid #ecd9ae;border-radius:3px;padding:0 4px;flex:none;
+}
+.busy-note{
+  margin:6px 8px 8px;padding:8px 10px;border-radius:7px;background:var(--warn-soft);
+  border:1px solid #ecd9ae;color:var(--warn);font-size:10.5px;line-height:1.6;
+}
+.menu-foot{border-top:1px solid var(--line-soft);display:flex;gap:6px;padding:8px 8px}
+.menu-foot .mini{
+  font-size:11px;color:var(--text2);background:#fff;border:1px solid var(--line);border-radius:6px;
+  padding:5px 9px;cursor:pointer;white-space:nowrap;
+}
+.menu-foot .mini:hover{background:var(--hover)}
+.menu-foot .mini:first-child{flex:1;text-align:left;color:var(--accent-fg);border-color:#bfe8cf;background:var(--accent-soft)}
+
+/* 抽屉（方案 B） */
+.drawer{
+  position:absolute;top:0;bottom:0;left:280px;width:340px;z-index:9;background:var(--panel);
+  border-right:1px solid var(--line);box-shadow:12px 0 30px rgba(0,0,0,.10);
+  display:none;flex-direction:column;animation:slidein .18s ease both;
+}
+.drawer.on{display:flex}
+@keyframes slidein{from{transform:translateX(-14px);opacity:.5}to{transform:none;opacity:1}}
+.dr-head{
+  height:48px;flex:none;display:flex;align-items:center;gap:8px;padding:0 14px;
+  border-bottom:1px solid var(--line-soft);background:var(--list);
+}
+.dr-head .t{font-size:12.5px;font-weight:600}
+.dr-head .n{font-family:var(--mono);font-size:10.5px;color:var(--faint)}
+.dr-head .x{
+  margin-left:auto;width:24px;height:24px;border-radius:5px;display:flex;align-items:center;justify-content:center;
+  color:var(--muted);cursor:pointer;font-size:12px;background:transparent;border:none;
+}
+.dr-head .x:hover{background:var(--hover);color:var(--text)}
+.dr-body{flex:1;overflow-y:auto;min-height:0;padding:12px 12px 16px;display:flex;flex-direction:column;gap:10px}
+.dr-body::-webkit-scrollbar{width:0}
+.dr-foot{flex:none;border-top:1px solid var(--line-soft);padding:10px 12px;display:flex;gap:6px;background:var(--panel-alt)}
+
+/* 库卡（B 抽屉 / C 卡组共用） */
+.lcard{
+  border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:11px 12px;
+  cursor:pointer;position:relative;transition:border-color .15s,box-shadow .15s,transform .18s;
+  display:flex;flex-direction:column;gap:7px;
+}
+.lcard:hover{border-color:var(--line-strong);box-shadow:0 3px 12px rgba(0,0,0,.07)}
+.lcard.sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
+.lcard.sel::before{content:"";position:absolute;left:0;top:12px;bottom:12px;width:2px;background:var(--accent);border-radius:2px}
+.lcard .c1{display:flex;align-items:center;gap:7px}
+.lcard .ln{font-size:13px;font-weight:600;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lcard.sel .ln{color:var(--accent-fg)}
+.lcard .dots{
+  width:22px;height:22px;border-radius:5px;border:none;background:transparent;color:var(--faint);
+  cursor:pointer;font-size:13px;line-height:1;flex:none;
+}
+.lcard .dots:hover{background:var(--hover);color:var(--text2)}
+.lcard .c2{display:flex;align-items:center;gap:7px;font-size:10.5px;color:var(--muted);font-family:var(--mono)}
+.lcard .stat{font-family:var(--sans);font-size:10.5px;color:var(--muted)}
+.lcard .busyline{
+  display:flex;align-items:center;gap:5px;font-size:10.5px;color:var(--warn);
+  background:var(--warn-soft);border:1px solid #ecd9ae;border-radius:5px;padding:4px 7px;line-height:1.5;
+}
+.lcard .busyline .b{font-weight:600}
+.lcard.busy{border-color:#ecd9ae}
+.lcard.busy::after{
+  content:"忙";position:absolute;top:-1px;right:-1px;font-size:9px;font-weight:600;color:#fff;
+  background:var(--warn);border-radius:0 9px 0 6px;padding:1px 6px;
+}
+
+/* 面板（底部弹层 sheet） —— 从 main 往左铺满整窗：main 左缘 = rail 60 + 列表 280 = 340 */
+.sheet{position:absolute;inset:0;left:-340px;z-index:11}
+.sheet .scrim{position:absolute;inset:0;background:rgba(0,0,0,.16)}
+.sheet .panel{
+  position:absolute;left:50%;bottom:0;transform:translateX(-50%);width:760px;max-height:86%;
+  background:var(--panel);border-radius:12px 12px 0 0;border:1px solid var(--line);border-bottom:none;
+  box-shadow:0 -14px 40px rgba(0,0,0,.18);display:flex;flex-direction:column;overflow:hidden;
+  animation:sheetup .2s ease both;
+}
+@keyframes sheetup{from{transform:translateX(-50%) translateY(18px);opacity:.5}to{transform:translateX(-50%) translateY(0);opacity:1}}
+.sh-head{
+  height:50px;flex:none;display:flex;align-items:center;gap:9px;padding:0 16px;
+  border-bottom:1px solid var(--line-soft);background:var(--list);
+}
+.sh-head .t{font-size:13.5px;font-weight:600}
+.sh-head .x{margin-left:auto;width:26px;height:26px;border-radius:6px;border:none;background:transparent;color:var(--muted);cursor:pointer;font-size:13px}
+.sh-head .x:hover{background:var(--hover);color:var(--text)}
+.sh-body{flex:1;overflow-y:auto;min-height:0;padding:16px 18px 6px}
+.sh-body::-webkit-scrollbar{width:0}
+.sh-foot{flex:none;display:flex;align-items:center;gap:8px;padding:12px 16px 14px;border-top:1px solid var(--line-soft);background:var(--panel-alt)}
+.sh-foot .sp{flex:1}
+.fld{margin-bottom:14px}
+.fld > label{display:block;font-size:11px;color:var(--muted);margin-bottom:6px}
+.fld > label .hint{color:var(--faint);font-weight:400}
+.fld .inp{
+  width:100%;border:1px solid var(--line);border-radius:6px;background:var(--surface);
+  padding:7px 10px;font-size:12.5px;color:var(--text);outline:none;font-family:var(--sans);
+}
+.fld .inp:focus{border-color:var(--accent)}
+.fld .sub{font-size:10.5px;color:var(--faint);margin-top:5px;line-height:1.6}
+
+/* 库选择行 / 分块 */
+.picklist{display:flex;flex-direction:column;gap:6px}
+.pick{
+  display:flex;align-items:center;gap:9px;border:1px solid var(--line);border-radius:8px;
+  padding:9px 11px;cursor:pointer;transition:border-color .14s,background .14s;
+}
+.pick:hover{background:var(--hover)}
+.pick.on{border-color:var(--accent);background:var(--accent-soft)}
+.pick .rd{
+  width:14px;height:14px;border-radius:50%;border:1px solid var(--line-strong);flex:none;
+  display:flex;align-items:center;justify-content:center;
+}
+.pick.on .rd{border-color:var(--accent)}
+.pick.on .rd::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--accent)}
+.pick .pn{font-size:12.5px;font-weight:500}
+.pick .pi{font-family:var(--mono);font-size:10px;color:var(--faint)}
+.pick .pm{margin-left:auto;font-size:10.5px;color:var(--muted)}
+.pick.dis{cursor:not-allowed;opacity:.6;background:transparent}
+.pick.dis:hover{background:transparent}
+.seg{display:flex;gap:6px;flex-wrap:wrap}
+.segb{
+  border:1px solid var(--line);background:#fff;border-radius:7px;padding:7px 12px;cursor:pointer;
+  font-family:var(--sans);font-size:12px;color:var(--text2);display:flex;align-items:center;gap:6px;
+}
+.segb.on{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-fg);font-weight:600}
+.segb.dis{opacity:.55;cursor:not-allowed;border-style:dashed}
+.segb .n{font-family:var(--mono);font-size:10px;color:var(--faint)}
+
+/* 确认卡（modal） —— 同上，铺满整窗（rail + 列表 + 主区），确认卡居中 */
+.modal{position:absolute;top:-34px;bottom:0;left:-340px;right:0;z-index:12}
+.modal .scrim{position:absolute;inset:0;background:rgba(0,0,0,.24)}
+.mcard{
+  position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:520px;
+  background:var(--panel);border:1px solid var(--line);border-radius:11px;
+  box-shadow:0 22px 60px rgba(0,0,0,.26);display:flex;flex-direction:column;overflow:hidden;
+  animation:cardin .16s ease both;
+}
+@keyframes cardin{
+  from{transform:translate(-50%,-50%) translateY(4px);opacity:.45}
+  to{transform:translate(-50%,-50%) translateY(0);opacity:1}
+}
+.mh{height:48px;flex:none;display:flex;align-items:center;gap:9px;padding:0 15px;border-bottom:1px solid var(--line-soft);background:var(--list)}
+.mh .t{font-size:13px;font-weight:600}
+.mh .x{margin-left:auto;width:24px;height:24px;border-radius:5px;border:none;background:transparent;color:var(--muted);cursor:pointer;font-size:12px}
+.mh .x:hover{background:var(--hover);color:var(--text)}
+.mb{padding:16px 16px 4px}
+.warnbox{
+  border:1px solid #f3c1c1;background:var(--danger-soft);color:var(--danger-fg);
+  border-radius:7px;padding:9px 11px;font-size:11.5px;line-height:1.65;margin-bottom:14px;
+}
+.mf{display:flex;align-items:center;gap:8px;padding:12px 16px 14px;border-top:1px solid var(--line-soft);background:var(--panel-alt)}
+.mf .sp{flex:1}
+
+/* toast */
+.toast{
+  position:absolute;right:18px;bottom:44px;z-index:14;max-width:400px;
+  background:#2b2b2b;color:#f2f2f2;border-radius:8px;padding:10px 12px;
+  box-shadow:0 10px 26px rgba(0,0,0,.26);font-size:11.5px;line-height:1.6;
+}
+.toast .tt{font-weight:600;display:block;margin-bottom:2px;color:#fff}
+.toast .mono{font-size:10.5px;color:#c9c9c9}
+.toast .bar{position:absolute;left:0;bottom:0;height:2px;background:var(--warn);width:100%;animation:toastbar 2.6s linear both}
+@keyframes toastbar{from{width:100%}to{width:0}}
+
+/* ═══════════ 方案 B：侧栏顶部库 chip ═══════════ */
+.libchip{
+  display:flex;align-items:center;gap:7px;background:var(--panel);border:1px solid var(--line);
+  border-radius:7px;padding:6px 8px;cursor:pointer;transition:border-color .14s,background .14s;
+}
+.libchip:hover{border-color:var(--line-strong);background:#fff}
+.libchip.open{border-color:var(--accent)}
+.libchip svg{width:14px;height:14px;fill:none;stroke:var(--accent-fg);stroke-width:1.7;stroke-linejoin:round;flex:none}
+.libchip .t{font-size:12.5px;font-weight:600;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.libchip .n{font-family:var(--mono);font-size:10px;color:var(--faint);margin-left:auto}
+.libchip .caret{font-size:9.5px;color:var(--muted);flex:none}
+
+/* ═══════════ 方案 C：服务器 → 库 → 会话（三层） ═══════════ */
+.main .view{display:none;flex-direction:column;min-height:0;flex:1}
+.main .view.on{display:flex}
+.pg-head{
+  height:56px;flex:none;display:flex;align-items:center;gap:10px;padding:0 18px;
+  border-bottom:1px solid var(--line-soft);background:var(--list);
+}
+.pg-title{font-size:13.5px;font-weight:600;display:flex;align-items:center;gap:8px}
+.pg-sub{font-size:10.5px;color:var(--muted);margin-top:2px;font-family:var(--mono)}
+.pg-sp{flex:1}
+.c-page{background:var(--panel);overflow-y:auto}
+.c-page::-webkit-scrollbar{width:0}
+.c-sec{padding:12px 18px 0}
+.c-sech{display:flex;align-items:center;gap:8px;font-size:9.5px;font-weight:600;letter-spacing:.12em;color:var(--faint);margin-bottom:8px}
+.c-sech .n{font-family:var(--mono);letter-spacing:0;color:var(--muted)}
+.c-sech .hint{margin-left:auto;letter-spacing:0;font-weight:400;font-size:10.5px;color:var(--faint);text-transform:none}
+/* 服务器层：小卡组（缩小的叠层语言） */
+.srv-deck{display:flex;align-items:stretch;gap:8px;margin-bottom:4px}
+.srv-card{
+  border:1px solid var(--line);border-radius:9px;background:var(--panel-alt);padding:8px 10px;
+  display:flex;align-items:center;gap:8px;cursor:pointer;flex:none;transition:border-color .15s,box-shadow .15s;
+}
+.srv-card.sel{border-color:var(--accent);background:var(--accent-soft);box-shadow:0 0 0 1px var(--accent) inset}
+.srv-card .nm{font-size:11.5px;font-weight:600}
+.srv-card .ho{font-family:var(--mono);font-size:9.5px;color:var(--muted)}
+.srv-card .st{width:6px;height:6px;border-radius:50%;background:var(--ok);flex:none}
+.srv-card.faint{opacity:.66}
+.srv-card.faint .st{background:var(--faint)}
+/* 库层：叠层卡组（当前前推、其余退后） */
+.deck-wrap{padding:16px 12px 6px;display:flex;align-items:center;justify-content:center;gap:10px;position:relative;min-height:272px}
+.deck{flex:1;min-width:0;display:flex;align-items:center;justify-content:center;gap:12px}
+.dcard{
+  border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:14px 15px;
+  display:flex;flex-direction:column;gap:9px;transition:transform .22s ease,box-shadow .22s ease,border-color .22s ease,opacity .22s ease;
+  width:232px;min-height:200px;transform:translateY(8px) scale(.94);opacity:.9;
+}
+.dcard.sel{
+  width:340px;min-height:244px;transform:none;opacity:1;
+  border-color:var(--accent);box-shadow:0 16px 38px rgba(7,193,96,.16),0 3px 10px rgba(0,0,0,.08);
+}
+.dcard .dt{display:flex;align-items:center;gap:8px}
+.dcard .dt .nm{font-size:12.5px;font-weight:600;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dcard.sel .dt .nm{font-size:15px}
+.dcard .dt .dots{width:22px;height:22px;border-radius:5px;border:none;background:transparent;color:var(--faint);cursor:pointer;font-size:13px;flex:none}
+.dcard .dt .dots:hover{background:var(--hover);color:var(--text2)}
+.dcard .id{font-family:var(--mono);font-size:10px;color:var(--faint)}
+.dcard .big{font-family:var(--mono);font-size:26px;font-weight:600;color:var(--text2);line-height:1.2;margin-top:2px;padding-bottom:3px}
+.dcard.sel .big{font-size:32px;color:var(--text)}
+.dcard .cap{font-size:10px;color:var(--faint);letter-spacing:.04em}
+.dcard .bar{height:3px;border-radius:2px;background:var(--line-soft);overflow:hidden}
+.dcard .bar i{display:block;height:100%;background:var(--accent)}
+.dcard .foot{display:flex;align-items:center;gap:6px;margin-top:auto}
+.dcard .last{font-size:10px;color:var(--faint);font-family:var(--mono)}
+.dcard .enter{margin-left:auto;font-size:10.5px;color:var(--accent-fg);font-weight:600;display:flex;align-items:center;gap:3px}
+.dcard.busy{border-color:#ecd9ae}
+.dcard.busy.sel{border-color:var(--warn);box-shadow:0 0 0 1px var(--warn) inset}
+.deck-arrow{
+  width:30px;height:30px;border-radius:50%;border:1px solid var(--line);background:var(--panel);
+  color:var(--text2);font-size:13px;cursor:pointer;flex:none;display:flex;align-items:center;justify-content:center;
+}
+.deck-arrow:hover{background:var(--hover);border-color:#d5d5d5}
+.deck-arrow.dis{opacity:.35;pointer-events:none}
+/* 该库会话预览 */
+.lib-preview{padding:14px 18px 18px;border-top:1px solid var(--line-soft);margin-top:6px}
+.lp-h{display:flex;align-items:center;gap:8px;font-size:9.5px;font-weight:600;letter-spacing:.12em;color:var(--faint);margin-bottom:6px}
+.lp-h .mono{letter-spacing:0;color:var(--muted);font-weight:400}
+.prow{display:flex;align-items:center;gap:8px;padding:7px 4px;border-radius:6px;font-size:12px;cursor:pointer}
+.prow:hover{background:var(--hover)}
+.prow .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.prow .tm{font-size:10px;color:var(--faint);font-family:var(--mono)}
+.bread{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted)}
+.bread .mono{font-family:var(--mono);font-size:10.5px;color:var(--faint)}
+.bread .cur{color:var(--text);font-weight:600;font-size:12px}
+.bread .sl{color:var(--faint);font-size:10px}
+
+/* ═══════════ 答案表（每套方案下方，回答 5 个设计问题） ═══════════ */
+.qa{width:min(1280px,calc(100vw - 40px));margin:12px auto 0;background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.qa-h{display:flex;align-items:center;gap:9px;padding:10px 14px;background:var(--panel-alt);border-bottom:1px solid var(--line-soft)}
+.qa-h .t{font-size:12px;font-weight:600}
+.qa-h .sku{font-family:var(--mono);font-size:10px;color:#fff;background:#1a1a1a;border-radius:3px;padding:1px 5px}
+.qa-row{display:grid;grid-template-columns:26px 152px 1fr;gap:12px;padding:9px 14px;border-bottom:1px solid var(--line-soft);font-size:11.5px;line-height:1.7;align-items:start}
+.qa-row:last-child{border-bottom:none}
+.qa-row .qn{font-family:var(--mono);font-size:10px;color:var(--concept);border:1px solid var(--concept-line);background:var(--concept-bg);border-radius:50%;width:19px;height:19px;display:flex;align-items:center;justify-content:center;margin-top:1px}
+.qa-row .qq{color:var(--muted);font-size:11px}
+.qa-row .qa-a{color:#333}
+.qa-row .qa-a b{color:var(--text)}
+.qa-row .qa-a .mono{font-family:var(--mono);font-size:10.5px;background:#f2f2f2;border-radius:3px;padding:0 3px}
+
+/* ═══════════ 页脚 ═══════════ */
+#foot{width:min(1280px,calc(100vw - 40px));margin:14px auto 40px;font-size:11px;color:var(--muted);display:flex;gap:16px;flex-wrap:wrap;line-height:1.7}
+#foot b{color:var(--text2)}
+#foot .kb{font-family:var(--mono);font-size:10.5px;background:#f1f1f1;border:1px solid var(--line);border-radius:3px;padding:0 4px}
+@media (prefers-reduced-motion: reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body data-scene="A">
+
+<!-- ══════════════════ HUD ══════════════════ -->
+<div id="hud">
+  <span id="hud-title">库选择 / 切换 UI</span>
+  <span id="hud-sub">Desk#104 · 概念方案 · 尚未实现 · 不写 Rust</span>
+  <div class="scheme-tabs">
+    <stab data-goto="A" class="on"><span class="k">1</span>A 页头「库 ▾」下拉</stab>
+    <stab data-goto="B"><span class="k">2</span>B 侧栏库 chip → 抽屉</stab>
+    <stab data-goto="C"><span class="k">3</span>C 服务器 → 库 → 会话</stab>
+  </div>
+  <span id="hud-right">
+    <span class="lbl">回放</span>
+    <button class="hbtn warn" data-hud="busy">库忙 409</button>
+    <button class="hbtn dang" data-hud="del">删库确认</button>
+    <button class="hbtn" data-hud="new">新建会话</button>
+    <button class="hbtn" data-hud="reset">重新开局</button>
+  </span>
+</div>
+
+<div id="lede">
+  <h1>库选择 / 切换 UI <span class="mono">demo/multidb-switch · A / B / C</span></h1>
+  <p>
+    一次只渲染一个库的会话 —— 这是 #103 已定的产品口径（不做跨库混排、会话不搬家）。所以「切库」
+    等于「换流 + 换 Live + 重绑选中/草稿/未读/滚动锚」，而 demo 要回答的是<b>它在界面上住在哪、长什么样</b>。
+    三套方案都按真栏宽画（rail 60 / 列表 280 / 主区 940），同一个 1280×800 窗口，同一份数据
+    （3 个库：<b>默认库</b> default · <b>研发库</b> work（忙，引擎 409）· <b>归档实验</b> archive-lab）。
+  </p>
+  <div class="legend">
+    <span class="lp">① 切库入口</span><span class="lp">② 新建会话选库</span><span class="lp">③ 改名 / 建库 / 删库</span>
+    <span class="lp">④ 库忙（409）</span><span class="lp">⑤ 与「服务器」G 卡组的关系</span>
+    <span>琥珀色数字 = 概念稿标注，不属于界面配色</span>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════════════════════
+     方案 A · 页头「库 ▾」下拉
+     ══════════════════════════════════════════════════════════════════════════ -->
+<section class="scene on" data-scene="A">
+  <div class="scene-lede">
+    <span class="sk">A</span>
+    <div class="tgt"><b>这套想干什么：</b>把「当前库」做成聊天区页头一行常驻上下文（<span class="mono">库 ▾ 默认库</span>），
+      切库 = 点开下拉选一条；不新增一级页面、不占列表宽度，桌面 IM 的「当前会话上下文」肌肉记忆直接复用。
+      <b>代价：</b>库数量一多（&gt;8）下拉就要滚动；库的「管理」藏在二级菜单里，不如卡组直观。</div>
+    <span class="concept-tag">概念方案 · 尚未实现</span>
+  </div>
+
+  <div class="desk">
+    <div class="tbar">
+      <span class="tbar-brand">NousDesk</span>
+      <span class="demo-tag">DEMO</span>
+      <span class="tbar-mid">1280×800 · 默认皮 · contract 2</span>
+      <span class="tbar-right"><i class="tbar-btn"></i><i class="tbar-btn"></i><i class="tbar-btn"></i></span>
+    </div>
+    <div class="dbody">
+      <!-- rail -->
+      <div class="rail">
+        <div class="rail-btn on"><svg viewBox="0 0 24 24"><path d="M4 5.5h16v10.5H9l-5 4z"/><path d="M9 10h6"/></svg><span class="num">01</span></div>
+        <div class="rail-btn"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7"/><rect x="13" y="4" width="7" height="7"/><rect x="4" y="13" width="7" height="7"/><rect x="13" y="13" width="7" height="7"/></svg><span class="num">02</span></div>
+        <div class="rail-btn"><svg viewBox="0 0 24 24"><path d="M13 3 6 13h5l-1 8 7-10h-5z"/></svg><span class="num">03</span></div>
+        <div class="rail-btn"><svg viewBox="0 0 24 24"><path d="M4 7h7l2 2h7v9H4z"/></svg><span class="num">04</span></div>
+        <div class="rail-btn"><svg viewBox="0 0 24 24"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9z"/></svg><span class="num">05</span></div>
+        <div class="rail-btn"><svg viewBox="0 0 24 24"><path d="M5 20V11M10 20V6M15 20v-6M20 20v-9"/></svg><span class="num">06</span></div>
+        <div class="rail-spacer"></div>
+        <div class="rail-btn"><svg viewBox="0 0 24 24"><path d="M5 6h14M5 12h14M5 18h14"/></svg><span class="num">≡</span></div>
+      </div>
+      <!-- 会话列表 -->
+      <div class="listcol">
+        <div class="lc-top">
+          <div class="lc-search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></svg><input placeholder="搜索本库会话" readonly></div>
+        </div>
+        <div class="lc-cap">本库会话 <span class="mono" style="letter-spacing:0;font-family:var(--mono);color:var(--muted)">42</span>
+          <span class="add" data-act="open" data-target="#A-new">＋ 新建<span class="pin">2</span></span>
+        </div>
+        <div class="lc-list">
+          <div class="lrow sel"><div class="r1"><span class="nm">多库切换的 UI 取舍</span><span class="badge">2</span></div><div class="r2"><span class="mono">#12</span><span>3 分钟前</span><span class="pin-dot"></span></div></div>
+          <div class="lrow"><div class="r1"><span class="nm">outbox 幂等锚按库隔离</span></div><div class="r2"><span class="mono">#11</span><span>1 小时前</span></div></div>
+          <div class="lrow"><div class="r1"><span class="nm">capability 门：databases 位</span></div><div class="r2"><span class="mono">#10</span><span>昨天</span></div></div>
+          <div class="lrow"><div class="r1"><span class="nm">叠层卡组的断点表</span></div><div class="r2"><span class="mono">#09</span><span>2 天前</span></div></div>
+          <div class="lrow"><div class="r1"><span class="nm">recent.json 两库同 id</span></div><div class="r2"><span class="mono">#08</span><span>3 天前</span></div></div>
+          <div class="lrow"><div class="r1"><span class="nm">归档页按库过滤</span><span class="badge">1</span></div><div class="r2"><span class="mono">#07</span><span>4 天前</span></div></div>
+        </div>
+      </div>
+      <!-- 主区 -->
+      <div class="main">
+        <div class="libbar">
+          <div class="libbtn" data-act="toggle" data-target="#A-menu">
+            <svg viewBox="0 0 24 24"><path d="M4 7h6l2 2h8v9H4z"/></svg>
+            <span class="t">默认库</span><span class="id">default</span><span class="caret">▾</span>
+            <span class="pin">1</span>
+          </div>
+          <span class="sep"></span>
+          <span class="hint">切换库 = 断当前流 → 按新库重建 → 重绑选中/草稿/未读</span>
+          <button class="iconbtn" title="≡ 更多">≡</button>
+        </div>
+
+        <div class="chat-head">
+          <span class="tt">多库切换的 UI 取舍</span>
+          <span class="sub">#12 · 默认库 · 12 条 entries</span>
+          <span class="sp"></span>
+          <button class="ghost sm">置顶</button>
+          <button class="iconbtn">⋯</button>
+        </div>
+
+        <div class="msgs">
+          <div class="msg me">
+            <div class="av">我</div>
+            <div class="bubble">一次只渲染一个库的话，切库的时候要重绑哪些东西？</div>
+            <span class="tm">15:04</span>
+          </div>
+          <div class="msg ai">
+            <div class="av">N</div>
+            <div class="bubble">选中会话、草稿、未读、滚动锚、分支视图全部按库重绑；<span class="mono">stream_for</span> 的键要含 db，否则切回来同一个 id 会被 <span class="mono">if stream_for == Some(id) return</span> 挡住，流永远不重连。</div>
+            <span class="tm">15:04</span>
+          </div>
+          <div class="msg ai">
+            <div class="av">N</div>
+            <div class="bubble">outbox 的 item 也要存 db —— 重启补发才打到对的库；锚本身不用换，<span class="mono">requestId</span> 已全局唯一。</div>
+            <span class="tm">15:05</span>
+          </div>
+          <div class="msg me">
+            <div class="av">我</div>
+            <div class="bubble">那界面上我把「当前库」放页头，你看行不行。</div>
+            <span class="tm">15:06</span>
+          </div>
+        </div>
+
+        <div class="composer">
+          <div class="cbox">
+            <div class="ph">输入…（草稿按库保存：默认库 / default）</div>
+            <div class="cfoot"><span class="hint">⌘↩ 发送 · ↑ 草稿快照</span><span class="sp"></span><button class="primary">发送</button></div>
+          </div>
+        </div>
+        <div class="linkbar"><i class="dot"></i><span>在线</span><span>默认库 default</span><span>SSE 已连</span><span class="sp"></span><span>outbox 0</span><span>contract 2</span></div>
+
+        <!-- A · 库下拉 -->
+        <div class="menu ov on fade" id="A-menu" data-default="1" style="top:34px;left:14px">
+          <div class="menu-h"><span class="lbl">切换库</span><span class="hint">一次只渲染一个库</span></div>
+          <div class="menu-list">
+            <div class="librow on">
+              <svg class="fold" viewBox="0 0 24 24"><path d="M4 7h6l2 2h8v9H4z"/></svg>
+              <span class="lname">默认库</span><span class="lid">default</span>
+              <span class="lmeta">42 会话</span><span class="tick">✓</span>
+            </div>
+            <div class="librow dis" data-act="busy">
+              <svg class="fold" viewBox="0 0 24 24"><path d="M4 7h6l2 2h8v9H4z"/></svg>
+              <span class="lname">研发库</span><span class="lid">work</span>
+              <span class="busy-badge">忙</span><span class="lmeta">17 会话</span>
+            </div>
+            <div class="librow">
+              <svg class="fold" viewBox="0 0 24 24"><path d="M4 7h6l2 2h8v9H4z"/></svg>
+              <span class="lname">归档实验</span><span class="lid">archive-lab</span>
+              <span class="lmeta">3 会话</span><span class="tick"></span>
+            </div>
+            <div class="busy-note">研发库忙：迁移进行中（引擎 409）。这一行<b>灰掉 + 一行理由</b>，点它只给一条 toast，不盖红条 —— 会话区不该被别的库挡住。<span class="pin">4</span></div>
+          </div>
+          <div class="menu-foot">
+            <button class="mini" data-act="open" data-target="#A-new">＋ 在此库新建会话<span class="pin">2</span></button>
+            <button class="mini" data-act="open" data-target="#A-manage">库管理…<span class="pin">3</span></button>
+          </div>
+        </div>
+
+        <!-- A · 新建会话 -->
+        <div class="sheet ov" id="A-new">
+          <div class="scrim" data-act="close"></div>
+          <div class="panel">
+            <div class="sh-head"><span class="t">新建会话</span><span class="concept-tag">概念 · 尚未实现</span><button class="x" data-act="close">✕</button></div>
+            <div class="sh-body">
+              <div class="fld">
+                <label>库 <span class="hint">默认当前库；要建到别的库才需要改</span><span class="pin">2</span></label>
+                <div class="picklist">
+                  <div class="pick on"><i class="rd"></i><span class="pn">默认库</span><span class="pi">default</span><span class="pm">当前库 · 42 会话</span></div>
+                  <div class="pick dis"><i class="rd"></i><span class="pn">研发库</span><span class="pi">work</span><span class="pm">忙 · 409 不能建</span></div>
+                  <div class="pick"><i class="rd"></i><span class="pn">归档实验</span><span class="pi">archive-lab</span><span class="pm">3 会话</span></div>
+                </div>
+                <div class="sub">新建 = <span class="mono">POST /v1/databases/{db}/sessions</span>；会话建在哪个库就不再搬家。默认值取当前库，所以「＋ 新建」是两步变一步。</div>
+              </div>
+              <div class="fld">
+                <label>从哪起</label>
+                <div class="seg"><button class="segb on">空白会话</button><button class="segb">模板…</button><button class="segb">提示词…</button></div>
+                <div class="sub">模板 / 提示词入口也跟着选库：模板对话框顶部显示同一个「库」行，别两处各选一次。</div>
+              </div>
+            </div>
+            <div class="sh-foot"><span class="mono" style="font-size:10.5px;color:var(--faint)">目标：默认库 default</span><span class="sp"></span><button class="ghost" data-act="close">取消</button><button class="primary">在默认库新建</button></div>
+          </div>
+        </div>
+
+        <!-- A · 库管理 -->
+        <div class="sheet ov" id="A-manage">
+          <div class="scrim" data-act="close"></div>
+          <div class="panel" style="width:700px">
+            <div class="sh-head"><span class="t">库管理</span><span class="mono" style="font-size:10.5px;color:var(--faint)">3 个库 · GET /v1/databases</span><button class="x" data-act="close">✕</button></div>
+            <div class="sh-body">
+              <div class="fld">
+                <label>默认库 <span class="mono" style="font-size:10px;color:var(--faint)">default</span> <span class="hint">· 当前库</span></label>
+                <div style="display:flex;gap:8px;align-items:flex-start">
+                  <input class="inp" value="默认库" style="flex:1">
+                  <button class="ghost sm">改名</button>
+                  <button class="ghost sm danger" data-act="open" data-target="#A-del" disabled title="当前库不能删">删除</button>
+                </div>
+                <div class="sub">只改<b>显示名</b>（本地）；物理路径改名走引擎的库迁移端点，不直接碰文件。<span class="pin">3</span></div>
+              </div>
+              <div class="fld">
+                <label>研发库 <span class="mono" style="font-size:10px;color:var(--faint)">work</span> <span class="hint">· 忙（409）</span></label>
+                <div style="display:flex;gap:8px;align-items:flex-start">
+                  <input class="inp" value="研发库" style="flex:1" disabled>
+                  <button class="ghost sm" disabled>改名</button>
+                  <button class="ghost sm danger" disabled>删除</button>
+                </div>
+                <div class="busy-note" style="margin:8px 0 0">库忙：迁移进行中。改名/删除都灰掉并给这一行理由 —— 不是点下去才报错。<span class="pin">4</span></div>
+              </div>
+              <div class="fld">
+                <label>归档实验 <span class="mono" style="font-size:10px;color:var(--faint)">archive-lab</span> <span class="hint">· 3 会话</span></label>
+                <div style="display:flex;gap:8px;align-items:flex-start">
+                  <input class="inp" value="归档实验" style="flex:1">
+                  <button class="ghost sm">改名</button>
+                  <button class="ghost sm danger" data-act="open" data-target="#A-del">删除</button>
+                </div>
+                <div class="sub">删除走确认卡（输入显示名），见下一个状态。</div>
+              </div>
+              <div class="fld">
+                <label>新建库</label>
+                <div style="display:flex;gap:8px"><input class="inp" placeholder="显示名，如「实验 · 一周」" style="flex:1"><button class="primary">建库</button></div>
+                <div class="sub">id 由引擎生成（或按名字 slug）；显示名本地可改。库能力四项都从 <span class="mono">GET /v1/capabilities</span> 的 <span class="mono">databases</span> 位读，旧引擎灰 + 一行「引擎版本不支持多库」。</div>
+              </div>
+            </div>
+            <div class="sh-foot"><span class="sp"></span><button class="ghost" data-act="close">关闭</button></div>
+          </div>
+        </div>
+
+        <!-- A · 删库确认 -->
+        <div class="modal ov" id="A-del" data-default="0">
+          <div class="scrim" data-act="close"></div>
+          <div class="mcard">
+            <div class="mh"><span class="t">删除库 · 归档实验</span><button class="x" data-act="close">✕</button></div>
+            <div class="mb">
+              <div class="warnbox">这个库的 3 个会话与 entries 会留在磁盘上，但 Desk 不能再切进来。<b>不可逆</b>，不是归档。</div>
+              <div class="fld">
+                <label>输入显示名 <b>归档实验</b> 确认 <span class="hint">· 也可以输 id <span class="mono">archive-lab</span></span></label>
+                <input class="inp" data-confirm="归档实验" placeholder="归档实验">
+                <div class="sub">删库 = <span class="mono">DELETE /v1/databases/:db</span>。库忙时这条请求会 409，按钮先灰并给理由；确认卡里也写明「这是删除，不是归档」。</div>
+              </div>
+            </div>
+            <div class="mf"><span class="sp"></span><button class="ghost" data-act="close">取消</button><button class="danger" disabled data-delbtn>删除库</button></div>
+          </div>
+        </div>
+
+        <!-- A · 409 toast -->
+        <div class="toast ov" id="A-toast">
+          <i class="bar"></i>
+          <span class="tt">研发库忙 · 迁移进行中</span>
+          切不过去（引擎 409）。等迁移结束再切；这期间默认库照常用。<span class="mono">POST /v1/databases/work/… → 409 conflict</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="qa">
+    <div class="qa-h"><span class="sku">A</span><span class="t">页头「库 ▾」下拉 · 答案</span><span class="mono" style="font-size:10px;color:var(--faint)">点 HUD「库忙 409 / 删库确认 / 新建会话」回放三个状态</span></div>
+    <div class="qa-row"><span class="qn">1</span><span class="qq">库之间怎么切</span><span class="qa-a">页头一行常驻 <b>库 ▾ 默认库</b>，下拉里列全部库（显示名 + id + 会话数 + 忙态 + 当前项打勾）。切换动作 = <b>断当前库的流 → 按新库重建客户端 → 重绑选中/草稿/未读/滚动锚</b>，与 102 的 <span class="mono">srv_switch_to_active</span> 同一套路。</span></div>
+    <div class="qa-row"><span class="qn">2</span><span class="qq">新建会话怎么选库</span><span class="qa-a"><b>默认当前库</b>（页头已显示当前库，所以「＋ 新建」一步到位）；要建到别的库走下拉里的「在此库新建会话」。新建面板里那行库只作复核，不是必选步骤。</span></div>
+    <div class="qa-row"><span class="qn">3</span><span class="qq">库名 / 改名 / 建库 / 删库入口</span><span class="qa-a">库名与切换在页头；<b>改名 / 建库 / 删库统一进下拉底部的「库管理…」</b>（一个入口，不散在 ≡ 与设置页两处）。删库 = 确认卡 + 输入显示名；改名 = 行内输入框 + 保存（只改显示名）；库忙时这两项先灰 + 一行理由。</span></div>
+    <div class="qa-row"><span class="qn">4</span><span class="qq">库忙（409）怎么反馈</span><span class="qa-a">三层但都不盖内容区：① 下拉那行 <b>灰 + 忙角标 + 一行理由</b>；② 硬点它落一条 <b>toast</b>（不进会话区）；③ 改名/删除按钮先灰，理由写在行内。理由文案取引擎 409 的 <span class="mono">{error}</span>，不自己编。</span></div>
+    <div class="qa-row"><span class="qn">5</span><span class="qq">与「服务器」G 卡组的关系</span><span class="qa-a"><b>区分。</b>服务器卡组回答「哪台机器」（跨进程、换地址 + token、必须断流重连）；库是同一引擎里的路由前缀，数量少、要扫名字与会话数 → 用下拉更省视线。只在「当前项打勾 / 前推」这一条上与卡组保持同一空间语言，不复制大卡组。</span></div>
+  </div>
+</section>
+
+<!-- ══════════════════════════════════════════════════════════════════════════
+     方案 B · 侧栏顶部库 chip → 抽屉
+     ══════════════════════════════════════════════════════════════════════════ -->
+<section class="scene" data-scene="B">
+  <div class="scene-lede">
+    <span class="sk">B</span>
+    <div class="tgt"><b>这套想干什么：</b>把「库」抬成侧栏的显式上下文（列表顶部一颗 chip），点开是竖排库卡抽屉 ——
+      当前项前推、其余退后，复用服务器卡组那套「空间切换」的说法但不复制尺寸。
+      <b>代价：</b>多一个打开动作（chip → 抽屉 → 选）；抽屉会盖住主区左缘 340px。</div>
+    <span class="concept-tag">概念方案 · 尚未实现</span>
+  </div>
+
+  <div class="desk">
+    <div class="tbar">
+      <span class="tbar-brand">NousDesk</span><span class="demo-tag">DEMO</span>
+      <span class="tbar-mid">1280×800 · 默认皮 · contract 2</span>
+      <span class="tbar-right"><i class="tbar-btn"></i><i class="tbar-btn"></i><i class="tbar-btn"></i></span>
+    </div>
+    <div class="dbody">
+      <div class="rail">
+        <div class="rail-btn on"><svg viewBox="0 0 24 24"><path d="M4 5.5h16v10.5H9l-5 4z"/><path d="M9 10h6"/></svg><span class="num">01</span></div>
+        <div class="rail-btn"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7"/><rect x="13" y="4" width="7" height="7"/><rect x="4" y="13" width="7" height="7"/><rect x="13" y="13" width="7" height="7"/></svg><span class="num">02</span></div>
+        <div class="rail-btn"><svg viewBox="0 0 24 24"><path d="M13 3 6 13h5l-1 8 7-10h-5z"/></svg><span class="num">03</span></div>
+        <div class="rail-btn"><svg viewBox="0 0 24 24"><path d="M4 7h7l2 2h7v9H4z"/></svg><span class="num">04</span></div>
+        <div class="rail-btn"><svg viewBox="0 0 24 24"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9z"/></svg><span class="num">05</span></div>
+        <div class="rail-btn"><svg viewBox="0 0 24 24"><path d="M5 20V11M10 20V6M15 20v-6M20 20v-9"/></svg><span class="num">06</span></div>
+        <div class="rail-spacer"></div>
+        <div class="rail-btn"><svg viewBox="0 0 24 24"><path d="M5 6h14M5 12h14M5 18h14"/></svg><span class="num">≡</span></div>
+      </div>
+
+      <div class="listcol">
+        <div class="lc-top">
+          <!-- B · 库 chip -->
+          <div class="libchip open" data-act="toggle" data-target="#B-drawer">
+            <svg viewBox="0 0 24 24"><path d="M4 7h6l2 2h8v9H4z"/></svg>
+            <span class="t">默认库</span><span class="n">42</span><span class="caret">▾</span>
+            <span class="pin">1</span>
+          </div>
+          <div class="lc-search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></svg><input placeholder="搜索本库会话" readonly></div>
+        </div>
+        <div class="lc-cap">本库会话 <span class="mono" style="letter-spacing:0;font-family:var(--mono);color:var(--muted)">42</span>
+          <span class="add" data-act="open" data-target="#B-new">＋ 新建<span class="pin">2</span></span>
+        </div>
+        <div class="lc-list">
+          <div class="lrow sel"><div class="r1"><span class="nm">多库切换的 UI 取舍</span><span class="badge">2</span></div><div class="r2"><span class="mono">#12</span><span>3 分钟前</span><span class="pin-dot"></span></div></div>
+          <div class="lrow"><div class="r1"><span class="nm">outbox 幂等锚按库隔离</span></div><div class="r2"><span class="mono">#11</span><span>1 小时前</span></div></div>
+          <div class="lrow"><div class="r1"><span class="nm">capability 门：databases 位</span></div><div class="r2"><span class="mono">#10</span><span>昨天</span></div></div>
+          <div class="lrow"><div class="r1"><span class="nm">叠层卡组的断点表</span></div><div class="r2"><span class="mono">#09</span><span>2 天前</span></div></div>
+          <div class="lrow"><div class="r1"><span class="nm">recent.json 两库同 id</span></div><div class="r2"><span class="mono">#08</span><span>3 天前</span></div></div>
+        </div>
+      </div>
+
+      <div class="main">
+        <div class="chat-head">
+          <span class="tt">多库切换的 UI 取舍</span>
+          <span class="sub">默认库 · #12</span>
+          <span class="sp"></span>
+          <div class="bread"><span class="mono">default</span><span class="sl">›</span><span class="cur">默认库</span><span class="pin">5</span></div>
+          <button class="iconbtn">≡</button>
+        </div>
+        <div class="msgs">
+          <div class="msg ai">
+            <div class="av">N</div>
+            <div class="bubble">抽屉里那三张卡就是「空间切换」的竖排版：当前项高一层、其余退后一层；点卡立即切（不二次确认，切库不破坏数据）。</div>
+            <span class="tm">15:11</span>
+          </div>
+          <div class="msg me">
+            <div class="av">我</div>
+            <div class="bubble">新建会话那里我想显式选库，行不行？建错库比多点一下贵。</div>
+            <span class="tm">15:12</span>
+          </div>
+          <div class="msg ai">
+            <div class="av">N</div>
+            <div class="bubble">行，但默认高亮当前库 —— 显式不等于每次都要点，手感和防错两头拿。</div>
+            <span class="tm">15:12</span>
+          </div>
+        </div>
+        <div class="composer">
+          <div class="cbox">
+            <div class="ph">输入…（草稿按库保存：默认库 / default）</div>
+            <div class="cfoot"><span class="hint">⌘↩ 发送 · ↑ 草稿快照</span><span class="sp"></span><button class="primary">发送</button></div>
+          </div>
+        </div>
+        <div class="linkbar"><i class="dot"></i><span>在线</span><span>默认库 default</span><span>SSE 已连</span><span class="sp"></span><span>outbox 0</span><span>contract 2</span></div>
+
+        <!-- B · 抽屉 -->
+        <div class="drawer ov on" id="B-drawer" data-default="1" style="left:0">
+          <div class="dr-head"><span class="t">库</span><span class="n">3</span><span class="pin">1</span>
+            <button class="x" data-act="close">✕</button>
+          </div>
+          <div class="dr-body">
+            <div class="lcard sel">
+              <div class="c1"><span class="ln">默认库</span><button class="dots" data-act="busy">⋯</button></div>
+              <div class="c2"><span>default</span><span class="stat">42 会话 · 今天 15:06</span></div>
+              <div class="bar" style="height:3px;border-radius:2px;background:var(--line-soft)"><i style="display:block;height:100%;width:76%;background:var(--accent)"></i></div>
+              <div class="c2"><span class="stat">当前库 · 停在这不会再切</span></div>
+            </div>
+            <div class="lcard busy" data-act="busy">
+              <div class="c1"><span class="ln">研发库</span><button class="dots" data-act="busy">⋯</button></div>
+              <div class="c2"><span>work</span><span class="stat">17 会话 · 4 天前</span></div>
+              <div class="busyline"><span class="b">忙</span>迁移进行中（409）· 现在切不过去，也不能改名/删除<span class="pin">4</span></div>
+            </div>
+            <div class="lcard">
+              <div class="c1"><span class="ln">归档实验</span><button class="dots" data-act="open" data-target="#B-menu">⋯</button></div>
+              <div class="c2"><span>archive-lab</span><span class="stat">3 会话 · 12 天前</span></div>
+              <div class="c2"><span class="stat">约占 2.4 MB · 可删</span></div>
+            </div>
+            <div style="font-size:10.5px;color:var(--faint);line-height:1.65;padding:2px 2px 0">
+              切换 = 断流重连；未读、草稿、滚动锚都按库分开存（<span class="mono">(db,id)</span> 复合键）。
+            </div>
+          </div>
+          <div class="dr-foot"><button class="ghost sm" style="flex:1" data-act="open" data-target="#B-newcreate">＋ 新建库</button><button class="ghost sm" data-act="open" data-target="#B-new">库管理…<span class="pin">3</span></button></div>
+
+          <!-- B · 卡上的 ⋯ 菜单 -->
+          <div class="menu ov fade" id="B-menu" data-default="0" style="top:196px;left:24px;width:200px">
+            <div class="menu-list" style="padding:4px 6px">
+              <div class="librow" data-act="open" data-target="#B-rename"><span class="lname">改显示名…</span></div>
+              <div class="librow" data-act="open" data-target="#B-del"><span class="lname" style="color:var(--danger-fg)">删除库…</span></div>
+              <div class="librow dis"><span class="lname">归档（本库全部会话）</span></div>
+            </div>
+            <div class="menu-foot"><span style="font-size:10px;color:var(--faint);line-height:1.5">改名只动显示名；删库见确认卡</span></div>
+          </div>
+        </div>
+
+        <!-- B · 新建会话（显式选库） -->
+        <div class="sheet ov" id="B-new">
+          <div class="scrim" data-act="close"></div>
+          <div class="panel">
+            <div class="sh-head"><span class="t">新建会话 · 选库</span><span class="concept-tag">概念 · 尚未实现</span><button class="x" data-act="close">✕</button></div>
+            <div class="sh-body">
+              <div class="fld">
+                <label>建在哪个库 <span class="hint">· 显式选；默认高亮当前库<span class="pin">2</span></span></label>
+                <div class="picklist">
+                  <div class="pick on"><i class="rd"></i><span class="pn">默认库</span><span class="pi">default</span><span class="pm">当前 · 42 会话</span></div>
+                  <div class="pick dis"><i class="rd"></i><span class="pn">研发库</span><span class="pi">work</span><span class="pm">忙 · 不能建</span></div>
+                  <div class="pick"><i class="rd"></i><span class="pn">归档实验</span><span class="pi">archive-lab</span><span class="pm">3 会话</span></div>
+                </div>
+                <div class="sub">显式选的理由：库是数据边界，会话不搬家，建错只能新建再手工搬内容。多一次确认换「建错不回来」。</div>
+              </div>
+              <div class="fld">
+                <label>起始内容</label>
+                <div class="seg"><button class="segb on">空白</button><button class="segb">模板…</button><button class="segb">提示词…</button></div>
+                <div class="sub">从模板起时，模板列表也按库过滤（模板是同一引擎里的资源，但要与目标库一致）。</div>
+              </div>
+            </div>
+            <div class="sh-foot"><span class="mono" style="font-size:10.5px;color:var(--faint)">目标：默认库 default</span><span class="sp"></span><button class="ghost" data-act="close">取消</button><button class="primary">在默认库新建</button></div>
+          </div>
+        </div>
+
+        <!-- B · 新建库 -->
+        <div class="sheet ov" id="B-newcreate">
+          <div class="scrim" data-act="close"></div>
+          <div class="panel" style="width:560px">
+            <div class="sh-head"><span class="t">新建库</span><button class="x" data-act="close">✕</button></div>
+            <div class="sh-body">
+              <div class="fld"><label>显示名</label><input class="inp" placeholder="如「实验 · 一周」"><div class="sub">id 由引擎生成；显示名本地可改。库能力位来自 <span class="mono">capabilities.databases.create</span>，旧引擎该按钮灰 + 一行理由。</div></div>
+            </div>
+            <div class="sh-foot"><span class="sp"></span><button class="ghost" data-act="close">取消</button><button class="primary">建库</button></div>
+          </div>
+        </div>
+
+        <!-- B · 改名 -->
+        <div class="sheet ov" id="B-rename">
+          <div class="scrim" data-act="close"></div>
+          <div class="panel" style="width:560px">
+            <div class="sh-head"><span class="t">改显示名 · 归档实验</span><button class="x" data-act="close">✕</button></div>
+            <div class="sh-body">
+              <div class="fld">
+                <label>显示名 <span class="hint">· 只影响 Desk 显示</span></label>
+                <input class="inp" value="归档实验">
+                <div class="sub">物理路径改名走引擎迁移端点（<span class="mono">PATCH /v1/databases/:db</span> 的 rename），不直接碰文件；迁移中库忙 → 409，同一行给理由。<span class="pin">3</span></div>
+              </div>
+            </div>
+            <div class="sh-foot"><span class="sp"></span><button class="ghost" data-act="close">取消</button><button class="primary">保存</button></div>
+          </div>
+        </div>
+
+        <!-- B · 删库确认 -->
+        <div class="modal ov" id="B-del" data-default="0">
+          <div class="scrim" data-act="close"></div>
+          <div class="mcard">
+            <div class="mh"><span class="t">删除库 · 归档实验</span><button class="x" data-act="close">✕</button></div>
+            <div class="mb">
+              <div class="warnbox">3 个会话与 entries 留在磁盘上，但 Desk 不再能切进来。<b>不可逆</b>。</div>
+              <div class="fld">
+                <label>输入显示名 <b>归档实验</b> 确认</label>
+                <input class="inp" data-confirm="归档实验" placeholder="归档实验">
+                <div class="sub">与 A / C 同一张确认卡 —— 删库不可逆，多走一步的形态三套必须一致。</div>
+              </div>
+            </div>
+            <div class="mf"><span class="sp"></span><button class="ghost" data-act="close">取消</button><button class="danger" disabled data-delbtn>删除库</button></div>
+          </div>
+        </div>
+
+        <div class="toast ov" id="B-toast">
+          <i class="bar"></i>
+          <span class="tt">研发库忙 · 迁移进行中</span>
+          切不过去（引擎 409）。卡片本身已灰、下面一行写了原因；这条只是你硬点它时的第二层反馈。<span class="mono">409 conflict</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="qa">
+    <div class="qa-h"><span class="sku">B</span><span class="t">侧栏库 chip → 抽屉 · 答案</span><span class="mono" style="font-size:10px;color:var(--faint)">抽屉默认打开；点 chip 或 ✕ 收起</span></div>
+    <div class="qa-row"><span class="qn">1</span><span class="qq">库之间怎么切</span><span class="qa-a">列表顶部一颗 <b>库 chip（默认库 · 42 ▾）</b>，点开是 <b>竖排库卡抽屉</b>：当前项高一层、其余退后一层（服务器卡组的空间语言，2D 竖排版）。点卡即切，不二次确认（切库不破坏数据）。</span></div>
+    <div class="qa-row"><span class="qn">2</span><span class="qq">新建会话怎么选库</span><span class="qa-a"><b>显式选</b>：新建面板第一行三选一，默认高亮当前库。理由 —— 库是数据边界、会话不搬家，建错的修复成本远高于多点一次。</span></div>
+    <div class="qa-row"><span class="qn">3</span><span class="qq">库名 / 改名 / 建库 / 删库入口</span><span class="qa-a">chip 上显示当前库名；抽屉里 <b>每张卡右下 ⋯ = 改显示名 / 删除 / 归档</b>，底部 <b>＋ 新建库</b> 与「库管理…」。删库 = 输入显示名的确认卡（与 A/C 同一张）；改名 = 行内/面板输入，只动显示名。</span></div>
+    <div class="qa-row"><span class="qn">4</span><span class="qq">库忙（409）怎么反馈</span><span class="qa-a">忙卡 = <b>琥珀边 + 「忙」角标 + 卡内一行理由</b>，卡不可点（禁用态）；硬点落 toast。改名/删除在卡上直接禁用并给理由，不等人点下去才报错。</span></div>
+    <div class="qa-row"><span class="qn">5</span><span class="qq">与「服务器」G 卡组的关系</span><span class="qa-a"><b>复用语言、不复用尺寸。</b>沿用「当前前推 / 其余退后 / 切换有位移」，但库是服务器内部的第二层空间、通常 2–5 个 → 竖排小卡就够，不搬 A 叠层的大卡组；也不在 rail 上再开第七项。</span></div>
+  </div>
+</section>
+
+<!-- ══════════════════════════════════════════════════════════════════════════
+     方案 C · 服务器 → 库 → 会话（三层）
+     ══════════════════════════════════════════════════════════════════════════ -->
+<section class="scene" data-scene="C">
+  <div class="scene-lede">
+    <span class="sk">C</span>
+    <div class="tgt"><b>这套想干什么：</b>把「库」明确画成服务器下面的第二层（服务器 → 库 → 会话），复用 G/A 叠层卡组的全部空间语言；
+      切库发生在「服务器」页的库卡组里，会话区只跟着换内容。
+      <b>代价：</b>换库要多一层（先进服务器页）；窄窗（&lt;720）两层卡组都装不下，必须把库退成页头下拉。</div>
+    <span class="concept-tag">概念方案 · 尚未实现</span>
+  </div>
+
+  <div class="desk">
+    <div class="tbar">
+      <span class="tbar-brand">NousDesk</span><span class="demo-tag">DEMO</span>
+      <span class="tbar-mid">1280×800 · 默认皮 · 服务器页（Desk#102 · 未合并）</span>
+      <span class="tbar-right"><i class="tbar-btn"></i><i class="tbar-btn"></i><i class="tbar-btn"></i></span>
+    </div>
+    <div class="dbody">
+      <div class="rail">
+        <div class="rail-btn" data-act="view" data-target="#C-chat"><svg viewBox="0 0 24 24"><path d="M4 5.5h16v10.5H9l-5 4z"/><path d="M9 10h6"/></svg><span class="num">01</span></div>
+        <div class="rail-btn"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7"/><rect x="13" y="4" width="7" height="7"/><rect x="4" y="13" width="7" height="7"/><rect x="13" y="13" width="7" height="7"/></svg><span class="num">02</span></div>
+        <div class="rail-btn"><svg viewBox="0 0 24 24"><path d="M13 3 6 13h5l-1 8 7-10h-5z"/></svg><span class="num">03</span></div>
+        <div class="rail-btn"><svg viewBox="0 0 24 24"><path d="M4 7h7l2 2h7v9H4z"/></svg><span class="num">04</span></div>
+        <div class="rail-btn"><svg viewBox="0 0 24 24"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9z"/></svg><span class="num">05</span></div>
+        <div class="rail-btn"><svg viewBox="0 0 24 24"><path d="M5 20V11M10 20V6M15 20v-6M20 20v-9"/></svg><span class="num">06</span></div>
+        <div class="rail-btn on new" data-act="view" data-target="#C-page"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="6" rx="1"/><rect x="4" y="13" width="16" height="6" rx="1"/><circle cx="8" cy="8" r=".9"/><circle cx="8" cy="16" r=".9"/></svg><span class="num">07</span></div>
+        <div class="rail-spacer"></div>
+        <div class="rail-btn"><svg viewBox="0 0 24 24"><path d="M5 6h14M5 12h14M5 18h14"/></svg><span class="num">≡</span></div>
+      </div>
+
+      <div class="listcol">
+        <div class="lc-top">
+          <div class="lc-search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></svg><input placeholder="搜索本库会话" readonly></div>
+        </div>
+        <div class="lc-cap">j1900 · 默认库
+          <span class="add" data-act="open" data-target="#C-new">＋ 新建<span class="pin">2</span></span>
+        </div>
+        <div class="lc-list">
+          <div class="lrow sel"><div class="r1"><span class="nm">多库切换的 UI 取舍</span><span class="badge">2</span></div><div class="r2"><span class="mono">#12</span><span>3 分钟前</span><span class="pin-dot"></span></div></div>
+          <div class="lrow"><div class="r1"><span class="nm">outbox 幂等锚按库隔离</span></div><div class="r2"><span class="mono">#11</span><span>1 小时前</span></div></div>
+          <div class="lrow"><div class="r1"><span class="nm">capability 门：databases 位</span></div><div class="r2"><span class="mono">#10</span><span>昨天</span></div></div>
+          <div class="lrow"><div class="r1"><span class="nm">叠层卡组的断点表</span></div><div class="r2"><span class="mono">#09</span><span>2 天前</span></div></div>
+        </div>
+      </div>
+
+      <div class="main">
+        <!-- 视图 1：服务器页（含库卡组） -->
+        <div class="view on" id="C-page" data-default="1">
+          <div class="pg-head">
+            <div>
+              <div class="pg-title">服务器 <span class="concept-tag">概念方案 · 尚未实现</span><span class="pin">5</span></div>
+              <div class="pg-sub">j1900 · 主力 — 3 个库 · 42 + 17 + 3 会话</div>
+            </div>
+            <span class="pg-sp"></span>
+            <button class="ghost sm" data-act="open" data-target="#C-newcreate">＋ 新建库</button>
+            <button class="ghost sm" data-act="open" data-target="#C-manage">库管理…<span class="pin">3</span></button>
+          </div>
+          <div class="c-page">
+            <div class="c-sec">
+              <div class="c-sech">服务器<span class="n">2</span><span class="hint">第一层 · 换机器 = 换地址 + token（Desk#102，未合并）</span></div>
+              <div class="srv-deck">
+                <div class="srv-card sel"><i class="st"></i><div><div class="nm">j1900 · 主力</div><div class="ho">127.0.0.1:4789 · contract 2</div></div></div>
+                <div class="srv-card faint"><i class="st"></i><div><div class="nm">cnb · 备用</div><div class="ho">10.0.0.21:4789 · 离线</div></div></div>
+              </div>
+            </div>
+
+            <div class="c-sec">
+              <div class="c-sech">库<span class="n">3</span><span class="hint">第二层 · 一次只渲染一个库；点卡进入该库的会话</span></div>
+            </div>
+            <div class="deck-wrap">
+              <button class="deck-arrow dis">‹</button>
+              <div class="deck">
+                <div class="dcard" data-act="busy">
+                  <div class="dt"><span class="nm">归档实验</span><button class="dots" data-act="open" data-target="#C-menu">⋯</button></div>
+                  <div class="id">archive-lab</div>
+                  <div><div class="big">3</div><div class="cap">会话</div></div>
+                  <div class="bar"><i style="width:6%"></i></div>
+                  <div class="foot"><span class="last">12 天前</span></div>
+                </div>
+
+                <div class="dcard sel">
+                  <div class="dt"><span class="nm">默认库</span><span class="pin">1</span><button class="dots" data-act="open" data-target="#C-menu">⋯</button></div>
+                  <div class="id">default · 当前</div>
+                  <div><div class="big">42</div><div class="cap">会话 · 未读 2</div></div>
+                  <div class="bar"><i style="width:76%"></i></div>
+                  <div class="foot"><span class="last">最后活动 15:06</span><span class="enter">进入 ▸</span></div>
+                </div>
+
+                <div class="dcard busy" data-act="busy">
+                  <div class="dt"><span class="nm">研发库</span><button class="dots" data-act="busy">⋯</button></div>
+                  <div class="id">work</div>
+                  <div><div class="big">17</div><div class="cap">会话</div></div>
+                  <div class="busyline" style="font-size:10px"><span class="b">忙</span>迁移中 · 409<span class="pin">4</span></div>
+                  <div class="foot"><span class="last">4 天前</span></div>
+                </div>
+              </div>
+              <button class="deck-arrow">›</button>
+            </div>
+
+            <div class="lib-preview">
+              <div class="lp-h">默认库的会话 <span class="mono">42</span><span style="margin-left:auto;letter-spacing:0;text-transform:none;font-weight:400">切库后这张表跟着换；未读/草稿按库</span></div>
+              <div class="prow"><span class="nm">多库切换的 UI 取舍</span><span class="tm">3 分钟前</span><span class="badge" style="font-size:9.5px;font-weight:600;color:#fff;background:var(--badge);border-radius:9px;padding:0 4px">2</span></div>
+              <div class="prow"><span class="nm">outbox 幂等锚按库隔离</span><span class="tm">1 小时前</span></div>
+              <div class="prow"><span class="nm">capability 门：databases 位</span><span class="tm">昨天</span></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 视图 2：会话（带面包屑） -->
+        <div class="view" id="C-chat">
+          <div class="libbar">
+            <div class="bread">
+              <span>j1900 · 主力</span><span class="sl">▸</span><span class="cur">默认库</span>
+              <span class="mono">default</span>
+              <button class="ghost sm" data-act="view" data-target="#C-page" style="margin-left:6px">换库 ▸</button>
+            </div>
+            <span class="sep"></span>
+            <button class="iconbtn">≡</button>
+          </div>
+          <div class="chat-head">
+            <span class="tt">多库切换的 UI 取舍</span>
+            <span class="sub">#12 · 12 条 entries</span>
+            <span class="sp"></span>
+            <button class="ghost sm">置顶</button>
+            <button class="iconbtn">⋯</button>
+          </div>
+          <div class="msgs">
+            <div class="msg me"><div class="av">我</div><div class="bubble">三层画出来之后，「切库」是不是就等于「回到服务器页点另一张卡」？</div><span class="tm">15:21</span></div>
+            <div class="msg ai"><div class="av">N</div><div class="bubble">是。进入某个库 = 会话列表换成那个库 + 断流重连；面包屑上「换库」就是回服务器页的库层，不新开页面。</div><span class="tm">15:21</span></div>
+            <div class="msg ai"><div class="av">N</div><div class="bubble">窄窗（&lt;720）装不下两层卡组时，库层退成页头下拉 —— 同一份数据，两套呈现，断点表照 102 那份。</div><span class="tm">15:22</span></div>
+          </div>
+          <div class="composer">
+            <div class="cbox"><div class="ph">输入…（草稿按库保存：j1900 / default）</div>
+              <div class="cfoot"><span class="hint">⌘↩ 发送</span><span class="sp"></span><button class="primary">发送</button></div></div>
+          </div>
+          <div class="linkbar"><i class="dot"></i><span>在线</span><span>j1900 · default</span><span>SSE 已连</span><span class="sp"></span><span>outbox 0</span><span>contract 2</span></div>
+        </div>
+
+        <!-- C · 新建会话（两步） -->
+        <div class="sheet ov" id="C-new">
+          <div class="scrim" data-act="close"></div>
+          <div class="panel">
+            <div class="sh-head"><span class="t">新建会话 · 两步</span><span class="concept-tag">概念 · 尚未实现</span><button class="x" data-act="close">✕</button></div>
+            <div class="sh-body">
+              <div class="fld">
+                <label>① 服务器 <span class="hint">· 默认当前服务器</span></label>
+                <div class="seg">
+                  <button class="segb on">j1900 · 主力 <span class="n">在线</span></button>
+                  <button class="segb dis">cnb · 备用 <span class="n">离线</span></button>
+                </div>
+              </div>
+              <div class="fld">
+                <label>② 库 <span class="hint">· 默认当前库；两层都显出来，建错不回来<span class="pin">2</span></span></label>
+                <div class="picklist">
+                  <div class="pick on"><i class="rd"></i><span class="pn">默认库</span><span class="pi">default</span><span class="pm">42 会话</span></div>
+                  <div class="pick dis"><i class="rd"></i><span class="pn">研发库</span><span class="pi">work</span><span class="pm">忙 · 409</span></div>
+                  <div class="pick"><i class="rd"></i><span class="pn">归档实验</span><span class="pi">archive-lab</span><span class="pm">3 会话</span></div>
+                </div>
+                <div class="sub">跨服务器 + 跨库都显式，因为建错之后发现「会话在另一台机器上」是最难自查的一种错。</div>
+              </div>
+            </div>
+            <div class="sh-foot"><span class="mono" style="font-size:10.5px;color:var(--faint)">目标：j1900 · 默认库</span><span class="sp"></span><button class="ghost" data-act="close">取消</button><button class="primary">新建</button></div>
+          </div>
+        </div>
+
+        <!-- C · 库卡 ⋯ 菜单 -->
+        <div class="menu ov fade" id="C-menu" data-default="0" style="top:120px;left:320px;width:210px">
+          <div class="menu-list" style="padding:4px 6px">
+            <div class="librow" data-act="open" data-target="#C-rename"><span class="lname">改显示名…</span></div>
+            <div class="librow" data-act="open" data-target="#C-del"><span class="lname" style="color:var(--danger-fg)">删除库…</span></div>
+            <div class="librow dis"><span class="lname">在 Finder 里打开</span></div>
+          </div>
+        </div>
+
+        <!-- C · 库管理 -->
+        <div class="sheet ov" id="C-manage">
+          <div class="scrim" data-act="close"></div>
+          <div class="panel" style="width:700px">
+            <div class="sh-head"><span class="t">库管理 · j1900 · 主力</span><span class="mono" style="font-size:10.5px;color:var(--faint)">3 个库</span><button class="x" data-act="close">✕</button></div>
+            <div class="sh-body">
+              <div class="fld">
+                <label>默认库 <span class="mono" style="font-size:10px;color:var(--faint)">default</span> <span class="hint">· 当前库</span></label>
+                <div style="display:flex;gap:8px"><input class="inp" value="默认库" style="flex:1"><button class="ghost sm">改名</button><button class="ghost sm danger" disabled>删除</button></div>
+                <div class="sub">当前库不允许删（先切走）；改名只动显示名。</div>
+              </div>
+              <div class="fld">
+                <label>研发库 <span class="mono" style="font-size:10px;color:var(--faint)">work</span></label>
+                <div style="display:flex;gap:8px"><input class="inp" value="研发库" style="flex:1" disabled><button class="ghost sm" disabled>改名</button><button class="ghost sm danger" disabled>删除</button></div>
+                <div class="busy-note" style="margin:8px 0 0">库忙 · 迁移进行中（409）：改名与删除都不可用，理由就这一行。</div>
+              </div>
+              <div class="fld">
+                <label>归档实验 <span class="mono" style="font-size:10px;color:var(--faint)">archive-lab</span></label>
+                <div style="display:flex;gap:8px"><input class="inp" value="归档实验" style="flex:1"><button class="ghost sm">改名</button><button class="ghost sm danger" data-act="open" data-target="#C-del">删除</button></div>
+              </div>
+            </div>
+            <div class="sh-foot"><span class="sp"></span><button class="ghost" data-act="close">关闭</button></div>
+          </div>
+        </div>
+
+        <!-- C · 改名 -->
+        <div class="sheet ov" id="C-rename">
+          <div class="scrim" data-act="close"></div>
+          <div class="panel" style="width:560px">
+            <div class="sh-head"><span class="t">改显示名 · 归档实验</span><button class="x" data-act="close">✕</button></div>
+            <div class="sh-body"><div class="fld"><label>显示名</label><input class="inp" value="归档实验">
+              <div class="sub">只影响 Desk；物理路径改名走引擎迁移端点，迁移中的库忙 409。</div></div></div>
+            <div class="sh-foot"><span class="sp"></span><button class="ghost" data-act="close">取消</button><button class="primary">保存</button></div>
+          </div>
+        </div>
+
+        <!-- C · 删库确认 -->
+        <div class="modal ov" id="C-del" data-default="0">
+          <div class="scrim" data-act="close"></div>
+          <div class="mcard">
+            <div class="mh"><span class="t">删除库 · 归档实验</span><button class="x" data-act="close">✕</button></div>
+            <div class="mb">
+              <div class="warnbox">3 个会话与 entries 留在磁盘上，但 Desk 不再能切进来。<b>不可逆</b>。</div>
+              <div class="fld"><label>输入显示名 <b>归档实验</b> 确认</label><input class="inp" data-confirm="归档实验" placeholder="归档实验">
+                <div class="sub">库忙时这条会是 409 —— 卡上已禁用并给理由，用户不会走到这里才撞墙。</div></div>
+            </div>
+            <div class="mf"><span class="sp"></span><button class="ghost" data-act="close">取消</button><button class="danger" disabled data-delbtn>删除库</button></div>
+          </div>
+        </div>
+
+        <div class="toast ov" id="C-toast">
+          <i class="bar"></i>
+          <span class="tt">研发库忙 · 迁移进行中</span>
+          进不去（引擎 409）。卡上那条理由是主反馈；toast 只在你点卡时出现。<span class="mono">409 conflict</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="qa">
+    <div class="qa-h"><span class="sku">C</span><span class="t">服务器 → 库 → 会话（三层）· 答案</span><span class="mono" style="font-size:10px;color:var(--faint)">点 rail 07 看服务器页；点通道/「换库」看会话视图</span></div>
+    <div class="qa-row"><span class="qn">1</span><span class="qq">库之间怎么切</span><span class="qa-a">切库发生在 <b>服务器页的库卡组</b>（叠层：当前卡前推、其余退后），点卡进入该库；会话区面包屑 <span class="mono">j1900 ▸ 默认库</span> 上的「换库」回库层。切库不改 rail 项数。</span></div>
+    <div class="qa-row"><span class="qn">2</span><span class="qq">新建会话怎么选库</span><span class="qa-a"><b>两步显式</b>（服务器 → 库），默认选中当前服务器 + 当前库。理由：跨机器又跨库建错，事后最难自查；把两层都摆在面板里，出错前就看见。</span></div>
+    <div class="qa-row"><span class="qn">3</span><span class="qq">库名 / 改名 / 建库 / 删库入口</span><span class="qa-a">服务器页页头的 <b>＋ 新建库 / 库管理…</b> + 每张库卡右下 <b>⋯</b>（改名 / 删除）；会话视图只在面包屑上显示库名，<b>不放管理入口</b>（一个动作一个入口）。删库 = 输入显示名确认卡，与 A/B 同一张。</span></div>
+    <div class="qa-row"><span class="qn">4</span><span class="qq">库忙（409）怎么反馈</span><span class="qa-a">忙卡 <b>琥珀边 + 「忙」角标 + 卡内一行理由</b>，点击不进入（禁用态）；硬点落 toast；库管理里改名/删除同步灰。理由取引擎 409 的 <span class="mono">{error}</span> 原文。</span></div>
+    <div class="qa-row"><span class="qn">5</span><span class="qq">与「服务器」G 卡组的关系</span><span class="qa-a"><b>完全复用同一套空间语言</b>（叠层卡组：当前前推、其余退后、切换有位移）：服务器是第一层卡组、库是第二层卡组。好处是「换机器 / 换库」手感一致、用户只学一次；代价是换库多一层点击，且 <b>&lt;720 窄窗</b>两层都装不下 —— 需要库层退成页头下拉（断点表照 102 的 720 档）。</span></div>
+  </div>
+</section>
+
+<div id="foot">
+  <span><b>键盘</b> <span class="kb">1</span><span class="kb">2</span><span class="kb">3</span> 切方案 · <span class="kb">Esc</span> 关浮层 · <span class="kb">R</span> 重新开局</span>
+  <span>骨架照 Desk：窄图标条 60px → 会话列表 280px → 主内容区 940px；默认皮 token 逐值复刻 <span class="kb">theme.rs</span></span>
+  <span>数据全部本地预置 · 无外部字体/图片请求 · <b>三套均为概念方案 · 尚未实现</b>（本目录不含任何 Rust）</span>
+</div>
+
+<script>
+"use strict";
+/* ══════════════════════ 方案切换 ══════════════════════ */
+var scenes = Array.prototype.slice.call(document.querySelectorAll('.scene'));
+var tabs = Array.prototype.slice.call(document.querySelectorAll('stab'));
+
+function resetScene(s){
+  if(!s) return;
+  s.querySelectorAll('.ov').forEach(function(el){
+    el.classList.toggle('on', el.getAttribute('data-default') === '1');
+  });
+  var views = s.querySelectorAll('.view');
+  if(views.length){
+    views.forEach(function(v){ v.classList.toggle('on', v.getAttribute('data-default') === '1'); });
+    syncRail(s, s.querySelector('.view.on'));
+  }
+  var chip = s.querySelector('.libchip');
+  if(chip){
+    var dr = s.querySelector('.drawer');
+    chip.classList.toggle('open', !!(dr && dr.classList.contains('on')));
+  }
+  var t = s.querySelector('.toast');
+  if(t){ t.classList.remove('on'); }
+}
+
+function syncRail(scene, view){
+  if(!scene || !view) return;
+  scene.querySelectorAll('.rail-btn[data-act="view"]').forEach(function(b){
+    b.classList.toggle('on', b.getAttribute('data-target') === '#' + view.id);
+  });
+}
+
+function show(id, keepScroll){
+  scenes.forEach(function(s){
+    var on = s.getAttribute('data-scene') === id;
+    if(on && !s.classList.contains('on')) resetScene(s);
+    s.classList.toggle('on', on);
+  });
+  tabs.forEach(function(b){ b.classList.toggle('on', b.getAttribute('data-goto') === id); });
+  document.body.setAttribute('data-scene', id);
+  if(!keepScroll) window.scrollTo({top:0, behavior:'smooth'});
+}
+
+function currentScene(){
+  return document.querySelector('.scene.on');
+}
+
+/* ══════════════════════ 点击（统一委托） ══════════════════════ */
+document.addEventListener('click', function(e){
+  var tab = e.target.closest('[data-goto]');
+  if(tab){ show(tab.getAttribute('data-goto')); return; }
+
+  var el = e.target.closest('[data-act]');
+  if(!el){ return; }
+  var act = el.getAttribute('data-act');
+  var scene = el.closest('.scene');
+
+  if(act === 'open'){
+    var target = document.querySelector(el.getAttribute('data-target'));
+    if(!target){ return; }
+    target.classList.add('on');
+    var toast = target.querySelector('.toast');
+    if(target.classList.contains('toast')){
+      target.classList.add('on');
+      clearTimeout(target._t);
+      target._t = setTimeout(function(){ target.classList.remove('on'); }, 2600);
+    }
+    return;
+  }
+  if(act === 'toggle'){
+    var t2 = document.querySelector(el.getAttribute('data-target'));
+    if(t2){
+      t2.classList.toggle('on');
+      if(t2.classList.contains('drawer') && el.classList.contains('libchip')){
+        el.classList.toggle('open', t2.classList.contains('on'));
+      }
+    }
+    return;
+  }
+  if(act === 'view'){
+    var tv = document.querySelector(el.getAttribute('data-target'));
+    if(!tv || !tv.parentElement) return;
+    tv.parentElement.querySelectorAll('.view').forEach(function(v){ v.classList.remove('on'); });
+    tv.classList.add('on');
+    syncRail(scene, tv);
+    return;
+  }
+  if(act === 'close'){
+    var ov = el.closest('.ov');
+    if(ov){ ov.classList.remove('on'); }
+    if(ov && ov.classList.contains('drawer') && scene){
+      var c = scene.querySelector('.libchip');
+      if(c) c.classList.remove('open');
+    }
+    return;
+  }
+  if(act === 'busy'){
+    if(!scene) return;
+    var tb = scene.querySelector('.toast');
+    if(!tb) return;
+    tb.classList.add('on');
+    clearTimeout(tb._t);
+    tb._t = setTimeout(function(){ tb.classList.remove('on'); }, 2600);
+    return;
+  }
+});
+
+/* HUD：回放三个状态 */
+document.querySelectorAll('[data-hud]').forEach(function(b){
+  b.addEventListener('click', function(){
+    var what = b.getAttribute('data-hud');
+    var s = currentScene();
+    if(!s) return;
+    if(what === 'reset'){ resetScene(s); return; }
+    if(what === 'busy'){
+      var tb = s.querySelector('.toast');
+      if(tb){ tb.classList.add('on'); clearTimeout(tb._t); tb._t = setTimeout(function(){ tb.classList.remove('on'); }, 2600); }
+      var dd = s.querySelector('.drawer'); if(dd) dd.classList.add('on');
+      var ch = s.querySelector('.libchip'); if(ch) ch.classList.add('open');
+      var menu = s.querySelector('.menu'); if(menu) menu.classList.add('on');
+      return;
+    }
+    var map = {del:'del', new:'new'};
+    var pre = s.getAttribute('data-scene');
+    var id = '#' + pre + '-' + map[what];
+    var t = s.querySelector(id) || document.querySelector(id);
+    if(t) t.classList.add('on');
+  });
+});
+
+/* 删库确认：输入显示名才解锁危险按钮 */
+document.addEventListener('input', function(e){
+  var inp = e.target.closest('[data-confirm]');
+  if(!inp) return;
+  var want = inp.getAttribute('data-confirm');
+  var ok = inp.value.trim() === want;
+  var card = inp.closest('.mcard');
+  var btn = card && card.querySelector('[data-delbtn]');
+  if(btn) btn.disabled = !ok;
+});
+
+/* 键盘 */
+document.addEventListener('keydown', function(e){
+  if(e.target.tagName === 'INPUT') { if(e.key === 'Escape') e.target.blur(); return; }
+  if(e.key === '1') show('A');
+  else if(e.key === '2') show('B');
+  else if(e.key === '3') show('C');
+  else if(e.key === 'r' || e.key === 'R'){ resetScene(currentScene()); }
+  else if(e.key === 'Escape'){
+    var s = currentScene(); if(!s) return;
+    s.querySelectorAll('.ov.on').forEach(function(el){
+      if(el.getAttribute('data-default') !== '1') el.classList.remove('on');
+    });
+  }
+});
+
+/* 点空白处收起菜单（不收起抽屉/面板） */
+document.addEventListener('mousedown', function(e){
+  document.querySelectorAll('.menu.ov.on').forEach(function(m){
+    if(!m.contains(e.target) && !e.target.closest('[data-act="toggle"]')) m.classList.remove('on');
+  });
+});
+</script>
+</body>
+</html>
