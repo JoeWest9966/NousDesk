@@ -620,7 +620,7 @@ mod tests {
             (0..500).map(|_| ServerId::fresh()).map(|i| i.0).collect();
         assert_eq!(ids.len(), 500);
         for id in ids {
-            assert!(ServerId(id).is_safe(), "{id:?}");
+            assert!(ServerId(id.clone()).is_safe(), "{id:?}");
         }
     }
 

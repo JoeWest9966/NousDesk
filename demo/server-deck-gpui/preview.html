@@ -1,0 +1,570 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NousDesk · 服务器卡组（GPUI 可实现的纵深）· desk#102</title>
+<style>
+/* ═══════ 真实 Desk 默认皮 token（crates/nousdesk/src/theme.rs · Palette::DEFAULT） ═══════ */
+:root{
+  --rail:#2e2e2e; --rail-hover:#3a3a3a; --rail-open:#3f3f3f; --rail-idle:#9a9a9a;
+  --list:#f7f7f7; --chat:#ededed; --panel:#ffffff; --panel-alt:#fafafa; --surface:#f6f6f6;
+  --text:#1a1a1a; --text2:#333333; --muted:#999999; --faint:#aaaaaa;
+  --line:#e6e6e6; --line-soft:#eeeeee; --line-strong:#e2e2e2;
+  --accent:#07c160; --accent-hover:#06ad56; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
+  --sel:#d9d9d9; --hover:#f0f0f0; --badge:#fa5151; --ok:#079c50;
+  --danger:#d32f2f; --danger-soft:#fff1f0; --danger-fg:#c0392b;
+  --warn:#c77700; --warn-soft:#fff8ee;
+  --sans:"PingFang SC","Noto Sans CJK SC","Hiragino Sans GB","Microsoft YaHei",-apple-system,"Segoe UI",sans-serif;
+  --mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,"Noto Sans Mono CJK SC",monospace;
+  /* 卡组过渡：A/B 用它，reduced motion 时归零 */
+  --deck-ms:220ms;
+}
+body.dark{
+  --list:#232323; --chat:#1b1b1b; --panel:#262626; --panel-alt:#212121; --surface:#2a2a2a;
+  --text:#e9e9e9; --text2:#c9c9c9; --muted:#8f8f8f; --faint:#6f6f6f;
+  --line:#383838; --line-soft:#313131; --line-strong:#454545;
+  --accent-soft:rgba(7,193,96,.16); --danger-soft:rgba(211,47,47,.16); --warn-soft:rgba(199,119,0,.14);
+  --sel:#3a3a3a; --hover:#2f2f2f;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden}
+body{background:#dcdcdc;font-family:var(--sans);color:var(--text);-webkit-font-smoothing:antialiased}
+body.dark{background:#171717}
+body.reduced{--deck-ms:0ms}
+
+#hud{position:fixed;top:0;left:0;right:0;height:44px;z-index:40;display:flex;align-items:center;gap:12px;
+  padding:0 14px;background:#dcdcdc;border-bottom:1px solid var(--line);user-select:none}
+body.dark #hud{background:#1d1d1d;border-color:#333}
+#hud-title{font-size:12.5px;font-weight:600;color:var(--text2);white-space:nowrap}
+#hud-sub{font-size:10.5px;color:var(--muted);white-space:nowrap}
+.opts{display:flex;gap:6px;flex:none}
+obtn{font-size:11.5px;color:var(--text2);background:#f7f7f7;border:1px solid var(--line);border-radius:6px;
+  padding:4px 10px;cursor:pointer;transition:background .16s,border-color .16s,color .16s;white-space:nowrap}
+obtn:hover{background:#efefef}
+obtn.on{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+obtn .k{font-family:var(--mono);font-size:9.5px;opacity:.6;margin-right:4px}
+#goal{font-size:11px;color:var(--text2);background:#fafafa;border:1px solid var(--line-soft);border-radius:6px;
+  padding:4px 10px;max-width:430px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#goal b{color:var(--accent-fg)}
+#hud-right{margin-left:auto;display:flex;gap:8px;flex:none}
+.hbtn{font-size:11px;color:var(--text2);background:#fff;border:1px solid var(--line);border-radius:6px;
+  padding:4px 10px;cursor:pointer;white-space:nowrap}
+.hbtn:hover{background:var(--hover)}
+.hbtn.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-fg);font-weight:600}
+
+#viewport{position:fixed;top:44px;left:0;right:0;bottom:32px;display:flex;align-items:center;justify-content:center;overflow:hidden}
+#caption{position:fixed;left:0;right:0;bottom:0;height:32px;z-index:40;display:flex;align-items:center;gap:14px;padding:0 14px;
+  background:#dcdcdc;border-top:1px solid var(--line);font-size:10.5px;color:var(--muted);user-select:none}
+body.dark #caption{background:#1d1d1d;border-color:#333}
+#caption b{color:var(--text2)}
+#caption .mono{font-family:var(--mono)}
+
+/* ═══════ Desk 窗口 1280×800 ═══════ */
+.desk{width:1280px;height:800px;background:var(--list);border-radius:8px;overflow:hidden;
+  box-shadow:0 18px 50px rgba(0,0,0,.28),0 2px 8px rgba(0,0,0,.16);display:flex;flex-direction:column;font-size:13px}
+.tbar{height:34px;flex:none;background:var(--list);border-bottom:1px solid var(--line-soft);display:flex;align-items:center;padding:0 12px;gap:10px;user-select:none}
+.tbar-brand{font-size:12.5px;font-weight:600;color:var(--text2)}
+.tbar-right{margin-left:auto;display:flex;gap:8px;align-items:center}
+.tbar-btn{width:12px;height:12px;border-radius:50%;background:#c8c8c8}
+.dbody{flex:1;display:flex;min-height:0}
+
+/* rail 60px · 七枚 */
+.rail{width:60px;flex:none;background:var(--rail);display:flex;flex-direction:column;align-items:center;padding:10px 0;gap:4px}
+.rail-btn{width:40px;height:40px;border-radius:8px;display:flex;align-items:center;justify-content:center;color:var(--rail-idle);position:relative;cursor:pointer}
+.rail-btn:hover{background:var(--rail-hover)}
+.rail-btn.on{color:var(--accent)}
+.rail-btn svg{width:22px;height:22px}
+.rail-btn .num{position:absolute;bottom:3px;right:4px;font-size:7.5px;font-family:var(--mono);color:var(--rail-idle)}
+.rail-btn.on .num{color:var(--accent)}
+.rail-gap{height:8px}
+
+/* 左栏 280px */
+.listcol{width:280px;flex:none;background:var(--list);display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line-soft)}
+.lc-search{margin:12px 12px 8px;display:flex;align-items:center;gap:6px;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:5px 9px}
+.lc-search input{border:none;outline:none;background:transparent;font-size:12px;color:var(--text);width:100%;font-family:var(--sans)}
+.lc-search input::placeholder{color:var(--faint)}
+.lc-cap{padding:12px 14px 6px;font-size:9.5px;font-weight:600;letter-spacing:.12em;color:var(--faint);display:flex;align-items:center;gap:6px}
+.lc-cap .add{margin-left:auto;font-size:11px;color:var(--accent-fg);cursor:pointer;letter-spacing:0;font-weight:500}
+.lc-list{flex:1;overflow-y:auto;min-height:0;padding:0 8px 14px}
+.lc-list::-webkit-scrollbar{width:0}
+.lrow{display:flex;flex-direction:column;justify-content:center;gap:3px;min-height:52px;padding:6px 10px;
+  border-left:2px solid transparent;cursor:pointer;transition:background .14s;position:relative}
+.lrow:hover{background:var(--hover)}
+.lrow.sel{background:var(--sel)}
+.lrow.sel::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:2px;background:var(--accent);border-radius:2px}
+.lrow .r1{display:flex;align-items:center;gap:6px}
+.lrow .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px;font-weight:500}
+.lrow.sel .nm{font-weight:600;color:var(--accent-fg)}
+.lrow .dot{width:7px;height:7px;border-radius:50%;flex:none}
+.lrow .dot.on{background:var(--ok)} .lrow .dot.off{background:var(--badge)} .lrow .dot.test{background:var(--warn)}
+.lrow .r2{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted)}
+.lrow .r2 .mono{font-family:var(--mono);font-size:10.5px;color:var(--faint)}
+
+/* 主区 */
+.main{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--panel);position:relative;overflow:hidden}
+.pg-head{height:56px;flex:none;display:flex;align-items:center;gap:12px;padding:0 20px;border-bottom:1px solid var(--line-soft);background:var(--list)}
+.pg-title{font-size:14px;font-weight:600}
+.pg-sub{font-size:11px;color:var(--muted);margin-top:2px}
+.pg-spacer{flex:1}
+.primary{font-size:12px;font-weight:600;color:#fff;background:var(--accent);border:none;border-radius:6px;padding:7px 14px;cursor:pointer;white-space:nowrap}
+.primary:hover{background:var(--accent-hover)}
+.ghost{font-size:12px;color:var(--text2);background:#fff;border:1px solid var(--line);border-radius:6px;padding:6px 13px;cursor:pointer;white-space:nowrap}
+body.dark .ghost{background:var(--panel-alt)}
+.ghost:hover{background:var(--hover)}
+.ghost.danger{color:var(--danger-fg);border-color:#f0c8c8}
+.chip{font-size:10px;border:1px solid var(--line);background:var(--panel);color:var(--text2);border-radius:4px;padding:1px 6px;white-space:nowrap}
+.chip.ok{border-color:#bfe8cf;background:var(--accent-soft);color:var(--accent-fg)}
+.chip.bad{border-color:#f3c1c1;background:var(--danger-soft);color:var(--danger-fg)}
+.chip.warn{border-color:#ecd9ae;background:var(--warn-soft);color:var(--warn)}
+.chip.mono{font-family:var(--mono);font-size:9.5px}
+.st-pill{font-size:10.5px;border-radius:4px;padding:2px 8px;white-space:nowrap}
+.st-pill.on{background:var(--accent-soft);color:var(--accent-fg)}
+.st-pill.off{background:var(--danger-soft);color:var(--danger-fg)}
+.st-pill.test{background:var(--warn-soft);color:var(--warn)}
+
+/* ═══════ 卡组（没有 CSS transform：位置 / 尺寸 / 透明度全靠重排，GPUI 也能这么画） ═══════ */
+.deck-wrap{flex:1;position:relative;display:flex;align-items:center;justify-content:center;min-height:0;overflow:hidden;
+  background:radial-gradient(620px 280px at 50% 60%, rgba(7,193,96,.05), transparent 62%), var(--panel)}
+.deck{position:relative;width:100%;height:340px;flex:none}
+.dcard{position:absolute;top:50%;border-radius:14px;border:1px solid var(--line-strong);
+  background:linear-gradient(165deg,var(--panel),var(--panel-alt));
+  box-shadow:0 10px 26px rgba(0,0,0,.10);cursor:pointer;padding:1.15em 1.25em;
+  display:flex;flex-direction:column;
+  /* 位置 / 尺寸 / 透明度就是要动的那几样：GPUI 里没有 div transform，只能逐帧重排 */
+  transition:left var(--deck-ms) cubic-bezier(.22,.61,.36,1), width var(--deck-ms) cubic-bezier(.22,.61,.36,1),
+             height var(--deck-ms) cubic-bezier(.22,.61,.36,1), margin var(--deck-ms) cubic-bezier(.22,.61,.36,1),
+             opacity var(--deck-ms) linear, box-shadow var(--deck-ms) linear, border-color var(--deck-ms) linear;
+  transform:translate(-50%,-50%); /* 只为居中定位，不是纵深效果 */
+}
+body.no-center{--dummy:0}
+.dcard.sel{border-color:var(--accent);box-shadow:0 18px 40px rgba(7,193,96,.16),0 3px 10px rgba(0,0,0,.12)}
+.dcard.off{filter:saturate(.35);opacity:.75}
+.dcard-top{display:flex;align-items:center;gap:.6em}
+.dcard-top .nm{font-size:1.15em;font-weight:600;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dcard .idx{font-family:var(--mono);font-size:.72em;color:var(--faint);white-space:nowrap}
+.dcard .host{font-family:var(--mono);font-size:.78em;color:var(--muted);margin-top:.3em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dcard .dev{flex:1;display:flex;align-items:center;justify-content:center;min-height:0}
+.dcard .dev svg{width:100%;height:100%;max-height:12em}
+.dcard .chips{display:flex;gap:.4em;flex-wrap:wrap}
+.deck-arrow{position:absolute;top:50%;margin-top:-17px;z-index:20;width:34px;height:34px;border-radius:50%;
+  border:1px solid var(--line);background:var(--panel);color:var(--text2);font-size:15px;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;transition:background .15s,border-color .15s}
+.deck-arrow:hover{background:var(--hover);border-color:#d5d5d5}
+.deck-arrow.l{left:18px} .deck-arrow.r{right:18px}
+.deck-arrow.dis{opacity:.0;pointer-events:none}
+
+/* 底条：当前那台的详情 + 动作 */
+.strip{flex:none;display:flex;align-items:flex-start;gap:20px;padding:16px 22px 18px;border-top:1px solid var(--line-soft);background:var(--panel-alt)}
+.strip .sv{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px}
+.strip .acts{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;max-width:420px}
+.u-name{font-size:14px;font-weight:600}
+.kv{display:flex;gap:10px;font-size:11.5px;line-height:1.55}
+.kv .k{color:var(--muted);width:84px;flex:none}
+.kv .v{color:var(--text2);min-width:0;word-break:break-all}
+.kv .v.mono{font-family:var(--mono);font-size:11px}
+.ref-line{font-size:11px;color:var(--muted);line-height:1.7}
+.ref-line b{color:var(--text2);font-weight:600}
+
+/* 表单弹层（添加 / 编辑） */
+.scrim{position:absolute;inset:0;background:rgba(0,0,0,.28);display:none;align-items:center;justify-content:center;z-index:30}
+.scrim.on{display:flex}
+.form-card{width:560px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:20px 22px;
+  box-shadow:0 18px 50px rgba(0,0,0,.22);max-height:92%;overflow:auto}
+.form-card::-webkit-scrollbar{width:0}
+.f-title{font-size:14px;font-weight:600;display:flex;align-items:center;gap:8px;margin-bottom:4px}
+.f-note{font-size:11px;color:var(--muted);line-height:1.6;margin-bottom:16px}
+.field{margin-bottom:14px}
+.field label{display:block;font-size:11px;color:var(--muted);margin-bottom:6px}
+.field label .hint{color:var(--faint)}
+.field input{width:100%;border:1px solid var(--line);border-radius:6px;background:var(--surface);padding:7px 10px;
+  font-size:12.5px;color:var(--text);outline:none;font-family:var(--sans)}
+.field input:focus{border-color:var(--accent)}
+.field input.mono{font-family:var(--mono);font-size:11.5px;letter-spacing:.04em}
+.field .sub{font-size:10.5px;color:var(--faint);margin-top:5px;line-height:1.5}
+.token-row{display:flex;gap:8px;align-items:stretch}
+.token-row input{flex:1}
+.mini-btn{font-size:11px;color:var(--text2);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:0 12px;cursor:pointer;white-space:nowrap}
+.mini-btn:hover{background:var(--hover)}
+.test-result{display:none;font-size:11.5px;border-radius:6px;padding:8px 11px;margin-bottom:14px;line-height:1.6}
+.test-result.on{display:block}
+.test-result.ok{background:var(--accent-soft);color:var(--accent-fg);border:1px solid #bfe8cf}
+.test-result.bad{background:var(--danger-soft);color:var(--danger-fg);border:1px solid #f3c1c1}
+.test-result.warn{background:var(--warn-soft);color:var(--warn);border:1px solid #ecd9ae}
+.form-acts{display:flex;gap:8px;margin-top:18px;align-items:center}
+.form-acts .spacer{flex:1}
+</style>
+</head>
+<body>
+
+<div id="hud">
+  <span id="hud-title">服务器卡组 · desk#102</span>
+  <span id="hud-sub">GPUI 没有 div transform：纵深靠「重排 + 透明度」，故选型要你拍板</span>
+  <div class="opts">
+    <obtn class="on" data-scheme="A"><span class="k">1</span>A 叠层</obtn>
+    <obtn data-scheme="B"><span class="k">2</span>B 名片夹</obtn>
+    <obtn data-scheme="C"><span class="k">3</span>C 平铺</obtn>
+  </div>
+  <span id="goal"></span>
+  <div id="hud-right">
+    <button class="hbtn" id="btn-form">表单／测试连接</button>
+    <button class="hbtn" id="btn-reduced">reduced motion</button>
+    <button class="hbtn" id="btn-dark">深色</button>
+  </div>
+</div>
+
+<div id="viewport">
+  <div class="desk">
+    <div class="tbar">
+      <span class="tbar-brand">NousDesk</span>
+      <span class="chip mono">feat/102-servers-page</span>
+      <div class="tbar-right"><i class="tbar-btn"></i><i class="tbar-btn"></i><i class="tbar-btn"></i></div>
+    </div>
+    <div class="dbody">
+      <!-- rail -->
+      <div class="rail" id="rail"></div>
+
+      <!-- 左栏：服务器清单（与卡组同一份选中真相） -->
+      <div class="listcol">
+        <div class="lc-search"><input placeholder="搜服务器"></div>
+        <div class="lc-cap"><span>服务器 · <span id="srv-count">3</span></span><span class="add" data-act="add">＋ 添加</span></div>
+        <div class="lc-list" id="srv-list"></div>
+      </div>
+
+      <!-- 主区 -->
+      <div class="main">
+        <div class="pg-head">
+          <div>
+            <div class="pg-title">服务器</div>
+            <div class="pg-sub">Desk 管 Nous 服务器 · SSH 机器是元素 · Gondolin 是扩展接入的 microVM</div>
+          </div>
+          <div class="pg-spacer"></div>
+          <button class="ghost" data-act="newchat">＋ 新会话</button>
+          <button class="primary" data-act="add">＋ 插入新卡</button>
+        </div>
+        <div class="deck-wrap">
+          <button class="deck-arrow l" data-act="prev">‹</button>
+          <button class="deck-arrow r" data-act="next">›</button>
+          <div class="deck" id="deck"></div>
+        </div>
+        <div class="strip" id="strip"></div>
+
+        <!-- 表单弹层 -->
+        <div class="scrim" id="scrim">
+          <div class="form-card">
+            <div class="f-title">添加服务器 <span class="chip warn">桌面端本地 · 不写信封</span></div>
+            <div class="f-note">地址和显示名只存在这台机器上（<span class="mono">servers.json</span>）；token 另存 0600 文件。
+              测试连接按顺序打 <span class="mono">GET /v1/device</span> 与 <span class="mono">GET /v1/capabilities</span>，分 DNS／TCP／401／超时／非 JSON／contract 不匹配。</div>
+            <div class="field">
+              <label>显示名</label>
+              <input id="f-name" value="j1900" placeholder="家里那台">
+            </div>
+            <div class="field">
+              <label>Nous host <span class="hint">· 带 http:// 或 https://</span></label>
+              <input class="mono" id="f-host" value="http://192.168.1.7:4789">
+              <div class="sub">同一个 host 允许再加一条（不同 token 可能是两套环境），但会先提示。</div>
+            </div>
+            <div class="field">
+              <label>Token <span class="hint">· 全程掩码，保存后不回显原值</span></label>
+              <div class="token-row">
+                <input class="mono" id="f-token" type="password" value="nous_8f3ka92mzx">
+                <button class="mini-btn" id="btn-eye">显示</button>
+              </div>
+              <div class="sub">写进 <span class="mono">~/.config/nousdesk/credentials/&lt;serverId&gt;</span>（0600）；不进 servers.json、日志、导出。</div>
+            </div>
+            <div class="test-result" id="f-result"></div>
+            <div class="form-acts">
+              <button class="ghost" id="btn-test">测试连接</button>
+              <button class="primary" id="btn-save" disabled>保存</button>
+              <span class="spacer"></span>
+              <button class="ghost" id="btn-cancel">取消</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="caption">
+  <span><b>键盘</b> <span class="mono">1/2/3</span> 切纵深方案 · <span class="mono">← →</span> 换卡 · <span class="mono">Esc</span> 收弹层</span>
+  <span><b>数据</b> 本地预置 3 台 · 无外部资源</span>
+  <span><b>注</b> 尺寸 / 字号都按「离当前卡多远」逐帧算，没有 rotateY（GPUI 0.3.11 只有 Svg 能变换）</span>
+</div>
+
+<script>
+/* ═══════ 预置数据 ═══════ */
+var SERVERS = [
+  { id:'srv-1', name:'本机', host:'http://127.0.0.1:4789', online:true, def:true,
+    contract:'contract 2', caps:'33 项', capsState:'ok', gondo:null, gondoReason:'',
+    token:'••••9f2a', ssh:{ alias:'local-dev', user:'root', host:'127.0.0.1', port:22, cwd:'/root/work', secret:'credential://ssh-local' } },
+  { id:'srv-2', name:'j1900', host:'http://192.168.1.7:4789', online:true, def:false,
+    contract:'contract 2', caps:'33 项', capsState:'ok', gondo:true, gondoReason:'',
+    token:'••••2mzx', ssh:{ alias:'j1900-docker', user:'nous', host:'192.168.1.7', port:22, cwd:'/var/lib/nous', secret:'credential://ssh-j1900' } },
+  { id:'srv-3', name:'备份 NAS', host:'http://192.168.1.9:4789', online:false, def:false,
+    contract:'', caps:'—', capsState:'off', gondo:null, gondoReason:'',
+    token:'••••', ssh:null }
+];
+var S = { sel:'srv-1', scheme:'A', formOpen:false, testing:false, test:null };
+/* 截图 / 分享用：`?scheme=B&sel=srv-2&dark=1&form=1` */
+(function(){
+  var q = new URLSearchParams(location.search);
+  if (q.get('scheme')) S.scheme = q.get('scheme').toUpperCase();
+  if (q.get('sel')) S.sel = q.get('sel');
+  if (q.get('dark')) document.body.classList.add('dark');
+  if (q.get('reduced')) document.body.classList.add('reduced');
+  if (q.get('form')) setTimeout(function(){ document.getElementById('scrim').classList.add('on'); }, 30);
+})();
+
+/* ═══════ rail ═══════ */
+var RAIL = [
+  ['chats','01–13', '<path d="M5.4 8.4a6.6 6.6 0 0 1 13.2 0v7.2a3.6 3.6 0 0 1-3.6 3.6H9a3.6 3.6 0 0 1-3.6-3.6V8.4Z"/><circle cx="9.6" cy="11.6" r="1.05" fill="currentColor" stroke="none"/><circle cx="14.2" cy="11.6" r="1.05" fill="currentColor" stroke="none"/>'],
+  ['templates','02–01','<rect x="6.4" y="6.4" width="11.2" height="11.2" rx="1.4"/><path d="M4.5 9.2H6.4M17.6 9.2H19.5M4.5 12H6.4M17.6 12H19.5M4.5 14.8H6.4M17.6 14.8H19.5"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/>'],
+  ['triggers','03–18','<circle cx="6.4" cy="12" r="2.6"/><path d="M10.4 8.2a5.4 5.4 0 0 1 0 7.6M13.6 6a9 9 0 0 1 0 12M16.8 3.8a12.6 12.6 0 0 1 0 16.4"/>'],
+  ['resources','04–03','<rect x="4" y="3.6" width="16" height="16.8" rx="1.6"/><path d="M4 9.2h16M4 14.8h16"/><circle cx="6.6" cy="6.4" r=".75" fill="currentColor" stroke="none"/><circle cx="6.6" cy="12" r=".75" fill="currentColor" stroke="none"/><circle cx="6.6" cy="17.6" r=".75" fill="currentColor" stroke="none"/>'],
+  ['elements','04–28','<circle cx="9" cy="9" r="4"/><circle cx="9" cy="9" r="2.25"/><path d="M15.4 12.6 19.4 16.6"/><circle cx="20.4" cy="17.6" r="2.2"/>'],
+  ['data','06–01','<path d="M12 3.4c4.6 0 8.2 1.3 8.2 3s-3.6 3-8.2 3-8.2-1.3-8.2-3 3.6-3 8.2-3Z"/><path d="M3.8 6.4v11.2c0 1.7 3.6 3 8.2 3s8.2-1.3 8.2-3V6.4"/><path d="M3.8 12c0 1.7 3.6 3 8.2 3s8.2-1.3 8.2-3"/>']
+];
+/* 第七枚：服务器（两面机箱 + 指示灯，跟 04–03 的机架区分开） */
+var SRV_ICON = '<rect x="3.4" y="5.4" width="17.2" height="6.2" rx="1.6"/><rect x="3.4" y="12.4" width="17.2" height="6.2" rx="1.6"/><circle cx="6.9" cy="8.5" r=".95" fill="currentColor" stroke="none"/><circle cx="6.9" cy="15.5" r=".95" fill="currentColor" stroke="none"/><path d="M10.6 8.5h6.4M10.6 15.5h6.4"/>';
+
+function railHTML(){
+  var h = '';
+  for (var i=0;i<RAIL.length;i++){
+    var r = RAIL[i];
+    h += '<div class="rail-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'+r[2]+'</svg><span class="num">'+r[1]+'</span></div>';
+  }
+  h += '<div class="rail-gap"></div>';
+  h += '<div class="rail-btn on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'+SRV_ICON+'</svg><span class="num">07</span></div>';
+  return h;
+}
+
+/* ═══════ 卡组几何：距离 → 位置 / 尺寸 / 透明度（GPUI 逐帧算的就是这些数） ═══════ */
+function geo(d){
+  /* 卡组容器可用宽度 = 1280 窗口 − rail 60 − 左栏 280 ≈ 940（再让 20 边）。
+     中心卡 440 宽，左右各露 150px 的「边」，再远的只留一道影。 */
+  if (S.scheme === 'C'){
+    /* C 平铺：同尺寸等距，只靠顺序 —— 最保守，但纵深没了 */
+    return { w: 300, h: 270, x: d * 316, op: d === 0 ? 1 : .55, k: 1, on: Math.abs(d) <= 2 };
+  }
+  if (S.scheme === 'B'){
+    /* B 名片夹：尺寸只缩一点点，主要靠错位 + 透明 */
+    var adB = Math.min(Math.abs(d), 2);
+    return { w: 440 - adB * 30, h: 300 - adB * 18, x: d === 0 ? 0 : (adB === 1 ? 205 : 290) * (d < 0 ? -1 : 1),
+             op: d === 0 ? 1 : (adB === 1 ? .92 : .55), k: 1 - adB * .06, on: Math.abs(d) <= 2 };
+  }
+  /* A 叠层（默认）：每退一档就真的重排得更小 —— 字号跟着小，纵深靠这个 */
+  var ad = Math.min(Math.abs(d), 3);
+  var k = [1, .82, .66, .55][ad];
+  var x = [0, 205, 300, 360][ad] * (d === 0 ? 0 : (d > 0 ? 1 : -1));
+  return { w: 440 * k, h: 300 * k, x: x,
+           op: d === 0 ? 1 : (ad === 1 ? .95 : (ad === 2 ? .62 : .34)), k: k, on: Math.abs(d) <= 2 };
+}
+
+function deviceSVG(sv){
+  var ledColor = sv.online ? 'var(--ok)' : '#d78a8a';
+  var ledLink  = sv.online ? 'var(--accent)' : '#4a4a4a';
+  return '<svg viewBox="0 0 210 120" preserveAspectRatio="xMidYMid meet">' +
+    '<rect x="26" y="16" width="158" height="88" rx="9" fill="var(--panel-alt)" stroke="var(--line-strong)" stroke-width="1.2"/>' +
+    '<rect x="38" y="26" width="134" height="11" rx="2" fill="var(--line)"/>' +
+    '<rect x="38" y="43" width="134" height="11" rx="2" fill="var(--line)"/>' +
+    '<rect x="38" y="60" width="134" height="11" rx="2" fill="var(--line)"/>' +
+    '<circle cx="43" cy="84" r="3.6" fill="'+ledColor+'"/><circle cx="56" cy="84" r="3.6" fill="'+ledLink+'"/>' +
+    '<circle cx="69" cy="84" r="3.6" fill="#ffd76a" opacity="'+(sv.online?'.9':'.25')+'"/>' +
+    '<rect x="84" y="80" width="58" height="8" rx="4" fill="var(--line-soft)"/>' +
+    (sv.gondo === true ? '<g transform="translate(160,82)"><path d="M0 -11l9.6 -5.5v11L0 11 9.6 5.5v-11z" fill="none" stroke="var(--accent)" stroke-width="1.6"/><path d="M0 -4.4l4.3 -2.5v5L0 4.4l-4.3-2.5v-5z" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.2"/></g>' : '') +
+    '</svg>';
+}
+
+function stPill(sv){
+  if (S.testing && sv.id === S.sel) return '<span class="st-pill test">探测中…</span>';
+  return sv.online ? '<span class="st-pill on">● 在线</span>' : '<span class="st-pill off">○ 离线</span>';
+}
+
+function deckHTML(){
+  var cur = index();
+  var h = '';
+  for (var i=0;i<SERVERS.length;i++){
+    var sv = SERVERS[i], d = i - cur, g = geo(d);
+    h += '<div class="dcard'+(d===0?' sel':'')+(sv.online?'':' off')+'" data-act="sel" data-id="'+sv.id+'" data-idx="'+i+'"' +
+      ' style="left:calc(50% + '+g.x+'px);width:'+g.w+'px;height:'+g.h+'px;opacity:'+g.op+
+      ';font-size:'+(13*g.k)+'px;z-index:'+(10-Math.abs(d))+'">' +
+      '<div class="dcard-top"><span class="nm">'+esc(sv.name)+'</span>' +
+      (sv.def?'<span style="color:var(--warn)">★</span>':'') +
+      '<span class="idx">'+String(i+1).padStart(2,'0')+' / '+String(SERVERS.length).padStart(2,'0')+'</span></div>' +
+      '<div class="host">'+esc(sv.host.replace(/^https?:\/\//,''))+'</div>' +
+      '<div class="dev">'+deviceSVG(sv)+'</div>' +
+      '<div class="chips">'+stPill(sv) +
+        (sv.contract?'<span class="chip ok mono">'+sv.contract+'</span>':'<span class="chip">contract —</span>') +
+        '<span class="chip'+(sv.online&&sv.capsState==='ok'?' ok':'')+'">caps '+sv.caps+'</span>' +
+        (sv.gondo===true?'<span class="chip ok">⬢ Gondolin</span>':(sv.online?'<span class="chip">Gondolin —</span>':'<span class="chip">Gondolin —</span>')) +
+      '</div></div>';
+  }
+  return h;
+}
+
+/* 切卡：只改那几样逐帧数值，卡不重建 */
+function paintDeck(){
+  var cur = index();
+  var cards = document.querySelectorAll('.dcard');
+  for (var i=0;i<cards.length;i++){
+    var idx = +cards[i].getAttribute('data-idx'), d = idx - cur, g = geo(d);
+    cards[i].style.left = 'calc(50% + ' + g.x + 'px)';
+    cards[i].style.width = g.w + 'px';
+    cards[i].style.height = g.h + 'px';
+    cards[i].style.opacity = g.on === false ? 0 : g.op;
+    cards[i].style.visibility = g.on === false ? 'hidden' : 'visible';
+    cards[i].style.fontSize = (13 * g.k) + 'px';
+    cards[i].style.zIndex = 10 - Math.abs(d);
+    cards[i].className = 'dcard' + (d===0?' sel':'') + (SERVERS[idx].online?'':' off');
+  }
+  document.querySelector('.deck-arrow.l').className = 'deck-arrow l' + (cur>0?'':' dis');
+  document.querySelector('.deck-arrow.r').className = 'deck-arrow r' + (cur<SERVERS.length-1?'':' dis');
+  document.getElementById('strip').innerHTML = stripHTML(SERVERS[cur]);
+}
+
+function stripHTML(sv){
+  if (!sv) return '<div class="ref-line">还没有服务器 —— 点「＋ 插入新卡」装第一台。</div>';
+  var machine = sv.ssh
+    ? '<b>'+esc(sv.ssh.alias)+'</b> · '+esc(sv.ssh.user)+'@'+esc(sv.ssh.host)+':'+sv.ssh.port+' · cwd '+esc(sv.ssh.cwd)+' · '+esc(sv.ssh.secret)
+    : '未设置执行机器 —— <button class="mini-btn" data-act="goto-ssh">去元素库选 SSH 元素</button>';
+  return '<div class="sv">' +
+      '<div style="display:flex;align-items:center;gap:10px">' +
+        '<span class="u-name">'+esc(sv.name)+'</span>'+stPill(sv)+
+        (sv.def?'<span class="chip ok">默认</span>':'')+
+      '</div>' +
+      '<div class="kv"><span class="k">地址 host</span><span class="v mono">'+esc(sv.host)+'</span></div>' +
+      '<div class="kv"><span class="k">Token</span><span class="v mono">'+esc(sv.token)+'（掩码 · 不回显原值）</span></div>' +
+      '<div class="kv"><span class="k">contract</span><span class="v">'+(sv.contract||'未探测')+'</span></div>' +
+      '<div class="kv"><span class="k">capabilities</span><span class="v">'+
+        (sv.online ? (sv.capsState==='ok' ? 'GET /v1/capabilities 已返回 · '+sv.caps : '引擎未返回 —— 按「能力不可用」处理，不重试猜测') : '未探测（服务器离线）—— 不靠 404 推断能力') +
+      '</span></div>' +
+      '<div class="kv"><span class="k">执行机器</span><span class="v ref-line">'+machine+'</span></div>' +
+      '<div class="kv"><span class="k">Gondolin</span><span class="v">'+
+        (sv.gondo===true ? '✓ 可用 —— 由这台服务器上的 Nous 扩展接入' : (sv.online ? '— 未接入（扩展不在清单里）' : '— 离线：能力探测未执行')) +
+      '</span></div>' +
+    '</div>' +
+    '<div class="acts">' +
+      '<button class="ghost" data-act="edit">编辑</button>' +
+      (sv.online ? '<button class="ghost danger" data-act="disable">停用</button>' : '<button class="ghost" data-act="reconnect">重新连接</button>') +
+      '<button class="ghost" data-act="test">测试连接</button>' +
+      '<button class="ghost" data-act="goto-ssh">SSH 元素</button>' +
+    '</div>';
+}
+
+function listHTML(){
+  var h = '';
+  for (var i=0;i<SERVERS.length;i++){
+    var sv = SERVERS[i];
+    h += '<div class="lrow'+(sv.id===S.sel?' sel':'')+'" data-act="sel" data-id="'+sv.id+'">' +
+      '<div class="r1"><span class="nm">'+esc(sv.name)+'</span>' +
+      '<i class="dot '+(sv.online?'on':'off')+'"></i></div>' +
+      '<div class="r2"><span class="mono">'+esc(sv.host.replace(/^https?:\/\//,''))+'</span></div></div>';
+  }
+  return h;
+}
+
+function index(){ for (var i=0;i<SERVERS.length;i++) if (SERVERS[i].id===S.sel) return i; return 0; }
+function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+
+/* ═══════ 渲染 ═══════ */
+function render(){
+  document.getElementById('rail').innerHTML = railHTML();
+  document.getElementById('srv-list').innerHTML = listHTML();
+  document.getElementById('srv-count').textContent = SERVERS.length;
+  document.getElementById('deck').innerHTML = deckHTML();
+  document.getElementById('strip').innerHTML = stripHTML(SERVERS[index()]);
+  document.getElementById('goal').innerHTML =
+    S.scheme==='A' ? '<b>A 叠层</b>：远的卡真的更小（字号也缩），纵深最强，1280 下最多看清 3 张'
+    : S.scheme==='B' ? '<b>B 名片夹</b>：尺寸几乎不变，靠错位与透明 —— 长名字最安全'
+    : '<b>C 平铺</b>：同尺寸等距，最保守；纵深只剩顺序';
+  for (var i=0;i<document.querySelectorAll('obtn').length;i++){
+    var b = document.querySelectorAll('obtn')[i];
+    b.className = (b.getAttribute('data-scheme')===S.scheme) ? 'on' : '';
+  }
+}
+
+function select(id){
+  S.sel = id;
+  document.getElementById('srv-list').innerHTML = listHTML();
+  paintDeck();
+}
+function step(dir){
+  var cur = index() + dir;
+  if (cur < 0 || cur >= SERVERS.length) return;
+  select(SERVERS[cur].id);
+}
+
+/* ═══════ 事件 ═══════ */
+document.addEventListener('click', function(e){
+  var el = e.target.closest('[data-scheme],[data-act],obtn');
+  if (!el) return;
+  var scheme = el.getAttribute && el.getAttribute('data-scheme');
+  if (scheme){ S.scheme = scheme; render(); return; }
+  var act = el.getAttribute && el.getAttribute('data-act');
+  if (!act) return;
+  if (act === 'sel') { select(el.getAttribute('data-id')); }
+  else if (act === 'prev') step(-1);
+  else if (act === 'next') step(1);
+  else if (act === 'add') { S.formOpen = true; document.getElementById('scrim').classList.add('on'); }
+  else if (act === 'test') { S.testing = true; render(); setTimeout(function(){ S.testing = false; render(); }, 900); }
+  else if (act === 'disable') { var sv = SERVERS[index()]; sv.online = false; render(); }
+  else if (act === 'reconnect') { var sv2 = SERVERS[index()]; sv2.online = true; render(); }
+  else if (act === 'edit') { S.formOpen = true; document.getElementById('scrim').classList.add('on'); }
+});
+document.addEventListener('keydown', function(e){
+  if (e.key === '1'){ S.scheme='A'; render(); }
+  else if (e.key === '2'){ S.scheme='B'; render(); }
+  else if (e.key === '3'){ S.scheme='C'; render(); }
+  else if (e.key === 'ArrowLeft'){ step(-1); }
+  else if (e.key === 'ArrowRight'){ step(1); }
+  else if (e.key === 'Escape'){ document.getElementById('scrim').classList.remove('on'); }
+});
+document.getElementById('btn-dark').addEventListener('click', function(){
+  document.body.classList.toggle('dark'); this.classList.toggle('on');
+});
+document.getElementById('btn-reduced').addEventListener('click', function(){
+  document.body.classList.toggle('reduced'); this.classList.toggle('on');
+});
+document.getElementById('btn-form').addEventListener('click', function(){
+  document.getElementById('scrim').classList.toggle('on');
+});
+document.getElementById('btn-eye').addEventListener('click', function(){
+  var i = document.getElementById('f-token');
+  var hidden = i.type === 'password';
+  i.type = hidden ? 'text' : 'password';
+  this.textContent = hidden ? '隐藏' : '显示';
+});
+document.getElementById('btn-cancel').addEventListener('click', function(){
+  document.getElementById('scrim').classList.remove('on');
+});
+
+/* 测试连接的三态（demo 里手动循环，真实实现按 HTTP 结果分） */
+var TEST_STATES = [
+  ['ok',  '✓ 连接成功 · contract 2 · capabilities 33 项 · device nous 0.1.52'],
+  ['bad', '✗ 401：token 不对（无 token 与错 token 都是 401）—— 地址是通的'],
+  ['warn','! contract 不匹配：客户端认 2，引擎回 1 —— 界面出「版本不匹配」横幅，不降级猜字段'],
+  ['bad', '✗ 连不上：TCP 超时 10s（DNS 解不出 / 端口没开 / 防火墙）']
+];
+var testIx = -1;
+document.getElementById('btn-test').addEventListener('click', function(){
+  var box = document.getElementById('f-result');
+  var save = document.getElementById('btn-save');
+  box.className = 'test-result on warn';
+  box.textContent = '探测中… GET /v1/device → GET /v1/capabilities';
+  var self = this;
+  self.disabled = true;
+  setTimeout(function(){
+    testIx = (testIx + 1) % TEST_STATES.length;
+    var st = TEST_STATES[testIx];
+    box.className = 'test-result on ' + st[0];
+    box.textContent = st[1];
+    save.disabled = st[0] !== 'ok';
+    self.disabled = false;
+  }, 700);
+});
+
+render();
+</script>
+</body>
+</html>
