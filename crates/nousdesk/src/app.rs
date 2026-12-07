@@ -1274,8 +1274,9 @@ impl Desktop {
                             {
                                 return true;
                             }
-                            // Desk-A4（demo 07）：Ctrl K 开/收投递面板、Ctrl 2 切到发件箱 tab。
-                            // 放在编辑器之后 —— 编辑器开着时 Ctrl K 仍是它的命令面板。
+                            // Desk-A4（demo 07）：只剩 `Ctrl 2` 切发件箱 tab（面板开着时）。
+                            // `Ctrl K` 已退役（判错忙闲就没入口，入口改工具行按钮）。
+                            // 放在编辑器之后 —— 编辑器开着时这些键仍是它自己的。
                             if !this.editor.open
                                 && this.delivery_key(&ev.keystroke, window, cx)
                             {
@@ -4042,8 +4043,8 @@ impl Desktop {
     /// 工具行那颗「这条话去哪儿」（Desk-A4 / demo 07 的按钮版入口）。
     ///
     /// 跟 `cfg_first_tool` 同一套尺寸 / 圆角 / hover，只是图标是「路线」。
-    /// **忙闲不参与**：`Ctrl K` 那条路要判「这一轮在不在跑」，判错就没入口；
-    /// 按钮是人的显式动作，永远给面板。
+    /// **忙闲不参与**：原来那条 `Ctrl K` 要判「这一轮在不在跑」，判错就没入口
+    /// （真机连踩两次）；按钮是人的显式动作，永远给面板。
     fn deliver_tool(&self, cx: &mut Context<Self>) -> AnyElement {
         let open = self.delivery.is_open();
         div()
@@ -5018,7 +5019,7 @@ impl Desktop {
     // 状态机 / 排队 / 发件箱 / 能力门全在它们自己的地方。这里只干三件事：
     // 1. 把事实拼成 `View`（本机条目、引擎队列、被拒那行、四个去向的灰态）；
     // 2. 把面板上的动作接回已有的出口（`send_with` / `outbox.enqueue` / `retry_last`）；
-    // 3. 键盘（`Ctrl K` / ↑↓ / ⏎ / Alt ⏎ / Tab / Del / `Ctrl 2` / `esc`）。
+    // 3. 键盘（↑↓ / ⏎ / Alt ⏎ / Tab / Del / `Ctrl 2` / `esc`；开合只剩按钮）。
     //
     // **边界**：忙时 reset 排队提示不在面板里（归 Desk-A6 / #85 的输入区 pill），
     // 停止时的 keep / withdraw 也不在这儿选（demo 07 的叠条写明「停止策略在停止时另选」）。
@@ -5101,8 +5102,9 @@ impl Desktop {
     /// 面板的键盘。返回 `true` = 这个组合归面板（外层 `interceptor` 会
     /// `stop_propagation`，输入框的 Enter / 上 / 下 一个都不会跑）。
     ///
-    /// 两个调用点：Ctrl 分支（`Ctrl K` / `Ctrl 2`）和裸键分支（↑↓ / ⏎ / …）。
-    /// 面板关着时除了 `Ctrl K` 什么都不接 —— 不给别的页面凭空添键位。
+    /// 两个调用点：Ctrl 分支（只剩 `Ctrl 2` 切 tab）和裸键分支（↑↓ / ⏎ / …）。
+    /// 面板关着时什么都不接 —— 不给别的页面凭空添键位（`Ctrl K` 已退役，
+    /// 入口是工具行那颗按钮，见 `open_delivery_panel`）。
     fn delivery_key(
         &mut self,
         ks: &Keystroke,
@@ -5117,16 +5119,9 @@ impl Desktop {
                 return false;
             }
             return match key {
-                // demo 07 的名字就是它：`Ctrl K` 开 / 收。编辑器开着时这条走不到
-                // （interceptor 的 Ctrl 分支先问编辑器，见那里的注释）。
-                "k" => {
-                    if self.delivery.is_open() {
-                        self.delivery_close(window, cx);
-                    } else {
-                        self.delivery_open(window, cx);
-                    }
-                    true
-                }
+                // `Ctrl K` **退役**（2026-12-07 用户拍板）：它要先判「这一轮在不在跑」，
+                // 判错就没入口 —— 真机连踩两次（`坑.md` 147 / 148）。入口只留工具行
+                // 那颗「这条话去哪儿」按钮：人的显式动作，不看忙闲。
                 // 发件箱 tab（demo 的 `Ctrl 2`）。面板关着就不抢这个键；
                 // 开着就两边切（再按一次回「投递去向」，不至于按进去出不来）。
                 "2" => {
