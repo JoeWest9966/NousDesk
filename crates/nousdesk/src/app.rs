@@ -48,11 +48,11 @@ type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 /// 窗口窄到这个宽度以下就不画「你问过的」目录列了 —— 让出来的宽度给聊天区。
 ///
 /// 图标条 60 + 会话列表 253 + 目录列 240 + 聊天区：960 时聊天区还剩 400 出头，
-/// 再窄就只剩一格，不如把目录列收起来（抽屉里照样能跳）。
+/// 再窄就只剩一格，不如把目录列收起来（窄窗里目录列不给，跳到哪一轮靠主视图滚动）。
 ///
 /// **这是「没地方放」，不是「不想看」**：用户手动折叠走 [`nav_column_shown`] 的
 /// `folded` 那一半（demo `demo/nav-collapse` 方案 1，见 `decisions.md`）。
-/// 两件事不合并：窄窗时抽屉照样能跳，手动折叠也不影响窄窗那道闸。
+/// 两件事不合并：窄窗是「没地方放」，手动折叠是「不想看」，各走各的判据。
 pub(crate) const NAV_COLUMN_MIN_W: f32 = 960.;
 
 /// 工具卡窄态的分界。**2026-12-07 起恒为无穷**：用户拍板「大屏小屏都要 demo
@@ -143,10 +143,8 @@ pub(crate) enum Bar {
     DataTl,
     /// 输入框左下角那颗 DNA 打开的面板（七页正文共用）。
     Cfg,
-    /// 目录列（「前几轮 / 抽屉」那条左栏）。
+    /// 目录列（「你问过的」那条左栏）。
     Nav,
-    /// 历史抽屉正文。
-    Drawer,
     /// New Manual 的两张清单（模型清单 / 供应商 sheet）。
     Sheet,
     /// 分支视图的左栏。
@@ -159,7 +157,7 @@ pub(crate) enum Bar {
 
 impl Bar {
     /// 一个不落、顺序无所谓 —— 只用来定数组长度和初始化。
-    pub(crate) const ALL: [Bar; 16] = [
+    pub(crate) const ALL: [Bar; 15] = [
         Bar::Chat,
         Bar::List,
         Bar::Tree,
@@ -171,7 +169,6 @@ impl Bar {
         Bar::DataTl,
         Bar::Cfg,
         Bar::Nav,
-        Bar::Drawer,
         Bar::Sheet,
         Bar::Branch,
         Bar::Composer,
@@ -949,12 +946,12 @@ pub struct Desktop {
     _subs: Vec<Subscription>,
     /// 「New Manual」盘面。只占右侧聊天区那一格（外形照 qrd3wh 的 hb7k3j 页）。
     pub(crate) newchat: crate::board::NewChat,
-    /// 会话内跳转：按天分组的目录 + 9 号方案的历史抽屉。纯内存的「我眼下看到哪」。
+    /// 会话内跳转：按天分组的「你问过的」目录。纯内存的「我眼下看到哪」。
     pub(crate) nav: SessionNav,
     /// 「你问过的」目录列是不是被用户手动折起来了（demo `demo/nav-collapse` 方案 1）。
     ///
     /// **纯界面状态**：不落盘、不进引擎 —— 目录是目录，不是清单。
-    /// 也不归 `SessionNav`：那一份会跟着切会话重置（抽屉 / 折叠组 / 高亮），
+    /// 也不归 `SessionNav`：那一份会跟着切会话重置（窗口 / 折叠组 / 高亮），
     /// 而「这条列我嫌占地方」是窗口级的，换个会话不该跳回来。
     /// 画不画一律问 [`nav_column_shown`]。
     nav_folded: bool,
@@ -1464,7 +1461,7 @@ impl Desktop {
                     // 批量结果面板 → 换类别弹层 → 确认层（归档 / 真删 / 回滚 / 批量三条）
                     // → 发布历史整页 → 选择模式。
                     // 都不动数据（票面：Esc / 退出不动数据），也都不让 Esc 再落下去关
-                    // 设置页 / 抽屉。
+                    // 设置页 / 发件箱抽屉。
                     //
                     // **这一层只决定「谁来处理」，不直接改别人的私有字段**：每一层
                     // 都调那个模块自己的出口函数（评审 B5）。以前这里直接
@@ -1788,7 +1785,7 @@ impl Desktop {
                     return;
                 }
                 // 会话列表的键盘导航（↑↓ / ↵ / Esc）。排在 `/` 面板之后：
-                // 正在敲命令时方向键归命令面板；抽屉开着时这一段自己让路（见 `list_nav_key`）。
+                // 正在敲命令时方向键归命令面板；有浮层开着时这一段自己让路（见 `list_nav_key`）。
                 let handled = weak
                     .update(app, |this, cx| this.list_nav_key(key, window, cx))
                     .unwrap_or(false);
@@ -1796,8 +1793,8 @@ impl Desktop {
                     app.stop_propagation();
                     return;
                 }
-                // 发件箱抽屉：Esc 先退编辑，再收抽屉（Desk#60）。排在导航抽屉之前 ——
-                // 发件箱画在它上层，最上面那层该先拿 Esc。
+                // 发件箱抽屉：Esc 先退编辑，再收抽屉（Desk#60）。画在聊天区上层，
+                // 最上面那层该先拿 Esc。
                 let closed = weak
                     .update(app, |this, cx| this.outbox_esc(cx))
                     .unwrap_or(false);
@@ -1805,8 +1802,8 @@ impl Desktop {
                     app.stop_propagation();
                     return;
                 }
-                // Desk-A6R3（#95）：勾选模式开着时 Esc 先退它（清空选择，不发请求）。
-                // 排在发件箱之后、抽屉之前：勾选是目录列的事，比历史抽屉小一圈。
+                // Desk-A6R3（#95）：勾选模式开着时 Esc 退它（清空选择，不发请求）。
+                // 排在发件箱之后：勾选是目录列的事，比发件箱小一圈。
                 // `Act::Clear` 不走能力门 —— Esc 永远能退出。
                 let closed = weak
                     .update(app, |this, cx| {
@@ -1820,21 +1817,6 @@ impl Desktop {
                 if closed {
                     app.stop_propagation();
                     return;
-                }
-                // 全量历史抽屉：Esc 收起。它比 `/` 面板大一圈，但排在这条链的
-                // **最后面** —— 抽屉里也能打字（`/`），正在敲的命令该先被 Esc 撤掉。
-                // 抽屉本身没有焦点域（正文只是滚动容器），所以只能挂在窗口这一层。
-                let closed = weak
-                    .update(app, |this, cx| {
-                        if !this.nav.drawer_open {
-                            return false;
-                        }
-                        this.nav_close_drawer(cx);
-                        true
-                    })
-                    .unwrap_or(false);
-                if closed {
-                    app.stop_propagation();
                 }
             }),
         ];
@@ -2647,7 +2629,7 @@ impl Desktop {
     /// 三条门（缺一个就会抢别人的键）：
     /// - **输入框在打字时让路**：多行输入里 ↑↓ 是移光标，回车是发送。
     /// - **只看会话这一页，且没有浮层**：设置页 / 模板页 / 归档库 / 编辑器 / ≡ 菜单 /
-    ///   新建盘面 / 全量历史抽屉开着时，方向键都属于人家。
+    ///   新建盘面 / 发件箱抽屉开着时，方向键都属于人家。
     /// - 要么键盘已经在列表上（`list_keys`），要么焦点在搜索框（↓ 才把它接过来）。
     fn list_nav_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.input.read(cx).focus_handle(cx).is_focused(window) {
@@ -2660,7 +2642,7 @@ impl Desktop {
             || self.settings_open
             || self.menu_open
             || self.newchat.open
-            || self.nav.drawer_open
+            || self.outbox_open
         {
             return false;
         }
@@ -4915,7 +4897,7 @@ impl Desktop {
         }
     }
 
-    /// 发件箱抽屉。画在聊天区上层（和 `nav_ui::drawer` 同一个位置层级），
+    /// 发件箱抽屉。画在聊天区上层（`nav_ui` 那条目录列之外唯一一块盖聊天区的浮层），
     /// 状态与回调从这儿递进去，版式全在 `outbox.rs`。
     fn outbox_overlay(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.outbox_open {
@@ -7935,14 +7917,14 @@ impl Desktop {
             .into_any_element()
     }
 
-    /// 聊天区：9 号方案的短主视图 + 右侧历史抽屉。目录列由 `render()` 插在它左边。
+    /// 聊天区：9 号方案的短主视图（最近 `KEEP` 条，可往上展开）。目录列由 `render()` 插在它左边。
     fn render_chat(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport_w = window.viewport_size().width.as_f32();
-        // 窄窗（< 960）时顶栏要收着点：副标题和「历史与目录」四个字一起塞，
-        // 640 宽会把右边那个按钮裁掉一半（截图里只剩「历史与目」）。
+        // 窄窗（< 960）时顶栏要收着点：副标题和会话摘要 chip 一起塞，
+        // 640 宽会把右边那颗按钮裁掉一半（截图里只剩半个字）。
         let narrow = viewport_w < NAV_COLUMN_MIN_W;
         // 会话页的弹层跟盘面共用同一套（`board_sheet`）。但**右格宽度不一样**：
-        // 会话页比盘面多一栏「历史与目录」（`nav_ui::NAV_W`），`pane_width` 没算它
+        // 会话页比盘面多一栏「你问过的」目录（`nav_ui::NAV_W`），`pane_width` 没算它
         // —— 不扣掉的话弹层会按盘面的宽度居中，整块偏到右边去。
         // 这一列被折叠（或窄窗本来就不画）时就不能扣：否则弹层会缩成一条、偏左。
         let column_drawn = nav_column_shown(viewport_w, self.nav_folded);
@@ -7974,9 +7956,9 @@ impl Desktop {
         // 四张卡看起来只是建会话时的一次性表单。
         let brief = session.map(brief_of).unwrap_or_default();
 
-        // 9 号方案：主视图只留最近 KEEP 条。`nav.main_from` 被抽屉的桥往前推、
-        // 或被分页前插向上扩到 0 时才会变长（#100 修订：旧页拉回来要能往上读），
-        // 顶栏给一颗「收起」把它还原。
+        // 9 号方案：主视图只留最近 KEEP 条。`nav.main_from` 被目录里点旧轮、
+        // 点「更早的 N 条」、或被分页前插向上扩到 0 时才会变长（#100 修订：旧页
+        // 拉回来要能往上读），顶栏给一颗「收起」把它还原。
         let from = self.nav.from_of(self.entries.len());
         let older = from;
         let short = self.nav.is_short(self.entries.len());
@@ -8019,7 +8001,7 @@ impl Desktop {
                     .mb(t().d(12.))
                     .text_size(t().fs(11.))
                     .text_color(rgb(t().p.faint))
-                    .child("下面是最近几轮 · 旧的都在抽屉里")
+                    .child("下面是最近几轮 · 往上滚或点上面的条展开更早的")
                     .into_any_element(),
             );
         }
@@ -8033,13 +8015,6 @@ impl Desktop {
         if self.entries.len() > from {
             main_rows.extend(self.nav_rows(&self.entries[from..], true, true, m.w, cx));
         }
-
-        // 抽屉里的全量正文。只有开着时才画 —— 不然每次重绘都要解析整段历史。
-        let drawer_rows: Vec<AnyElement> = if self.nav.drawer_open {
-            self.nav_rows(&self.entries, false, false, m.w, cx)
-        } else {
-            vec![]
-        };
 
         div()
             // 弹层（「这个会话带什么」）按右格坐标 absolute 定位，得有个定位祖先。
@@ -8098,9 +8073,7 @@ impl Desktop {
                             .flex_none()
                             .text_size(t().fs(11.))
                             .text_color(rgb(t().p.muted))
-                            .child(if self.nav.drawer_open {
-                                "目录指向抽屉里的全量历史".to_string()
-                            } else {
+                            .child({
                                 // 继承段（父会话到分叉点为止）也算「看的这些条」，
                                 // 否则分支会话自己 0 条时会写「最近 0 条」。
                                 let inherited = self
@@ -8161,8 +8134,7 @@ impl Desktop {
                             cx.listener(|this, _: &ClickEvent, _, cx| this.outbox_toggle(cx))
                         })
                     }))
-                    .children((!short).then(|| crate::nav_ui::collapse_button(cx)))
-                    .child(crate::nav_ui::history_button(narrow, cx)),
+                    .children((!short).then(|| crate::nav_ui::collapse_button(cx))),
             )
             // 连接状态条（Desk#62 · demo 05-B 方案 B）：标题栏**下面**整条，
             // 只在「断了 / 刚回来」时在场。红条带倒计时 +「立即重试」，绿条一闪即隐。
@@ -8234,16 +8206,9 @@ impl Desktop {
                         self.bar(Bar::Chat).0,
                         self.bar(Bar::Chat).1,
                     ))
-                    .child(crate::nav_ui::drawer(
-                        self.nav.drawer_open,
-                        drawer_rows,
-                        &self.nav.drawer_scroll,
-                        self.bar(Bar::Drawer),
-                        cx,
-                    ))
                     // 发件箱抽屉：只盖聊天区（输入区还能用），版式全在 `outbox.rs`。
                     .children(self.outbox_overlay(window, cx))
-                    // Desk-A4（demo 07）：忙时投递面板盖在抽屉之上 —— 它是「这一句去哪儿」
+                    // Desk-A4（demo 07）：忙时投递面板盖在最上层 —— 它是「这一句去哪儿」
                     // 的最后一步，不能被底下的东西抢焦点。遮罩只盖聊天区，四栏仍在（D4）。
                     .children(self.delivery_overlay(window, cx))
                     // Desk-A2（#81）窄态：点一块看完整明细（demo 方案 B 的浮层）。
@@ -9879,11 +9844,9 @@ impl Desktop {
     }
 
     /// 把一段 entries 画成气泡列表（含正在生成的工具和半截回答）。
-    /// 主视图和抽屉共用这一套，避免两处渲染长得不一样。
     ///
-    /// `with_round`：这一轮的工具卡只挂在**主视图**末尾。抽屉里再画一份会跟
-    /// 主视图撞同一批 ElementId（`tools-expand` / `tool-body-*`），点一下两处一起动；
-    /// 抽屉是全量正文，不重复叙事这一轮的时间线。
+    /// `with_round`：这一轮的工具卡要不要挂在这一段末尾。分支会话的**继承段**
+    /// （父会话到分叉点为止）传 `false` —— 那一段只读，时间线不重复叙事。
     fn nav_rows(
         &self,
         slice: &[Entry],
@@ -9946,8 +9909,8 @@ impl Desktop {
         let mut out: Vec<AnyElement> = Vec::new();
         for (index, e) in slice.iter().enumerate() {
             // 空正文的气泡不画 —— 引擎对「有 entry 没内容」会给空串/null，
-            // 画出来就是一个白方块（坑.md 第 7 条）。已被时间线接管的正文只在主视图
-            // 隐去（抽屉是全量正文，照样画）。
+            // 画出来就是一个白方块（坑.md 第 7 条）。已被时间线接管的正文不再单独
+            // 画一张小卡（那一轮的卡已经在下面了）。
             let owned = with_round
                 && crate::history::tool_fact(e)
                     .and_then(|fact| fact.call_id)
@@ -10013,7 +9976,7 @@ impl Desktop {
             .into_any_element()
     }
 
-    // ── 会话内跳转：目录 + 历史抽屉（J + 9） ────────────────────────────
+    // ── 会话内跳转：目录 + 主视图窗口（J + 9） ───────────────────────────
 
     /// 主视图裁剪的下限：**永远从最后一条用户消息起**。
     ///
@@ -10274,24 +10237,19 @@ impl Desktop {
     /// 滚动容器里，第 `entry_index` 条历史是第几个孩子。
     ///
     /// **不能拿 entry 下标直接当孩子下标**：空正文的气泡被跳过（坑.md 7），
-    /// 主视图前面还挂着「更早 N 条」和一行说明，抽屉前面挂着一条提示。
+    /// 主视图前面还挂着「更早 N 条」和一行说明。
     /// 不对齐的话跳转会偏到别的轮次 —— 这是「目录点一下跳歪」的根因。
     ///
     /// `entry_index` 本身不画（空消息 / 内部 record）时先往后找最近的可见 entry
     /// （[`nearest_visible`]），找不到才 `None`。
-    fn nav_child_of(&self, entry_index: usize, drawer: bool) -> Option<usize> {
+    fn nav_child_of(&self, entry_index: usize) -> Option<usize> {
         // 判据 3（#99）：目标不可见（空消息 / 内部 record）就往后找最近的可见 entry，
         // 找不到才放弃。`nav_child_index` 的语义不动 —— 这里只决定「换成哪一条」。
         let entry_index = nearest_visible(&self.entries, entry_index)?;
         nav_child_index(
             &self.entries,
             entry_index,
-            if drawer {
-                0
-            } else {
-                self.nav.from_of(self.entries.len())
-            },
-            drawer,
+            self.nav.from_of(self.entries.len()),
             self.entries_loading || self.entries_error.is_some(),
         )
     }
@@ -10300,14 +10258,14 @@ impl Desktop {
 
     /// 主视图滚到顶附近 → 自动拉更早的一页。
     ///
-    /// 三条前置：没开抽屉（抽屉里是另一套滚动句柄）、首屏已经到手、引擎还给了
-    /// `next`。游标是引擎给的不透明串，原样回传（`paging::Paging` 里没有页码）。
+    /// 两条前置：首屏已经到手、引擎还给了 `next`。游标是引擎给的不透明串，
+    /// 原样回传（`paging::Paging` 里没有页码）。
     ///
     /// **#100 修订：拉到的旧页要真的能看见** —— 前插之后主视图窗口向上扩到第 0 条
     /// （`paging::main_from_after_prepend`），视口顶上那条 entry 由
     /// [`Self::arm_anchor`] 钉回原位；想还原来回最近 12 条就用顶栏的「收起」。
     pub(crate) fn paging_scroll(&mut self, cx: &mut Context<Self>) {
-        if self.nav.drawer_open || self.entries_loading || self.selected.is_none() {
+        if self.entries_loading || self.selected.is_none() {
             return;
         }
         if !self.paging.has_more() {
@@ -10397,7 +10355,7 @@ impl Desktop {
     /// 顶上是「更早 N 条」/ 状态行（不是 entry）时返回 `None` —— 那种情况前插
     /// 不改变这一屏，什么都不用做。
     fn capture_anchor(&self) -> Option<crate::paging::Anchor> {
-        if self.nav.drawer_open || self.entries.is_empty() {
+        if self.entries.is_empty() {
             return None;
         }
         let (child, px) = self.scroll.logical_scroll_top();
@@ -10424,7 +10382,7 @@ impl Desktop {
         let Some(index) = crate::paging::index_of(&self.entries, &anchor.entry) else {
             return;
         };
-        let Some(child) = self.nav_child_of(index, false) else {
+        let Some(child) = self.nav_child_of(index) else {
             return;
         };
         // 孩子下标变了才动视口：没变说明这一行没挪过，别碰用户的偏移（#100 的
@@ -10495,32 +10453,16 @@ impl Desktop {
         }
     }
 
-    /// 当前高亮该跟着谁：抽屉开着就跟抽屉，否则跟主视图。
-    /// **只允许一个「当前正文」** —— 两套滚动状态各跟各的是这里最容易出的错。
+    /// 当前高亮跟着主视图走（**只有一套「当前正文」**）。
     pub(crate) fn nav_spy(&mut self, cx: &mut Context<Self>) {
         let groups = self.nav_groups();
         if groups.is_empty() {
             return;
         }
-        let drawer = self.nav.drawer_open;
-        let from = if drawer {
-            0
-        } else {
-            self.nav.from_of(self.entries.len())
-        };
-        let (offset, bounds, max_offset) = if drawer {
-            (
-                self.nav.drawer_scroll.offset(),
-                self.nav.drawer_scroll.bounds(),
-                self.nav.drawer_scroll.max_offset(),
-            )
-        } else {
-            (
-                self.scroll.offset(),
-                self.scroll.bounds(),
-                self.scroll.max_offset(),
-            )
-        };
+        let from = self.nav.from_of(self.entries.len());
+        let offset = self.scroll.offset();
+        let bounds = self.scroll.bounds();
+        let max_offset = self.scroll.max_offset();
         // 顶部 80px 那条线：最后一个越过它的用户消息就是「正在读的那轮」。
         // 贴底例外 —— 那时在看最新一轮，而它未必过了那条线。
         let viewport_h = bounds.size.height.as_f32();
@@ -10531,13 +10473,9 @@ impl Desktop {
             if e.kind != "pi.user" {
                 continue;
             }
-            let b = self.nav_child_of(i, drawer).and_then(|ix| {
-                if drawer {
-                    self.nav.drawer_scroll.bounds_for_item(ix)
-                } else {
-                    self.scroll.bounds_for_item(ix)
-                }
-            });
+            let b = self
+                .nav_child_of(i)
+                .and_then(|ix| self.scroll.bounds_for_item(ix));
             let Some(b) = b else { continue };
             if b.top().as_f32() > line {
                 break;
@@ -10575,8 +10513,11 @@ impl Desktop {
         }
     }
 
-    /// 目录点一行。三个落点：抽屉里定位 / 主视图直接跳 / 打开抽屉定位。
-    /// 用户拍板的是第三条 —— **主视图永远 12 行**，不搞「先加载再跳」。
+    /// 目录点一行。**只有一个落点：主视图**。
+    ///
+    /// 那一轮在窗口里就直接滚过去；在窗口外（比 `from` 更早）就把窗口往上扩到它，
+    /// 再滚过去 —— 窗口一旦扩了就不收回来，顶栏给「收起，回到最近」还原成
+    /// 最近 `KEEP` 条（原来的全量历史抽屉已删，见 `decisions.md` 2026-12-18）。
     pub(crate) fn nav_jump(&mut self, index: usize, _group: String, cx: &mut Context<Self>) {
         let groups = self.nav_groups();
         let Some(r) = groups
@@ -10588,96 +10529,25 @@ impl Desktop {
             return;
         };
         self.nav.current = index;
-        if self.nav.drawer_open {
-            // 抽屉里是全量，但孩子下标要跳过多余行（见 nav_child_of）。
-            if let Some(ix) = self.nav_child_of(r.entry_index, true) {
-                self.nav.drawer_scroll.scroll_to_top_of_item(ix);
-            }
-            cx.notify();
-            return;
-        }
         let from = self.nav.from_of(self.entries.len());
-        if r.entry_index >= from {
-            if let Some(ix) = self.nav_child_of(r.entry_index, false) {
-                self.scroll.scroll_to_top_of_item(ix);
-            }
-            cx.notify();
-            return;
+        if r.entry_index < from {
+            self.nav.main_from = Some(r.entry_index);
         }
-        self.nav_open_drawer(Some(r.entry_index), cx);
-    }
-
-    /// 打开抽屉。`to` 是「滚到哪条 entry」，None = 接着上次看到哪儿
-    /// （最近 12 行主视图里已经有了，打开抽屉是为了看旧的）。
-    pub(crate) fn nav_open_drawer(&mut self, to: Option<usize>, cx: &mut Context<Self>) {
-        self.nav.drawer_open = true;
-        // 抽屉卸下再挂回来时句柄里的 item 尺寸全过期，所以每次都给一个新的；
-        // 想「接着看」就把上次关掉时的偏移灌进去，别让用户重新滚一百条。
-        self.nav.drawer_scroll = ScrollHandle::new();
-        match to {
-            Some(entry) => {
-                let ix = self.nav_child_of(entry, true);
-                if let Some(ix) = ix {
-                    self.nav.drawer_scroll.scroll_to_top_of_item(ix);
-                }
-                self.nav.current = self
-                    .nav_groups()
-                    .iter()
-                    .flat_map(|g| g.rounds.iter())
-                    .filter(|r| r.entry_index <= entry)
-                    .last()
-                    .map(|r| r.index)
-                    .unwrap_or(0);
-            }
-            None => {
-                let y = self.nav.drawer_offset_y;
-                if y != 0. {
-                    self.nav.drawer_scroll.set_offset(point(px(0.), px(y)));
-                }
-            }
-        }
-        // 抽屉开着时目录指向全量正文，第一组先摊开。
-        let groups = self.nav_groups();
-        if let Some(g) = groups.first() {
-            self.nav.reveal(&g.label);
+        if let Some(ix) = self.nav_child_of(r.entry_index) {
+            self.scroll.scroll_to_top_of_item(ix);
         }
         cx.notify();
     }
 
-    /// 收起抽屉。**三条出口共用这一条**：点遮罩、Esc、再点一次「历史与目录」。
-    /// 关掉时记下滚到哪儿 —— 不然下次打开又从头开始。
-    pub(crate) fn nav_close_drawer(&mut self, cx: &mut Context<Self>) {
-        self.nav.drawer_offset_y = self.nav.drawer_scroll.offset().y.as_f32();
-        self.nav.drawer_open = false;
+    /// 主视图顶上那条「更早的 N 条」：把窗口一直扩到第 0 条（已经加载的那些全摆开）。
+    ///
+    /// 更早的页由 `paging_scroll` 在滚到顶时自动补，这里**不发请求、不猜游标**。
+    pub(crate) fn nav_expand_all(&mut self, cx: &mut Context<Self>) {
+        self.nav.main_from = Some(0);
         cx.notify();
     }
 
-    /// 顶栏那颗按钮：开 / 关（和输入区左下角那颗 DNA 的 `toggle_config` 同一套）。
-    /// 之前它只负责开，抽屉开着时再点一次等于「重新开一遍、还滚回顶部」，最反直觉的那种。
-    pub(crate) fn nav_toggle_drawer(&mut self, cx: &mut Context<Self>) {
-        if self.nav.drawer_open {
-            self.nav_close_drawer(cx);
-        } else {
-            self.nav_open_drawer(None, cx);
-        }
-    }
-
-    /// 抽屉头上的桥：把「目录当前高亮的那轮」加载进主视图，然后关抽屉。
-    pub(crate) fn nav_to_main(&mut self, cx: &mut Context<Self>) {
-        let groups = self.nav_groups();
-        let entry_index = groups
-            .iter()
-            .flat_map(|g| g.rounds.iter())
-            .find(|r| r.index == self.nav.current)
-            .map(|r| r.entry_index);
-        if let Some(ix) = entry_index {
-            self.nav.main_from = Some(ix.saturating_sub(1));
-        }
-        self.nav.drawer_open = false;
-        self.scroll.scroll_to_bottom();
-        cx.notify();
-    }
-
+    /// 顶栏「收起，回到最近」：窗口还原成最近 `KEEP` 条，视口回到底部。
     pub(crate) fn nav_collapse(&mut self, cx: &mut Context<Self>) {
         self.nav.main_from = None;
         self.scroll.scroll_to_bottom();
@@ -10686,9 +10556,8 @@ impl Desktop {
 
     /// 折叠 / 展开「你问过的」目录列（demo `demo/nav-collapse` 方案 1）。
     ///
-    /// 纯界面动作：不碰引擎、不存盘，也不碰 `SessionNav`（抽屉 / 折叠组 / 高亮）——
-    /// 抽屉是「我正在读全量」，折叠列是「这条列占地方」，两件事分开。
-    /// 所以收起时**不顺手关抽屉**：那会把用户刚打开的一段阅读上下文抽走。
+    /// 纯界面动作：不碰引擎、不存盘，也不碰 `SessionNav`（窗口 / 折叠组 / 高亮）——
+    /// 列折叠是「这条列占地方」，主视图窗口是「我读到哪一轮」，两件事分开。
     pub(crate) fn nav_toggle_column(&mut self, cx: &mut Context<Self>) {
         self.nav_folded = !self.nav_folded;
         cx.notify();
@@ -14078,7 +13947,6 @@ impl Render for Desktop {
                             &groups,
                             &self.nav,
                             from,
-                            self.nav.drawer_open,
                             self.bar(Bar::Nav),
                             &self.ctxedit,
                             &ctx_map,
@@ -14300,31 +14168,25 @@ fn nearest_visible(entries: &[Entry], entry_index: usize) -> Option<usize> {
 
 /// 第 `entry_index` 条历史在滚动容器里是第几个孩子。
 ///
-/// 空正文被跳过，主视图前面有「更早」+ 说明两行，抽屉前面有一行提示。
+/// 空正文被跳过，主视图前面有「更早」+ 说明两行。
 /// 纯函数（只吃 entries 和几个开关）—— 「目录点一下跳歪」这条最容易错，
 /// 所以拿数字直接钉住单测，不靠肉眼对齐。
 fn nav_child_index(
     entries: &[Entry],
     entry_index: usize,
     from: usize,
-    drawer: bool,
     loading: bool,
 ) -> Option<usize> {
     if entry_index < from || entry_index >= entries.len() || !entry_visible(&entries[entry_index]) {
         return None;
     }
-    let mut n = if drawer {
-        1 // 抽屉里的提示行
-    } else {
-        let mut head = 0;
-        if from > 0 && !loading && !entries.is_empty() {
-            head += 2; // 「更早」条 + 说明
-        }
-        if loading || entries.is_empty() {
-            head += 1; // 状态行
-        }
-        head
-    };
+    let mut n = 0;
+    if from > 0 && !loading && !entries.is_empty() {
+        n += 2; // 「更早」条 + 说明
+    }
+    if loading || entries.is_empty() {
+        n += 1; // 状态行
+    }
     for e in &entries[from..entry_index] {
         if entry_visible(e) {
             n += 1;
@@ -14638,29 +14500,47 @@ mod tests {
             e(4, "pi.assistant", Some("回答")),
             e(5, "pi.user", Some("第三句")),
         ];
-        // 抽屉：前面一行提示，空气泡跳过。
-        assert_eq!(nav_child_index(&es, 0, 0, true, false), Some(1));
-        assert_eq!(
-            nav_child_index(&es, 1, 0, true, false),
-            None,
-            "空气泡没画出来"
-        );
-        assert_eq!(nav_child_index(&es, 2, 0, true, false), Some(2));
-        assert_eq!(nav_child_index(&es, 4, 0, true, false), Some(4));
+        // from=0 且没有装饰行：第 0 条就是第 0 个孩子，空气泡跳过。
+        assert_eq!(nav_child_index(&es, 0, 0, false), Some(0));
+        assert_eq!(nav_child_index(&es, 1, 0, false), None, "空气泡没画出来");
+        assert_eq!(nav_child_index(&es, 2, 0, false), Some(1));
+        assert_eq!(nav_child_index(&es, 4, 0, false), Some(3));
         // 主视图 from=3：前面「更早」+ 说明两行，从 3 开始数。
-        assert_eq!(nav_child_index(&es, 4, 3, false, false), Some(3));
-        assert_eq!(
-            nav_child_index(&es, 2, 3, false, false),
-            None,
-            "不在主视图里"
-        );
+        assert_eq!(nav_child_index(&es, 4, 3, false), Some(3));
+        assert_eq!(nav_child_index(&es, 2, 3, false), None, "不在主视图里");
         // 拉历史中：只有一行状态，没有「更早」。
-        assert_eq!(nav_child_index(&es, 4, 0, false, true), Some(4));
-        assert_eq!(
-            nav_child_index(&es, 2, 3, false, false),
-            None,
-            "不在主视图里"
-        );
+        assert_eq!(nav_child_index(&es, 4, 0, true), Some(4));
+        assert_eq!(nav_child_index(&es, 2, 3, false), None, "不在主视图里");
+    }
+
+    /// 目录点一轮旧账：**只有主视图一个落点**（原来的全量历史抽屉已删）。
+    ///
+    /// 那一轮比窗口起点更早时，窗口先往上扩到它（`main_from` = 那一轮的起点），
+    /// 于是 `nav_child_of` 立刻算得出孩子下标 —— 「点一下没反应」这条回归就死在这里。
+    /// 窗口一旦扩了不收：`nav_collapse` 才还原成最近 `KEEP` 条。
+    #[test]
+    fn 点目录里的旧轮_窗口向上扩到它_不再开第二块正文() {
+        use crate::session_nav::{KEEP, main_from};
+
+        let es: Vec<Entry> = (1..=40)
+            .map(|i| e(i, "pi.assistant", Some("…")))
+            .collect();
+        // 第 3 条（下标 2）那条旧账：比最近 KEEP 条更早。
+        assert!(2 < main_from(es.len()), "夹具要落在窗口外面");
+        let mut nav = crate::nav_ui::SessionNav::new();
+        let from = nav.from_of(es.len());
+        assert_eq!(from, main_from(es.len()));
+        // 窗口没扩之前：它不在主视图里，算不出孩子下标（这就是「点了没反应」）。
+        assert_eq!(nav_child_index(&es, 2, from, false), None);
+        // 点它 = 窗口往上扩到这一轮。
+        nav.main_from = Some(2);
+        let from = nav.from_of(es.len());
+        assert_eq!(from, 2, "窗口起点就是那一轮");
+        assert_eq!(nav_child_index(&es, 2, from, false), Some(0), "顶上那两行装饰也没了");
+        // 「收起」还原成最近 KEEP 条。
+        nav.main_from = None;
+        assert_eq!(nav.from_of(es.len()), main_from(es.len()));
+        assert_eq!(nav.from_of(es.len()), es.len() - KEEP);
     }
 
     /// Desk#100：滚动锚的换算必须跟跳转用**同一张表** ——
@@ -14678,7 +14558,7 @@ mod tests {
         for from in [0usize, 3] {
             for loading in [false, true] {
                 for i in 0..es.len() {
-                    let Some(child) = nav_child_index(&es, i, from, false, loading) else {
+                    let Some(child) = nav_child_index(&es, i, from, loading) else {
                         continue;
                     };
                     assert_eq!(
@@ -14716,7 +14596,7 @@ mod tests {
         let from = crate::session_nav::main_from(entries.len());
         assert_eq!(from, 88, "KEEP=12");
         let anchor_index = 90;
-        let old = nav_child_index(&entries, anchor_index, from, false, false).expect("锚行可见");
+        let old = nav_child_index(&entries, anchor_index, from, false).expect("锚行可见");
         assert_eq!(old, 4, "「更早」+ 说明两行 + 88..90 的两条");
         assert_eq!(entry_at_child(&entries, old, from, false), Some(anchor_index));
 
@@ -14729,7 +14609,7 @@ mod tests {
         let new_index = anchor_index + 100;
         assert_eq!(entries[new_index].id, json!(191), "还是原来那条 entry");
 
-        let new = nav_child_index(&entries, new_index, new_from, false, false).expect("还在窗口里");
+        let new = nav_child_index(&entries, new_index, new_from, false).expect("还在窗口里");
         // 补偿是诚实的：装饰那两行没了（-2），前面多了旧的 88 条 + 前插的 100 条。
         assert_eq!(new, old - 2 + 88 + 100, "孩子下标往后挪了");
         assert!(
@@ -15124,7 +15004,7 @@ b
         assert_eq!(nearest_visible(&tail, 1), None);
         // 换到的 entry 照样算孩子下标：from=0 时前面没有「更早」行，
         // 只有第 0 条可见 entry 排在它前面 → 孩子下标 1。
-        assert_eq!(nav_child_index(&es, 2, 0, false, false), Some(1));
+        assert_eq!(nav_child_index(&es, 2, 0, false), Some(1));
     }
 
     /// Desk-A10（#99）判据 1 的**接线层**：`nav_ui_tests` 用**手搓的** `NavRound`
@@ -15192,7 +15072,7 @@ b
         let target = nearest_visible(&es, empty.entry_index).expect("往后有回答可跳");
         assert_eq!(target, 3);
         // from=0：第 0 / 1 条可见 entry 排在它前面，空消息那条跳过 → 孩子下标 2。
-        assert_eq!(nav_child_index(&es, target, 0, false, false), Some(2));
+        assert_eq!(nav_child_index(&es, target, 0, false), Some(2));
     }
 
     /// 判据 3 的另一半（票面「（空消息）/（续跑）」）：`continue` 起的轮次没有用户
@@ -15216,7 +15096,7 @@ b
         let target = nearest_visible(&es, rounds[0].entry_index).expect("下一段输出可跳");
         assert_eq!(target, 1);
         // from=0：排在它前面的只有那条空正文 entry（不画）→ 孩子下标 0。
-        assert_eq!(nav_child_index(&es, target, 0, false, false), Some(0));
+        assert_eq!(nav_child_index(&es, target, 0, false), Some(0));
     }
 }
 

@@ -1,10 +1,11 @@
-//! 会话内跳转目录 + 历史抽屉的**渲染层**。
+//! 会话内跳转目录的**渲染层**。
 //!
 //! 规矩（照面板块那条左列）：目录是**目录，不是清单** —— 不产生状态、不存盘、
 //! 不写回引擎。数据源只有 `entries`（`GET /v1/entries`）和引擎 SSE 快照里的时间戳。
 //!
 //! 布局：会话列表 280px 不动 → 目录列 240px → 聊天区。
-//! 抽屉只盖聊天区，**不盖目录列**：抽屉开着时目录仍然指向抽屉里的全量正文。
+//! **只有这一列，没有第二个正文**（原来的「历史与目录」抽屉已删，见 `decisions.md`
+//! 2026-12-18）：目录点哪一轮，主视图就把窗口向上扩到那一轮，不再另开一块全量历史。
 
 // 主题接线：所有硬编码色 / 尺寸都走这里。`t()` 取的是 `Desktop::render`
 // 每帧从 `ActiveSkin` 拍下来的帧内快照，不是第二个真相。
@@ -28,7 +29,6 @@ use crate::session_nav::{
 };
 
 pub(crate) const NAV_W: f32 = 240.;
-const DRAWER_W: f32 = 0.86;
 /// 原 `DAY_MUTED = 0x9a9a9a`；由 muted 这个语义槽接管。
 fn day_muted() -> u32 {
     t().p.muted
@@ -38,7 +38,7 @@ fn soft_green() -> u32 {
     t().p.accent_soft
 }
 
-/// 目录 + 抽屉的全部状态。都是**纯内存**的「我眼下看到哪」，不是事实。
+/// 目录的全部状态。都是**纯内存**的「我眼下看到哪」，不是事实。
 #[derive(Default)]
 pub struct SessionNav {
     /// 「全部」还是「只显示主视图里有的」。用户拍板：**全部**。
@@ -46,13 +46,11 @@ pub struct SessionNav {
     /// 真要改成只显示最近，就是 `groups().filter(r.entry_index >= from)` 一处的事。
     pub scope_all: bool,
     /// 主视图从哪个 entry 开始。默认 `main_from(entries.len())`。
-    /// 点抽屉里的「把这一轮加载进主视图」会往前提，顶栏给「收起」。
+    /// 点目录里更早的一轮（或往上滚自动拉旧页）会往前提，顶栏给「收起」。
     pub main_from: Option<usize>,
     /// Desk-A10（#89）判据 5：活跃 run 的起点。KEEP=12 只裁旧轮，
     /// **不许把正在跑的那一轮截掉**（滚动 / 目录跳转仍按真实下标算）。
     pub floor: Option<usize>,
-    /// 抽屉开着吗。
-    pub drawer_open: bool,
     /// 折叠着的日期组（key 是 `NavDay.label`）。
     pub closed: HashSet<String>,
     /// 正文滚到哪，当前日期组就自动摊开（顶栏「自动展开」开关）。
@@ -65,12 +63,6 @@ pub struct SessionNav {
     pub current: usize,
     /// 目录列自己的滚动句柄（跟随高亮时让它别跑出视口）。
     pub nav_scroll: ScrollHandle,
-    /// 抽屉里全量正文的滚动句柄。
-    pub drawer_scroll: ScrollHandle,
-    /// 上次关抽屉时滚到哪儿（`offset().y`，往下滚是负数）。
-    /// 抽屉卸下再挂回来时句柄里的 item 尺寸全过期，所以要自己记一份：
-    /// 「看了一半 -> 出去 -> 再进来」不该回到顶部。
-    pub drawer_offset_y: f32,
     /// SSE 首帧带来的 entry 时间戳：id → epoch ms。
     pub times: HashMap<String, i64>,
 }
@@ -93,16 +85,13 @@ impl SessionNav {
         self.hover_preview = !self.hover_preview;
     }
 
-    /// 换会话：抽屉收起、折叠清空、时间清掉（等新会话的快照）。
+    /// 换会话：窗口还原、折叠清空、时间清掉（等新会话的快照）。
     pub fn reset(&mut self) {
         self.main_from = None;
         self.floor = None;
-        self.drawer_open = false;
         self.closed.clear();
         self.current = 0;
         self.times.clear();
-        self.drawer_scroll = ScrollHandle::new();
-        self.drawer_offset_y = 0.;
     }
 
     pub fn from_of(&self, len: usize) -> usize {
@@ -168,7 +157,6 @@ pub fn nav_column(
     groups: &[NavDay],
     nav: &SessionNav,
     main_from: usize,
-    _drawer_open: bool,
     bar: (bool, bool),
     ctxedit: &crate::context_edit::ContextEdit,
     ctx_map: &crate::context_edit::Map,
@@ -567,10 +555,10 @@ fn nav_row(
     cx: &mut Context<crate::app::Desktop>,
 ) -> AnyElement {
     let current = nav.current;
-    let drawer_open = nav.drawer_open;
     let hover_preview = nav.hover_preview;
     let on = r.index == current;
-    let old = r.entry_index < main_from && !drawer_open;
+    // 落在主视图窗口外面的旧轮：字淡一档，点它是「把窗口往上扩」而不是原地跳。
+    let old = r.entry_index < main_from;
     let idx = r.index;
     let label = g.label.clone();
 
@@ -617,12 +605,10 @@ fn nav_row(
 
     let has_l2 = !chips.is_empty() || at.is_some() || !acts.is_empty();
 
-    let where_to = if drawer_open {
-        "抽屉里定位"
-    } else if !old {
-        "主视图里直接跳"
+    let where_to = if old {
+        "展开到这一轮"
     } else {
-        "打开抽屉定位"
+        "主视图里直接跳"
     };
     let preview = previews.get(&idx).cloned();
     let day = g.label.clone();
@@ -1011,6 +997,9 @@ fn row_act(
 }
 
 /// 9 号方案的「更早 N 条」入口。画在主视图顶部。
+///
+/// 原来的落点是右侧的全量历史抽屉（已删）：现在点它直接把主视图窗口往上扩
+/// （`Desktop::nav_expand_all`）—— 同一个动作，少一块浮层。
 pub fn more_bar(older: usize, cx: &mut Context<crate::app::Desktop>) -> AnyElement {
     div()
         .id("nav-more")
@@ -1027,12 +1016,12 @@ pub fn more_bar(older: usize, cx: &mut Context<crate::app::Desktop>) -> AnyEleme
         .bg(rgb(t().p.accent_soft))
         .cursor_pointer()
         .hover(|el| el.bg(rgb(soft_green())))
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.nav_open_drawer(None, cx)))
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.nav_expand_all(cx)))
         .child(
             div()
                 .text_size(t().fs(12.))
                 .text_color(rgb(t().p.accent_fg))
-                .child(format!("更早的 {older} 条 · 打开历史")),
+                .child(format!("更早的 {older} 条 · 展开")),
         )
         .child(
             div()
@@ -1040,130 +1029,6 @@ pub fn more_bar(older: usize, cx: &mut Context<crate::app::Desktop>) -> AnyEleme
                 .text_size(t().fs(11.))
                 .text_color(rgb(t().p.ok_fg))
                 .child("主视图只留最近几轮 →"),
-        )
-        .into_any_element()
-}
-
-/// 抽屉：右侧 86% 宽，只盖聊天区。
-pub fn drawer(
-    open: bool,
-    children: Vec<AnyElement>,
-    scroll: &ScrollHandle,
-    bar: (bool, bool),
-    cx: &mut Context<crate::app::Desktop>,
-) -> AnyElement {
-    if !open {
-        return div().into_any_element();
-    }
-    div()
-        .absolute()
-        .inset_0()
-        .bg(rgba(t().p.scrim))
-        // 点遮罩 = 收起。这是抽屉**主要的**关闭手势（顶部那颗「关闭 ✕」已删）：
-        // 它是全项目唯一一颗裸文字按钮 —— 没内边距、没 hover，命中区只有字形框，
-        // 点偏两像素就死。能被点到的地方该是整个背景，不是四个字。
-        .id("nav-drawer-scrim")
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.nav_close_drawer(cx)))
-        .child(
-            div()
-                .absolute()
-                .right_0()
-                .top_0()
-                .bottom_0()
-                .w(relative(DRAWER_W))
-                // 面板里的空白（底、说明那行、气泡之间的缝）**没有 hitbox**，
-                // 不挡的话点上去会落到罩子上 = 读历史时手一抖就关。
-                // 用 `block_mouse_except_scroll` 而不是 `occlude`：滚轮还得穿过去。
-                .block_mouse_except_scroll()
-                .bg(rgb(t().p.panel))
-                .shadow_md()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .flex_none()
-                        .h(t().d(40.))
-                        .flex()
-                        .items_center()
-                        .gap(t().d(10.))
-                        .px(t().d(14.))
-                        .border_b_1()
-                        .border_color(rgb(t().p.line_soft))
-                        .child(div().text_size(t().fs(12.5)).child("全量历史"))
-                        .child(
-                            div()
-                                .text_size(t().fs(11.))
-                                .text_color(rgb(day_muted()))
-                                .child("按时间"),
-                        )
-                        .child(
-                            div()
-                                .id("nav-to-main")
-                                .ml_auto()
-                                .px(t().d(9.))
-                                .py(t().d(3.))
-                                .rounded(t().r(12.))
-                                .border_1()
-                                .border_color(rgb(t().p.line_strong))
-                                .bg(rgb(t().p.accent_soft))
-                                .text_size(t().fs(11.5))
-                                .text_color(rgb(t().p.accent_fg))
-                                .cursor_pointer()
-                                .hover(|el| el.bg(rgb(soft_green())))
-                                .on_click(
-                                    cx.listener(|this, _: &ClickEvent, _, cx| this.nav_to_main(cx)),
-                                )
-                                .child("把这一轮加载进主视图"),
-                        ),
-                )
-                .child(
-                    div()
-                        // `on_hover` 挂在 `Stateful` 上：先给 id。
-                        .id("nav-drawer-viewport")
-                        .relative()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h(t().d(0.))
-                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                            this.bar_hover(crate::app::Bar::Drawer, *hovered, cx)
-                        }))
-                        .child(
-                            div()
-                                .id("nav-drawer-body")
-                                .on_scroll(
-                                    cx.listener(|this, _e: &ScrollEvent, _, cx| this.nav_spy(cx)),
-                                )
-                                .flex_1()
-                                .min_h(t().d(0.))
-                                .overflow_y_scroll()
-                                .track_scroll(scroll)
-                                .px(t().d(16.))
-                                .py(t().d(10.))
-                                .child(
-                                    div()
-                                        .mb(t().d(12.))
-                                        .px(t().d(9.))
-                                        .py(t().d(5.))
-                                        .rounded(t().r(4.))
-                                        .bg(rgb(t().p.panel_alt))
-                                        .border_1()
-                                        .border_color(rgb(t().p.line_soft))
-                                        .text_size(t().fs(11.))
-                                        .text_color(rgb(t().p.faint))
-                                        .child(
-                                            "左边那列目录现在指向这里 —— 点任一轮，我滚到它；点外面或 Esc 收起。",
-                                        ),
-                                )
-                                .children(children),
-                        )
-                        .child(crate::app::scrollbar::overlay(
-                            "drawer-scrollbar",
-                            scroll,
-                            bar.0,
-                            bar.1,
-                        )),
-                ),
         )
         .into_any_element()
 }
@@ -1239,24 +1104,6 @@ pub fn collapse_button(cx: &mut Context<crate::app::Desktop>) -> AnyElement {
         .into_any_element()
 }
 
-/// 顶栏：历史与目录。
-pub fn history_button(narrow: bool, cx: &mut Context<crate::app::Desktop>) -> AnyElement {
-    div()
-        .id("nav-history")
-        .flex_none()
-        .px(t().d(10.))
-        .py(t().d(3.))
-        .rounded(t().r(12.))
-        .bg(rgb(t().p.accent))
-        .text_size(t().fs(11.5))
-        .text_color(rgb(t().p.on_accent))
-        .cursor_pointer()
-        .hover(|el| el.bg(rgb(t().p.accent_hover)))
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.nav_toggle_drawer(cx)))
-        // 窄窗只写两个字：四个字加内边距要 78px，644 宽的聊天区顶栏放不下。
-        .child(if narrow { "目录" } else { "历史与目录" })
-        .into_any_element()
-}
 /// 目录行的浮窗要的那句回答首行。用一个静态钩子从 `Desktop` 拿，
 /// 避免把整个 `Context<Desktop>` 塞进 `HoverCard` 的 `'static` content 闭包。
 pub fn preview_text(entries: &[Entry], groups: &[NavDay], idx: usize) -> Option<String> {

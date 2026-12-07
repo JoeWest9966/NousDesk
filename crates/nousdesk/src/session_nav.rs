@@ -357,7 +357,8 @@ pub fn active_floor(entries: &[Entry]) -> Option<usize> {
         .or_else(|| (!entries.is_empty()).then_some(0))
 }
 
-/// 主视图起点：默认只留最近 `KEEP` 条，但**活跃轮次的下限优先**（更早的仍然在抽屉里）。
+/// 主视图起点：默认只留最近 `KEEP` 条，但**活跃轮次的下限优先**
+/// （更早的靠往上滚 / 点目录里那一轮展开）。
 pub fn main_from_floor(len: usize, floor: Option<usize>) -> usize {
     match floor {
         Some(floor) => main_from(len).min(floor),
