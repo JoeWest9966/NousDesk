@@ -37,8 +37,6 @@ const EDGE_W: f32 = 1.1;
 const DIM: f32 = 0.22;
 /// hover 节点的光环透明度。
 const HALO: f32 = 0.35;
-/// 节点描边（跟画布底走，把点从背景里抠出来）。
-const NODE_STROKE: u32 = 0xff191a1e;
 
 /// 一级分叉家族色板。`[0]` 是主线（灰），`[1..]` 每条一级分叉家族一色。
 /// 固定色：画布固定深底，色板跟着画布走，不跟主题（Obsidian 同理）。
@@ -353,14 +351,20 @@ impl GraphView {
     pub fn on_mouse_up(&mut self, local: (f32, f32), data: &GraphData) -> Option<i64> {
         let dragged = self.drag.take();
         self.panning = None;
+        // **先判点击、再跑物理**：松手补跑的那 20 帧会把节点推开几像素，
+        // 顺序反了就是「点一下有时候不中」（单测 `click_vs_drag` 抓过）。
+        let clicked = match self.down.take() {
+            Some((dx, dy))
+                if (local.0 - dx).abs() < CLICK_SLOP && (local.1 - dy).abs() < CLICK_SLOP =>
+            {
+                self.hit_node(local, data)
+            }
+            _ => None,
+        };
         if dragged.is_some() {
             self.run(RELEASE_TICKS);
         }
-        let Some((dx, dy)) = self.down.take() else { return None };
-        if (local.0 - dx).abs() < CLICK_SLOP && (local.1 - dy).abs() < CLICK_SLOP {
-            return self.hit_node(local, data);
-        }
-        None
+        clicked
     }
 
     /// 滚轮缩放：朝光标放大 / 缩小。
@@ -392,8 +396,7 @@ pub(crate) fn collect_data(sessions: &[Session], root: i64) -> GraphData {
     // 家族头：最近的「父是根」的祖先；根自己算主线（色 0）。
     let family_key = |id: i64| -> Option<i64> {
         let mut cur = id;
-        loop {
-            let Some(s) = sessions.iter().find(|s| s.id == cur) else { break };
+        while let Some(s) = sessions.iter().find(|s| s.id == cur) {
             let Some(parent) = &s.parent else { break };
             let parent_is_root = sessions
                 .iter()
@@ -978,13 +981,17 @@ mod tests {
         let data = collect_data(&family(), 139651);
         let mut view = GraphView::default();
         view.open_with(&data);
-        let (id, at) = view.pos.iter().map(|(k, v)| (*k, *v)).next().unwrap();
-        assert_eq!(view.on_mouse_down(at, &data), Some(id));
-        assert_eq!(view.on_mouse_up(at, &data), Some(id), "没动 = 点击");
+        let (id, _) = view.pos.iter().map(|(k, v)| (*k, *v)).next().unwrap();
+        // 每次都要**现取**位置：松手补跑 20 帧物理，节点会挪几像素。
+        let at = |v: &GraphView| v.pos[&id];
+        let p0 = at(&view);
+        assert_eq!(view.on_mouse_down(p0, &data), Some(id));
+        assert_eq!(view.on_mouse_up(p0, &data), Some(id), "没动 = 点击");
         // 拖出去一段再松手：不是点击。
-        assert_eq!(view.on_mouse_down(at, &data), Some(id));
-        view.on_mouse_move((at.0 + 60., at.1 + 60.), &data);
-        assert_eq!(view.on_mouse_up((at.0 + 60., at.1 + 60.), &data), None);
+        let p1 = at(&view);
+        assert_eq!(view.on_mouse_down(p1, &data), Some(id));
+        view.on_mouse_move((p1.0 + 60., p1.1 + 60.), &data);
+        assert_eq!(view.on_mouse_up((p1.0 + 60., p1.1 + 60.), &data), None);
     }
 
     /// 缩放：朝光标，光标对着的那个 local 点不动。
