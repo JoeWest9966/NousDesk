@@ -1,3 +1,17 @@
+## 2026-12-18 · Desk-A2（#81）浮层补 `.occlude()`：命中层归浮层
+
+- 上一轮只在面板/遮罩上 `stop_propagation()`，真机仍穿：`absolute` 浮层只画在上面，
+  **hit-test 还在下层**，事件根本没到浮层手里。所以点浮层 = 点背后工具条、滚轮带聊天区一起滚、
+  TextView 收不到 mouse down（拖不出选区）。
+- 定案：遮罩加 `.occlude()`（会连滚轮一起挡，正是要的；`block_mouse_except_scroll` 会放行滚轮）。
+  库里 dialog 同处理，`config_panel.rs:1031` 是先例。
+- **教训**：判断浮层是否「拦住鼠标」不能看有没有 `on_click`，要看 hitbox 行为；
+  `stop_propagation()` 只解决冒泡，不解决命中。
+- **反悔点**：浮层里要加「拖动到窗外继续拖」（像文件拖放）时，`occlude` 会挡，得换成
+  `block_mouse_except_scroll` + 手动转发。
+
+---
+
 ## 2026-12-18 · Desk-A2（#81）浮层两条操作整改：不穿透 + 全程可选
 
 - **点击不穿透**：浮层面板与遮罩的 `on_click` 都 `stop_propagation()`。

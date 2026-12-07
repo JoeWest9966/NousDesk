@@ -12429,6 +12429,10 @@ impl Desktop {
                 .justify_center()
                 .bg(hsla(0., 0., 0., 0.28))
                 .id(ElementId::Name("tool-detail-scrim".into()))
+                // absolute 浮层必须 occlude：否则鼠标命中的是**下面**那层（聊天区），
+                // 于是点击穿到工具卡、滚轮带着聊天区一起滚、TextView 收不到 mouse down
+                // 也就拖不出选区。库里 dialog 也是这么写的（`config_panel.rs` 同一处理）。
+                .occlude()
                 .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
                     this.tool_detail = None;
                     this.detail_bar_shown = false;
