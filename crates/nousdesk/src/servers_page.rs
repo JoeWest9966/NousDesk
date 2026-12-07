@@ -703,13 +703,21 @@ impl Desktop {
 async fn run_probe(host: String, token: Option<String>) -> Probe {
     let expected = crate::capability::CLIENT_CONTRACT;
     match crate::TOKIO.get().cloned() {
-        Some(h) => match h.spawn(probe(&host, token.as_deref(), expected)).await {
-            Ok(p) => p,
-            Err(_) => Probe::Failed {
-                kind: FailKind::Unreachable,
-                detail: "探测任务挂了".into(),
-            },
-        },
+        Some(h) => {
+            // 交给 tokio 的任务要 `'static`：把两个入参搬进去，别借。
+            let host_owned = host;
+            let token_owned = token;
+            match h
+                .spawn(async move { probe(&host_owned, token_owned.as_deref(), expected).await })
+                .await
+            {
+                Ok(p) => p,
+                Err(_) => Probe::Failed {
+                    kind: FailKind::Unreachable,
+                    detail: "探测任务挂了".into(),
+                },
+            }
+        }
         None => Probe::Failed {
             kind: FailKind::Unreachable,
             detail: "tokio 没起".into(),
