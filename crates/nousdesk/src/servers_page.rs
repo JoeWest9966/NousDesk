@@ -1688,27 +1688,31 @@ mod tests {
     }
 
     /// 401 / contract / 没 capabilities 各回各的话。
+    ///
+    /// 这里刻意不用 `assert_eq!` 比整块 `Probe`：`classify(Result<…>)` 的类型参数
+    /// 太深，`#[test]` 宏展开会把默认的 recursion_limit 顶穿（真踩过，CI 报
+    /// 「recursion limit reached while expanding `#[test]`」）。改成 `matches!` + 取字段。
     #[test]
     fn 探测结果分类() {
         let expected = 2;
-        assert_eq!(
-            classify(
-                Err(EngineError::Engine {
-                    status: 401,
-                    message: "no token".into(),
-                    body: None,
-                }),
-                expected,
-            ),
-            Probe::Failed {
-                kind: FailKind::Unauthorized,
-                detail: "401：no token（没有 token 与错 token 都是 401）".into()
-            }
+        let unauth = classify(
+            Err(EngineError::Engine {
+                status: 401,
+                message: "no token".into(),
+                body: None,
+            }),
+            expected,
         );
-        assert!(matches!(
-            classify(Ok((None, None)), expected),
-            Probe::Failed { kind: FailKind::NoCaps, .. }
-        ));
+        match &unauth {
+            Probe::Failed { kind, detail } => {
+                assert_eq!(*kind, FailKind::Unauthorized);
+                assert_eq!(detail, "401：no token（没有 token 与错 token 都是 401）");
+            }
+            other => panic!("401 该判成 Unauthorized，实际 {other:?}"),
+        }
+
+        let no_caps = classify(Ok((None, None)), expected);
+        assert!(matches!(no_caps, Probe::Failed { kind: FailKind::NoCaps, .. }));
 
         let caps: Capabilities = serde_json::from_value(serde_json::json!({
             "contract": 1,
@@ -1717,16 +1721,16 @@ mod tests {
             "runtime": {"provider": {"kind": "faux"}}
         }))
         .unwrap();
-        assert!(matches!(
-            classify(Ok((None, Some(caps.clone()))), expected),
-            Probe::Failed { kind: FailKind::Contract, .. }
-        ));
+        let mismatched = classify(Ok((None, Some(caps.clone()))), expected);
+        assert!(matches!(mismatched, Probe::Failed { kind: FailKind::Contract, .. }));
 
         let mut caps = caps;
         caps.contract = 2;
-        assert_eq!(
-            classify(Ok((None, Some(caps))), expected),
-            Probe::Ok { contract: 2, caps: 0, faux: false, machines: 0 }
-        );
+        match classify(Ok((None, Some(caps))), expected) {
+            Probe::Ok { contract, caps, faux, machines } => {
+                assert_eq!((contract, caps, faux, machines), (2, 0, false, 0));
+            }
+            other => panic!("contract 对上了该判 Ok，实际 {other:?}"),
+        }
     }
 }
