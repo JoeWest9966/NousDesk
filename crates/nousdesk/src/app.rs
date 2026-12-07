@@ -349,6 +349,49 @@ struct Pending {
     anchor: String,
 }
 
+/// Desk fork：确认面板要分叉的那一次调用。
+///
+/// 分叉点 = 这次调用的**结果 entry**（引擎 `at` 就是它，可见范围 `id <= at` 含它）。
+/// 还在跑的调用没有结果 entry，不给入口 —— 引擎也只在会话空闲时才允许分叉（409）。
+#[derive(Debug, Clone)]
+pub(crate) struct ForkPoint {
+    /// 从哪条会话分出去。
+    session: i64,
+    /// 分叉点那条 entry（工具结果）。
+    entry: i64,
+    /// 这次调用是谁（面板上写「从 bash 之后」）。
+    tool: String,
+    /// 父会话的名字（面板上写「从 test5」）。
+    from: String,
+}
+
+impl ForkPoint {
+    /// 新分支的默认名：`父会话名 · 从 <工具> 分叉`。
+    ///
+    /// 不做名字输入框（`先删后加`）：默认值够用，要改就分叉完在会话列表右键「重命名」。
+    fn name(&self) -> String {
+        let tool = self.tool.trim();
+        if tool.is_empty() {
+            format!("{} · 分叉", self.from)
+        } else {
+            format!("{} · 从 {} 分叉", self.from, tool)
+        }
+    }
+}
+
+/// Desk fork：一条分支会话的**继承段** —— 父会话里分叉点及之前的 entry。
+///
+/// 引擎不复制 entry、也不把父链历史放进 `entries[]`（0.1.50 实测：子会话 `entries: []`），
+/// 所以这一段由客户端拉父会话 + 截到 `at`；**只读展示**，不写回本地历史、不参与分页。
+#[derive(Debug, Clone)]
+pub(crate) struct Inherited {
+    parent: i64,
+    at: i64,
+    name: String,
+    /// 老的在前（跟 `entries` 同一个方向）。
+    entries: Vec<Entry>,
+}
+
 /// 重连等待里的一片之后，循环该干什么（`start_stream` 那条循环用）。
 enum LinkStep {
     /// 还没到点，继续等。
@@ -798,6 +841,15 @@ pub struct Desktop {
     /// 窄态（聊天区 < `TOOL_CARD_NARROW_W`）点开的那一块：callId。
     /// 浮层里给完整实参 / 输出 / 读数（demo 方案 B）。
     tool_detail: Option<String>,
+    /// Desk fork：确认面板正等着的是哪一次调用（`None` = 面板没开）。
+    /// 用户拍板：入口 = 时间轴每块铭牌的「⑂ 分叉」+ 摘要卡卡头的「从这轮分叉」，
+    /// 面板 = 居中弹窗，落点 = 开完**直接进新会话**（`decisions.md` 2026-12-18）。
+    fork_at: Option<ForkPoint>,
+    /// Desk fork：这条会话是从父会话分出来的话，继承段（父会话 `id <= at` 的那些 entry）。
+    /// 引擎 0.1.50 不返回子会话的父链历史，所以由客户端拉父会话再截断。
+    inherited: Option<Inherited>,
+    /// 继承段的代号：换会话 / 再分叉就涨一格，迟到的回包不认。
+    inherited_gen: u64,
     /// 正在生成的这一轮里调过的工具。只有实时流里有名字（历史里的 `pi.tool-result`
     /// 只存输出，见 `坑.md`）。
     pub(crate) live_tools: Vec<crate::live::ToolRun>,
@@ -1957,6 +2009,9 @@ impl Desktop {
             live_tools: vec![],
             rounds_open: std::collections::HashSet::new(),
             tool_detail: None,
+            fork_at: None,
+            inherited: None,
+            inherited_gen: 0,
             unread: Unread::default(),
             bg_seen: None,
             branches: false,
@@ -2753,8 +2808,14 @@ impl Desktop {
         self.closed_tools.clear();
         self.tools_tree_open = false;
         self.tool_detail = None;
+        self.fork_at = None;
+        // Desk fork：继承段跟着会话走，切走就作废（拉回来之前不显示上一条的）。
+        self.inherited = None;
+        self.inherited_gen = self.inherited_gen.wrapping_add(1);
         // 选中就常连：别的写出方（另一个终端、面板页）进这一条，这边会自己长出来。
         self.start_stream(cx);
+        // Desk fork：分支会话把父会话到分叉点为止的历史拉过来（只读，见 `load_inherited`）。
+        self.load_inherited(id, cx);
         self.mark_read(id, cx);
         cx.notify();
 
@@ -7924,7 +7985,7 @@ impl Desktop {
                     .child(format!("拉历史失败：{e}"))
                     .into_any_element(),
             ]
-        } else if self.entries.is_empty() {
+        } else if self.entries.is_empty() && self.inherited.is_none() {
             vec![
                 div()
                     .p(t().d(12.))
@@ -7949,14 +8010,21 @@ impl Desktop {
                     .into_any_element(),
             );
         }
+        // Desk fork：这条是分支会话 → 先把「分叉自谁 / 到第几条」和继承段画出来，
+        // 再画本分支自己的。继承段只读、不进 `self.entries`（不参与分页与排除投影）。
+        if let Some(inherited) = self.inherited.clone() {
+            main_rows.push(self.inherited_bar(&inherited));
+            main_rows.extend(self.nav_rows(&inherited.entries, true, false, m.w, cx));
+            main_rows.push(fork_divider(inherited.at));
+        }
         main_rows.extend(status);
         if self.entries.len() > from {
-            main_rows.extend(self.nav_rows(&self.entries[from..], true, m.w, cx));
+            main_rows.extend(self.nav_rows(&self.entries[from..], true, true, m.w, cx));
         }
 
         // 抽屉里的全量正文。只有开着时才画 —— 不然每次重绘都要解析整段历史。
         let drawer_rows: Vec<AnyElement> = if self.nav.drawer_open {
-            self.nav_rows(&self.entries, false, m.w, cx)
+            self.nav_rows(&self.entries, false, false, m.w, cx)
         } else {
             vec![]
         };
@@ -8150,7 +8218,9 @@ impl Desktop {
                     // 的最后一步，不能被底下的东西抢焦点。遮罩只盖聊天区，四栏仍在（D4）。
                     .children(self.delivery_overlay(window, cx))
                     // Desk-A2（#81）窄态：点一块看完整明细（demo 方案 B 的浮层）。
-                    .children(self.tool_detail_overlay(cx)),
+                    .children(self.tool_detail_overlay(cx))
+                    // Desk fork：从某次调用开分支的确认面板（居中弹窗，盖在最上面）。
+                    .children(self.fork_overlay(cx)),
             )
             // Desk-A5（#84）：范围摘要行（demo 的「范围先行」）。常驻一行；
             // 点开才是三段归属（这一轮 / 跑完之后 / 后台常驻 / 排队输入）。
@@ -9789,6 +9859,9 @@ impl Desktop {
         &self,
         slice: &[Entry],
         with_round: bool,
+        // `live` = 这一片是不是**当前会话正在流的**那一段。继承段（父会话到分叉点为止）
+        // 传 `false`：卡照样按轮收，但当前轮的实时卡 / `live_tools` 不能插进别人的历史里。
+        live: bool,
         pane_w: f32,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -9801,10 +9874,13 @@ impl Desktop {
         //   以前收场就退回「每个结果一张小卡」，A2 在历史上等于不存在）
         // 当前轮里已经落成结果 entry 的调用由卡接管（`timeline_owns`），历史卡里
         // 也把仍在 `live_tools` 里的 callId 剔掉 —— 同一次调用不画两遍。
-        let live_ids: std::collections::HashSet<&str> =
-            self.live_tools.iter().map(|run| run.id.as_str()).collect();
+        let live_ids: std::collections::HashSet<&str> = if live {
+            self.live_tools.iter().map(|run| run.id.as_str()).collect()
+        } else {
+            std::collections::HashSet::new()
+        };
         // 当前轮的卡挂在本切片最后一条 pi.user 上（窗口没切到它时退回尾部）。
-        let live_at = (with_round && !self.live_tools.is_empty())
+        let live_at = (with_round && live && !self.live_tools.is_empty())
             .then(|| {
                 slice
                     .iter()
@@ -9837,7 +9913,7 @@ impl Desktop {
         }
         // 切片里没有提问时 `live_at` 是 None：历史卡还能靠下标定位，
         // 当前轮这张只能挂在尾部（`live_pending` 兜底）。
-        let mut live_pending = with_round && !self.live_tools.is_empty();
+        let mut live_pending = with_round && live && !self.live_tools.is_empty();
         let mut out: Vec<AnyElement> = Vec::new();
         for (index, e) in slice.iter().enumerate() {
             // 空正文的气泡不画 —— 引擎对「有 entry 没内容」会给空串/null，
@@ -11011,22 +11087,49 @@ impl Desktop {
     /// 成功后重拉列表（新分支要出现在分支视图里）+ 选中新会话 + 切盘上那只眼，
     /// 跟「新建盘面建完就进去」一套。失败弹引擎 `{error}` 原文。
     fn fork_session(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.fork_session_at(id, None, None, cx);
+    }
+
+    /// Desk fork：从 `entry`（`None` = 最后一条）开一条新分支，成功后**直接进去**。
+    ///
+    /// 用户拍板（2026-12-18）：入口在工具卡的铭牌 / 摘要卡卡头，面板是居中弹窗，
+    /// 落点就是这条 —— 分叉完选中新会话（force=true）+ 重拉列表，不等第二下。
+    ///
+    /// 失败原样弹引擎的话：会话在跑 → `409 session is busy; fork after it settles`；
+    /// 分叉点不存在 → 404。客户端不重试、不改写（`EngineError` 的 `retryable` 早判过）。
+    fn fork_session_at(
+        &mut self,
+        id: i64,
+        entry: Option<i64>,
+        name: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(engine) = self.engine.clone() else {
             return;
         };
-        log::info!("新建分支：从 #{id} 最后一条分叉");
+        log::info!(
+            "新建分支：从 #{id} {} 分叉（名字 {:?}）",
+            entry.map(|e| format!("#{e}"))
+                .unwrap_or_else(|| "最后一条".into()),
+            name
+        );
         self.run_engine(
             cx,
             &format!("新建分支没成：{id}"),
             &format!("新建分支任务挂了：{id}"),
             async move {
-                let forked = engine.fork(id, None, None).await?;
+                let forked = engine.fork(id, entry, name.as_deref()).await?;
                 let _ = engine.set_selection(Some(forked.id)).await;
                 Ok(forked)
             },
             move |this, forked, cx| {
+                this.fork_at = None;
+                let at_text = forked
+                    .at_id()
+                    .map(|at| format!("#{at}"))
+                    .unwrap_or_else(|| "最后一条".into());
                 this.notify(
-                    format!("已新建分支 · 从 #{id} 最后一条分叉"),
+                    format!("已新建分支 · 从 {at_text} 分叉"),
                     NoticeKind::Info,
                     cx,
                 );
@@ -11034,6 +11137,11 @@ impl Desktop {
                 // 然后直接进去（force=true，万一点之前正好选着它也要重新载入）。
                 this.reload_sessions(None, cx);
                 this.choose_session(forked.id, cx);
+                // 继承段直接按「已知父子」拉（新会话还没进 `self.sessions`，
+                // 走列表查父会查空 → 分支会话看起来是空的）。
+                if let (Some(parent), Some(at)) = (Some(id), forked.at_id()) {
+                    this.load_inherited_from(parent, at, cx);
+                }
                 // 分支视图**开着**时直接把根换到父会话；关着时记一笔一次性提示，
                 // 等用户点「⑂ 分支」再用 —— 那时 `self.selected` 已经是新叉，
                 // 拿它当根只会显示「还没有分支」（新叉自己没子）。
@@ -11045,6 +11153,143 @@ impl Desktop {
             },
             Self::notify_engine_failure,
         );
+    }
+
+    /// Desk fork：给某次**已经有结果**的调用开分叉面板（铭牌上的「⑂ 分叉」）。
+    ///
+    /// 还在跑的调用没有结果 entry：入口不画（`tool_fork_chip` 只在 `run.entry` 有值时出），
+    /// 这里再兜一次 —— 引擎也只在会话空闲时才让分叉（409）。
+    fn ask_fork(&mut self, run: &crate::live::ToolRun, cx: &mut Context<Self>) {
+        let Some(current) = self.selected else { return };
+        let Some(entry) = run.entry else {
+            self.notify(
+                "这次调用还没有结果，等它跑完再分叉",
+                NoticeKind::Info,
+                cx,
+            );
+            return;
+        };
+        let session_name = |this: &Self, id: i64| {
+            this.sessions
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| s.name.clone())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| format!("会话 {id}"))
+        };
+        // 分叉点属于**哪条会话**：本会话自己的 entry → 本会话；
+        // 继承段（父会话到分叉点为止）里的 entry → 父会话（从同一个点再开一条兄弟分支）。
+        let in_own = self
+            .entries
+            .iter()
+            .any(|e| e.id.as_i64() == Some(entry));
+        let inherited_owner = (!in_own).then(|| {
+            self.inherited
+                .as_ref()
+                .filter(|inh| inh.entries.iter().any(|e| e.id.as_i64() == Some(entry)))
+                .map(|inh| inh.parent)
+        }).flatten();
+        let owner = inherited_owner.unwrap_or(current);
+        let from = session_name(self, owner);
+        self.fork_at = Some(ForkPoint {
+            session: owner,
+            entry,
+            tool: run.name.clone(),
+            from,
+        });
+        log::info!(
+            "分叉面板：从 #{owner} 的 entry #{entry}（{}，{}）",
+            run.name,
+            if inherited_owner.is_some() { "继承段" } else { "本会话" }
+        );
+        cx.notify();
+    }
+
+    /// 关掉分叉面板（遮罩 / 取消 / ✕ 都走这里，状态只有一个出口）。
+    fn close_fork(&mut self, cx: &mut Context<Self>) {
+        if self.fork_at.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// 面板上的「开分支」：分叉点与默认名都定好了，直接发。
+    fn do_fork(&mut self, cx: &mut Context<Self>) {
+        let Some(point) = self.fork_at.clone() else { return };
+        self.fork_at = None;
+        self.fork_session_at(point.session, Some(point.entry), Some(point.name()), cx);
+    }
+
+    /// Desk fork：拉一条分支会话的**继承段**（父会话 `id <= at` 的 entry）。
+    ///
+    /// 引擎 0.1.50 不返回子会话的父链历史（`entries: []`），这一段只能客户端拼：
+    /// 拉父会话（一页 1000，引擎上限）→ 截到分叉点（含它）→ 老的在前。
+    /// **只读展示**：不并进 `self.entries`、不参与分页与排除投影。
+    /// 拉不到就留空（日志一行），不把「没拉到的」画成「空的历史」。
+    fn load_inherited(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(session) = self.sessions.iter().find(|s| s.id == id) else {
+            return;
+        };
+        let Some(parent) = session.parent.clone() else {
+            return;
+        };
+        let Some(at) = parent.at.as_ref().and_then(|at| match at {
+            serde_json::Value::Number(n) => n.as_i64(),
+            serde_json::Value::String(s) => s.parse().ok(),
+            _ => None,
+        }) else {
+            log::warn!("会话 {id} 有 parent 但没有分叉点，继承段跳过");
+            return;
+        };
+        self.load_inherited_from(parent.id, at, cx);
+    }
+
+    /// 已知「子 ← 父 @ at」时直接拉继承段（分叉刚回来的那条路 —— 那时新会话还没进
+    /// `self.sessions`，靠列表查父会查空）。
+    fn load_inherited_from(&mut self, parent_id: i64, at: i64, cx: &mut Context<Self>) {
+        let Some(engine) = self.engine.clone() else { return };
+        let Some(handle) = crate::TOKIO.get().cloned() else { return };
+        let name = self
+            .sessions
+            .iter()
+            .find(|s| s.id == parent_id)
+            .map(|s| s.name.clone())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| format!("会话 {parent_id}"));
+        self.inherited_gen = self.inherited_gen.wrapping_add(1);
+        let generation = self.inherited_gen;
+        cx.spawn(async move |this, cx| {
+            let page = handle
+                .spawn(async move { engine.entries_page(parent_id, Some(1000), None).await })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // 已经切走 / 又分了一次叉：迟到的回包不认。
+                if this.inherited_gen != generation {
+                    return;
+                }
+                match page {
+                    Ok(Ok(page)) => {
+                        let entries = crate::history::inherited_upto(&page.items, at);
+                        log::info!(
+                            "继承段：父会话 {} 的 {} 条（截到 #{}，共 {} 条）",
+                            parent_id,
+                            page.items.len(),
+                            at,
+                            entries.len()
+                        );
+                        this.inherited = Some(Inherited {
+                            parent: parent_id,
+                            at,
+                            name,
+                            entries,
+                        });
+                        cx.notify();
+                    }
+                    Ok(Err(e)) => log::warn!("继承段没拉到（父会话 {}）：{e}", parent_id),
+                    Err(e) => log::warn!("继承段任务挂了（父会话 {}）：{e}", parent_id),
+                }
+            });
+        })
+        .detach();
     }
 
     /// 未读数红点。0 条就返回 `None`（别画个「0」在那儿）。
@@ -11419,6 +11664,18 @@ impl Desktop {
                             }),
                     )
                     .child(div().flex_1())
+                    // Desk fork：整轮的分叉入口（分叉点 = 本轮最后一个落了结果的调用）。
+                    // 与铭牌上那颗同一套；窄态不出（那里点整卡就是展开 / 浮层）。
+                    .children(if narrow {
+                        None
+                    } else {
+                        groups
+                            .iter()
+                            .rev()
+                            .map(|g| &g.run)
+                            .find(|run| run.entry.is_some())
+                            .and_then(|run| self.tool_fork_chip(run, cx))
+                    })
                     .child(
                         div()
                             .flex_none()
@@ -11557,6 +11814,309 @@ impl Desktop {
                     .child("最新输出按提交节奏长 · 失败原因带诊断码")
                     .child(div().flex_1())
                     .child("点卡片展开时间轴"),
+            )
+            .into_any_element()
+    }
+
+    /// Desk fork：确认面板（demo 的「① 居中弹窗」）。
+    ///
+    /// 只写**已经知道的事实**：分叉点 entry、从哪条会话、带上到这里的上下文。
+    /// 名字是默认名（`父会话 · 从 <工具> 分叉`），不做输入框 —— 改名有现成的会话重命名。
+    fn fork_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let point = self.fork_at.as_ref()?;
+        let kv = |label: &str, value: String| {
+            div()
+                .flex()
+                .gap(t().d(10.))
+                .text_size(t().fs(10.))
+                .font_family(crate::board_art::mono())
+                .child(
+                    div()
+                        .flex_none()
+                        .w(t().d(52.))
+                        .text_color(rgb(t().p.muted))
+                        .child(label.to_string()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(t().d(0.))
+                        .text_color(rgb(t().p.text_2))
+                        .child(value),
+                )
+        };
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(hsla(0., 0., 0., 0.26))
+                .id(ElementId::Name("fork-scrim".into()))
+                .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.close_fork(cx)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w(relative(0.9))
+                        .max_w(t().d(520.))
+                        .rounded(t().r(12.))
+                        .border_1()
+                        .border_color(rgb(t().p.line))
+                        .bg(rgb(t().p.panel))
+                        .overflow_hidden()
+                        .shadow(vec![
+                            BoxShadow::new(t().d(0.), t().d(18.), hsla(0., 0., 0., 0.24))
+                                .blur_radius(t().d(50.)),
+                        ])
+                        // 点面板本身不关（遮罩才关）
+                        .id(ElementId::Name("fork-panel".into()))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(t().d(8.))
+                                .px(t().d(14.))
+                                .pt(t().d(12.))
+                                .pb(t().d(6.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_size(t().fs(14.))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .child("⑂ 从这次调用开分支"),
+                                )
+                                .child(
+                                    div()
+                                        .id(ElementId::Name("fork-close".into()))
+                                        .flex_none()
+                                        .cursor_pointer()
+                                        .text_size(t().fs(13.))
+                                        .text_color(rgb(t().p.muted))
+                                        .hover(|el| el.text_color(rgb(t().p.text)))
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                            this.close_fork(cx)
+                                        }))
+                                        .child("✕"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .mx(t().d(14.))
+                                .p(t().d(10.))
+                                .rounded(t().r(8.))
+                                .border_1()
+                                .border_color(rgb(t().p.line_soft))
+                                .bg(rgb(t().p.panel_alt))
+                                .flex()
+                                .flex_col()
+                                .gap(t().d(3.))
+                                .child(kv(
+                                    "分叉点",
+                                    format!(
+                                        "#{} · 本轮 {} 之后",
+                                        point.entry,
+                                        if point.tool.trim().is_empty() {
+                                            "调用".to_string()
+                                        } else {
+                                            point.tool.clone()
+                                        }
+                                    ),
+                                ))
+                                .child(kv("从", point.from.clone()))
+                                .child(kv(
+                                    "会带上",
+                                    "这段对话到分叉点为止的全部上下文".to_string(),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .px(t().d(14.))
+                                .pt(t().d(10.))
+                                .text_size(t().fs(10.))
+                                .text_color(rgb(t().p.muted))
+                                .child("新分支的名字"),
+                        )
+                        .child(
+                            div()
+                                .mx(t().d(14.))
+                                .mt(t().d(4.))
+                                .px(t().d(9.))
+                                .py(t().d(7.))
+                                .rounded(t().r(7.))
+                                .border_1()
+                                .border_color(rgb(t().p.line))
+                                .text_size(t().fs(12.5))
+                                .child(point.name()),
+                        )
+                        .child(
+                            div()
+                                .px(t().d(14.))
+                                .pt(t().d(8.))
+                                .pb(t().d(4.))
+                                .text_size(t().fs(11.))
+                                .text_color(rgb(t().p.muted))
+                                .child(
+                                    "分叉出去是一条独立会话：这边接着聊不受影响，那边从这条往下走。",
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap(t().d(8.))
+                                .px(t().d(14.))
+                                .py(t().d(10.))
+                                .mt(t().d(6.))
+                                .border_t_1()
+                                .border_color(rgb(t().p.line_soft))
+                                .child(
+                                    div()
+                                        .id(ElementId::Name("fork-cancel".into()))
+                                        .px(t().d(13.))
+                                        .py(t().d(6.))
+                                        .rounded(t().r(7.))
+                                        .border_1()
+                                        .border_color(rgb(t().p.line))
+                                        .text_size(t().fs(12.5))
+                                        .text_color(rgb(t().p.text_2))
+                                        .cursor_pointer()
+                                        .hover(|el| el.bg(rgb(t().p.hover)))
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                            this.close_fork(cx)
+                                        }))
+                                        .child("取消"),
+                                )
+                                .child(
+                                    div()
+                                        .id(ElementId::Name("fork-go".into()))
+                                        .px(t().d(13.))
+                                        .py(t().d(6.))
+                                        .rounded(t().r(7.))
+                                        .bg(rgb(t().p.accent))
+                                        .text_size(t().fs(12.5))
+                                        .text_color(rgb(t().p.on_accent))
+                                        .cursor_pointer()
+                                        .hover(|el| el.bg(rgb(t().p.accent_hover)))
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                            this.do_fork(cx)
+                                        }))
+                                        .child("开分支"),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Desk fork：铭牌上的「⑂ 分叉」——**只有落了结果的调用才有**（还在跑的没有分叉点）。
+    ///
+    /// 用户拍板入口方案 B（时间轴每块铭牌一颗），所以这颗按钮常显淡色、hover 变强调色：
+    /// hover 才出在真机上等于「发现不了」，而且窄态没有 hover、触屏也没有。
+    /// 点它 = 开确认面板（`ask_fork`），**不展开 / 不折叠**这块（`stop_propagation`）。
+    fn tool_fork_chip(
+        &self,
+        run: &crate::live::ToolRun,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        run.entry?;
+        let key = run.id.clone();
+        Some(
+            div()
+                .id(ElementId::Name(format!("tool-fork-{key}").into()))
+                .flex_none()
+                .ml(t().d(4.))
+                .px(t().d(5.))
+                .py(t().d(1.))
+                .rounded(t().r(4.))
+                .border_1()
+                .border_color(rgb(t().p.line))
+                .bg(rgb(t().p.panel))
+                .font_family(crate::board_art::mono())
+                .text_size(t().fs(8.))
+                .text_color(rgb(t().p.muted))
+                .cursor_pointer()
+                .hover(|el| {
+                    el.bg(rgb(t().p.accent_soft))
+                        .border_color(rgb(t().p.accent))
+                        .text_color(rgb(t().p.accent_fg))
+                })
+                .tooltip({
+                    let tip = "从这次调用开分支（之后的对话从这条起）";
+                    move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+                    }
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                    // 这颗按钮在「点整块 = 展开/收起」的热区里，必须拦住冒泡，
+                    // 否则点一下分叉顺带把正文展开了。
+                    cx.stop_propagation();
+                    if let Some(run) = this
+                        .live_tools
+                        .iter()
+                        .chain(std::iter::empty())
+                        .find(|r| r.id == key)
+                        .cloned()
+                    {
+                        this.ask_fork(&run, cx);
+                        return;
+                    }
+                    // 历史里的调用：从结果 entry 反推同一份形状，再开面板。
+                    // 继承段（父会话的历史）也要找 —— 那里点分叉 = 从同一个点再开一条兄弟。
+                    let mut found = crate::live::history_runs(&this.entries)
+                        .into_iter()
+                        .find(|r| r.id == key);
+                    if found.is_none()
+                        && let Some(inh) = &this.inherited
+                    {
+                        found = crate::live::history_runs(&inh.entries)
+                            .into_iter()
+                            .find(|r| r.id == key);
+                    }
+                    if let Some(run) = found {
+                        this.ask_fork(&run, cx);
+                    }
+                }))
+                .child("⑂ 分叉")
+                .into_any_element(),
+        )
+    }
+
+    /// Desk fork：分支会话顶上那条「分叉自 …」（demo 第三屏的绿色细条）。
+    fn inherited_bar(&self, inherited: &Inherited) -> AnyElement {
+        div()
+            .mx(t().d(18.))
+            .mb(t().d(10.))
+            .px(t().d(10.))
+            .py(t().d(6.))
+            .rounded(t().r(8.))
+            .border_1()
+            .border_color(rgb(t().p.line_soft))
+            .bg(rgb(t().p.accent_soft))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(t().d(8.))
+            .font_family(crate::board_art::mono())
+            .text_size(t().fs(10.))
+            .text_color(rgb(t().p.accent_fg))
+            .child("分叉自")
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(inherited.name.clone()),
+            )
+            .child(format!("#{}", inherited.at))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(t().fs(9.5))
+                    .text_color(rgb(t().p.muted))
+                    .child(format!("继承 {} 条 · 来自主线", inherited.entries.len())),
             )
             .into_any_element()
     }
@@ -12119,6 +12679,9 @@ impl Desktop {
                                 .child(run.id.clone()),
                         )
                     })
+                    // Desk fork：这颗铭牌的「⑂ 分叉」（入口方案 B）。只有落了结果的调用才出，
+                    // 窄态不出 —— 那里点整块已经被「看明细」占了，塞第二颗按钮会点错。
+                    .children((!narrow).then(|| self.tool_fork_chip(run, cx)).flatten())
                     // 窄态：告诉人这块能点（demo B 的「看明细」）。
                     .when(narrow, |el| {
                         el.child(
@@ -13016,6 +13579,30 @@ fn tool_clock(run: &crate::live::ToolRun) -> String {
         Some(time) => time.format("%H:%M:%S").to_string(),
         None => "--:--:--".to_string(),
     }
+}
+
+/// Desk fork：继承段与本分支之间的那条分割线（demo 第三屏的「分叉点」）。
+fn fork_divider(at: i64) -> AnyElement {
+    div()
+        .mx(t().d(18.))
+        .my(t().d(10.))
+        .flex()
+        .items_center()
+        .gap(t().d(8.))
+        .font_family(crate::board_art::mono())
+        .text_size(t().fs(9.5))
+        .text_color(rgb(t().p.muted))
+        .child(div().flex_1().h(gpui::px(1.)).bg(rgb(t().p.line)))
+        .child(
+            div()
+                .flex_none()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(t().p.text_2))
+                .child("分叉点"),
+        )
+        .child(div().flex_none().child(format!("#{at} · 从这条之后是新分支")))
+        .child(div().flex_1().h(gpui::px(1.)).bg(rgb(t().p.line)))
+        .into_any_element()
 }
 
 fn tool_tone_color(tone: crate::tool_ui::Tone) -> u32 {

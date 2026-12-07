@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>NousDesk · Agent 对齐 A1–A10 拍板 demo 索引</title>
+<style>
+  :root { --ink:#1c1f23; --mut:#6b7076; --line:#e7eaee; --accent:#07a152; --bg:#fbfcfd; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.6 -apple-system,"Inter","Noto Sans CJK SC",sans-serif; color:var(--ink); background:var(--bg); }
+  .wrap { max-width:860px; margin:0 auto; padding:40px 24px 72px; }
+  h1 { font-size:20px; margin:0 0 4px; letter-spacing:-.01em; }
+  .sub { color:var(--mut); margin:0 0 28px; font-size:13px; }
+  .row { display:flex; gap:14px; align-items:baseline; padding:13px 2px; border-bottom:1px solid var(--line); }
+  .tag { flex:none; width:96px; font-weight:650; font-size:13px; }
+  .tag b { color:var(--accent); }
+  .body { flex:1; min-width:0; }
+  .title { font-size:13.5px; }
+  .pick { color:var(--mut); font-size:12px; margin-top:2px; }
+  .pick b { color:var(--ink); }
+  a.open { flex:none; font-size:12px; color:#fff; background:var(--accent); padding:4px 11px; border-radius:6px; text-decoration:none; white-space:nowrap; }
+  a.open:hover { filter:brightness(1.08); }
+  .none { color:var(--mut); font-size:12.5px; flex:none; }
+  code { background:#f1f3f5; padding:1px 5px; border-radius:4px; font-size:12px; }
+  .note { margin:30px 0 0; padding:14px 16px; background:#fff; border:1px solid var(--line); border-radius:10px; color:var(--mut); font-size:12.5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Agent 对齐 A1–A10 · 你拍板选的 demo</h1>
+  <p class="sub">点右边「打开」即在新标签打开对应 demo（本机 <code>/opt/NousDesk/demo/</code>）。带 ★ 的是多方案里你最终敲定的那套。</p>
+
+  <div class="row"><div class="tag">A1 <b>#80</b></div><div class="body"><div class="title">会话实时状态机</div><div class="pick">纯协议/状态层，无外观 demo —— 看 <code>wire.md</code> / <code>真机验收-checklist.md</code> A1 段。</div></div><div class="none">无外观 demo</div></div>
+
+  <div class="row"><div class="tag">A2 <b>#81</b></div><div class="body"><div class="title">工具时间线与嵌套树</div><div class="pick">★ 选了 <b>方案 12</b>「05 聚合卡 ↔ 11 时间轴」</div></div><a class="open" href="file:///opt/NousDesk/demo/desk-a2-tools/preview.html">打开 demo</a></div>
+
+  <div class="row"><div class="tag">A3 <b>#82</b></div><div class="body"><div class="title">审批中心与 signal 投递</div><div class="pick">决定<b>不做</b>（数据层保留，不进待开发）。</div></div><div class="none">决定不做</div></div>
+
+  <div class="row"><div class="tag">A4 <b>#83</b></div><div class="body"><div class="title">忙时投递面板 + 本地发件箱</div><div class="pick">★ 十方案里选了 <b>方案 07</b>「Ctrl K 投递面板」</div></div><a class="open" href="file:///opt/NousDesk/demo/desk-a4-inbox/preview.html">打开 demo</a></div>
+
+  <div class="row"><div class="tag">A5 <b>#84</b></div><div class="body"><div class="title">停止与后台任务控制</div><div class="pick">★ 选了 <b>方案 11</b>「缝合」（五态键 + 范围先行 + 失败壳 + 台账）</div></div><a class="open" href="file:///opt/NousDesk/demo/desk-a5-stop/preview.html">打开 demo</a></div>
+
+  <div class="row"><div class="tag">A6 <b>#85</b></div><div class="body"><div class="title">Reset / Handoff 与上下文边界</div><div class="pick">Reset / Handoff demo（后接 A6R 挑选式）</div></div><a class="open" href="file:///opt/NousDesk/demo/desk-a6-reset/preview.html">打开 demo</a></div>
+
+  <div class="row"><div class="tag">A6R <b>#92–95</b></div><div class="body"><div class="title">挑选式上下文管理（单删/勾选/灰化合并）</div><div class="pick">★ 十方案里选了 <b>方案 01</b>「目录勾选」</div></div><a class="open" href="file:///opt/NousDesk/demo/desk-a6r-selective/preview.html">打开 demo</a></div>
+
+  <div class="row"><div class="tag">A7 <b>#86</b></div><div class="body"><div class="title">压缩卡 + /compact</div><div class="pick">★ 选了 <b>方案 20</b>（底部圆角卡）；2.0 交互版同方案</div></div><a class="open" href="file:///opt/NousDesk/demo/desk-a7-compaction/preview-interactive.html">打开 2.0 交互版</a></div>
+
+  <div class="row"><div class="tag">A8 <b>#87</b></div><div class="body"><div class="title">Usage / 数据监控</div><div class="pick">数据/监控层，无独立外观 demo —— 真机走查见总对照页 A8 段。</div></div><div class="none">无独立 demo</div></div>
+
+  <div class="row"><div class="tag">A9 <b>#88</b></div><div class="body"><div class="title">扩展注册表</div><div class="pick">★ 选了「<b>参考</b>版（现状为尺，最小改动）」——v4 六案里取参考案</div></div><a class="open" href="file:///opt/NousDesk/demo/ext-registry/preview.html">打开 demo</a></div>
+
+  <div class="row"><div class="tag">A10 <b>#89</b></div><div class="body"><div class="title">历史/目录/搜索/导出/未读一致性</div><div class="pick">★ 十方案里选了 <b>#s01</b>（两行目录账本）</div></div><a class="open" href="file:///opt/NousDesk/demo/desk-a10-consistency/preview.html">打开 demo</a></div>
+
+  <div class="row"><div class="tag">A11 <b>#90</b></div><div class="body"><div class="title">断流重连（半项）</div><div class="pick">无外观 demo —— 总对照页 A11 段。</div></div><div class="none">无外观 demo</div></div>
+
+  <div class="row"><div class="tag" style="color:var(--accent)">总对照</div><div class="body"><div class="title">A1–A11 真机验收走查（可点、可勾通过/问题）</div><div class="pick">#97 · 按 <code>真机验收-checklist.md</code> 逐项</div></div><a class="open" href="file:///opt/NousDesk/demo/verify-walkthrough/preview.html">打开总对照</a></div>
+
+  <p class="note">说明：这些 demo 是"该长什么样"的静态/可点原型，不是真软件。真 desk 的行为按 <code>真机验收-checklist.md</code> 逐项验。A3 决定不做；A1/A8/A11 是协议/数据层，没有独立外观 demo。</p>
+</div>
+</body>
+</html>
