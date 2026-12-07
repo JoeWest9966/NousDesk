@@ -15,6 +15,12 @@
 //! 崩了留下半个文件」；会和用户偏好无关，跟 `recent.json` 同一个形状、同一个目录。
 //! 体积有上限（见下面三个常量），量级就是几十 KB。
 //!
+//! ## 库维度（Desk#105）
+//!
+//! 不同库的会话 id 会重复，裸 `id` 键会串库。盘上是**嵌套 map**：`{dbId: {id: Entry}}`，
+//! 内存里也是 `db → (id → Entry)`。`latest()` 只在**指定库**里找「最近编辑的那条」——
+//! 否则一启动就把别的库的草稿填进输入框（票面 `§9` 风险 3）。
+//!
 //! 判定逻辑（该不该存快照、该不该写盘、摘要/相对时间）全是**纯函数**，单测直接钉；
 //! 真实路径只在 `path()/load()/save()` 这三个门里出现，测试只碰 `temp_dir()`。
 
@@ -24,16 +30,16 @@ use std::time::Duration;
 
 const DIR: &str = "nousdesk";
 const FILE: &str = "drafts.json";
-/// 盘上的格式版本。以后要迁移（改字段形状）就认它 —— `recent.json` 是裸 map，
-/// 没有版本位，那种文件以后想迁移会很别扭。
-const VERSION: u64 = 1;
+/// 盘上的格式版本。`1` = 单库 `{v,sessions:{id:Entry}}`（或裸 `{id:Entry}`）；
+/// `2` = 带库维度 `{v:2,dbs:{db:{id:Entry}}}`。读到 `1` 会按 default 领养并写回。
+const VERSION: u64 = 2;
 
 /// 每个会话留几份快照。20 份 × 几百字 ≈ 一屏能翻完，也不会让文件长胖。
 const KEEP_SNAPS: usize = 20;
 /// 每个会话**快照总字节**上限。快照是「整段旧草稿」，按字节算才有意义
 /// （按条数算的话，20 条长粘贴能把文件顶到几 MB）。
 const SNAP_BYTES: usize = 64 * 1024;
-/// 最多记多少个会话。超出只留最近写过的（这台机器的使用痕迹，不是数据）。
+/// 最多记多少个会话（**每个库各算**）。超出只留最近写过的（这台机器的使用痕迹，不是数据）。
 const KEEP_SESSIONS: usize = 200;
 /// 输入框改动到这个间隔才写一次盘：每敲一个字就 `fs::write` 是白烧 SSD，
 /// 而彻底不写又会丢最后几个字 —— 400ms「节流 + 补尾」是两者的折中（同 `win_geom`）。
@@ -66,8 +72,8 @@ struct Entry {
 #[derive(serde::Deserialize, serde::Serialize)]
 struct File {
     v: u64,
-    /// 会话 id（字符串键，JSON 的键只能是字符串）→ 那一条。
-    sessions: std::collections::BTreeMap<String, EntryJson>,
+    /// 库 id → (会话 id → 那一条)。JSON 的键只能是字符串，所以两层都用 String。
+    dbs: std::collections::BTreeMap<String, std::collections::BTreeMap<String, EntryJson>>,
 }
 
 #[derive(serde::Deserialize, serde::Serialize, Default)]
@@ -80,6 +86,23 @@ struct EntryJson {
     snaps: Vec<SnapJson>,
 }
 
+impl EntryJson {
+    fn into_entry(self) -> Entry {
+        Entry {
+            draft: self.draft,
+            at: self.at,
+            snaps: self
+                .snaps
+                .into_iter()
+                .map(|s| Snap {
+                    text: s.text,
+                    at: s.at,
+                })
+                .collect(),
+        }
+    }
+}
+
 #[derive(serde::Deserialize, serde::Serialize)]
 struct SnapJson {
     #[serde(default)]
@@ -88,10 +111,10 @@ struct SnapJson {
     text: String,
 }
 
-/// 全部草稿。内存里就是一份 `HashMap`，落盘由调用方按 400ms 节流调 `save()`。
+/// 全部草稿。内存里是「库 → 会话 → 条目」。落盘由调用方按 400ms 节流调 `save()`。
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Store {
-    sessions: HashMap<i64, Entry>,
+    db: HashMap<String, HashMap<i64, Entry>>,
 }
 
 impl Store {
@@ -101,7 +124,7 @@ impl Store {
     }
 
     /// **任何失败都回空表**：没文件、没目录、写坏了 —— 草稿没了只是回到「没有这一层」，
-    /// 不能拦启动。
+    /// 不能拦启动。旧形状会在 [`Store::load_from`] 里迁移写回 v2。
     pub(crate) fn load() -> Self {
         Store::path()
             .map(|path| Store::load_from(&path))
@@ -114,56 +137,72 @@ impl Store {
         Ok(path)
     }
 
-    /// 这个会话的当前草稿。没有就是空串。
-    pub(crate) fn draft(&self, id: i64) -> &str {
-        self.sessions
-            .get(&id)
+    /// 某库某会话的当前草稿。没有就是空串。
+    pub(crate) fn draft(&self, db: &str, id: i64) -> &str {
+        self.db
+            .get(db)
+            .and_then(|m| m.get(&id))
             .map(|e| e.draft.as_str())
             .unwrap_or("")
     }
 
-    /// 这个会话的快照，**最新的在前**。
-    pub(crate) fn snaps(&self, id: i64) -> &[Snap] {
-        self.sessions
-            .get(&id)
+    /// 某库某会话的快照，**最新的在前**。
+    pub(crate) fn snaps(&self, db: &str, id: i64) -> &[Snap] {
+        self.db
+            .get(db)
+            .and_then(|m| m.get(&id))
             .map(|e| e.snaps.as_slice())
             .unwrap_or(&[])
     }
 
     /// 记一条当前草稿（`text` 空 = 这条会话没草稿了）。
-    pub(crate) fn set_draft(&mut self, id: i64, text: &str, at: u64) {
+    pub(crate) fn set_draft(&mut self, db: &str, id: i64, text: &str, at: u64) {
         if text.is_empty() {
             // 空草稿不单独留一条（除非还有快照要留着）。
-            if let Some(e) = self.sessions.get_mut(&id) {
+            let mut remove = false;
+            if let Some(e) = self.db.get_mut(db).and_then(|m| m.get_mut(&id)) {
                 e.draft.clear();
                 e.at = at;
-                if e.snaps.is_empty() {
-                    self.sessions.remove(&id);
+                remove = e.snaps.is_empty();
+            }
+            if remove {
+                if let Some(m) = self.db.get_mut(db) {
+                    m.remove(&id);
                 }
             }
             return;
         }
-        let entry = self.sessions.entry(id).or_default();
+        let entry = self
+            .db
+            .entry(db.to_string())
+            .or_default()
+            .entry(id)
+            .or_default();
         entry.draft.clear();
         entry.draft.push_str(text);
         entry.at = at;
-        self.trim_sessions();
+        self.trim_sessions(db);
     }
 
     /// 发出去 / 被代码清空之后：草稿没了，但**快照留着**（那不是「发出去了」）。
-    pub(crate) fn clear_draft(&mut self, id: i64, at: u64) {
-        self.set_draft(id, "", at);
+    pub(crate) fn clear_draft(&mut self, db: &str, id: i64, at: u64) {
+        self.set_draft(db, id, "", at);
     }
 
     /// 存一份快照。同一段文字连着存两次没意义（去重），再按条数 + 字节收一次。
-    pub(crate) fn push_snap(&mut self, id: i64, text: &str, at: u64) {
+    pub(crate) fn push_snap(&mut self, db: &str, id: i64, text: &str, at: u64) {
         if text.trim().is_empty() {
             return;
         }
-        if self.snaps(id).first().is_some_and(|s| s.text == text) {
+        if self.snaps(db, id).first().is_some_and(|s| s.text == text) {
             return;
         }
-        let entry = self.sessions.entry(id).or_default();
+        let entry = self
+            .db
+            .entry(db.to_string())
+            .or_default()
+            .entry(id)
+            .or_default();
         entry.snaps.insert(
             0,
             Snap {
@@ -180,33 +219,39 @@ impl Store {
             total += s.text.len();
             total <= SNAP_BYTES
         });
-        self.trim_sessions();
+        self.trim_sessions(db);
     }
 
-    /// 最近一次编辑过的那条草稿（启动时恢复它）。只认**非空**草稿。
-    /// 不另外记「上次打开哪个会话」—— 那是另一份状态，这里不发明（见 `decisions.md`）。
-    pub(crate) fn latest(&self) -> Option<(i64, &str)> {
-        self.sessions
+    /// 某库内「最近一次编辑过的那条草稿」（启动时恢复它）。只认**非空**草稿。
+    /// **只看这一个库**：否则一启动就把别的库的草稿填进输入框（串库）。
+    pub(crate) fn latest(&self, db: &str) -> Option<(i64, &str)> {
+        self.db
+            .get(db)?
             .iter()
             .filter(|(_, e)| !e.draft.is_empty())
             .max_by_key(|(_, e)| e.at)
             .map(|(id, e)| (*id, e.draft.as_str()))
     }
 
-    /// 会话数超上限就只留最近写过的。`retain` 之后还是可能略多，无所谓 —— 下一轮再收。
-    fn trim_sessions(&mut self) {
-        if self.sessions.len() <= KEEP_SESSIONS {
+    /// 某库的会话数超上限就只留最近写过的。`retain` 之后还是可能略多，无所谓 —— 下一轮再收。
+    fn trim_sessions(&mut self, db: &str) {
+        let Some(map) = self.db.get_mut(db) else {
+            return;
+        };
+        if map.len() <= KEEP_SESSIONS {
             return;
         }
-        let mut all: Vec<(i64, u64)> = self.sessions.iter().map(|(k, e)| (*k, e.at)).collect();
+        let mut all: Vec<(i64, u64)> = map.iter().map(|(k, e)| (*k, e.at)).collect();
         all.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
         all.truncate(KEEP_SESSIONS);
         let keep: std::collections::HashSet<i64> = all.into_iter().map(|(id, _)| id).collect();
-        self.sessions.retain(|id, _| keep.contains(id));
+        map.retain(|id, _| keep.contains(id));
     }
 
     // ── 可测的两步（不碰真实路径）────────────────────────────────
 
+    /// 读文件。遇到旧形状（v1 `{v:1,sessions:{…}}` 或裸 `{id:{…}}`）会按 default 领养
+    /// 并原子写回 v2 —— 所以对旧文件有一次性迁移副作用；对新 / 坏文件无副作用。
     pub(crate) fn load_from(path: &Path) -> Self {
         let Ok(text) = std::fs::read_to_string(path) else {
             return Store::default();
@@ -215,72 +260,108 @@ impl Store {
             log::warn!("草稿文件不是 json，这次当没有：{}", path.display());
             return Store::default();
         };
-        // 认两种形状：带外壳的 `{"v":1,"sessions":{…}}`，和裸的 `{"<id>":{…}}`。
+        // 新形状：{"v":2,"dbs":{db:{id:Entry}}}。
+        if let Some(dbs) = root.get("dbs").and_then(|d| d.as_object()) {
+            let mut store = Store::default();
+            for (db, ids) in dbs {
+                let Some(ids) = ids.as_object() else {
+                    continue;
+                };
+                for (key, value) in ids {
+                    let Ok(id) = key.parse::<i64>() else {
+                        log::warn!("草稿里有个不认识的会话键「{key}」，跳过");
+                        continue;
+                    };
+                    // **逐条解析**：某一条坏了只丢那一条，不废整份。
+                    let entry = match serde_json::from_value::<EntryJson>(value.clone()) {
+                        Ok(entry) => entry,
+                        Err(e) => {
+                            log::warn!("库 {db} 会话 {id} 的草稿读不动，只丢这一条：{e}");
+                            continue;
+                        }
+                    };
+                    if entry.draft.is_empty() && entry.snaps.is_empty() {
+                        continue;
+                    }
+                    store
+                        .db
+                        .entry(db.clone())
+                        .or_default()
+                        .insert(id, entry.into_entry());
+                }
+            }
+            let dbs: Vec<String> = store.db.keys().cloned().collect();
+            for db in dbs {
+                store.trim_sessions(&db);
+            }
+            return store;
+        }
+        // 旧形状：带外壳 `{"v":1,"sessions":{…}}` 或裸 `{"<id>":{…}}` → default 领养。
         let raw = root.get("sessions").cloned().unwrap_or(root);
-        let Some(map) = raw.as_object() else {
-            return Store::default();
-        };
         let mut store = Store::default();
-        for (key, value) in map {
-            let Ok(id) = key.parse::<i64>() else {
-                log::warn!("草稿里有个不认识的会话键「{key}」，跳过");
-                continue;
-            };
-            // **逐条解析**：某一条坏了只丢那一条，不废整份（手改过、别的版本写过都可能）。
-            let entry = match serde_json::from_value::<EntryJson>(value.clone()) {
-                Ok(entry) => entry,
-                Err(e) => {
-                    log::warn!("会话 {id} 的草稿读不动，只丢这一条：{e}");
+        let db = crate::local_store::DEFAULT_DB;
+        if let Some(map) = raw.as_object() {
+            for (key, value) in map {
+                let Ok(id) = key.parse::<i64>() else {
+                    log::warn!("草稿里有个不认识的会话键「{key}」，跳过");
+                    continue;
+                };
+                let entry = match serde_json::from_value::<EntryJson>(value.clone()) {
+                    Ok(entry) => entry,
+                    Err(e) => {
+                        log::warn!("会话 {id} 的草稿读不动，只丢这一条：{e}");
+                        continue;
+                    }
+                };
+                if entry.draft.is_empty() && entry.snaps.is_empty() {
                     continue;
                 }
-            };
-            if entry.draft.is_empty() && entry.snaps.is_empty() {
-                continue;
+                store
+                    .db
+                    .entry(db.to_string())
+                    .or_default()
+                    .insert(id, entry.into_entry());
             }
-            store.sessions.insert(
-                id,
-                Entry {
-                    draft: entry.draft,
-                    at: entry.at,
-                    snaps: entry
-                        .snaps
-                        .into_iter()
-                        .map(|s| Snap {
-                            text: s.text,
-                            at: s.at,
-                        })
-                        .collect(),
-                },
-            );
         }
-        store.trim_sessions();
+        store.trim_sessions(db);
+        // **读旧 → 写新（原子 rename）**。写失败只 warn，下次再试（幂等）。
+        if let Err(e) = store.save_to(path) {
+            log::warn!("drafts.json 迁移写回失败（不影响草稿，下次再试）：{e}");
+        }
         store
     }
 
     pub(crate) fn save_to(&self, path: &Path) -> Result<(), String> {
         let mut file = File {
             v: VERSION,
-            sessions: std::collections::BTreeMap::new(),
+            dbs: std::collections::BTreeMap::new(),
         };
-        for (id, entry) in &self.sessions {
-            if entry.draft.is_empty() && entry.snaps.is_empty() {
-                continue;
+        for (db, sessions) in &self.db {
+            let mut per: std::collections::BTreeMap<String, EntryJson> =
+                std::collections::BTreeMap::new();
+            for (id, entry) in sessions {
+                if entry.draft.is_empty() && entry.snaps.is_empty() {
+                    continue;
+                }
+                per.insert(
+                    id.to_string(),
+                    EntryJson {
+                        at: entry.at,
+                        draft: entry.draft.clone(),
+                        snaps: entry
+                            .snaps
+                            .iter()
+                            .map(|s| SnapJson {
+                                at: s.at,
+                                text: s.text.clone(),
+                            })
+                            .collect(),
+                    },
+                );
             }
-            file.sessions.insert(
-                id.to_string(),
-                EntryJson {
-                    at: entry.at,
-                    draft: entry.draft.clone(),
-                    snaps: entry
-                        .snaps
-                        .iter()
-                        .map(|s| SnapJson {
-                            at: s.at,
-                            text: s.text.clone(),
-                        })
-                        .collect(),
-                },
-            );
+            if !per.is_empty() {
+                file.dbs.insert(db.clone(), per);
+            }
         }
         let text = serde_json::to_string(&file).map_err(|e| format!("序列化失败：{e}"))?;
         // **tmp + rename**：写一半崩了，盘上还是上一份完整的。这一步与 `outbox.rs`
@@ -329,28 +410,42 @@ fn common_prefix_len(a: &str, b: &str) -> usize {
     n
 }
 
-/// 一次采样：把「输入框现在是这样」记成这个会话的草稿，顺便判要不要留快照。
+/// 一次采样：把「输入框现在是这样」记成 `db` 库里这个会话的草稿，顺便判要不要留快照。
 /// 返回 `true` = 存了一份快照（调用方可以据此说一句话 / 重画面板）。
-pub(crate) fn sample(store: &mut Store, id: i64, before: &str, after: &str, at: u64) -> bool {
+pub(crate) fn sample(
+    store: &mut Store,
+    db: &str,
+    id: i64,
+    before: &str,
+    after: &str,
+    at: u64,
+) -> bool {
     let snap = should_snapshot(before, after);
     if snap {
-        store.push_snap(id, before, at);
+        store.push_snap(db, id, before, at);
     }
-    store.set_draft(id, after, at);
+    store.set_draft(db, id, after, at);
     snap
 }
 
-/// 切会话：把 `text`（输入框里那段，属于 `from`）存回**旧会话**，返回新会话该填回
-/// 输入框的文字。
+/// 切会话：把 `text`（输入框里那段，属于 `from`）存回 `db` 库的**旧会话**，返回新会话
+/// 该填回输入框的文字。
 ///
 /// 纯内存、不落盘 —— 写盘由调用方按 400ms 节流做。`from` 是 `None`（还没归过账）
 /// 时不存，这样「启动时恢复的那条草稿」不会被错记到别的会话头上。
 /// `from == to` 时也照存：那一段正属于它，写完 `filled` 就等于 `text`，输入框一个字不动。
-pub(crate) fn switch(store: &mut Store, from: Option<i64>, to: i64, text: &str, at: u64) -> String {
+pub(crate) fn switch(
+    store: &mut Store,
+    db: &str,
+    from: Option<i64>,
+    to: i64,
+    text: &str,
+    at: u64,
+) -> String {
     if let Some(from) = from {
-        store.set_draft(from, text, at);
+        store.set_draft(db, from, text, at);
     }
-    store.draft(to).to_string()
+    store.draft(db, to).to_string()
 }
 
 /// 快照在面板里那一行的摘要：跳过空行，取第一行有字的，把连续的空白压成一个空格
@@ -394,6 +489,8 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
+    const DB: &str = "default";
+
     fn tmp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "nousdesk-draft-store-{}-{name}",
@@ -413,21 +510,21 @@ mod tests {
     fn 存取往返_草稿和快照都在() {
         let path = tmp("roundtrip");
         let mut store = Store::default();
-        store.set_draft(2, "半句话", 1_700_000_000);
+        store.set_draft(DB, 2, "半句话", 1_700_000_000);
         // 按时间先后存：后存的就是更新的那一份（面板里排在最上面）。
-        store.push_snap(2, "更旧的一段", 1_700_000_010);
-        store.push_snap(2, "整段旧草稿", 1_700_000_050);
+        store.push_snap(DB, 2, "更旧的一段", 1_700_000_010);
+        store.push_snap(DB, 2, "整段旧草稿", 1_700_000_050);
         store.save_to(&path).unwrap();
 
         let back = Store::load_from(&path);
-        assert_eq!(back.draft(2), "半句话");
-        let snaps = back.snaps(2);
+        assert_eq!(back.draft(DB, 2), "半句话");
+        let snaps = back.snaps(DB, 2);
         assert_eq!(snaps.len(), 2);
         assert_eq!(snaps[0].text, "整段旧草稿", "最新的在前");
         assert_eq!(snaps[0].at, 1_700_000_050);
         assert_eq!(snaps[1].text, "更旧的一段");
-        assert_eq!(back.draft(999), "", "没有的会话回空串");
-        assert!(back.snaps(999).is_empty());
+        assert_eq!(back.draft(DB, 999), "", "没有的会话回空串");
+        assert!(back.snaps(DB, 999).is_empty());
     }
 
     /// 写完盘上只能是**完整的一份**：tmp 是中间物，不能留下来。
@@ -435,25 +532,25 @@ mod tests {
     fn 写盘之后不留_tmp() {
         let path = tmp("atomic");
         let mut store = Store::default();
-        store.set_draft(7, "x", 1);
+        store.set_draft(DB, 7, "x", 1);
         store.save_to(&path).unwrap();
         let tmp_file = path.with_extension("json.tmp");
         assert!(!tmp_file.exists(), "tmp 没被 rename 走");
         assert!(read(&path).contains("\"7\""));
         // 再写一次也不该炸（覆盖旧的那一份）。
-        store.set_draft(7, "y", 2);
+        store.set_draft(DB, 7, "y", 2);
         store.save_to(&path).unwrap();
-        assert_eq!(Store::load_from(&path).draft(7), "y");
+        assert_eq!(Store::load_from(&path).draft(DB, 7), "y");
     }
 
     #[test]
     fn 没文件或者写坏了都回空表() {
-        assert_eq!(Store::load_from(&tmp("missing")).draft(1), "");
+        assert_eq!(Store::load_from(&tmp("missing")).draft(DB, 1), "");
 
         let path = tmp("broken");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "{ 这不是 json").unwrap();
-        assert_eq!(Store::load_from(&path).draft(1), "");
+        assert_eq!(Store::load_from(&path).draft(DB, 1), "");
     }
 
     /// 混进一条坏数据不能把整份草稿废掉（手改过、别的版本写过都可能）。
@@ -461,6 +558,7 @@ mod tests {
     fn 坏掉的单条只丢那一条() {
         let path = tmp("mixed");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // 旧形状（v1）：会按 default 领养。
         std::fs::write(
             &path,
             r#"{"v":1,"sessions":{
@@ -472,10 +570,10 @@ mod tests {
         )
         .unwrap();
         let back = Store::load_from(&path);
-        assert_eq!(back.draft(14), "好的那条");
-        assert_eq!(back.draft(16), "另一条好的");
-        assert_eq!(back.snaps(16)[0].text, "旧");
-        assert_eq!(back.draft(15), "", "类型不对的那条丢掉");
+        assert_eq!(back.draft(DB, 14), "好的那条");
+        assert_eq!(back.draft(DB, 16), "另一条好的");
+        assert_eq!(back.snaps(DB, 16)[0].text, "旧");
+        assert_eq!(back.draft(DB, 15), "", "类型不对的那条丢掉");
     }
 
     // ── 上限 ──────────────────────────────────────────────────
@@ -484,9 +582,9 @@ mod tests {
     fn 快照按条数封顶_最新的留下() {
         let mut store = Store::default();
         for i in 0..(KEEP_SNAPS + 5) {
-            store.push_snap(3, &format!("第 {i} 份"), i as u64);
+            store.push_snap(DB, 3, &format!("第 {i} 份"), i as u64);
         }
-        let snaps = store.snaps(3);
+        let snaps = store.snaps(DB, 3);
         assert_eq!(snaps.len(), KEEP_SNAPS);
         assert_eq!(snaps[0].text, format!("第 {} 份", KEEP_SNAPS + 4));
         assert!(
@@ -500,32 +598,32 @@ mod tests {
         let mut store = Store::default();
         // 每份正好 SNAP_BYTES/2 字节：两份刚好装下，第三份就把最旧的挤掉。
         let chunk = "a".repeat(SNAP_BYTES / 2);
-        store.push_snap(4, &chunk, 1);
-        store.push_snap(4, &chunk, 2);
-        store.push_snap(4, &chunk, 3);
-        let total: usize = store.snaps(4).iter().map(|s| s.text.len()).sum();
+        store.push_snap(DB, 4, &chunk, 1);
+        store.push_snap(DB, 4, &chunk, 2);
+        store.push_snap(DB, 4, &chunk, 3);
+        let total: usize = store.snaps(DB, 4).iter().map(|s| s.text.len()).sum();
         assert!(total <= SNAP_BYTES, "总字节超了：{total}");
-        assert!(!store.snaps(4).is_empty(), "最新那份得留下");
+        assert!(!store.snaps(DB, 4).is_empty(), "最新那份得留下");
     }
 
     #[test]
     fn 同一段文字连着存两次只留一份() {
         let mut store = Store::default();
-        store.push_snap(5, "一样的", 1);
-        store.push_snap(5, "一样的", 2);
-        assert_eq!(store.snaps(5).len(), 1);
-        assert_eq!(store.snaps(5)[0].text, "一样的");
-        assert_eq!(store.snaps(5)[0].at, 1, "留的是第一次那份");
+        store.push_snap(DB, 5, "一样的", 1);
+        store.push_snap(DB, 5, "一样的", 2);
+        assert_eq!(store.snaps(DB, 5).len(), 1);
+        assert_eq!(store.snaps(DB, 5)[0].text, "一样的");
+        assert_eq!(store.snaps(DB, 5)[0].at, 1, "留的是第一次那份");
     }
 
     #[test]
     fn 会话数超上限只留最近的() {
         let mut store = Store::default();
         for i in 0..(KEEP_SESSIONS as i64 + 10) {
-            store.set_draft(i, "草稿", i as u64);
+            store.set_draft(DB, i, "草稿", i as u64);
         }
-        assert_eq!(store.draft(0), "", "最老的被挤掉");
-        assert_eq!(store.draft(KEEP_SESSIONS as i64 + 9), "草稿", "最新的还在");
+        assert_eq!(store.draft(DB, 0), "", "最老的被挤掉");
+        assert_eq!(store.draft(DB, KEEP_SESSIONS as i64 + 9), "草稿", "最新的还在");
     }
 
     // ── 快照判定（纯函数）──────────────────────────────────────
@@ -577,29 +675,29 @@ mod tests {
     #[test]
     fn 切会话_旧文本存回旧会话_新会话的草稿被捞出来() {
         let mut store = Store::default();
-        store.set_draft(1, "一号的半句话", 10);
-        let got = switch(&mut store, Some(9), 1, "在九号这边打的字", 20);
+        store.set_draft(DB, 1, "一号的半句话", 10);
+        let got = switch(&mut store, DB, Some(9), 1, "在九号这边打的字", 20);
         assert_eq!(got, "一号的半句话");
-        assert_eq!(store.draft(9), "在九号这边打的字");
-        assert_eq!(store.draft(1), "一号的半句话", "捞出来的那条不该被覆盖");
+        assert_eq!(store.draft(DB, 9), "在九号这边打的字");
+        assert_eq!(store.draft(DB, 1), "一号的半句话", "捞出来的那条不该被覆盖");
     }
 
     #[test]
     fn 切会话_还没归过账时不乱存() {
         let mut store = Store::default();
-        let got = switch(&mut store, None, 3, "启动时恢复的那段", 5);
+        let got = switch(&mut store, DB, None, 3, "启动时恢复的那段", 5);
         assert_eq!(got, "", "三号还没草稿");
-        assert_eq!(store.draft(3), "", "不能把它记到三号头上");
-        assert_eq!(store.latest(), None, "什么都没存");
+        assert_eq!(store.draft(DB, 3), "", "不能把它记到三号头上");
+        assert_eq!(store.latest(DB), None, "什么都没存");
     }
 
     #[test]
     fn 切到同一条会话_输入框那段照记一遍_返回的还是它自己() {
         let mut store = Store::default();
-        store.set_draft(2, "本来的", 1);
+        store.set_draft(DB, 2, "本来的", 1);
         // 输入框里现在是他刚改过的版本：同一条会话以输入框为准，不该被旧草稿顶掉。
-        assert_eq!(switch(&mut store, Some(2), 2, "改过的", 2), "改过的");
-        assert_eq!(store.draft(2), "改过的");
+        assert_eq!(switch(&mut store, DB, Some(2), 2, "改过的", 2), "改过的");
+        assert_eq!(store.draft(DB, 2), "改过的");
     }
 
     // ── 采样（快照 + 草稿一起）────────────────────────────────
@@ -607,24 +705,86 @@ mod tests {
     #[test]
     fn 采样_清空时留快照_接着打字不留() {
         let mut store = Store::default();
-        assert!(!super::sample(&mut store, 1, "帮我写", "帮我写周报", 10));
-        assert!(store.snaps(1).is_empty());
-        assert_eq!(store.draft(1), "帮我写周报");
+        assert!(!super::sample(&mut store, DB, 1, "帮我写", "帮我写周报", 10));
+        assert!(store.snaps(DB, 1).is_empty());
+        assert_eq!(store.draft(DB, 1), "帮我写周报");
 
-        assert!(super::sample(&mut store, 1, "帮我写周报", "", 11));
-        assert_eq!(store.snaps(1)[0].text, "帮我写周报", "存的是**旧**内容");
-        assert_eq!(store.snaps(1)[0].at, 11);
-        assert_eq!(store.draft(1), "");
+        assert!(super::sample(&mut store, DB, 1, "帮我写周报", "", 11));
+        assert_eq!(store.snaps(DB, 1)[0].text, "帮我写周报", "存的是**旧**内容");
+        assert_eq!(store.snaps(DB, 1)[0].at, 11);
+        assert_eq!(store.draft(DB, 1), "");
     }
 
     /// 启动时恢复「最近编辑过的那条」：只认非空草稿，按 `at` 取最新。
     #[test]
     fn 最近一条草稿() {
         let mut store = Store::default();
-        store.set_draft(1, "早的", 100);
-        store.set_draft(2, "晚的", 200);
-        store.set_draft(3, "", 300); // 刚清空的那条不算「有草稿」
-        assert_eq!(store.latest(), Some((2, "晚的")));
+        store.set_draft(DB, 1, "早的", 100);
+        store.set_draft(DB, 2, "晚的", 200);
+        store.set_draft(DB, 3, "", 300); // 刚清空的那条不算「有草稿」
+        assert_eq!(store.latest(DB), Some((2, "晚的")));
+    }
+
+    // ── 库维度（Desk#105）─────────────────────────────────────
+
+    /// **两库同 id 草稿不串**：同一个会话 id 在两个库各存各的草稿。
+    #[test]
+    fn 两库同id草稿不串() {
+        let path = tmp("two-dbs");
+        let mut store = Store::default();
+        store.set_draft("default", 5, "默认库的半句", 100);
+        store.set_draft("work", 5, "工作库的半句", 200);
+        store.save_to(&path).unwrap();
+
+        let back = Store::load_from(&path);
+        assert_eq!(back.draft("default", 5), "默认库的半句");
+        assert_eq!(back.draft("work", 5), "工作库的半句");
+    }
+
+    /// `latest()` 只看指定库：另一库更新的草稿不该被捞到本库头上。
+    #[test]
+    fn latest只在本库找() {
+        let mut store = Store::default();
+        store.set_draft("default", 1, "默认库旧的", 100);
+        store.set_draft("work", 2, "工作库更新的", 900);
+        assert_eq!(store.latest("default"), Some((1, "默认库旧的")));
+        assert_eq!(store.latest("work"), Some((2, "工作库更新的")));
+    }
+
+    /// **旧文件升级后原样可用**：v1 单库 → default 领养 + 写回 v2；重跑不重复。
+    #[test]
+    fn 旧单库迁移_default领养且幂等() {
+        let path = tmp("migrate");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"v":1,"sessions":{"14":{"at":10,"draft":"老草稿","snaps":[{"at":9,"text":"旧快照"}]}}}"#,
+        )
+        .unwrap();
+
+        let first = Store::load_from(&path);
+        assert_eq!(first.draft("default", 14), "老草稿");
+        assert_eq!(first.snaps("default", 14)[0].text, "旧快照");
+        // 盘上已是 v2。
+        let disk: serde_json::Value =
+            serde_json::from_str(&read(&path)).unwrap();
+        assert_eq!(disk["v"], 2);
+        assert_eq!(disk["dbs"]["default"]["14"]["draft"], "老草稿");
+
+        // 重跑幂等：内容不变、条数不重复。
+        let second = Store::load_from(&path);
+        assert_eq!(second.draft("default", 14), "老草稿");
+        assert_eq!(second.snaps("default", 14).len(), 1);
+    }
+
+    /// 裸 `{id:{…}}`（更老的形状，没外壳）也按 default 领养。
+    #[test]
+    fn 裸map迁移到default() {
+        let path = tmp("bare");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"7":{"at":5,"draft":"裸形状","snaps":[]}}"#).unwrap();
+        let back = Store::load_from(&path);
+        assert_eq!(back.draft("default", 7), "裸形状");
     }
 
     // ── 面板文案 ──────────────────────────────────────────────

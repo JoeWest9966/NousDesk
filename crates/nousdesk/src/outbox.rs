@@ -54,7 +54,10 @@ const FILE: &str = "outbox.json";
 ///
 /// Desk-A4（#83）：`2` = 条目多了忙时策略（`busy`）与 abort 策略（`abort`）。
 /// v1 的文件读进来按缺省策略（`queue` / `withdraw`），不升版本也能用。
-pub(crate) const VERSION: u64 = 2;
+///
+/// Desk#105：`3` = 条目多了 `db`（库维度）。v2 的文件读进来按 `default` 领养，
+/// 写回时升到 v3。`db` 有 `#[serde(default)]`，缺省就是 `default` —— 读旧格式不会吞消息。
+pub(crate) const VERSION: u64 = 3;
 
 /// 最多留多少条。离线一整天也就几十条，200 够用；再多说明出事了，得留个上限。
 pub(crate) const MAX_ITEMS: usize = 200;
@@ -138,6 +141,11 @@ impl AbortPolicy {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Item {
     pub id: String,
+    /// 这个会话属于哪个库（Desk#105）。不同库的会话 id 会重复，补发时要能认出
+    /// 这一条是往哪个库发的（路由归 #106，这里只把库记在条目里，别丢）。
+    /// v2 旧文件没有这个键 → 缺省 `default`（`#[serde(default)]`）。
+    #[serde(default = "default_db")]
+    pub db: String,
     pub session: i64,
     pub text: String,
     /// `requestId`：入队时生成一次，之后所有重发原样复用。
@@ -157,7 +165,10 @@ pub(crate) struct Item {
 
 impl Item {
     /// 带策略建一条（Desk-A4）：离线入队时用户选的忙时语义原样存下。
+    /// `db` = 这条属于哪个库（Desk#105）；现在恒为 `default`，但存下来以备 #106 路由。
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn with_policy(
+        db: &str,
         session: i64,
         text: &str,
         anchor: String,
@@ -167,6 +178,7 @@ impl Item {
     ) -> Self {
         Self {
             id: new_id(),
+            db: db.to_string(),
             session,
             text: text.to_string(),
             anchor,
@@ -226,6 +238,11 @@ pub(crate) fn ago(now: u64, created_at: u64) -> String {
 /// 和幂等锚长得一样会让人分不清哪个能换。
 pub(crate) fn new_id() -> String {
     format!("ob-{}-{}", crate::local_store::unique_nanos(), std::process::id())
+}
+
+/// 旧条目（v2 及以前）没有 `db` 键时用的缺省库。
+fn default_db() -> String {
+    crate::local_store::DEFAULT_DB.to_string()
 }
 
 // ── 队列 ─────────────────────────────────────────────────────────────
@@ -422,6 +439,14 @@ impl Outbox {
             log::warn!("outbox.json 里有 {dropped} 条读不动，只丢了这几条");
         }
         out.sort();
+        // 旧版本（v1 无策略 / v2 无 db）→ 一次性迁移写回新版（原子 rename）。
+        // 只对**更旧**的版本写回：v > VERSION（将来格式）只读不写，免得把不认识的字段抹掉。
+        // 幂等：写回后 v == VERSION，下次不再进来。
+        if v < VERSION {
+            if let Err(e) = out.save_to(path) {
+                log::warn!("outbox.json 迁移写回失败（不影响队列，下次再试）：{e}");
+            }
+        }
         out
     }
 
@@ -926,8 +951,13 @@ mod tests {
     }
 
     fn item(session: i64, text: &str, at: u64) -> Item {
+        item_in("default", session, text, at)
+    }
+
+    fn item_in(db: &str, session: i64, text: &str, at: u64) -> Item {
         Item {
             id: super::new_id(),
+            db: db.to_string(),
             session,
             text: text.to_string(),
             anchor: format!("desk-{}-1", at),
@@ -1252,11 +1282,64 @@ mod tests {
     /// `Item::with_policy` 用当下时钟、次数从 0 起（第一次真正发出去才算一次尝试）。
     #[test]
     fn 新建条目() {
-        let one = Item::with_policy(7, "喂", "desk-1-1".into(), 42, BusyPolicy::Queue, AbortPolicy::Withdraw);
+        let one = Item::with_policy("default", 7, "喂", "desk-1-1".into(), 42, BusyPolicy::Queue, AbortPolicy::Withdraw);
         assert_eq!(one.session, 7);
+        assert_eq!(one.db, "default", "库维度落进条目");
         assert_eq!(one.created_at, 42);
         assert_eq!(one.attempts, 0);
         assert_eq!(one.chars(), 1);
         assert!(!one.id.is_empty());
+    }
+
+    /// **两库同 id 会话不串**（Desk#105）：同一个 session id 在两个库各存一条，
+    /// 往返后 `db` 原样分清。
+    #[test]
+    fn 两库同id不串() {
+        let path = tmp("two-dbs");
+        let mut out = Outbox::default();
+        out.enqueue(item_in("default", 5, "默认库的一条", 100));
+        out.enqueue(item_in("work", 5, "工作库的一条", 200));
+        out.save_to(&path).unwrap();
+
+        let back = Outbox::load_from(&path);
+        assert_eq!(back.len(), 2);
+        let by_db: std::collections::HashMap<&str, &str> = back
+            .items()
+            .iter()
+            .map(|i| (i.db.as_str(), i.text.as_str()))
+            .collect();
+        assert_eq!(by_db.get("default").copied(), Some("默认库的一条"));
+        assert_eq!(by_db.get("work").copied(), Some("工作库的一条"));
+    }
+
+    /// **v2 → v3 迁移**：旧文件（无 `db`）读进来按 `default` 领养，写回升到 v3；
+    /// 重跑幂等（不重复条目）。
+    #[test]
+    fn v2_旧文件按default领养并写回v3() {
+        let path = tmp("v2migrate");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"v":2,"items":[
+                {"id":"a","session":2,"text":"旧的一条","anchor":"desk-1-1","created_at":1,"attempts":0,"busy":"queue","abort":"withdraw"},
+                {"id":"b","session":3,"text":"另一条旧的","anchor":"desk-3-3","created_at":2,"attempts":1}
+            ]}"#,
+        )
+        .unwrap();
+
+        let back = Outbox::load_from(&path);
+        assert_eq!(back.len(), 2);
+        for item in back.items() {
+            assert_eq!(item.db, "default", "旧条目按 default 领养");
+        }
+        // 盘上已是 v3。
+        let disk: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(disk["v"], 3);
+        assert_eq!(disk["items"][0]["db"], "default");
+
+        // 重跑幂等：条数不重复。
+        let again = Outbox::load_from(&path);
+        assert_eq!(again.len(), 2);
     }
 }
