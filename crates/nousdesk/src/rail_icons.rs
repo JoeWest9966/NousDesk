@@ -1,4 +1,4 @@
-//! 最左列窄图标条（rail）的 6 个入口图标。
+//! 最左列窄图标条（rail）的 7 个入口图标。
 //!
 //! 来源：`demo/rail-icons-cyber/preview.html`，按用户给的「组号-序号」原话取：
 //! 聊天 01–13 / 模板 02–01 / 触发器 03–18 / 资源 04–03 / 元素 04–28 / 数据 06–01。
@@ -11,7 +11,7 @@
 //! 改图标只改这个文件：每个常量是一份 24×24 的完整 SVG，**别动 viewBox**，
 //! 也别忘了 `currentColor`（写成固定色 = 换主题不跟着变）。
 
-/// 6 个入口图标。`svg()` 给的是完整 SVG 源码。
+/// 7 个入口图标。`svg()` 给的是完整 SVG 源码。
 #[derive(Clone, Copy)]
 pub(crate) enum RailIcon {
     /// 聊天：机器人侧脸 + 侧插口（01–13）
@@ -26,6 +26,9 @@ pub(crate) enum RailIcon {
     Elements,
     /// 数据：数据库圆柱（06–01）
     Data,
+    /// 服务器：双层机箱 + 两颗灯（Desk#102 的第七项，**没有旧编号** ——
+    /// 旧面板只有六个块，这一枚是新的）
+    Servers,
 }
 
 impl RailIcon {
@@ -37,6 +40,7 @@ impl RailIcon {
             Self::Resources => RESOURCES,
             Self::Elements => ELEMENTS,
             Self::Data => DATA,
+            Self::Servers => SERVERS,
         }
     }
 }
@@ -53,20 +57,24 @@ const ELEMENTS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" 
 
 const DATA: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.4c4.6 0 8.2 1.3 8.2 3s-3.6 3-8.2 3-8.2-1.3-8.2-3 3.6-3 8.2-3Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.8 6.4v11.2c0 1.7 3.6 3 8.2 3s8.2-1.3 8.2-3V6.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.8 12c0 1.7 3.6 3 8.2 3s8.2-1.3 8.2-3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 
+/// 第七枚：服务器（两面机箱，跟资源页那台机架长得不一样 —— 一样就认不出是新入口）。
+const SERVERS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.4" y="5.4" width="17.2" height="6.2" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="3.4" y="12.4" width="17.2" height="6.2" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="6.9" cy="8.5" r="0.95" fill="currentColor"/><circle cx="6.9" cy="15.5" r="0.95" fill="currentColor"/><path d="M10.6 8.5h6.4M10.6 15.5h6.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/></svg>"##;
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const ALL: [(&str, RailIcon); 6] = [
+    const ALL: [(&str, RailIcon); 7] = [
         ("chats", RailIcon::Chats),
         ("templates", RailIcon::Templates),
         ("triggers", RailIcon::Triggers),
         ("resources", RailIcon::Resources),
         ("elements", RailIcon::Elements),
         ("data", RailIcon::Data),
+        ("servers", RailIcon::Servers),
     ];
 
-    /// 六份都得是能直接喂给 `Icon::data` 的完整 SVG。
+    /// 七份都得是能直接喂给 `Icon::data` 的完整 SVG。
     #[test]
     fn every_icon_is_a_self_contained_svg() {
         for (name, icon) in ALL {
@@ -85,7 +93,7 @@ mod tests {
         }
     }
 
-    /// 6 个入口各有一份，别复制粘贴成同一个。
+    /// 7 个入口各有一份，别复制粘贴成同一个。
     #[test]
     fn icons_are_distinct() {
         let mut seen: Vec<&[u8]> = Vec::new();

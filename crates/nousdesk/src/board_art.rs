@@ -147,6 +147,8 @@ pub(crate) fn pane_width(win_w: f32, tab: crate::app::Tab) -> f32 {
     crate::app::Tab::Data => t.rail_w + 214.,
     // 元素库：图标条 + 左清单（262），右栏自己撑满。
     crate::app::Tab::Elements => t.rail_w + 262.,
+    // 服务器页：左栏（服务器列表 280）在页内，盘面不放这儿 —— 只算到图标条。
+    crate::app::Tab::Servers => t.rail_w,
     };
     (win_w - left).max(1.)
 }

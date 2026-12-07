@@ -2380,6 +2380,19 @@ impl Desktop {
         let next = Config { host, token: self.conn.token.clone() };
         match next.save() {
             Ok(path) => {
+                // Desk#102：这台就是注册表里当前那台 —— 地址跟着改，
+                // 否则 `desktop.toml` 与 `servers.json` 会各说各的（两个「当前地址」）。
+                if let Some(id) = self.registry.active.clone() {
+                    let now = crate::local_store::now_secs();
+                    if self
+                        .registry
+                        .update(&id, None, Some(&next.host), now)
+                        .is_ok()
+                        && let Err(e) = crate::servers::save(&self.registry)
+                    {
+                        log::warn!("servers.json 没写下去：{e}");
+                    }
+                }
                 self.conn = next;
                 self.settings_msg = Some((format!("已写入 {}", path.display()), false));
                 self.connect(cx);

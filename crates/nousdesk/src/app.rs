@@ -230,6 +230,9 @@ pub(crate) enum Tab {
     Resources,
     /// 元素库：组 / 包（方案 01：两段清单 + 右栏详情）。一份 JSON 一个元素。
     Elements,
+    /// 服务器：多服务器卡组（Desk#102 · A 叠层）。**本地页** —— 不受能力门约束，
+    /// 一台都没连上时它正是「去加一台」的地方。
+    Servers,
 }
 
 /// 轻提示的性质：成功绿 / 失败红。
@@ -772,6 +775,11 @@ pub struct Desktop {
     ///
     /// 不叫 `cfg` —— 那个名字已经被 `config_panel` 的界面状态占了。
     pub(crate) conn: Config,
+    /// 多服务器注册表（Desk#102 §2.1）：`servers.json` 的唯一运行期副本。
+    /// **token 不在里面** —— 每台一份 0600 文件，见 `servers.rs`。
+    pub(crate) registry: crate::servers::Registry,
+    /// 服务器页的界面状态（卡组 / 表单 / 每台探测结果）。
+    pub(crate) srv: crate::servers_page::State,
     pub(crate) host_input: Entity<InputState>,
     /// 配置里那一个引擎地址 —— 只用来显示，不存盘。
     pub(crate) engine_url: Option<String>,
@@ -1025,6 +1033,22 @@ impl Desktop {
         // 配置在这里同步读掉：设置页要立刻显示 host，不能等 tokio。
         // 读坏了也先拿默认值把窗口支起来，错误交给 connect() 报。
         let conn = Config::load().unwrap_or_default();
+        // 多服务器注册表（Desk#102 §2.1）：读不到就把错误摆到页面上，**不清空文件**。
+        // 首次启动把 `desktop.toml` 那一条收进来（反复启动不会重复建：id 由 host 派生）。
+        let (registry, registry_error) = match crate::servers::Registry::load() {
+            Ok(mut reg) => {
+                let migrated = reg.migrate_from_config(&conn, crate::local_store::now_secs());
+                if migrated.created.is_some()
+                    && let Err(e) = crate::servers::save(&reg)
+                {
+                    log::warn!("servers.json 没写下去：{e}");
+                }
+                (reg, None)
+            }
+            Err(e) => (crate::servers::Registry::default(), Some(e)),
+        };
+        let mut srv = crate::servers_page::State::new(window, cx);
+        srv.error = registry_error;
         let host_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("http://127.0.0.1:4790")
@@ -1370,6 +1394,14 @@ impl Desktop {
                 }
                 // `tab` 也要放进来：`/` 面板用它补全（`commands::Palette::complete`）。
                 // 不放进来 Tab 会被 GPUI 当焦点遍历键吃掉，面板还开着、输入框已经失焦。
+                // 服务器页：← → 换卡、Esc 收表单/确认（纯本地键位，不归输入框）。
+                let handled = weak
+                    .update(app, |this, cx| this.srv_key(key, window, cx))
+                    .unwrap_or(false);
+                if handled {
+                    app.stop_propagation();
+                    return;
+                }
                 if !matches!(key, "up" | "down" | "enter" | "escape" | "tab") {
                     return;
                 }
@@ -1889,6 +1921,8 @@ impl Desktop {
             editor: crate::editor::EditorState::new(),
             notice: NoticeState::default(),
             conn,
+            registry,
+            srv,
             host_input,
             engine_url: None,
             caps: None,
@@ -1978,6 +2012,8 @@ impl Desktop {
                 Tab::Resources
             } else if open_at_start == "elements" {
                 Tab::Elements
+            } else if open_at_start == "servers" {
+                Tab::Servers
             } else {
                 Tab::Chats
             },
@@ -2098,6 +2134,21 @@ impl Desktop {
         self.connect(cx);
     }
 
+    /// 当前那一台的地址 + token。**唯一的取值处**：`connect()` 与设置页都调它。
+    ///
+    /// 注册表里一台都没有（老用户第一次打开 / 配置文件读坏了）时退回
+    /// `desktop.toml` 那一条 —— 别让「注册表还没建起来」变成「什么都连不上」。
+    pub(crate) fn active_config(&self) -> Config {
+        match self.registry.active_record() {
+            Some(rec) => Config {
+                host: rec.host.clone(),
+                // 每台一份 token 文件优先；文件没写才退回配置里那个（迁移期 / 老用户）。
+                token: crate::servers::read_token(&rec.id).or_else(|| self.conn.token.clone()),
+            },
+            None => self.conn.clone(),
+        }
+    }
+
     /// 连引擎。启动走一次；「重新连接」和设置页保存后也走这里。
     ///
     /// 只做「连上 + 重拉数据」，不碰轮询（见上）。
@@ -2123,10 +2174,35 @@ impl Desktop {
         self.plugin_toggle_flying = None;
         cx.notify();
 
-        let cfg = self.conn.clone();
+        // Desk#102：连的是**注册表里当前那台**（没有记录才退回 `desktop.toml`）。
+        // `conn` 跟着换，设置页显示 / 保存的也是这一台 —— 不维护第二个「当前地址」。
+        let cfg = self.active_config();
+        self.conn = cfg.clone();
         let recent = self.recent.clone();
+        let active = self.registry.active.clone();
+        let probe_cfg = cfg.clone();
         cx.spawn(async move |this, cx| {
             let handle = crate::TOKIO.get().cloned();
+            // 探测与拉数据并行：探测只回答「这台现在什么样」，失败也照实记下来。
+            let probed = match handle.clone() {
+                Some(h) => {
+                    let host = probe_cfg.host.clone();
+                    let token = probe_cfg.resolve_token();
+                    let contract = crate::capability::CLIENT_CONTRACT;
+                    h.spawn(async move {
+                        crate::servers_page::probe(&host, token.as_deref(), contract).await
+                    })
+                    .await
+                    .unwrap_or(crate::servers_page::Probe::Failed {
+                        kind: crate::servers_page::FailKind::Unreachable,
+                        detail: "探测任务挂了".into(),
+                    })
+                }
+                None => crate::servers_page::Probe::Failed {
+                    kind: crate::servers_page::FailKind::Unreachable,
+                    detail: "tokio 没起".into(),
+                },
+            };
             let outcome = match handle {
                 Some(h) => match h.spawn(load_engine(cfg, recent)).await {
                     Ok(Ok(v)) => Ok(v),
@@ -2138,6 +2214,12 @@ impl Desktop {
 
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
+                if let Some(id) = active.clone() {
+                    this.srv.probe.insert(id, probed.clone());
+                    if this.srv.testing.as_ref() == active.as_ref() {
+                        this.srv.testing = None;
+                    }
+                }
                 match outcome {
                     Ok((engine, sessions, device, url, caps, route_count, route_drift)) => {
                         this.engine = Some(engine);
@@ -2219,7 +2301,14 @@ impl Desktop {
                             }
                         }
                     }
-                    Err(e) => this.error = Some(e),
+                    Err(e) => {
+                        if let Some(id) = active.clone()
+                            && !matches!(probed, crate::servers_page::Probe::Ok { .. })
+                        {
+                            this.srv.probe.insert(id, probed.clone());
+                        }
+                        this.error = Some(e);
+                    }
                 }
                 cx.notify();
             });
@@ -6887,6 +6976,7 @@ impl Desktop {
                 cx,
             ))
             .child(self.tab_button(RailIcon::Data, Tab::Data, true, cx))
+            .child(self.tab_button(RailIcon::Servers, Tab::Servers, true, cx))
             .child(div().flex_1())
             .child(self.more_button(cx))
     }
@@ -6944,6 +7034,7 @@ impl Desktop {
             Tab::Resources => "tab-resources",
             Tab::Elements => "tab-elements",
             Tab::Data => "tab-data",
+            Tab::Servers => "tab-servers",
         };
         div()
             .id(ElementId::Name(id.into()))
@@ -13881,6 +13972,8 @@ impl Render for Desktop {
                 Tab::Resources => crate::resources::render(self, cx, narrow_tree).into_any_element(),
                 // 元素库自带两栏（清单 / 详情），自己画完全宽。
                 Tab::Elements => crate::elements::render(self, cx).into_any_element(),
+                // 服务器页自带栏（列表 + 卡组 + 详情条），自己画完全宽。
+                Tab::Servers => crate::servers_page::render(self, window, cx).into_any_element(),
                 // 数据监控室是三列整页（拉片 / 六屏 / 时间线），自己画完全宽。
                 Tab::Data => self.render_data_console(cx).into_any_element(),
             }
@@ -13969,7 +14062,11 @@ impl Render for Desktop {
                 // **资源页 / 元素库也有自己的栏目**，跟模板页同理：这一格必须空着不挂，
                 // 否则那个空 `flex_1` 会把主栏挤成一半宽（坑.md 64；资源页漏过一次，
                 // 元素库第一次也漏了 —— 症状是右半屏一片灰，页面只剩 614px）。
-                (!matches!(self.tab, Tab::Templates | Tab::Resources | Tab::Elements) || page_open).then(|| {
+                (!matches!(
+                    self.tab,
+                    Tab::Templates | Tab::Resources | Tab::Elements | Tab::Servers
+                ) || page_open)
+                    .then(|| {
                     div()
                         .flex_1()
                         .min_w(t().d(0.))
