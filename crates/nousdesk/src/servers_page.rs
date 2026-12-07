@@ -461,7 +461,8 @@ impl Desktop {
                 this.srv.form_ok = ok;
                 cx.notify();
             });
-        });
+        })
+        .detach();
     }
 
     /// 「保存」。只有测通过才允许（按钮也灰着，这里是第二道闸）。
@@ -564,7 +565,8 @@ impl Desktop {
                 this.srv.probe.insert(id, got);
                 cx.notify();
             });
-        });
+        })
+        .detach();
     }
 
     /// 停用 / 启用。停用不发新请求、不删本地数据；启用后重新探。

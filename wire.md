@@ -1059,6 +1059,10 @@ GET  …/upstream/diff?name=&from=&to=  两个版本之间的文件级增删改�
 `{ at, machines: [{ name, user, port, ips: [{addr,label}], addr, note, tags }] }`。
 
 - 没有 `machine` 字段 = **本机**。名字要和创建请求里的 `machine` 对得上。
+- **Desk 怎么用**（Desk#102）：服务器页只拿它**数台数**（详情条「执行机器」那行），
+  以及等 Nous#172 §3 的投影落地后显示 `source` / `defaultCwd` / `privateKeyRef`。
+  机器 CRUD 一律走元素库 `element-ssh` 组，**Desk 不另建一份**。
+- 这条拿不到（404 / 老引擎）不是错：详情条就是「未设置执行机器」，不猜。
 
 ### GET /v1/fs/dirs?path=
 
