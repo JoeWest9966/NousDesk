@@ -12373,10 +12373,13 @@ impl Desktop {
             .or_else(|| crate::tool_ui::park_line(&run))
             .unwrap_or_else(|| "—".into());
         let clock = tool_clock(&run);
-        let kv = |label: &str, value: String| {
+        // 值一律画成**可选中**的 TextView（div().child("…") 是死的，拖不动）。
+        // 短值走行内代码（等宽、不换行），实参走代码块（原样保留换行）。
+        let kv_inline = |label: &str, value: String| {
             div()
                 .flex()
                 .gap(t().d(8.))
+                .items_start()
                 .text_size(t().fs(9.5))
                 .font_family(crate::board_art::mono())
                 .child(
@@ -12390,8 +12393,29 @@ impl Desktop {
                     div()
                         .flex_1()
                         .min_w(t().d(0.))
-                        .text_color(rgb(t().p.text_2))
-                        .child(value),
+                        .child(selectable_inline(&format!("kv-{label}"), &value)),
+                )
+        };
+        let kv_block = |label: &str, value: String| {
+            div()
+                .flex()
+                .gap(t().d(8.))
+                .items_start()
+                .child(
+                    div()
+                        .flex_none()
+                        .w(t().d(46.))
+                        .pt(t().d(2.))
+                        .text_size(t().fs(9.5))
+                        .font_family(crate::board_art::mono())
+                        .text_color(rgb(t().p.muted))
+                        .child(label.to_string()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(t().d(0.))
+                        .child(selectable_code(&format!("kv-{label}"), &value)),
                 )
         };
         Some(
@@ -12409,6 +12433,9 @@ impl Desktop {
                     this.tool_detail = None;
                     this.detail_bar_shown = false;
                     this.detail_bar_hot = false;
+                    // 关掉就到此为止：接着往下传会把这一下点到背后的工具卡上
+                    // （真机踩过：点遮罩，结果在聊天区点开了另一个工具条）。
+                    cx.stop_propagation();
                     cx.notify();
                 }))
                 .child(
@@ -12429,7 +12456,11 @@ impl Desktop {
                         ])
                         // 点面板本身不关（遮罩才关）
                         .id(ElementId::Name("tool-detail-panel".into()))
-                        .on_click(cx.listener(|_, _: &ClickEvent, _w, _cx| {}))
+                        .on_click(cx.listener(|_, _: &ClickEvent, _w, cx| {
+                            // 浮层里的点击在浮层里结束：不冒到遮罩（那会关窗），
+                            // 更不许穿到背后的工具卡（点一下浮层空白 = 开了另一条）。
+                            cx.stop_propagation();
+                        }))
                         .child(
                             div()
                                 .flex_none()
@@ -12521,10 +12552,10 @@ impl Desktop {
                                             cx.notify();
                                         }))
                                         .overflow_y_scroll()
-                                        .child(kv("开始", clock))
-                                .child(kv("调用", run.id.clone()))
-                                .child(kv("实参", args))
-                                .child(kv(
+                                        .child(kv_inline("开始", clock))
+                                .child(kv_inline("调用", run.id.clone()))
+                                .child(kv_block("实参", args))
+                                .child(kv_inline(
                                     "结果",
                                     format!(
                                         "{} · {}",
@@ -13680,6 +13711,17 @@ fn selectable(id: &str, text: &str, color: u32) -> TextView {
 /// 包成代码块：markdown 才不会把 `#`、`- `、`|` 这些当成标题/列表/表格去排版，
 /// 空白也原样保留。围栏长度跟着内容走（[`crate::export::fenced_code`]）——
 /// 那段纯逻辑搬去 export 了，导出工具输出用的也是同一个。
+/// 一行**可选中**的短值（放在 kv 右边）：行内代码的等宽 + 不换行，
+/// 但背后是 TextView —— 拖选、双击选词、Ctrl+C 跟正文里一样。
+fn selectable_inline(id: &str, text: &str) -> TextView {
+    // 值里本身有反引号时换成撇号：行内代码不能被自己的内容截断。
+    let body = format!("`{}`", text.replace('`', "'"));
+    TextView::markdown(ElementId::Name(format!("ti-{id}").into()), body)
+        .selectable(true)
+        .text_size(t().fs(9.5))
+        .text_color(rgb(t().p.text_2))
+}
+
 fn selectable_code(id: &str, text: &str) -> TextView {
     TextView::markdown(
         ElementId::Name(format!("tc-{id}").into()),
