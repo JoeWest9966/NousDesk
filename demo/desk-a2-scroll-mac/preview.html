@@ -1,0 +1,518 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Desk-A2 · 浮层滚动体验（苹果 overlay 路线）· 四套</title>
+<style>
+:root{
+  --sidebar:#2e2e2e; --sidebar-idle:#9a9a9a;
+  --list-bg:#f7f7f7; --chat-bg:#ededed; --panel:#ffffff; --panel-alt:#fafafa;
+  --bubble-me:#95ec69; --bubble-other:#ffffff;
+  --text:#1a1a1a; --text-2:#333333; --muted:#999999; --faint:#aaaaaa;
+  --line:#e6e6e6; --line-soft:#eeeeee; --hover:#f2f2f2; --selected:#d9d9d9;
+  --accent:#07c160; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
+  --danger:#d32f2f; --danger-soft:#fff1f0; --danger-fg:#c0392b; --ok:#079c50;
+  --code-bg:#f4f4f4;
+  --mono: ui-monospace,"DejaVu Sans Mono","Liberation Mono",Consolas,monospace;
+  --sans: -apple-system,"Inter","Noto Sans CJK SC","Source Han Sans SC",sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:#f2f3f5;color:var(--text);font:13px/1.55 var(--sans)}
+
+/* demo 顶栏 */
+.top{position:sticky;top:0;z-index:40;background:#fff;border-bottom:1px solid var(--line);
+     padding:10px 16px;display:flex;flex-wrap:wrap;gap:14px;align-items:center}
+.top .name{font-weight:650;font-size:13.5px;letter-spacing:-.01em}
+.top .name span{color:var(--muted);font-weight:400;margin-left:8px;font-size:12.5px}
+.grp{display:flex;align-items:center;gap:6px}
+.grp>label{font:500 9.5px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.btn{border:1px solid var(--line);background:#fff;color:var(--text-2);padding:4px 10px;border-radius:6px;
+     font:12px/1.4 var(--sans);cursor:pointer;white-space:nowrap}
+.btn:hover{background:var(--hover)}
+.btn.on{background:#1a1a1a;border-color:#1a1a1a;color:#fff}
+.why{width:100%;font-size:12.5px;color:var(--muted);line-height:1.65}
+.why b{color:var(--text)}
+.why .k{font:600 10px var(--mono);letter-spacing:.06em;color:var(--accent-fg)}
+
+/* 舞台 */
+.stage{padding:14px 16px 20px;overflow-x:auto}
+.app{display:flex;height:640px;border:1px solid #d9dade;border-radius:10px;overflow:hidden;
+     background:#fff;box-shadow:0 8px 28px rgba(0,0,0,.07);width:max-content}
+.rail{width:56px;flex:none;background:var(--sidebar);display:flex;flex-direction:column;align-items:center;padding:12px 0;gap:20px}
+.rail i{width:20px;height:20px;border-radius:5px;background:var(--sidebar-idle);opacity:.55}
+.rail i.on{background:#fff;opacity:.95}
+.rail .sp{flex:1}
+.list{width:253px;flex:none;background:var(--list-bg);border-right:1px solid var(--line);display:flex;flex-direction:column}
+.list .hd{padding:10px 12px;border-bottom:1px solid var(--line-soft);display:flex}
+.list .hd .sb{flex:1;height:26px;border-radius:6px;background:#fff;border:1px solid var(--line);
+              display:flex;align-items:center;padding:0 8px;color:var(--muted);font-size:12px}
+.list .rows{flex:1;overflow:hidden}
+.row{padding:9px 12px;display:flex;flex-direction:column;gap:3px;border-bottom:1px solid var(--line-soft)}
+.row.sel{background:var(--selected)}
+.row .t{display:flex;gap:8px;align-items:baseline}
+.row .n{font-size:13px;font-weight:500}
+.row .tm{margin-left:auto;font:10px var(--mono);color:var(--faint)}
+.row .p{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nav{width:240px;flex:none;background:#fff;border-right:1px solid var(--line)}
+.nav .hd{padding:11px 12px;border-bottom:1px solid var(--line-soft);font-size:12.5px;color:var(--text-2)}
+.nav .sub{padding:8px 12px;font:9.5px var(--mono);color:var(--faint);letter-spacing:.06em;text-transform:uppercase}
+.nav .it{padding:7px 12px;display:flex;gap:8px;font-size:12.5px;color:var(--text-2)}
+.nav .it .n{font:10px var(--mono);color:var(--faint);min-width:22px}
+.nav .it.sel{background:var(--hover)}
+.chat{display:flex;flex-direction:column;background:var(--chat-bg);border-left:1px solid var(--line);flex:none}
+.chat.w960{width:960px} .chat.w731{width:731px}
+.chat .chd{height:48px;flex:none;display:flex;align-items:center;gap:9px;padding:0 12px;
+           background:var(--list-bg);border-bottom:1px solid var(--line)}
+.chat .chd .ti{font-size:13.5px;font-weight:500}
+.chat .chd .me{font:10px var(--mono);color:var(--faint)}
+.chat .chd .rt{margin-left:auto;display:flex;gap:6px}
+.chat .chd .rt .b{border:1px solid var(--line);background:#fff;border-radius:6px;padding:3px 9px;font-size:12px;color:var(--text-2)}
+.chat .chd .rt .b.g{background:var(--accent-soft);border-color:var(--accent-soft);color:var(--accent-fg)}
+.chat .body{flex:1;overflow-y:auto;padding:14px 0 22px;display:flex;flex-direction:column}
+.bwrap{display:flex;padding:0 12px;margin-bottom:12px}
+.bwrap.me{justify-content:flex-end}
+.bubble{max-width:min(78%,640px);background:var(--bubble-other);border-radius:8px;padding:9px 12px;
+        font-size:13px;line-height:1.62}
+.bwrap.me .bubble{background:var(--bubble-me)}
+.bubble p{margin:6px 0}
+
+/* 时间轴 + 条（46px，实参只在浮层） */
+.tlbar{display:flex;align-items:center;gap:7px;border:1px solid var(--line);background:var(--panel);
+       padding:4px 8px;margin:0 12px 8px;font:8.5px var(--mono);color:var(--muted);flex-wrap:wrap}
+.tlbar .sq{width:5px;height:5px;background:var(--text)}
+.tlbar b{font:600 9px var(--mono);color:var(--text);letter-spacing:.06em;text-transform:uppercase}
+.tlbar .ex{margin-left:auto;border:1px solid var(--line);padding:3px 6px;font:8.5px var(--mono);cursor:pointer}
+.axis{margin:0 12px;position:relative;padding-left:72px}
+.axis .line{position:absolute;left:62px;top:2px;bottom:8px;width:1px;background:var(--faint)}
+.item{position:relative;margin-bottom:6px}
+.item .tm{position:absolute;left:0;width:52px;text-align:right;font:8.5px var(--mono);color:var(--muted);padding-top:13px;padding-right:4px}
+.item .dotw{position:absolute;left:62px;width:20px;display:flex;justify-content:center;padding-top:14px}
+.item .dot{width:7px;height:7px;border-radius:1px;flex:none}
+.item .plate{margin-left:14px;height:46px;border:1px solid var(--line);background:var(--panel);
+             display:flex;align-items:stretch;cursor:pointer;overflow:hidden}
+.item .plate:hover{border-color:var(--muted);background:var(--panel-alt)}
+.item .plate.bad{background:var(--danger-soft)}
+.item .seal{flex:none;width:26px;display:flex;align-items:center;justify-content:center;
+            font:8px var(--mono);color:#fff;letter-spacing:2px;writing-mode:vertical-rl;
+            text-orientation:mixed;overflow:hidden;background:#1a1a1a}
+.item .main{flex:1;min-width:0;padding:6px 10px;display:flex;flex-direction:column;justify-content:center;gap:1px}
+.item .main .l1{display:flex;align-items:baseline;gap:8px;min-width:0}
+.item .main .nm{font-size:11px;font-weight:600;white-space:nowrap;flex:none}
+.item .main .res{font:9.5px var(--mono);color:var(--text-2);overflow:hidden;text-overflow:ellipsis;
+                 white-space:nowrap;min-width:0;flex:1}
+.item .main .res.badres{color:var(--danger-fg)}
+.item .main .l2{font:9px/1.4 var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item .main .l2 .sep{color:var(--line-soft);padding:0 4px}
+.item .see{align-self:center;flex:none;font:7.5px var(--mono);color:var(--faint);letter-spacing:.06em;
+           padding:0 8px;white-space:nowrap}
+.item .plate:hover .see{color:var(--accent-fg)}
+
+/* ══ 浮层：整窗滚动 + 覆盖式滚动条（苹果 route）═══════════════════════ */
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.3);display:none;align-items:center;justify-content:center;z-index:60}
+.sheet.on{display:flex}
+.box{background:#fff;border-radius:12px;width:min(700px,94vw);height:min(620px,84vh);
+     display:flex;flex-direction:column;overflow:hidden;position:relative;
+     box-shadow:0 22px 60px rgba(0,0,0,.26);transition:box-shadow .25s ease}
+.hh{display:flex;align-items:center;gap:8px;padding:11px 14px;border-bottom:1px solid var(--line);flex:none}
+.hh .nm{font-size:13px;font-weight:650}
+.hh .cid{font:9px var(--mono);color:var(--faint)}
+.hh .x{margin-left:auto;cursor:pointer;color:var(--muted);font-size:13px;padding:0 4px}
+.hh .x:hover{color:var(--text)}
+/* 滚动容器：原生条完全藏掉，内容右缘留 18px 给覆盖条，不挤文字 */
+.scrollwrap{position:relative;flex:1;min-height:0;display:flex}
+.sc{flex:1;min-height:0;overflow-y:auto;scrollbar-width:none;-ms-overflow-style:none;
+    padding-right:18px;outline:none}
+.sc::-webkit-scrollbar{display:none}
+.bd{padding:12px 0 0 14px}
+.kv{display:grid;grid-template-columns:64px 1fr;gap:3px 10px;font:9.5px/1.65 var(--mono);color:var(--text-2)}
+.kv>span{color:var(--muted);font-size:8.5px;letter-spacing:.04em;text-transform:uppercase}
+.kv .arg{border:1px solid var(--line-soft);background:var(--code-bg);border-radius:4px;padding:4px 7px;
+         white-space:pre-wrap;word-break:break-all;color:var(--text);font-size:10px}
+.oh{display:flex;align-items:center;gap:8px;padding:12px 0 5px 14px;
+    font:9px var(--mono);color:var(--muted);letter-spacing:.06em;text-transform:uppercase}
+.oh .sp{flex:1}
+.oh .cnt{font-size:8.5px;color:var(--faint);text-transform:none;letter-spacing:0}
+.out{margin:0 0 0 14px;border:1px solid var(--line-soft);background:var(--code-bg);border-radius:6px;
+     padding:9px 12px;font:9.5px/1.6 var(--mono);color:var(--text-2);white-space:pre-wrap;word-break:break-all}
+.out .ln{color:var(--faint);user-select:none;padding-right:8px}
+.out.ctx{font-family:var(--sans);font-size:11px;line-height:1.7}
+.sibs{margin:0 0 16px 14px;border:1px solid var(--line-soft);border-radius:6px;overflow:hidden}
+.sibs .r{display:flex;align-items:center;gap:8px;padding:5px 9px;border-bottom:1px solid var(--line-soft);
+         font:9.5px var(--mono);color:var(--text-2)}
+.sibs .r:last-child{border-bottom:0}
+.sibs .r .t{color:var(--muted);font-size:8.5px;width:58px;flex:none}
+.sibs .r .n{font-weight:600;font-size:9px;text-transform:uppercase;width:38px;flex:none}
+.sibs .r .s{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sibs .r .d{color:var(--faint);font-size:8.5px;flex:none}
+.sibs .r.me{background:var(--accent-soft)}
+
+/* ── 滚动条骨架（四套共用）：覆盖式，宽热区 16px，胶囊在中间 ──────── */
+.bar{position:absolute;top:4px;bottom:4px;right:2px;width:16px;z-index:5;
+     opacity:0;transition:opacity .45s cubic-bezier(.2,.7,.3,1);touch-action:none}
+.bar.live{opacity:1}
+.bar .thumb{position:absolute;right:4px;width:8px;min-height:38px;border-radius:99px;
+            background:rgba(60,60,60,.42);
+            transition:width .16s ease,right .16s ease,background .16s ease,transform .16s ease}
+.bar:hover .thumb,.bar.drag .thumb{width:11px;right:2.5px;background:rgba(40,40,40,.66)}
+.bar .hint{position:absolute;right:22px;font:8.5px var(--mono);color:#fff;background:rgba(24,24,24,.86);
+           padding:2px 6px;border-radius:4px;white-space:nowrap;opacity:0;transition:opacity .18s ease;
+           pointer-events:none}
+.bar:hover .hint,.bar.drag .hint{opacity:1}
+/* 分段导航（C 用）：贴着滚动条左侧的 4 个段点 */
+.bar .segs{position:absolute;right:-2px;top:0;bottom:0;width:20px;pointer-events:none}
+.bar .segs b{position:absolute;right:0;width:6px;height:6px;border-radius:50%;background:rgba(0,0,0,.18);
+             transform:translateX(3px);cursor:pointer;pointer-events:auto;transition:background .16s ease,transform .16s ease}
+.bar .segs b:hover{background:var(--accent);transform:translateX(3px) scale(1.45)}
+.bar .segs b .lb{position:absolute;right:12px;top:-3px;font:8.5px var(--mono);color:var(--text-2);
+                 background:#fff;border:1px solid var(--line);border-radius:4px;padding:1px 5px;
+                 white-space:nowrap;opacity:0;pointer-events:none;transition:opacity .16s ease}
+.bar .segs b:hover .lb{opacity:1}
+/* B：拖动读数贴在滑块上 */
+.bar .read{position:absolute;right:22px;font:8.5px var(--mono);color:var(--text-2);background:#fff;
+           border:1px solid var(--line);border-radius:4px;padding:1px 6px;white-space:nowrap;
+           opacity:0;transition:opacity .16s ease;pointer-events:none}
+.bar.drag .read{opacity:1}
+/* D：到顶/到底的边缘光（弹窗内缘） */
+.box.edge-top{box-shadow:0 22px 60px rgba(0,0,0,.26), inset 0 2px 0 var(--accent)}
+.box.edge-bot{box-shadow:0 22px 60px rgba(0,0,0,.26), inset 0 -2px 0 var(--accent)}
+/* C：段落标记的背景带（很淡，只给「这里有分段」的暗示） */
+body.c3 .bar .segs{display:block}
+body.c1 .bar .segs,body.c2 .bar .segs,body.c4 .bar .segs{display:none}
+body.c1 .bar .read,body.c3 .bar .read,body.c4 .bar .read{display:none}
+body.c1 .bar .hint,body.c2 .bar .hint{display:none}
+
+.facts{margin:8px 16px 30px;border-top:1px dashed #d9dade;padding-top:12px;max-width:1100px;
+       font-size:12.5px;line-height:1.7;color:var(--text-2)}
+.facts .h{font:600 10px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
+.facts b{color:var(--text)}
+.facts code{font:11px var(--mono);background:#eef0f2;border-radius:3px;padding:0 4px}
+</style>
+</head>
+<body class="c1">
+
+<div class="top">
+  <div class="name">Desk-A2 <span>浮层滚动体验 · 苹果 overlay 路线 · 四套</span></div>
+  <div class="grp">
+    <label>方案</label>
+    <button class="btn on" data-c="c1">C1 苹果原生</button>
+    <button class="btn" data-c="c2">C2 + 拖动读数</button>
+    <button class="btn" data-c="c3">C3 + 段落跳转</button>
+    <button class="btn" data-c="c4">C4 + 边缘回弹光</button>
+  </div>
+  <div class="grp">
+    <label>聊天区</label>
+    <button class="btn on" data-w="960">960</button>
+    <button class="btn" data-w="731">731</button>
+  </div>
+  <div class="why">
+    <b>苹果的做法</b>（macOS overlay scroller / iOS）：默认<b>完全看不见</b>；一滚就淡入，停手约 1.2 秒淡出；
+    轨道透明、只有一条 8px 圆角胶囊；<b>拖动时加粗变深</b>；不占内容宽度（覆盖在右缘）。
+    四套全部以此为基础，差别只在「多给什么反馈」：
+    <span class="k">C1</span> 只有它本身；<span class="k">C2</span> 拖动时贴一条「213 行 · 46%」读数；
+    <span class="k">C3</span> 滚动条旁 4 个段点（提问 / 输出 / 回答 / 本轮其他）点一下跳过去；
+    <span class="k">C4</span> 滚到顶或底，弹窗内缘亮一道 2px 绿光（iOS 回弹的视觉替代）。
+  </div>
+</div>
+
+<div class="stage">
+  <div class="app">
+    <div class="rail"><i class="on"></i><i></i><i></i><div class="sp"></div><i></i></div>
+    <div class="list">
+      <div class="hd"><div class="sb">搜索</div></div>
+      <div class="rows">
+        <div class="row sel"><div class="t"><div class="n">test5</div><div class="tm">14:02</div></div>
+          <div class="p">dmesg 里有几处 AER 报错，帮我看看</div></div>
+        <div class="row"><div class="t"><div class="n">test5 · 从 bash 分叉</div><div class="tm">13:58</div></div>
+          <div class="p">⑂ 分叉自 test5 #139809</div></div>
+        <div class="row"><div class="t"><div class="n">testA2</div><div class="tm">昨天</div></div>
+          <div class="p">历史两轮工具卡</div></div>
+      </div>
+    </div>
+    <div class="nav">
+      <div class="hd">历史与目录</div>
+      <div class="sub">本轮 · 12 次调用</div>
+      <div class="it sel"><div class="n">01</div><div>dmesg 里有几处 AER 报错…</div></div>
+      <div class="it"><div class="n">02</div><div>把原始输出原样给我</div></div>
+      <div class="it"><div class="n">03</div><div>只留 AER 那几行</div></div>
+    </div>
+    <div class="chat w960" id="chat">
+      <div class="chd"><div class="ti">test5</div><div class="me">139651</div>
+        <div class="rt"><span class="b g">分支</span><span class="b">历史与目录</span></div></div>
+      <div class="body" id="body"></div>
+    </div>
+  </div>
+</div>
+
+<div class="sheet" id="sheet"><div class="box" id="box"></div></div>
+
+<div class="facts">
+  <div class="h">实情</div>
+  1. 滚动条是<b>覆盖式</b>的：内容右缘留 18px，条压在留白上，不挤文字；原生条全部藏掉。<br>
+  2. 键盘也接：<code>↑↓</code> / <code>PageUp/PageDown</code> / <code>Home/End</code> / <code>空格</code>（弹窗打开即聚焦）。<br>
+  3. 四套只是「反馈层」的差别，条本身同一套（C1 是底）；挑中哪套都不影响落地成本 —— 全是本地状态。
+</div>
+
+<script>
+const RUNS = [
+ {"seal":"BASH","name":"bash","res":"exit 0 · 1 行","bytes":"53 B","dur":"39 ms","tm":"12:08:56",
+  "call":"abcc48e53407","args":"dmesg | tail -80",
+  "out":"dmesg: read kernel buffer failed: 不允许的操作\n",
+  "ask":"用工具运行 dmesg | tail -80，把原始输出原样给我",
+  "after":"`dmesg` 在当前权限下读不到内核环形缓冲区。", "bad":false},
+ {"seal":"BASH","name":"bash","res":"exit 0 · 1 行","bytes":"11 B","dur":"15.1 s","tm":"12:29:47",
+  "call":"a023e1f5942a","args":"curl -sL --max-time 15 \"https://html.duckduckgo.com/html/?q=pi+durable\" | head -c 5000",
+  "out":"(no output)\n",
+  "ask":"你看下现在 pi durable 官方是什么版本了 出了哪些功能 你全网调查下",
+  "after":"先确认网络可达，再检索公开信息。", "bad":false},
+ {"seal":"BASH","name":"bash","res":"exit 0 · 1 行","bytes":"11 B","dur":"334 ms","tm":"12:29:48",
+  "call":"9f9bc03629ad","args":"curl -sL --max-time 15 \"https://www.google.com/search?q=pi+durable\" | head -c 5000",
+  "out":"(no output)\n",
+  "ask":"你看下现在 pi durable 官方是什么版本了 出了哪些功能 你全网调查下",
+  "after":"先确认网络可达，再检索公开信息。", "bad":false},
+ {"seal":"BASH","name":"bash","res":"exit 0 · 9 行","bytes":"4.9 KB","dur":"365 ms","tm":"12:29:48",
+  "call":"3b7e9ef20785","args":"curl -sL --max-time 15 \"https://www.bing.com/search?q=pi+durable\" | head -c 5000",
+  "out":"",
+  "ask":"你看下现在 pi durable 官方是什么版本了 出了哪些功能 你全网调查下",
+  "after":"搜到了几条社区讨论，官方仓库版本号还没拿到。", "bad":false},
+ {"seal":"BASH","name":"bash","res":"exit 0 · 10 行","bytes":"528 B","dur":"442 ms","tm":"12:29:52",
+  "call":"bd5d3a64d5d1","args":"curl -sL --max-time 15 \"https://api.github.com/repos/earendil-works/pi/releases/latest\"",
+  "out":"{\n  \"tag_name\": \"v0.9.50\",\n  \"name\": \"v0.9.50\",\n  \"published_at\": \"2026-12-06T09:12:00Z\",\n  \"assets\": 6\n}\n",
+  "ask":"你看下现在 pi durable 官方是什么版本了 出了哪些功能 你全网调查下",
+  "after":"官方 latest 是 v0.9.50（12 月 6 日），产物 6 个。", "bad":false},
+ {"seal":"BASH","name":"bash","res":"exit 0 · 10 行","bytes":"528 B","dur":"383 ms","tm":"12:29:52",
+  "call":"8a9c55f1f104","args":"journalctl -k --since \"1 hour ago\" | grep -c AER",
+  "out":"0\n",
+  "ask":"dmesg 里有几处 AER 报错，帮我看看是哪块 PCIe 在刷",
+  "after":"一小时里 dmesg 没有新的 AER 记录。", "bad":false}
+];
+
+// 真实的 Bing 页面输出太长，这里按 1:1 折行塞进 demo（内容与 test5 那次一致）
+function bingOut(){
+  const src = "<!DOCTYPE html><html dir=\"ltr\" lang=\"zh\" xml:lang=\"zh\" xmlns=\"http://www.w3.org/1999/xhtml\"><head><meta charset=\"utf-8\"><title>pi durable - 搜索</title><style>body{margin:0;font:14px/1.6 sans-serif}.b_algo{padding:12px 0;border-bottom:1px solid #eee}</style></head><body><div id=\"b_content\"><h1>pi durable</h1>";
+  const rows = [];
+  for (let i = 0; i < 40; i++) {
+    rows.push(`<div class="b_algo"><h2><a href="https://example.com/${i}">pi durable · 社区讨论 ${i + 1}</a></h2><p>Discussion about the durable runtime, session fork semantics, cron compaction and tool result budgets — result ${i + 1}. This block is intentionally long so the overlay scroller has something to do.</p></div>`);
+  }
+  return src + rows.join('\n') + "</div></body></html>\n";
+}
+
+function item(r, i){
+  return `
+  <div class="item">
+    <div class="tm">${r.tm}</div>
+    <div class="dotw"><span class="dot" style="background:${r.bad?'var(--danger)':'var(--ok)'}"></span></div>
+    <div class="plate ${r.bad?'bad':''}" data-run="${i}">
+      <div class="seal">${r.seal}</div>
+      <div class="main">
+        <div class="l1"><span class="nm">${r.name}</span><span class="res ${r.bad?'badres':''}">${r.res}</span></div>
+        <div class="l2">${r.bytes}<span class="sep">|</span>${r.dur}<span class="sep">|</span>${r.call}</div>
+      </div>
+      <div class="see">看明细</div>
+    </div>
+  </div>`;
+}
+
+function render(){
+  document.getElementById('body').innerHTML = `
+    <div class="bwrap me"><div class="bubble">dmesg 里有几处 AER 报错，帮我看看是哪块 PCIe 在刷，别贴全部输出</div></div>
+    <div class="tlbar"><span class="sq"></span><b>本轮执行</b><span>12 次调用 · 4 嵌套</span>
+      <span class="ex">收起成摘要卡</span></div>
+    <div class="axis"><div class="line"></div>${RUNS.map(item).join('')}</div>
+    <div class="bwrap"><div class="bubble">
+      <p>四块都是 <b>Corrected AER</b>，源头是 <code>0000:00:1c.0</code> 这条根端口下的 <code>00:00.0</code>，不是设备掉链。</p>
+      <p>先别动硬件：把 <code>/var/log/kern.log</code> 里 24 小时内的 AER 计数拉出来，超过 100 再谈换线。</p>
+    </div></div>`;
+  document.querySelectorAll('.plate').forEach(el=> el.onclick = ()=> openSheet(+el.dataset.run));
+}
+
+/* ══ 浮层：整窗滚动 + 覆盖式滚动条 ══════════════════════════════════ */
+let sc, bar, thumb, hint, read, segs;
+
+function openSheet(i){
+  const r = RUNS[i]; if(!r) return;
+  const out = r.bytes === '4.9 KB' ? bingOut() : r.out;
+  const lines = out.replace(/\n$/, '').split('\n');
+  const sibs = RUNS.map((x, k)=>{
+    if (k === i) return '';
+    return `<div class="r"><span class="t">${x.tm}</span><span class="n">${x.name}</span>
+      <span class="s">${x.res} · ${escapeHtml(x.args)}</span><span class="d">${x.dur}</span></div>`;
+  }).join('');
+
+  document.getElementById('box').innerHTML = `
+    <div class="hh"><span class="nm">${r.name}</span><span class="cid">${r.call}</span>
+      <span class="x" onclick="closeSheet()">✕</span></div>
+    <div class="scrollwrap"><div class="sc" id="sc" tabindex="0">
+      <div class="bd" id="sec-arg"><div class="kv">
+        <span>实参</span><div class="arg">${escapeHtml(r.args)}</div>
+        <span>结果</span><div>${r.res}</div>
+        <span>用量</span><div>${r.bytes} · ${r.dur} · ${lines.length} 行</div>
+      </div></div>
+      <div class="oh" id="sec-out"><span>输出</span><span class="sp"></span><span class="cnt">${lines.length} 行</span></div>
+      <pre class="out">${lines.map((l,k)=>`<span class="ln">${String(k+1).padStart(3,' ')}</span>${escapeHtml(l)}`).join('\n')}</pre>
+      <div class="oh" id="sec-ask"><span>这一条之前的提问</span><span class="sp"></span><span class="cnt">pi.user</span></div>
+      <div class="out ctx">${escapeHtml(r.ask || '（无）')}</div>
+      <div class="oh" id="sec-after"><span>这一条之后的回答</span><span class="sp"></span><span class="cnt">pi.assistant</span></div>
+      <div class="out ctx">${escapeHtml(r.after || '（无）')}</div>
+      <div class="oh" id="sec-sibs"><span>本轮其他调用</span><span class="sp"></span><span class="cnt">${RUNS.length-1} 次</span></div>
+      <div class="sibs">${sibs}</div>
+    </div>
+    <div class="bar" id="bar">
+      <div class="thumb" id="thumb"></div>
+      <div class="hint" id="hint"></div>
+      <div class="read" id="read"></div>
+      <div class="segs" id="segs">
+        <b style="top:8%" data-go="sec-arg"><span class="lb">实参</span></b>
+        <b style="top:26%" data-go="sec-out"><span class="lb">输出</span></b>
+        <b style="top:62%" data-go="sec-ask"><span class="lb">提问</span></b>
+        <b style="top:86%" data-go="sec-sibs"><span class="lb">本轮其他</span></b>
+      </div>
+    </div>
+    </div>`;
+  document.getElementById('sheet').classList.add('on');
+  wireScroller();
+  requestAnimationFrame(()=>{ sc.focus({preventScroll:true}); syncThumb(); });
+}
+
+function escapeHtml(t){ return t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function closeSheet(){ document.getElementById('sheet').classList.remove('on'); if (fadeTimer) clearTimeout(fadeTimer); }
+document.getElementById('sheet').addEventListener('click', e=>{ if(e.target.id==='sheet') closeSheet(); });
+
+/* ── 核心：苹果式 overlay 条 ─────────────────────────────────────── */
+let fadeTimer = null, dragging = false;
+
+function wireScroller(){
+  sc = document.getElementById('sc');
+  bar = document.getElementById('bar');
+  thumb = document.getElementById('thumb');
+  hint = document.getElementById('hint');
+  read = document.getElementById('read');
+  segs = document.getElementById('segs');
+  if (!sc || !bar) return;
+  sc.addEventListener('scroll', ()=>{ live(); syncThumb(); edgeGlow(); }, {passive:true});
+  bar.addEventListener('pointerenter', live);
+  bar.addEventListener('pointerleave', ()=>{ if(!dragging) scheduleFade(); });
+  sc.addEventListener('keydown', onKey);
+  thumb.addEventListener('pointerdown', startDrag);
+  bar.addEventListener('pointerdown', e=>{ if (e.target === thumb) return; jumpTo(e); });
+  segs.querySelectorAll('b').forEach(b=> b.addEventListener('click', ()=>{
+    const el = document.getElementById(b.dataset.go);
+    if (el) sc.scrollTo({top: el.offsetTop - 6, behavior: 'smooth'});
+  }));
+  syncThumb(); live(); scheduleFade();
+}
+
+function live(){
+  if (!bar) return;
+  bar.classList.add('live');
+  if (fadeTimer) clearTimeout(fadeTimer);
+  scheduleFade();
+}
+function scheduleFade(){
+  if (fadeTimer) clearTimeout(fadeTimer);
+  fadeTimer = setTimeout(()=>{ if (!dragging && !bar.matches(':hover')) bar.classList.remove('live'); }, 1100);
+}
+function metrics(){
+  const track = bar.clientHeight - 8;            // 上 4 下 4
+  const ratio = sc.clientHeight / Math.max(1, sc.scrollHeight);
+  const h = Math.max(38, Math.round(track * ratio));   // 苹果最小滑块 ~38px
+  const max = Math.max(1, sc.scrollHeight - sc.clientHeight);
+  const p = sc.scrollTop / max;
+  return {track, h, max, p};
+}
+function syncThumb(){
+  if (!sc || !bar || !thumb) return;
+  const m = metrics();
+  const top = 4 + m.p * (m.track - m.h);
+  thumb.style.height = m.h + 'px';
+  thumb.style.top = top + 'px';
+  hint.style.top = (top + m.h / 2 - 9) + 'px';
+  hint.textContent = Math.round(m.p * 100) + '%';
+  read.style.top = (top - 22) + 'px';
+  read.textContent = `${Math.round(m.p * 100)}% · ${sc.scrollHeight}px`;
+}
+function edgeGlow(){
+  const box = document.getElementById('box');
+  if (!box || !sc) return;
+  const atTop = sc.scrollTop <= 0;
+  const atBot = sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 1;
+  box.classList.toggle('edge-top', atTop);
+  box.classList.toggle('edge-bot', atBot);
+}
+function jumpTo(e){
+  const rect = bar.getBoundingClientRect();
+  const p = (e.clientY - rect.top) / Math.max(1, rect.height);
+  sc.scrollTop = p * Math.max(1, sc.scrollHeight - sc.clientHeight);
+  live();
+}
+function startDrag(e){
+  e.preventDefault();
+  dragging = true;
+  bar.classList.add('live', 'drag');
+  thumb.setPointerCapture(e.pointerId);
+  const startY = e.clientY, startTop = sc.scrollTop;
+  const m = metrics();
+  const ratio = (sc.scrollHeight - sc.clientHeight) / Math.max(1, m.track - m.h);
+  const move = ev=>{ sc.scrollTop = startTop + (ev.clientY - startY) * ratio; };
+  const up = ()=>{
+    dragging = false;
+    bar.classList.remove('drag');
+    thumb.removeEventListener('pointermove', move);
+    thumb.removeEventListener('pointerup', up);
+    thumb.removeEventListener('pointercancel', up);
+    scheduleFade();
+    syncThumb();
+  };
+  thumb.addEventListener('pointermove', move);
+  thumb.addEventListener('pointerup', up);
+  thumb.addEventListener('pointercancel', up);
+}
+function onKey(e){
+  const page = sc.clientHeight * 0.9;
+  const k = e.key;
+  if (k === 'PageDown' || (k === ' ' && !e.shiftKey)) { sc.scrollTop += page; }
+  else if (k === 'PageUp' || (k === ' ' && e.shiftKey)) { sc.scrollTop -= page; }
+  else if (k === 'Home') { sc.scrollTop = 0; }
+  else if (k === 'End') { sc.scrollTop = sc.scrollHeight; }
+  else if (k === 'ArrowDown') { sc.scrollTop += 48; }
+  else if (k === 'ArrowUp') { sc.scrollTop -= 48; }
+  else return;
+  e.preventDefault(); live(); syncThumb();
+}
+
+/* 场景切换 */
+let cand='c1', width=960;
+function sync(){
+  document.body.className = cand;
+  document.getElementById('chat').className = 'chat w' + width;
+  document.querySelectorAll('[data-c]').forEach(b=> b.classList.toggle('on', b.dataset.c===cand));
+  document.querySelectorAll('[data-w]').forEach(b=> b.classList.toggle('on', +b.dataset.w===width));
+  render();
+}
+document.querySelectorAll('[data-c]').forEach(b=> b.onclick = ()=>{ cand=b.dataset.c; sync(); });
+document.querySelectorAll('[data-w]').forEach(b=> b.onclick = ()=>{ width=+b.dataset.w; sync(); });
+
+const q = new URLSearchParams(location.search);
+if (q.get('c')) cand = q.get('c');
+if (q.get('w')) width = +q.get('w');
+sync();
+if (q.get('open')) setTimeout(()=> openSheet(+q.get('open')), 60);
+
+// 量布局（只给验收用）
+if (q.get('probe')) {
+  setTimeout(()=>{
+    const r = el=>{ if(!el) return 'none'; const b=el.getBoundingClientRect();
+      return [Math.round(b.x),Math.round(b.y),Math.round(b.width),Math.round(b.height)].join(','); };
+    const cs = thumb ? getComputedStyle(thumb) : null;
+    document.title = 'PROBE ' + JSON.stringify({
+      cls: document.body.className, box: r(document.querySelector('.box')),
+      sc: r(sc), scH: sc && sc.clientHeight, scSH: sc && sc.scrollHeight,
+      bar: r(bar), barLive: bar && bar.className, thumb: r(thumb),
+      thumbBg: cs ? cs.backgroundColor : 'none',
+      thumbTop: thumb && thumb.style.top, thumbH: thumb && thumb.style.height,
+      plates: Array.from(document.querySelectorAll('.item .plate')).map(e=>Math.round(e.getBoundingClientRect().height)).join('/')
+    });
+  }, 260);
+}
+</script>
+</body>
+</html>
