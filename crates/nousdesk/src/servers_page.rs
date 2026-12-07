@@ -1490,6 +1490,7 @@ fn render_strip(desk: &Desktop, m: &DeckMetrics, cx: &mut Context<Desktop>) -> A
     div()
         .flex()
         .flex_1()
+        .items_start()
         .min_h(t().d(0.))
         .gap(t().d(18.))
         .px(t().d(18.))
@@ -1515,6 +1516,8 @@ fn render_delete_confirm(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElemen
         .unwrap_or_else(|| id.to_string());
 
     let card = div()
+        .id(ElementId::Name("srv-del-card".into()))
+        .on_click(|_, _, cx: &mut App| cx.stop_propagation())
         .flex()
         .flex_col()
         .gap(t().d(12.))
@@ -1645,6 +1648,10 @@ fn render_form(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     };
 
     let card = div()
+        .id(ElementId::Name("srv-form-card".into()))
+        // 卡片自己是可点的：不然点空白处会落到底下那层罩子上，把表单关掉
+        // （`archive_confirm` 的注释里记着同一个坑）。
+        .on_click(|_, _, cx: &mut App| cx.stop_propagation())
         .flex()
         .flex_col()
         .gap(t().d(12.))
