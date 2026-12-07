@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Desk-A2 · 条里不塞实参（统一长度）+ 浮层滚动条 · 三套</title>
+<style>
+:root{
+  --sidebar:#2e2e2e; --sidebar-idle:#9a9a9a;
+  --list-bg:#f7f7f7; --chat-bg:#ededed; --panel:#ffffff; --panel-alt:#fafafa;
+  --surface:#f6f6f6; --bubble-me:#95ec69; --bubble-other:#ffffff;
+  --text:#1a1a1a; --text-2:#333333; --muted:#999999; --faint:#aaaaaa;
+  --line:#e6e6e6; --line-soft:#eeeeee; --hover:#f2f2f2; --selected:#d9d9d9;
+  --accent:#07c160; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
+  --danger:#d32f2f; --danger-soft:#fff1f0; --danger-fg:#c0392b; --ok:#079c50;
+  --code-bg:#f4f4f4;
+  --mono: ui-monospace,"DejaVu Sans Mono","Liberation Mono",Consolas,monospace;
+  --sans: -apple-system,"Inter","Noto Sans CJK SC","Source Han Sans SC",sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:#f2f3f5;color:var(--text);font:13px/1.55 var(--sans)}
+
+/* ── demo 顶栏 ─────────────────────────────────────────────────────── */
+.top{position:sticky;top:0;z-index:40;background:#fff;border-bottom:1px solid var(--line);
+     padding:10px 16px;display:flex;flex-wrap:wrap;gap:14px;align-items:center}
+.top .name{font-weight:650;font-size:13.5px;letter-spacing:-.01em}
+.top .name span{color:var(--muted);font-weight:400;margin-left:8px;font-size:12.5px}
+.grp{display:flex;align-items:center;gap:6px}
+.grp>label{font:500 9.5px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.btn{border:1px solid var(--line);background:#fff;color:var(--text-2);padding:4px 10px;border-radius:6px;
+     font:12px/1.4 var(--sans);cursor:pointer;white-space:nowrap}
+.btn:hover{background:var(--hover)}
+.btn.on{background:#1a1a1a;border-color:#1a1a1a;color:#fff}
+.why{width:100%;font-size:12.5px;color:var(--muted);line-height:1.65}
+.why b{color:var(--text)}
+.why .k{font:600 10px var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--accent-fg)}
+
+/* ── 舞台 ──────────────────────────────────────────────────────────── */
+.stage{padding:14px 16px 20px;overflow-x:auto}
+.app{display:flex;height:660px;border:1px solid #d9dade;border-radius:10px;overflow:hidden;
+     background:#fff;box-shadow:0 8px 28px rgba(0,0,0,.07);width:max-content}
+.rail{width:56px;flex:none;background:var(--sidebar);display:flex;flex-direction:column;align-items:center;padding:12px 0;gap:20px}
+.rail i{width:20px;height:20px;border-radius:5px;background:var(--sidebar-idle);opacity:.55}
+.rail i.on{background:#fff;opacity:.95}
+.rail .sp{flex:1}
+.list{width:253px;flex:none;background:var(--list-bg);border-right:1px solid var(--line);display:flex;flex-direction:column}
+.list .hd{padding:10px 12px;border-bottom:1px solid var(--line-soft);display:flex}
+.list .hd .sb{flex:1;height:26px;border-radius:6px;background:#fff;border:1px solid var(--line);
+              display:flex;align-items:center;padding:0 8px;color:var(--muted);font-size:12px}
+.list .rows{flex:1;overflow:hidden}
+.row{padding:9px 12px;display:flex;flex-direction:column;gap:3px;border-bottom:1px solid var(--line-soft)}
+.row.sel{background:var(--selected)}
+.row .t{display:flex;gap:8px;align-items:baseline}
+.row .n{font-size:13px;font-weight:500}
+.row .tm{margin-left:auto;font:10px var(--mono);color:var(--faint)}
+.row .p{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nav{width:240px;flex:none;background:#fff;border-right:1px solid var(--line)}
+.nav .hd{padding:11px 12px;border-bottom:1px solid var(--line-soft);font-size:12.5px;color:var(--text-2)}
+.nav .sub{padding:8px 12px;font:9.5px var(--mono);color:var(--faint);letter-spacing:.06em;text-transform:uppercase}
+.nav .it{padding:7px 12px;display:flex;gap:8px;font-size:12.5px;color:var(--text-2)}
+.nav .it .n{font:10px var(--mono);color:var(--faint);min-width:22px}
+.nav .it.sel{background:var(--hover)}
+.chat{display:flex;flex-direction:column;background:var(--chat-bg);border-left:1px solid var(--line);flex:none}
+.chat .chd{height:48px;flex:none;display:flex;align-items:center;gap:9px;padding:0 12px;
+           background:var(--list-bg);border-bottom:1px solid var(--line)}
+.chat .chd .ti{font-size:13.5px;font-weight:500}
+.chat .chd .me{font:10px var(--mono);color:var(--faint)}
+.chat .chd .rt{margin-left:auto;display:flex;gap:6px}
+.chat .chd .rt .b{border:1px solid var(--line);background:#fff;border-radius:6px;padding:3px 9px;font-size:12px;color:var(--text-2)}
+.chat .chd .rt .b.g{background:var(--accent-soft);border-color:var(--accent-soft);color:var(--accent-fg)}
+.chat .body{flex:1;overflow-y:auto;padding:14px 0 22px;display:flex;flex-direction:column}
+.bwrap{display:flex;padding:0 12px;margin-bottom:12px}
+.bwrap.me{justify-content:flex-end}
+.bubble{max-width:min(78%,640px);background:var(--bubble-other);border-radius:8px;padding:9px 12px;
+        font-size:13px;line-height:1.62}
+.bwrap.me .bubble{background:var(--bubble-me)}
+.bubble p{margin:6px 0}
+
+/* ── 时间轴 + B 块（统一长度）────────────────────────────────────────── */
+.tlbar{display:flex;align-items:center;gap:7px;border:1px solid var(--line);background:var(--panel);
+       padding:4px 8px;margin:0 12px 8px;font:8.5px var(--mono);color:var(--muted);flex-wrap:wrap}
+.tlbar .sq{width:5px;height:5px;background:var(--text)}
+.tlbar b{font:600 9px var(--mono);color:var(--text);letter-spacing:.06em;text-transform:uppercase}
+.tlbar .ex{margin-left:auto;border:1px solid var(--line);padding:3px 6px;font:8.5px var(--mono);cursor:pointer}
+.axis{margin:0 12px;position:relative;padding-left:72px}
+.axis .line{position:absolute;left:62px;top:2px;bottom:8px;width:1px;background:var(--faint)}
+.item{position:relative;margin-bottom:6px}
+.item .tm{position:absolute;left:0;width:52px;text-align:right;font:8.5px var(--mono);color:var(--muted);
+          padding-top:13px;padding-right:4px}
+.item .dotw{position:absolute;left:62px;width:20px;display:flex;justify-content:center;padding-top:14px}
+.item .dot{width:7px;height:7px;border-radius:1px;flex:none}
+
+/* ★ 条 = 固定高度，不管实参多长都这么大 */
+.item .plate{margin-left:14px;height:46px;border:1px solid var(--line);background:var(--panel);
+             display:flex;align-items:stretch;cursor:pointer;overflow:hidden}
+.item .plate:hover{border-color:var(--muted);background:var(--panel-alt)}
+.item .plate.bad{background:var(--danger-soft)}
+.item .seal{flex:none;width:26px;display:flex;align-items:center;justify-content:center;
+            font:8px var(--mono);color:#fff;letter-spacing:2px;writing-mode:vertical-rl;
+            text-orientation:mixed;overflow:hidden;background:#1a1a1a}
+.item .main{flex:1;min-width:0;padding:6px 10px;display:flex;flex-direction:column;justify-content:center;gap:1px}
+.item .main .l1{display:flex;align-items:baseline;gap:8px;min-width:0}
+.item .main .nm{font-size:11px;font-weight:600;white-space:nowrap;flex:none}
+.item .main .res{font:9.5px var(--mono);color:var(--text-2);overflow:hidden;text-overflow:ellipsis;
+                 white-space:nowrap;min-width:0;flex:1}
+.item .main .res.badres{color:var(--danger-fg)}
+.item .main .l2{font:9px/1.4 var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item .main .l2 .sep{color:var(--line-strong);padding:0 4px}
+.item .see{align-self:center;flex:none;font:7.5px var(--mono);color:var(--faint);letter-spacing:.06em;
+           padding:0 8px;white-space:nowrap}
+.item .plate:hover .see{color:var(--accent-fg)}
+
+/* 现状复刻：实参在条里（会撑长 / 出屏） */
+.legacy .item .plate{height:auto;min-height:46px}
+.legacy .item .main .res{display:none}
+.item .main .args{display:none}
+.legacy .item .main .args{display:block;font:9.5px var(--mono);color:var(--text-2);
+  white-space:nowrap;overflow:visible;text-overflow:clip;min-width:0;flex:1}
+.legacy .item .main .l2{display:none}
+
+/* ══ 浮层 ═════════════════════════════════════════════════════════════ */
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.3);display:none;align-items:center;justify-content:center;z-index:60}
+.sheet.on{display:flex}
+.sheet .box{background:#fff;border-radius:12px;width:min(680px,94vw);max-height:82vh;display:flex;flex-direction:column;
+            box-shadow:0 22px 60px rgba(0,0,0,.26);overflow:hidden}
+.hh{display:flex;align-items:center;gap:8px;padding:11px 14px;border-bottom:1px solid var(--line);flex:none}
+.hh .nm{font-size:13px;font-weight:650}
+.hh .cid{font:9px var(--mono);color:var(--faint)}
+.hh .x{margin-left:auto;cursor:pointer;color:var(--muted);font-size:13px;padding:0 4px}
+.hh .x:hover{color:var(--text)}
+.bd{padding:12px 14px 0;flex:none}
+.kv{display:grid;grid-template-columns:64px 1fr;gap:3px 10px;font:9.5px/1.65 var(--mono);color:var(--text-2)}
+.kv span{color:var(--muted);font-size:8.5px;letter-spacing:.04em;text-transform:uppercase}
+.kv .arg{border:1px solid var(--line-soft);background:var(--code-bg);border-radius:4px;padding:4px 7px;
+         white-space:pre-wrap;word-break:break-all;color:var(--text);font-size:10px}
+.outhead{display:flex;align-items:center;gap:8px;padding:10px 14px 4px;flex:none;
+         font:9px var(--mono);color:var(--muted);letter-spacing:.06em;text-transform:uppercase}
+.outhead .sp{flex:1}
+.outhead .cnt{font-size:8.5px;color:var(--faint);text-transform:none;letter-spacing:0}
+
+/* 滚动视口：原生条全部藏掉，自绘 */
+.vp{position:relative;margin:0 14px 14px;flex:1;min-height:0;border:1px solid var(--line-soft);
+    background:var(--code-bg);border-radius:6px;overflow:hidden}
+.vp pre{margin:0;padding:10px 30px 12px 12px;font:9.5px/1.65 var(--mono);color:var(--text-2);
+        white-space:pre-wrap;word-break:break-all;overflow:auto;height:100%;
+        scrollbar-width:none;-ms-overflow-style:none}
+.vp pre::-webkit-scrollbar{display:none}
+.vp .ln{color:var(--faint);user-select:none;padding-right:8px}
+
+/* ── 滚动条 S1「墨线」：极细轨道，滑块 hover 才变宽 ──────────────────── */
+.sb{position:absolute;top:0;right:0;bottom:0;width:10px;cursor:default}
+.sb .rail{position:absolute;top:6px;bottom:6px;right:3px;width:2px;border-radius:2px;background:transparent;
+          transition:background .18s ease}
+.vp:hover .sb .rail{background:#e3e3e3}
+.sb .th{position:absolute;right:2px;width:4px;border-radius:3px;background:#cfcfcf;
+        transition:width .18s ease,background .18s ease,right .18s ease}
+.vp:hover .sb .th{width:7px;right:1px;background:#b3b3b3}
+.sb:hover .th{width:7px;right:1px;background:var(--text)}
+.sb .th.drag{width:7px;right:1px;background:var(--accent)}
+.sb .pct{position:absolute;right:14px;top:0;font:8px var(--mono);color:#fff;background:rgba(20,20,20,.82);
+         padding:1px 5px;border-radius:3px;opacity:0;transition:opacity .18s ease;white-space:nowrap;pointer-events:none}
+.sb:hover .pct,.sb .th.drag~.pct{opacity:1}
+
+/* ── S2「刻度」：轨道像仪表刻度，滑块是方块 + 位置读数 ───────────────── */
+body.s2 .sb{width:14px}
+body.s2 .sb .rail{width:4px;right:5px;background:
+  repeating-linear-gradient(to bottom,#eee 0 1px,transparent 1px 7px)}
+body.s2 .vp:hover .sb .rail{background:
+  repeating-linear-gradient(to bottom,#ddd 0 1px,transparent 1px 7px)}
+body.s2 .sb .th{width:4px;right:5px;border-radius:0;background:var(--text);box-shadow:0 0 0 2px #fff}
+body.s2 .sb:hover .th,body.s2 .sb .th.drag{width:8px;right:3px;background:var(--text)}
+body.s2 .sb .pct{right:18px;background:var(--text)}
+
+/* ── S3「胶囊」：绿色胶囊滑块 + 轨道两端渐隐 + 拖动呼吸 ───────────────── */
+body.s3 .sb .rail{width:6px;right:2px;border-radius:999px;
+  background:linear-gradient(to bottom,transparent,#ebebeb 12%,#ebebeb 88%,transparent)}
+body.s3 .vp:hover .sb .rail{background:linear-gradient(to bottom,transparent,#e2e2e2 12%,#e2e2e2 88%,transparent)}
+body.s3 .sb .th{width:6px;right:2px;border-radius:999px;
+  background:linear-gradient(to bottom,var(--accent),#05a352);
+  box-shadow:0 0 0 0 rgba(7,193,96,.35);transition:width .18s ease,box-shadow .3s ease}
+body.s3 .sb:hover .th,body.s3 .sb .th.drag{width:10px;right:0;
+  box-shadow:0 0 0 5px rgba(7,193,96,.16)}
+body.s3 .sb .pct{right:18px;background:var(--accent-fg)}
+
+/* 宽度 */
+.chat.w960{width:960px} .chat.w731{width:731px} .chat.w520{width:520px} .chat.w400{width:400px}
+
+/* 底栏「实情」 */
+.facts{margin:8px 16px 30px;border-top:1px dashed #d9dade;padding-top:12px;max-width:1100px;
+       font-size:12.5px;line-height:1.7;color:var(--text-2)}
+.facts .h{font:600 10px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
+.facts b{color:var(--text)}
+.facts code{font:11px var(--mono);background:#eef0f2;border-radius:3px;padding:0 4px}
+</style>
+</head>
+<body class="s1">
+
+<div class="top">
+  <div class="name">Desk-A2 <span>条里不塞实参（统一 46px）+ 浮层自绘滚动条 · 三套</span></div>
+  <div class="grp">
+    <label>滚动条</label>
+    <button class="btn on" data-s="s1">S1 墨线</button>
+    <button class="btn" data-s="s2">S2 刻度</button>
+    <button class="btn" data-s="s3">S3 胶囊</button>
+  </div>
+  <div class="grp">
+    <label>聊天区</label>
+    <button class="btn on" data-w="960">960</button>
+    <button class="btn" data-w="731">731</button>
+    <button class="btn" data-w="520">520</button>
+    <button class="btn" data-w="400">400</button>
+  </div>
+  <div class="grp">
+    <label>对照</label>
+    <button class="btn" data-old="1">现状（实参在条里）</button>
+  </div>
+  <div class="why">
+    <b>问题 1</b>：条里原来放实参，长命令把条撑得比其他条高一倍（甚至出屏），一列看起来参差不齐。
+    <b>改法</b>：条固定 <code>46px</code>，只留「名字 + 结果摘要」「体积 · 用时 · callId」，<b>实参一律进浮层</b>。
+    <b>问题 2</b>：浮层里输出几百行，原生滚动条又细又滑。
+    <b>S1</b> 墨线：平时 2px 轨道，hover 滑块 4→7px，带百分比；
+    <b>S2</b> 刻度：轨道是 7px 一格的仪表刻度，方块滑块；
+    <b>S3</b> 胶囊：绿色胶囊 + 外发光，拖动时「呼吸」。
+  </div>
+</div>
+
+<div class="stage">
+  <div class="app">
+    <div class="rail"><i class="on"></i><i></i><i></i><div class="sp"></div><i></i></div>
+    <div class="list">
+      <div class="hd"><div class="sb">搜索</div></div>
+      <div class="rows">
+        <div class="row sel"><div class="t"><div class="n">test5</div><div class="tm">14:02</div></div>
+          <div class="p">dmesg 里有几处 AER 报错，帮我看看</div></div>
+        <div class="row"><div class="t"><div class="n">test5 · 从 bash 分叉</div><div class="tm">13:58</div></div>
+          <div class="p">⑂ 分叉自 test5 #139809</div></div>
+        <div class="row"><div class="t"><div class="n">testA2</div><div class="tm">昨天</div></div>
+          <div class="p">历史两轮工具卡</div></div>
+      </div>
+    </div>
+    <div class="nav">
+      <div class="hd">历史与目录</div>
+      <div class="sub">本轮 · 12 次调用</div>
+      <div class="it sel"><div class="n">01</div><div>dmesg 里有几处 AER 报错…</div></div>
+      <div class="it"><div class="n">02</div><div>把原始输出原样给我</div></div>
+      <div class="it"><div class="n">03</div><div>只留 AER 那几行</div></div>
+    </div>
+    <div class="chat w960" id="chat">
+      <div class="chd"><div class="ti">test5</div><div class="me">139651</div>
+        <div class="rt"><span class="b g">分支</span><span class="b">历史与目录</span></div></div>
+      <div class="body" id="body"></div>
+    </div>
+  </div>
+</div>
+
+<div class="sheet" id="sheet"><div class="box" id="box"></div></div>
+
+<div class="facts">
+  <div class="h">实情</div>
+  1. 条高统一 <code>46px</code>，长实参不再改布局；点任意一条 = 浮层，实参在浮层第一段（可换行、不截断）。<br>
+  2. 滚动条是自绘的（原生条<code>scrollbar-width:none</code> 藏掉），三套都支持：hover 加宽、拖动、百分比读数、滚轮。<br>
+  3. 落地成本：浮层多两处状态（滑块位置 / 拖动中），都是本地的，不碰协议层。
+</div>
+
+<script>
+const LOG = [];
+for (let i = 1; i <= 412; i++) {
+  const t = String(Math.floor(i / 60)).padStart(2, '0') + ':' + String(i % 60).padStart(2, '0') + '.' + String((i * 37) % 1000).padStart(3, '0');
+  LOG.push(`[${t}] pcieport 0000:00:1c.0: AER: Corrected error received: 0000:00:00.0 (id=${String(i).padStart(3,'0')}) severity=Corrected, type=PhysicalTransaction, TLP Header=19a00001`);
+}
+const RUNS = [
+  {seal:'BASH', name:'BASH', res:'exit 0 · 24 行命中 AER', bytes:'1.9 KB', dur:'4.2 s', tm:'14:02:11',
+   call:'call_01', args:'dmesg | tail -80 | grep -n AER', bad:false},
+  {seal:'READ', name:'READ', res:'ok · 400 行 · 40 行命中', bytes:'38.4 KB', dur:'0.6 s', tm:'14:02:16',
+   call:'call_02', args:'/var/log/kern.log · 1-400 行', bad:false},
+  {seal:'TEST', name:'TEST', res:'ok · AERCap 存在', bytes:'0.4 KB', dur:'1.1 s', tm:'14:02:18',
+   call:'call_03', args:
+   'lspci -vv -s 00:1c.0 | grep -A3 -E "AER|Capabilities" | sed -n "1,40p" && echo "---" && lspci -vv -s 00:00.0 | grep -A3 AER && echo "---" && lspci -vv -s 00:1c.0 -xxx | head -40',
+   bad:false},
+  {seal:'BASH', name:'BASH', res:'exit 1 · 无匹配（0）', bytes:'12 B', dur:'0.3 s', tm:'14:02:19',
+   call:'call_04', args:'journalctl -k --since "1 hour ago" | grep -c AER', bad:true}
+];
+
+function item(r, i){
+  return `
+  <div class="item">
+    <div class="tm">${r.tm}</div>
+    <div class="dotw"><span class="dot" style="background:${r.bad?'var(--danger)':'var(--ok)'}"></span></div>
+    <div class="plate ${r.bad?'bad':''}" data-run="${i}">
+      <div class="seal">${r.seal}</div>
+      <div class="main">
+        <div class="l1"><span class="nm">${r.name}</span><span class="res ${r.bad?'badres':''}">${r.res}</span></div>
+        <div class="l2">${r.bytes}<span class="sep">|</span>${r.dur}<span class="sep">|</span>${r.call}</div>
+        <div class="args">${r.args}</div>
+      </div>
+      <div class="see">看明细</div>
+    </div>
+  </div>`;
+}
+
+function render(){
+  document.getElementById('body').innerHTML = `
+    <div class="bwrap me"><div class="bubble">dmesg 里有几处 AER 报错，帮我看看是哪块 PCIe 在刷，别贴全部输出</div></div>
+    <div class="tlbar"><span class="sq"></span><b>本轮执行</b><span>12 次调用 · 4 嵌套</span>
+      <span class="ex" onclick="collapse()">收起成摘要卡</span></div>
+    <div class="axis"><div class="line"></div>${RUNS.map(item).join('')}</div>
+    <div class="bwrap"><div class="bubble">
+      <p>四块都是 <b>Corrected AER</b>，源头是 <code>0000:00:1c.0</code> 这条根端口下的 <code>00:00.0</code>，不是设备掉链。</p>
+      <p>先别动硬件：把 <code>/var/log/kern.log</code> 里 24 小时内的 AER 计数拉出来，超过 100 再谈换线。</p>
+    </div></div>`;
+  document.querySelectorAll('.plate').forEach(el=> el.onclick = ()=> openSheet(+el.dataset.run));
+}
+function collapse(){ /* demo 里不做摘要卡 */ }
+
+function openSheet(i){
+  const r = RUNS[i]; if(!r) return;
+  const lines = LOG.slice(Math.max(0, i*12), Math.max(0, i*12) + (i===1?400:60));
+  document.getElementById('box').innerHTML = `
+    <div class="hh"><span class="nm">${r.name}</span><span class="cid">${r.call}</span>
+      <span class="x" onclick="closeSheet()">✕</span></div>
+    <div class="bd">
+      <div class="kv">
+        <span>实参</span><div class="arg">${r.args}</div>
+        <span>结果</span><div>${r.res}</div>
+        <span>用量</span><div>${r.bytes} · ${r.dur} · ${lines.length} 行</div>
+      </div>
+    </div>
+    <div class="outhead"><span>输出</span><span class="sp"></span><span class="cnt">${lines.length} 行 · 滚动查看</span></div>
+    <div class="vp">
+      <pre id="pre">${lines.map((l,k)=>`<span class="ln">${String(k+1).padStart(3,' ')}</span>${l}`).join('\n')}</pre>
+      <div class="sb" id="sb"><div class="rail"></div><div class="th" id="th"></div><div class="pct" id="pct">0%</div></div>
+    </div>`;
+  document.getElementById('sheet').classList.add('on');
+  requestAnimationFrame(()=>{ computeThumb(); wireBar(); });
+}
+function closeSheet(){ document.getElementById('sheet').classList.remove('on'); }
+document.getElementById('sheet').addEventListener('click', e=>{ if(e.target.id==='sheet') closeSheet(); });
+
+let pre, sb, th, pct;
+function computeThumb(){
+  pre = document.getElementById('pre');
+  sb  = document.getElementById('sb');
+  th  = document.getElementById('th');
+  pct = document.getElementById('pct');
+  if(!pre || !th) return;
+  const track = sb.clientHeight - 12;                 // 上下各 6px
+  const ratio = pre.clientHeight / Math.max(1, pre.scrollHeight);
+  const h = Math.max(28, Math.round(track * ratio));  // 最小 28px，好抓
+  th.style.height = h + 'px';
+  th.style.top = '6px';
+  updateThumb();
+}
+function updateThumb(){
+  if(!pre || !th) return;
+  const track = sb.clientHeight - 12;
+  const h = parseFloat(th.style.height) || 28;
+  const max = Math.max(1, pre.scrollHeight - pre.clientHeight);
+  const p = pre.scrollTop / max;
+  th.style.top = (6 + p * (track - h)) + 'px';
+  pct.textContent = Math.round(p * 100) + '%';
+}
+function wireBar(){
+  pre.onscroll = updateThumb;
+  th.onmousedown = ev=>{
+    ev.preventDefault();
+    th.classList.add('drag');
+    const startY = ev.clientY, startTop = pre.scrollTop;
+    const track = sb.clientHeight - 12;
+    const ratio = pre.scrollHeight / Math.max(1, pre.clientHeight);
+    const move = e=>{
+      const dy = e.clientY - startY;
+      pre.scrollTop = startTop + dy * ratio * (track / (track - parseFloat(th.style.height) || 1));
+    };
+    const up = ()=>{ th.classList.remove('drag'); window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+  };
+  sb.onclick = ev=>{
+    if(ev.target === th) return;
+    const rect = sb.getBoundingClientRect();
+    const p = (ev.clientY - rect.top - 6) / Math.max(1, rect.height - 12);
+    pre.scrollTop = p * Math.max(1, pre.scrollHeight - pre.clientHeight);
+  };
+}
+
+let scheme='s1', width=960, legacy=false;
+function sync(){
+  document.body.className = scheme + (legacy ? ' legacy' : '');
+  document.getElementById('chat').className = 'chat w' + width;
+  document.querySelectorAll('.grp .btn').forEach(b=>{
+    if(b.dataset.s) b.classList.toggle('on', b.dataset.s===scheme);
+    if(b.dataset.w) b.classList.toggle('on', +b.dataset.w===width);
+  });
+  render();
+}
+document.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>{scheme=b.dataset.s; sync();});
+document.querySelectorAll('[data-w]').forEach(b=>b.onclick=()=>{width=+b.dataset.w; sync();});
+document.querySelector('[data-old]').onclick=()=>{legacy=!legacy; sync();};
+const q=new URLSearchParams(location.search);
+if(q.get('s')) scheme=q.get('s');
+if(q.get('w')) width=+q.get('w');
+if(q.get('old')) legacy=true;
+sync();
+if(q.get('open')) setTimeout(()=>openSheet(+q.get('open')), 60);
+</script>
+</body>
+</html>
