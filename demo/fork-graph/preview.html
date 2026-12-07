@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Desk · 路线图 = Obsidian Graph View（力导向）</title>
+<style>
+/* ── Desk 真实色值（crates/nousdesk/src/theme.rs · Palette::DEFAULT）──────── */
+:root{
+  --sidebar:#2e2e2e; --list-bg:#f7f7f7; --chat-bg:#ededed; --panel:#ffffff; --panel-alt:#fafafa;
+  --text:#1a1a1a; --text-2:#333333; --muted:#999999; --faint:#aaaaaa;
+  --line:#e6e6e6; --line-strong:#e2e2e2; --line-soft:#eeeeee;
+  --accent:#07c160; --accent-hover:#06ad56; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
+  --mono: ui-monospace,"DejaVu Sans Mono","Liberation Mono",Consolas,monospace;
+  --sans: -apple-system,"Inter","Noto Sans CJK SC","Source Han Sans SC",sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:#f2f3f5;color:var(--text);font:13px/1.55 var(--sans)}
+
+.top{position:sticky;top:0;z-index:40;background:#fff;border-bottom:1px solid var(--line);
+     padding:10px 16px;display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.top .name{font-weight:650;font-size:13.5px;letter-spacing:-.01em}
+.top .name span{color:var(--muted);font-weight:400;margin-left:8px;font-size:12px}
+.why{width:100%;font-size:12.5px;color:var(--muted);line-height:1.6}
+.why b{color:var(--text)}
+
+.stage{padding:14px 16px 40px}
+.app{display:flex;height:720px;border:1px solid #d9dade;border-radius:10px;overflow:hidden;
+     background:#fff;box-shadow:0 8px 28px rgba(0,0,0,.07);width:max-content;position:relative}
+.rail{width:56px;flex:none;background:var(--sidebar);display:flex;flex-direction:column;align-items:center;
+      padding:12px 0;gap:20px}
+.rail i{width:20px;height:20px;border-radius:5px;background:#9a9a9a;opacity:.55;display:block}
+.rail i.on{background:#fff;opacity:.95}
+.rail .sp{flex:1}
+.list{width:280px;flex:none;background:var(--list-bg);border-right:1px solid var(--line);display:flex;flex-direction:column}
+.list .hd{padding:10px 12px 8px;display:flex;flex-direction:column;gap:6px;border-bottom:1px solid var(--line-soft)}
+.list .hd .t{font-size:13px;font-weight:600}
+.list .hd .s{font:10px var(--mono);color:var(--muted)}
+.list .hd .go{margin-top:2px;display:inline-block;border:1px solid var(--accent);color:var(--accent-fg);
+     background:var(--accent-soft);border-radius:6px;padding:4px 12px;font:12px var(--sans);cursor:pointer;width:max-content}
+.list .hd .go:hover{background:var(--accent);color:#fff}
+.list .rows{flex:1;overflow-y:auto}
+.row{padding:8px 12px;border-bottom:1px solid var(--line-soft);cursor:pointer;display:flex;flex-direction:column;gap:2px}
+.row:hover{background:#f2f2f2}
+.row.sel{background:#d9d9d9}
+.row .n{font-size:12.5px;font-weight:500;display:flex;gap:6px;align-items:baseline}
+.row .n .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .n .fm{font:9px var(--mono);color:var(--faint);margin-left:auto;flex:none}
+.row .p{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .p .who{color:var(--accent-fg)}
+.chat{flex:1;background:var(--chat-bg);display:flex;flex-direction:column}
+.chat .chd{height:48px;flex:none;display:flex;align-items:center;gap:9px;padding:0 12px;background:var(--list-bg);border-bottom:1px solid var(--line)}
+.chat .chd .ti{font-size:13.5px;font-weight:500}
+.chat .chd .me{font:10px var(--mono);color:var(--faint)}
+.chat .body{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:10px}
+.bubble{background:var(--panel);border-radius:8px;padding:9px 12px;font-size:13px;line-height:1.6;max-width:88%}
+.bubble.me{margin-left:auto;background:#95ec69}
+.card{margin:0 12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel);overflow:hidden;max-width:88%}
+.card .ch{display:flex;align-items:center;gap:8px;padding:8px 11px}
+.card .ch .ttl{font-size:13px;font-weight:600}
+.card .ch .sub{font:9.5px var(--mono);color:var(--faint)}
+.card .ch .sp{flex:1}
+.card .snip{margin:0 11px 11px;background:#f4f4f4;border:1px solid var(--line-soft);border-radius:6px;padding:6px 8px;
+      font:10px/1.6 var(--mono);color:var(--text-2);white-space:pre-wrap;word-break:break-all;max-height:56px;overflow:hidden}
+
+/* ── 分叉确认弹窗（① 可编辑名字）────────────────────────────────────────── */
+.scrim{position:absolute;inset:0;background:rgba(0,0,0,.26);z-index:55;display:none}
+.scrim.on{display:block}
+.dlg{position:absolute;z-index:58;left:50%;top:12%;transform:translateX(-50%);width:min(460px,92%);
+     background:#fff;border-radius:12px;box-shadow:0 18px 50px rgba(0,0,0,.24);display:none;overflow:hidden}
+.dlg.on{display:block}
+.dlg .hh{padding:12px 14px 6px;display:flex;align-items:center;gap:8px}
+.dlg .hh .t{font-size:14px;font-weight:600}
+.dlg .hh .x{margin-left:auto;color:var(--muted);cursor:pointer;font-size:14px}
+.dlg .bd{padding:2px 14px 12px}
+.pn .kv{background:var(--panel-alt);border:1px solid var(--line-soft);border-radius:8px;padding:8px 10px;
+         display:grid;grid-template-columns:58px 1fr;gap:3px 10px;font:9.5px/1.7 var(--mono);color:var(--text-2)}
+.pn .kv span{color:var(--muted);font-size:8.5px;letter-spacing:.04em}
+.pn label{display:block;margin:11px 0 4px;font:9.5px var(--mono);color:var(--muted);letter-spacing:.06em;text-transform:uppercase}
+.pn input{width:100%;border:1px solid var(--line);border-radius:7px;padding:7px 9px;font:12.5px var(--sans);color:var(--text);outline:none}
+.pn input:focus{border-color:var(--accent)}
+.pn .note{margin-top:8px;font-size:11px;color:var(--muted)}
+.dlg .ft{display:flex;justify-end;gap:8px;padding:10px 14px;border-top:1px solid var(--line-soft)}
+.btn2{border:1px solid var(--line);background:#fff;color:var(--text-2);padding:6px 13px;border-radius:7px;
+      font:12.5px/1.4 var(--sans);cursor:pointer}
+.btn2.pri{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn2.pri:hover{background:var(--accent-hover)}
+
+/* ── Obsidian 风格的 Graph View 弹窗 ────────────────────────────────────── */
+.graph{position:absolute;z-index:58;left:50%;top:3%;transform:translateX(-50%);
+       width:min(880px,96%);height:88%;background:#191a1e;border-radius:12px;
+       box-shadow:0 18px 50px rgba(0,0,0,.4);display:none;overflow:hidden;flex-direction:column}
+.graph.on{display:flex}
+.graph .hh{padding:10px 14px 6px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.graph .hh .t{font-size:14px;font-weight:600;color:#e8e8e8}
+.graph .hh .s{font:10px var(--mono);color:#8a8d96}
+.graph .hh .x{margin-left:auto;color:#8a8d96;cursor:pointer;font-size:14px}
+.graph .tools{display:flex;gap:6px;padding:2px 14px 8px;flex-wrap:wrap}
+.gbtn{flex:none;border:1px solid #3a3c44;background:#23242b;color:#c9ccd4;border-radius:999px;
+      padding:3px 11px;font:11px var(--sans);cursor:pointer;white-space:nowrap}
+.gbtn:hover{border-color:#5a5d68;color:#fff}
+.gbtn.on{background:#3d3f4a;border-color:#6a6d78;color:#fff}
+.gbtn .k{font:9px var(--mono);opacity:.55;margin-left:5px}
+.graph .canvas{flex:1;position:relative;overflow:hidden;cursor:grab}
+.graph .canvas.drag{cursor:grabbing}
+.graph svg{display:block;width:100%;height:100%}
+.gline{stroke:#4a4d57;stroke-width:1.1;fill:none}
+.gline.hot{stroke:#8fbfa8;stroke-width:1.6}
+.glabel{font:10.5px var(--sans);fill:#9aa0ac;pointer-events:none}
+.glabel.hot{fill:#fff;font-weight:600}
+.gdot{stroke:#191a1e;stroke-width:1.5;cursor:pointer}
+.gdot.dim{opacity:.22}
+.gdot.halo{opacity:.35}
+.glegend{position:absolute;left:12px;bottom:10px;display:flex;flex-direction:column;gap:4px;
+         background:rgba(20,21,26,.72);border:1px solid #3a3c44;border-radius:8px;padding:8px 11px;pointer-events:none}
+.glegend .li{display:flex;align-items:center;gap:7px;font:10px var(--mono);color:#9aa0ac}
+.glegend i{width:9px;height:9px;border-radius:50%;flex:none}
+.glegend .sz{display:flex;align-items:center;gap:7px}
+.glegend .sz i{background:#9aa0ac;border-radius:50%}
+.graph .ft{padding:8px 14px 10px;font-size:11px;color:#8a8d96;line-height:1.6}
+.graph .ft b{color:#c9ccd4}
+.toast{position:absolute;z-index:70;left:50%;bottom:18px;transform:translateX(-50%);
+       background:#1a1a1a;color:#fff;font-size:12px;border-radius:8px;padding:7px 13px;display:none;max-width:80%}
+.toast.on{display:block}
+</style>
+</head>
+<body>
+
+<div class="top">
+  <span class="name">路线图 · Obsidian Graph View 风格<span>力导向 · 节点大小 = 后代条数 · 按家族着色</span></span>
+  <span class="why" id="why"></span>
+</div>
+
+<div class="stage">
+<div class="app" id="app">
+  <div class="rail"><i class="on"></i><i></i><i></i><div class="sp"></div><i></i></div>
+  <div class="list">
+    <div class="hd">
+      <div class="t">全部会话</div>
+      <div class="s">主线 1 条 · 分支 12 条 · 族长 test5</div>
+      <span class="go" id="btnGraph">⑂ 路线图（Graph View）</span>
+    </div>
+    <div class="rows" id="rows"></div>
+  </div>
+  <div class="chat">
+    <div class="chd"><span class="ti">缓存方案</span><span class="me">#140410</span>
+      <span class="me" style="margin-left:auto">⑂ 分叉自 test5 ← bash 分叉 ← 性能调优</span></div>
+    <div class="body">
+      <div class="bubble me">跑一下 CLOCK 的变体，看看命中率能不能再抬一点</div>
+      <div class="card"><div class="ch"><span class="ttl">bash</span><span class="sub">run · 12.1s · entry #473</span><span class="sp"></span></div>
+        <div class="snip">$ node bench/clock-variant.js --variant second-chance
+  variant=second-chance · 179ms · hit 91.4%</div></div>
+      <div class="bubble">second-chance 变体比原版 CLOCK 高 1.3 个点，延迟持平。可以从这条往下做实现。</div>
+    </div>
+  </div>
+
+  <div class="scrim" id="scrim"></div>
+  <div class="dlg" id="dlg"></div>
+  <div class="graph" id="graph">
+    <div class="hh"><span class="t">路线图 · test5 的家族</span>
+      <span class="s" id="gStat"></span><span class="x" id="gX">✕</span></div>
+    <div class="tools">
+      <button class="gbtn" id="btnRelayout">重新布局<span class="k">Obsidian 菜单同款</span></button>
+      <button class="gbtn" id="btnLabels">显示全部标签</button>
+      <button class="gbtn on" id="btnColor">按家族着色</button>
+      <button class="gbtn" id="btnMain">只看主线</button>
+    </div>
+    <div class="canvas" id="canvas"></div>
+    <div class="ft" id="gFoot"></div>
+  </div>
+  <div class="toast" id="toast"></div>
+</div>
+</div>
+
+<script>
+/* ══ 数据：引擎 GET /v1/sessions 的 parent 指针，13 条、4 层 ════════════ */
+const S = [
+  {id:139651, name:'test5',                            parent:null,     at:null, t:'11-20 09:12'},
+  {id:140102, name:'test5 · 从 bash 分叉',               parent:139651,  at:'#412', t:'11-21 14:02'},
+  {id:140201, name:'test5 · 从 npm view 分叉',           parent:139651,  at:'#398', t:'11-21 15:40'},
+  {id:140300, name:'test5 · 从 read 分叉',               parent:139651,  at:'#376', t:'11-21 18:22'},
+  {id:140340, name:'test5 · 从 grep 分叉',               parent:139651,  at:'#401', t:'11-22 08:05'},
+  {id:140355, name:'性能调优',                           parent:140102,  at:'#455', t:'11-22 10:15',
+              orig:'test5 · 从 bash 分叉 · 从 read 分叉'},
+  {id:140388, name:'部署脚本',                           parent:140102,  at:'#461', t:'11-22 16:47',
+              orig:'test5 · 从 bash 分叉 · 从 grep 分叉'},
+  {id:140410, name:'缓存方案',                           parent:140355,  at:'#470', t:'11-23 11:30',
+              orig:'性能调优 · 从 bash 分叉'},
+  {id:140466, name:'内存分析 · 从 top 分叉',             parent:140355,  at:'#478', t:'11-23 15:12'},
+  {id:140477, name:'部署回滚 · 从 curl 分叉',            parent:140388,  at:'#489', t:'11-24 09:40'},
+  {id:140512, name:'缓存淘汰策略',                       parent:140410,  at:'#503', t:'11-24 14:20',
+              orig:'缓存方案 · 从 bash 分叉'},
+  {id:140533, name:'LRU 实现对比',                       parent:140512,  at:'#517', t:'11-25 10:02'},
+  {id:140544, name:'CLOCK 算法研究',                     parent:140533,  at:'#529', t:'11-25 16:44'},
+];
+const byId = id => S.find(s => s.id === id);
+const kidsOf = id => S.filter(s=>s.parent===id).sort((a,b)=>a.id-b.id);
+const chain = s => { const out=[]; let c=s.parent?byId(s.parent):null;
+  while(c){ out.unshift(c.name); c=c.parent?byId(c.parent):null; } return out; };
+const subtree = id => 1+S.filter(s=>s.parent===id).reduce((n,k)=>n+subtree(k.id),0);
+/* 家族：最近的「父 = 根」祖先（主线自己算 main） */
+const family = s => {
+  let c = s;
+  while(c.parent && byId(c.parent).parent !== null) c = byId(c.parent);
+  /* 停下来的时候：c 是根（主线），或者 c 是根的某个直接子（一级分叉家族） */
+  return c.parent ? c.id : 'main';
+};
+const FAMILY_COLOR = {
+  main:'#aab2bd',
+  140102:'#e45756', 140201:'#4c78a8', 140300:'#f58518', 140340:'#b279a2',
+};
+/* 主线：族长 → bash 分叉 → 性能调优 → 缓存方案 → …（一路聊到底的那条） */
+const MAIN_SET = new Set([139651,140102,140355,140410,140512,140533,140544]);
+let selected = 140410;
+
+/* ══ 力导向（手写，无 d3 —— 节点斥力 + 边弹簧 + 向心引力）═══════════════ */
+const nodes = S.map(s=>({ s, x:0, y:0, vx:0, vy:0 }));
+const idxOf = id => nodes.findIndex(n=>n.s.id===id);
+const links = S.filter(s=>s.parent).map(s=>({ a:idxOf(s.parent), b:idxOf(s.id) }));
+nodes.forEach((n,i)=>{ n.x = 300+Math.cos(i/S.length*6.28)*180; n.y = 220+Math.sin(i*2.7)*140; });
+let alpha = 1;
+function tick(){
+  const W=canvas.clientWidth||800, H=canvas.clientHeight||520, cx=W/2, cy=H/2;
+  /* 斥力：O(n²)，13 个节点无所谓 */
+  for(let i=0;i<nodes.length;i++) for(let j=i+1;j<nodes.length;j++){
+    const a=nodes[i], b=nodes[j];
+    let dx=b.x-a.x, dy=b.y-a.y, d2=dx*dx+dy*dy || 1;
+    if(d2>262144) continue;
+    const d=Math.sqrt(d2), f=2600/d2, fx=dx/d*f, fy=dy/d*f;
+    a.vx-=fx; a.vy-=fy; b.vx+=fx; b.vy+=fy;
+  }
+  /* 边弹簧 */
+  links.forEach(l=>{ const a=nodes[l.a], b=nodes[l.b];
+    const dx=b.x-a.x, dy=b.y-a.y, d=Math.sqrt(dx*dx+dy*dy)||1, f=(d-110)*0.012;
+    const fx=dx/d*f, fy=dy/d*f;
+    a.vx+=fx; a.vy+=fy; b.vx-=fx; b.vy-=fy;
+  });
+  /* 向心引力 + 积分 */
+  nodes.forEach(n=>{ n.vx+=(cx-n.x)*0.0035; n.vy+=(cy-n.y)*0.0035;
+    n.vx*=0.86; n.vy*=0.86;
+    if(!n.fixed){ n.x+=n.vx*alpha; n.y+=n.vy*alpha; }
+    n.x=Math.max(30,Math.min(W-30,n.x)); n.y=Math.max(30,Math.min(H-30,n.y)); });
+  alpha=Math.max(0,alpha-0.012);
+}
+function run(n){ for(let i=0;i<n;i++) tick(); }
+
+/* ══ 渲染（SVG + 平移缩放）═════════════════════════════════════════════ */
+const canvas = document.getElementById('canvas');
+const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+canvas.appendChild(svg);
+const view = {x:0, y:0, k:1};
+let hover = null, showAllLabels = false, colorOn = true, mainOnly = false;
+
+function render(){
+  const W=canvas.clientWidth, H=canvas.clientHeight;
+  svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+  const hot = hover ?? selected;
+  const nb = hot===null ? new Set() : new Set([hot, ...links.filter(l=>nodes[l.a].s.id===hot||nodes[l.b].s.id===hot)
+    .map(l=>nodes[l.a].s.id===hot?nodes[l.b].s.id:nodes[l.a].s.id)]);
+  let out='';
+  /* 边：压暗，邻域亮起 */
+  links.forEach(l=>{ const a=nodes[l.a], b=nodes[l.b];
+    const isHot = hot!==null && (a.s.id===hot||b.s.id===hot);
+    out+=`<line class="gline ${isHot?'hot':''}" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}"/>`; });
+  /* 节点：大小 = 后代条数（Obsidian 按 backlink 数），压暗非邻域 */
+  nodes.forEach(n=>{ const s=n.s, r=5+Math.min(subtree(s.id),6)*2.4, f=family(s);
+    const col = colorOn ? FAMILY_COLOR[f] : '#9aa0ac';
+    const isHot = s.id===hot, dim = (hot!==null && !nb.has(s.id)) || (mainOnly && hot===null && !MAIN_SET.has(s.id));
+    const cls = 'gdot'+(dim?' dim':'')+(isHot?' halo':'');
+    out+=`<g data-node="${s.id}">
+      <circle class="${cls}" cx="${n.x}" cy="${n.y}" r="${isHot?r+4:r}" fill="${col}" fill-opacity="${isHot?1:0.92}"/>
+      ${(showAllLabels||isHot||nb.has(s.id))?`<text class="glabel ${isHot?'hot':''}" x="${n.x+r+5}" y="${n.y+3.5}">${s.name}</text>`:''}
+    </g>`; });
+  svg.innerHTML=`<g transform="translate(${view.x},${view.y}) scale(${view.k})">${out}</g>`;
+  /* legend */
+  const lg=document.getElementById('gLegend');
+  if(lg) lg.remove();
+  const legend=document.createElement('div');
+  legend.className='glegend'; legend.id='gLegend';
+  legend.innerHTML=`<div class="li"><i style="background:${FAMILY_COLOR.main}"></i>主线</div>`+
+    Object.entries(FAMILY_COLOR).filter(([k])=>k!=='main').map(([k,c])=>
+      `<div class="li"><i style="background:${c}"></i>${short(byId(+k).name)} 的家族</div>`).join('')+
+    `<div class="sz"><i style="width:7px;height:7px"></i><i style="width:13px;height:13px"></i>小 ← 节点 = 后代条数 → 大</div>`;
+  canvas.appendChild(legend);
+  document.getElementById('gStat').textContent =
+    `${S.length} 节点 · ${links.length} 边 · ${mainOnly?'只看主线':''}`;
+}
+const short = n => n.split(' · ')[0];
+
+/* 交互：拖节点（重排）/ 拖空白（平移）/ 滚轮缩放 / hover / 点击打开 */
+let dragNode=null, dragPt=null, moved=0;
+function pt(e){ const r=canvas.getBoundingClientRect();
+  return {x:(e.clientX-r.left-view.x)/view.k, y:(e.clientY-r.top-view.y)/view.k}; }
+canvas.addEventListener('pointerdown',e=>{
+  const g=e.target.closest('[data-node]');
+  dragPt={x:e.clientX,y:e.clientY, vx:view.x, vy:view.y};
+  if(g){ dragNode=nodes[idxOf(+g.dataset.node)]; dragNode.fixed=true; }
+  canvas.setPointerCapture(e.pointerId); canvas.classList.add('drag');
+});
+canvas.addEventListener('pointermove',e=>{
+  if(dragNode){ const p=pt(e); dragNode.x=p.x; dragNode.y=p.y; alpha=0.4; run(1); render(); moved=0; return; }
+  if(dragPt){ view.x=dragPt.vx+e.clientX-dragPt.x; view.y=dragPt.vy+e.clientY-dragPt.y; render(); return; }
+  const g=e.target.closest('[data-node]');
+  hover = g ? +g.dataset.node : null;
+  render();
+});
+canvas.addEventListener('pointerup',e=>{
+  if(dragNode){ dragNode.fixed=false; run(40); render(); }
+  if(Math.abs(e.clientX-(dragPt?.x??e.clientX))<4 && Math.abs(e.clientY-(dragPt?.y??e.clientY))<4 && dragNode){
+    selected=dragNode.s.id; render(); toast('打开「'+byId(selected).name+'」');
+  }
+  dragNode=null; dragPt=null; canvas.classList.remove('drag');
+});
+canvas.addEventListener('wheel',e=>{
+  e.preventDefault();
+  const r=canvas.getBoundingClientRect(), f=e.deltaY<0?1.12:0.89;
+  const mx=e.clientX-r.left, my=e.clientY-r.top;
+  view.x=mx-(mx-view.x)*f; view.y=my-(my-view.y)*f; view.k=Math.min(2.4,Math.max(.4,view.k*f));
+  render();
+},{passive:false});
+
+/* ══ 弹窗开关 ══════════════════════════════════════════════════════════ */
+let graphOpen=false;
+function openGraph(){
+  graphOpen=true;
+  document.getElementById('graph').classList.add('on');
+  document.getElementById('scrim').classList.add('on');
+  view.x=0; view.y=0; view.k=1; alpha=1;
+  nodes.forEach((n,i)=>{ n.x=300+Math.cos(i/S.length*6.28)*180; n.y=220+Math.sin(i*2.7)*140; });
+  run(420); render();
+}
+function closeGraph(){ graphOpen=false;
+  document.getElementById('graph').classList.remove('on');
+  document.getElementById('scrim').classList.remove('on'); }
+
+document.getElementById('btnGraph').onclick=openGraph;
+document.getElementById('gX').onclick=closeGraph;
+document.getElementById('scrim').onclick=closeGraph;
+document.getElementById('btnRelayout').onclick=()=>{ alpha=1; nodes.forEach((n,i)=>{
+  n.x=300+Math.cos(i*1.7)*160; n.y=220+Math.sin(i*2.3)*120; }); run(420); render(); };
+document.getElementById('btnLabels').onclick=function(){ showAllLabels=!showAllLabels; this.classList.toggle('on',showAllLabels); render(); };
+document.getElementById('btnColor').onclick=function(){ colorOn=!colorOn; this.classList.toggle('on',colorOn); render(); };
+document.getElementById('btnMain').onclick=function(){ mainOnly=!mainOnly;
+  this.classList.toggle('on',mainOnly);
+  toast(mainOnly?'只沿主线高亮（分支淡显）':'全家族'); render(); };
+
+document.getElementById('gFoot').innerHTML=
+  '<b>Obsidian Graph View 的骨架：</b>力导向物理布局（节点斥力 + 边弹簧），节点大小 = 后代条数、边 = <span style="font-family:var(--mono)">parent</span> 指针，按一级分叉家族着色。hover / 点选一个节点 → 它的邻域亮起、其余压暗（Obsidian 的 local graph 手感）；拖节点 = 重排，拖空白 = 平移，滚轮 = 缩放。数据全部来自会话树，引擎零协议改动。';
+
+/* ══ 壳：列表（② 来源链）+ 分叉弹窗（① 可编辑名字）═══════════════════ */
+function toast(msg){ const t=document.getElementById('toast'); t.textContent=msg; t.classList.add('on');
+  clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove('on'),2000); }
+function renderList(){
+  document.getElementById('rows').innerHTML = S.map(s=>`
+    <div class="row ${s.id===selected?'sel':''}" data-open="${s.id}">
+      <div class="n"><span class="nm">${s.name}</span><span class="fm">${s.at||'主线'}</span></div>
+      <div class="p">${s.parent? '↳ 分叉自 '+chain(s).map((n,i,arr)=>
+        i===arr.length-1?`<span class="who">${n}</span>`:n).join(' <span style="color:var(--faint)">←</span> '):'族长 · 主线'}</div>
+    </div>`).join('');
+  document.querySelectorAll('#rows .row').forEach(r=>
+    r.onclick=()=>{ selected=+r.dataset.open; renderList(); });
+}
+renderList();
+document.getElementById('why').innerHTML=
+  '路线图弹窗改成 <b>Obsidian Graph View</b>：力导向布局、节点大小 = 后代条数、按一级分叉家族着色、hover/点选亮起邻域。组合方案里 ①（分叉时定名）和 ②（分支树来源链）不受影响，照旧。';
+</script>
+</body>
+</html>

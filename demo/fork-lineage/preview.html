@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Desk · 分叉的名字与路线图 · 四套候选（复杂版）</title>
+<style>
+/* ── Desk 真实色值（crates/nousdesk/src/theme.rs · Palette::DEFAULT）──────── */
+:root{
+  --sidebar:#2e2e2e; --sidebar-idle:#9a9a9a; --sidebar-hover:#3a3a3a;
+  --list-bg:#f7f7f7; --chat-bg:#ededed; --panel:#ffffff; --panel-alt:#fafafa;
+  --text:#1a1a1a; --text-2:#333333; --muted:#999999; --faint:#aaaaaa;
+  --line:#e6e6e6; --line-strong:#e2e2e2; --line-soft:#eeeeee;
+  --accent:#07c160; --accent-hover:#06ad56; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
+  --warn:#c77700; --warn-soft:#fff8ee;
+  --mono: ui-monospace,"DejaVu Sans Mono","Liberation Mono",Consolas,monospace;
+  --sans: -apple-system,"Inter","Noto Sans CJK SC","Source Han Sans SC",sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:#f2f3f5;color:var(--text);font:13px/1.55 var(--sans)}
+
+/* ── demo 顶栏 ─────────────────────────────────────────────────────── */
+.top{position:sticky;top:0;z-index:40;background:#fff;border-bottom:1px solid var(--line);
+     padding:10px 16px;display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.top .name{font-weight:650;font-size:13.5px;letter-spacing:-.01em}
+.top .name span{color:var(--muted);font-weight:400;margin-left:8px;font-size:12px}
+.btn{border:1px solid var(--line);background:#fff;color:var(--text-2);padding:4px 11px;border-radius:6px;
+     font:12px/1.4 var(--sans);cursor:pointer;white-space:nowrap}
+.btn:hover{background:#f2f2f2}
+.btn.on{background:#1a1a1a;border-color:#1a1a1a;color:#fff}
+.why{width:100%;font-size:12.5px;color:var(--muted);line-height:1.6}
+.why b{color:var(--text)}
+.why code{font:10.5px var(--mono);background:#f4f4f4;padding:1px 4px;border-radius:4px}
+
+/* ── 舞台：真 Desk 骨架（真栏宽）────────────────────────────────────── */
+.stage{padding:14px 16px 40px;overflow-x:auto}
+.app{display:flex;height:780px;border:1px solid #d9dade;border-radius:10px;overflow:hidden;
+     background:#fff;box-shadow:0 8px 28px rgba(0,0,0,.07);width:max-content;position:relative}
+.rail{width:56px;flex:none;background:var(--sidebar);display:flex;flex-direction:column;align-items:center;
+      padding:12px 0;gap:20px}
+.rail i{width:20px;height:20px;border-radius:5px;background:var(--sidebar-idle);opacity:.55;display:block}
+.rail i.on{background:#fff;opacity:.95}
+.rail .sp{flex:1}
+.list{width:280px;flex:none;background:var(--list-bg);border-right:1px solid var(--line);display:flex;flex-direction:column}
+.list .hd{padding:10px 12px 8px;display:flex;flex-direction:column;gap:6px;border-bottom:1px solid var(--line-soft)}
+.list .hd .t{font-size:13px;font-weight:600}
+.list .hd .s{font:10px var(--mono);color:var(--muted);line-height:1.7}
+.list .hd .s .lnk{color:var(--accent-fg);cursor:pointer}
+.list .hd .s .lnk:hover{text-decoration:underline}
+.list .rows{flex:1;overflow-y:auto}
+.row{padding:9px 12px;display:flex;flex-direction:column;gap:3px;border-bottom:1px solid var(--line-soft);cursor:pointer}
+.row:hover{background:#f2f2f2}
+.row.sel{background:#d9d9d9}
+.row .t{display:flex;gap:8px;align-items:baseline}
+.row .n{font-size:13px;font-weight:500;display:flex;align-items:center;gap:5px;min-width:0}
+.row .n .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .tm{margin-left:auto;font:10px var(--mono);color:var(--faint)}
+.row .p{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .p .who{color:var(--accent-fg);cursor:pointer}
+.row .p .who:hover{text-decoration:underline}
+.row.child{padding-left:26px}
+.row.child .n{font-size:12.5px}
+.row .kids{margin-left:auto;flex:none;font:10px var(--mono);color:var(--warn);background:var(--warn-soft);
+           border-radius:8px;padding:1px 6px}
+.caret{flex:none;width:34px;height:22px;border-radius:11px;display:flex;align-items:center;justify-content:center;
+       font-size:14px;font-weight:700;color:var(--text-2)}
+.caret.on{background:var(--panel);border:1px solid var(--line-strong)}
+.caret:hover{background:var(--line-soft)}
+.row .orig{font:10px var(--mono);color:var(--faint)}
+
+/* ── 聊天区 ─────────────────────────────────────────────────────────── */
+.chat{display:flex;flex-direction:column;background:var(--chat-bg);flex:none;width:560px}
+.chat .chd{height:48px;flex:none;display:flex;align-items:center;gap:9px;padding:0 12px;
+           background:var(--list-bg);border-bottom:1px solid var(--line)}
+.chat .chd .ti{font-size:13.5px;font-weight:500;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat .chd .me{font:10px var(--mono);color:var(--faint)}
+.chat .body{flex:1;overflow-y:auto;padding:14px 0 22px;display:flex;flex-direction:column}
+.bubble{margin:0 12px 12px;background:var(--panel);border-radius:8px;padding:9px 12px;font-size:13px;line-height:1.62;max-width:88%}
+.bubble.me{margin-left:auto;background:#95ec69}
+.card{margin:0 12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel);
+      box-shadow:0 1px 3px rgba(0,0,0,.04);overflow:hidden}
+.card .ch{display:flex;align-items:center;gap:8px;padding:8px 11px;flex-wrap:wrap}
+.card .ch .ttl{font-size:13px;font-weight:600;white-space:nowrap}
+.card .ch .sub{font:9.5px var(--mono);color:var(--faint);white-space:nowrap}
+.card .ch .sp{flex:1}
+.fkbtn{display:inline-flex;align-items:center;gap:3px;font:9.5px var(--mono);color:var(--text-2);
+       border:1px solid var(--line);border-radius:5px;padding:2px 6px;cursor:pointer;background:#fff;white-space:nowrap}
+.fkbtn:hover{border-color:var(--accent);color:var(--accent-fg);background:var(--accent-soft)}
+.snip{margin:0 11px 11px;background:#f4f4f4;border:1px solid var(--line-soft);border-radius:6px;padding:6px 8px;
+      font:10px/1.6 var(--mono);color:var(--text-2);white-space:pre-wrap;word-break:break-all;max-height:64px;overflow:hidden}
+
+/* ── 分叉确认弹窗 ───────────────────────────────────────────────────── */
+.scrim{position:absolute;inset:0;background:rgba(0,0,0,.26);z-index:55;display:none}
+.scrim.on{display:block}
+.dlg{position:absolute;z-index:58;left:50%;top:12%;transform:translateX(-50%);width:min(520px,92%);
+     background:#fff;border-radius:12px;box-shadow:0 18px 50px rgba(0,0,0,.24);display:none;overflow:hidden}
+.dlg.on{display:block}
+.dlg .hh{padding:12px 14px 6px;display:flex;align-items:center;gap:8px}
+.dlg .hh .t{font-size:14px;font-weight:600}
+.dlg .hh .x{margin-left:auto;color:var(--muted);cursor:pointer;font-size:14px}
+.dlg .bd{padding:2px 14px 12px}
+.pn .kv{background:var(--panel-alt);border:1px solid var(--line-soft);border-radius:8px;padding:8px 10px;
+         display:grid;grid-template-columns:58px 1fr;gap:3px 10px;font:9.5px/1.7 var(--mono);color:var(--text-2)}
+.pn .kv span{color:var(--muted);font-size:8.5px;letter-spacing:.04em}
+.pn .kv .chain{color:var(--accent-fg)}
+.pn label{display:block;margin:11px 0 4px;font:9.5px var(--mono);color:var(--muted);letter-spacing:.06em;text-transform:uppercase}
+.pn input{width:100%;border:1px solid var(--line);border-radius:7px;padding:7px 9px;font:12.5px var(--sans);color:var(--text);outline:none}
+.pn input:focus{border-color:var(--accent)}
+.pn .ro{border:1px solid var(--line);border-radius:7px;padding:7px 9px;font:12.5px var(--sans);color:var(--text-2);background:#fafafa}
+.pn .note{margin-top:8px;font-size:11px;color:var(--muted)}
+.dlg .ft{display:flex;justify-end;gap:8px;padding:10px 14px;border-top:1px solid var(--line-soft)}
+.btn2{border:1px solid var(--line);background:#fff;color:var(--text-2);padding:6px 13px;border-radius:7px;
+      font:12.5px/1.4 var(--sans);cursor:pointer}
+.btn2.pri{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn2.pri:hover{background:var(--accent-hover)}
+
+/* ── 路线图弹窗（pele gitGraph 式泳道）──────────────────────────────── */
+.graph{position:absolute;z-index:58;left:50%;top:6%;transform:translateX(-50%);width:min(720px,94%);
+       background:#fff;border-radius:12px;box-shadow:0 18px 50px rgba(0,0,0,.24);display:none;overflow:hidden}
+.graph.on{display:block}
+.graph .hh{padding:12px 14px 4px;display:flex;align-items:center;gap:8px}
+.graph .hh .t{font-size:14px;font-weight:600}
+.graph .hh .s{font:10px var(--mono);color:var(--muted)}
+.graph .hh .x{margin-left:auto;color:var(--muted);cursor:pointer;font-size:14px}
+.graph svg{display:block;width:100%;height:auto;background:#fff}
+.gnode{cursor:pointer}
+.gnode:hover circle{stroke:var(--text)}
+.gtag{font:10px var(--mono);fill:var(--accent-fg)}
+.gtagrect{fill:var(--accent-soft);stroke:#cfe9d9}
+.glabel{font:11.5px var(--sans);fill:var(--text-2)}
+.glabel.sel{font-weight:600;fill:var(--text)}
+.gmute{font:9px var(--mono);fill:var(--faint)}
+.gline{stroke:var(--line-strong);stroke-width:1.4;fill:none}
+.gfork{stroke:var(--accent);stroke-width:1.4;fill:none}
+.gdot{stroke:var(--text-2);stroke-width:1.6;fill:#fff}
+.gdot.sel{fill:var(--accent);stroke:var(--accent)}
+.gdot.main{fill:var(--text-2)}
+.graph .cap{padding:2px 14px 8px;font:9.5px var(--mono);color:var(--faint)}
+.graph .legend{padding:0 14px 10px;font:10.5px var(--mono);color:var(--muted);display:flex;gap:14px;flex-wrap:wrap}
+.graph .legend i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:-1px}
+.graph .ft{padding:8px 14px 12px;font-size:11px;color:var(--muted)}
+
+.toast{position:absolute;z-index:70;left:50%;bottom:18px;transform:translateX(-50%);
+       background:#1a1a1a;color:#fff;font-size:12px;border-radius:8px;padding:7px 13px;display:none;max-width:80%}
+.toast.on{display:block}
+</style>
+</head>
+<body>
+
+<div class="top">
+  <span class="name">分叉的名字与路线图<span>test5 家族 · 13 条会话 · 4 层深 · 四套候选</span></span>
+  <span class="grp" id="schemes"></span>
+  <span class="why" id="why"></span>
+</div>
+
+<div class="stage">
+<div class="app" id="app">
+
+  <div class="rail">
+    <i class="on"></i><i></i><i></i><div class="sp"></div><i></i>
+  </div>
+
+  <div class="list" id="listCol">
+    <div class="hd">
+      <div class="t" id="listTitle">全部会话</div>
+      <div class="s" id="listSub"></div>
+    </div>
+    <div class="rows" id="rows"></div>
+  </div>
+
+  <div class="chat">
+    <div class="chd">
+      <span class="ti" id="chatTitle"></span>
+      <span class="me" id="chatId"></span>
+      <span class="me" style="margin-left:auto" id="chatFrom"></span>
+    </div>
+    <div class="body" id="body"></div>
+  </div>
+
+  <div class="scrim" id="scrim"></div>
+  <div class="dlg" id="dlg"></div>
+  <div class="graph" id="graph"></div>
+  <div class="toast" id="toast"></div>
+</div>
+</div>
+
+<script>
+/* ══ 会话族数据：引擎 GET /v1/sessions 的 parent 指针，一一对应 ════════
+   13 条、4 层。两条故意「重命名过」——分叉时的默认名难看，用户叉完改名，
+   但 parent 指针不变，路线图照样认得。 */
+const S = [
+  {id:139651, name:'test5',                            parent:null,     at:null, t:'11-20 09:12'},
+  {id:140102, name:'test5 · 从 bash 分叉',               parent:139651,  at:'#412', t:'11-21 14:02'},
+  {id:140201, name:'test5 · 从 npm view 分叉',           parent:139651,  at:'#398', t:'11-21 15:40'},
+  {id:140300, name:'test5 · 从 read 分叉',               parent:139651,  at:'#376', t:'11-21 18:22'},
+  {id:140340, name:'test5 · 从 grep 分叉',               parent:139651,  at:'#401', t:'11-22 08:05'},
+  {id:140355, name:'性能调优',                           parent:140102,  at:'#455', t:'11-22 10:15',
+              orig:'test5 · 从 bash 分叉 · 从 read 分叉'},
+  {id:140388, name:'部署脚本',                           parent:140102,  at:'#461', t:'11-22 16:47',
+              orig:'test5 · 从 bash 分叉 · 从 grep 分叉'},
+  {id:140410, name:'缓存方案',                           parent:140355,  at:'#470', t:'11-23 11:30',
+              orig:'性能调优 · 从 bash 分叉'},
+  {id:140466, name:'内存分析 · 从 top 分叉',             parent:140355,  at:'#478', t:'11-23 15:12'},
+  {id:140477, name:'部署回滚 · 从 curl 分叉',            parent:140388,  at:'#489', t:'11-24 09:40'},
+  {id:140512, name:'缓存淘汰策略 · 从 LRU 分叉',         parent:140410,  at:'#503', t:'11-24 14:20'},
+  {id:140533, name:'LRU 实现对比 · 从 benchmark 分叉',   parent:140512,  at:'#517', t:'11-25 10:02'},
+  {id:140544, name:'CLOCK 算法研究 · 从 read 分叉',       parent:140533,  at:'#529', t:'11-25 16:44'},
+];
+let nextId = 140600;
+const byId = id => S.find(s => s.id === id);
+
+/* 祖先链（不含自己）：根 … 直接父 */
+function chain(s){ const out=[]; let cur = s.parent ? byId(s.parent) : null;
+  while(cur){ out.unshift(cur.name); cur = cur.parent ? byId(cur.parent) : null; } return out; }
+function kidsOf(id){ return S.filter(s=>s.parent===id).sort((a,b)=>b.id-a.id); }
+function descendants(id){ let n=0, st=[id], seen=new Set();
+  while(st.length){ const p=st.pop();
+    for(const k of S.filter(s=>s.parent===p)){ if(seen.add(k.id)){ n++; st.push(k.id); } } } return n; }
+const shortName = n => n.split(' · ')[0];
+
+/* ══ 聊天区：当前会话的时间轴，每块工具铭牌上都有 ⑂ ═══════════════════ */
+const TIMELINE = [
+  {k:'me',   text:'这个缓存的淘汰策略怎么定？要不要支持多种算法对比？'},
+  {k:'tool', tool:'bash',      dur:'3.2s',  entry:'#470', no:'第 12 条',
+   snip:'$ grep -rn "evict\\|ttl\\|lru" src/cache/ …\nsrc/cache/evict.ts:42:  for (const k of keys) …'},
+  {k:'bot',  text:'现状是单链 LRU（src/cache/evict.ts:42），没有 TTL 也没有Clock。建议先补基准再选型。'},
+  {k:'tool', tool:'read',      dur:'0.4s',  entry:'#471', no:'第 13 条',
+   snip:'evict.ts · 128 行\n  38  export function evict(cache, budget) {\n  42    for (const k of keys) {'},
+  {k:'tool', tool:'benchmark', dur:'41.7s', entry:'#472', no:'第 14 条',
+   snip:'LRU vs FIFO vs CLOCK · 10k keys · 3 runs\n  LRU     182ms · hit 91.2%\n  FIFO    176ms · hit 88.7%\n  CLOCK   179ms · hit 90.1%'},
+  {k:'me',   text:'跑一下 CLOCK 的变体，看看命中率能不能再抬一点'},
+  {k:'tool', tool:'bash',      dur:'12.1s', entry:'#473', no:'第 15 条',
+   snip:'$ node bench/clock-variant.js --variant second-chance\n  variant=second-chance · 179ms · hit 91.4%'},
+  {k:'bot',  text:'second-chance 变体比原版 CLOCK 高 1.3 个点，延迟持平。可以从这条往下做实现。'},
+];
+let selected = 140410;          // 当前打开的会话：缓存方案（一条三层深的分支）
+let forkTarget = TIMELINE[1];   // 点了哪块铭牌
+
+/* ══ 状态 ══════════════════════════════════════════════════════════════ */
+const WHY = {
+  now: '<b>现状</b>：弹窗里的名字是只读展示（落地时按「先删后加」砍掉了输入框），分支树每行只写直接父。13 条会话的家族，路线图断在第二层 —— 分叉再分叉只能靠猜。',
+  s1:  '<b>① 名字可编辑</b>：分叉那一刻就把名字定下来。输入框预填默认名，可改可清空（清空 = 引擎默认名）。引擎 <code>POST /v1/sessions/:id/fork</code> 本来就收 <code>name</code>，等于把落地时砍掉的输入框请回来 —— 「缓存方案」「部署脚本」这种好名字都是叉完再右键改的，一步到位少一次重命名。',
+  s2:  '<b>② 来源链</b>：分支树每行写完整出身 <code>test5 ← bash 分叉 ← 性能调优</code>，链上每一段可点、直接跳到那个祖先会话。数据就是 <code>parent</code> 指针，客户端往上走一遍就有，引擎零改动。重命名过的会话（缓存方案 / 部署脚本）照样认得 —— 链认指针，不认名字。',
+  s3:  '<b>③ 路线图</b>：pele.run/examples/git 的 gitGraph 泳道 —— 主线一条道实心，分叉点画节点，分支各占一条泳道带「⑂ 自 X」标签。13 条会话一张图看完「分叉再分叉」的全貌；点节点打开会话。分叉点 entry 号写在节点上，跳转有锚。',
+  all:  '<b>① + ② + ③ 组合（推荐）</b>：分叉时定名（①），分支树自带完整出身（②），树头一颗「路线图」随时展开全家族泳道（③）。三件事各管一段：定名、认亲、看全貌，不互相替代。',
+};
+let scheme = 'now';
+let dialog = false, graphOpen = false, branchRoot = null;
+let expanded = new Set([139651, 140102, 140355, 140410]);
+
+const $ = id => document.getElementById(id);
+function toast(msg){ const t=$('toast'); t.textContent=msg; t.classList.add('on');
+  clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove('on'),2000); }
+
+/* ══ 渲染 ═════════════════════════════════════════════════════════════ */
+function renderSchemes(){
+  $('schemes').innerHTML = ['now','s1','s2','s3','all'].map(k=>
+    `<button class="btn ${k===scheme?'on':''}" data-s="${k}">${
+      {now:'现状',s1:'① 可编辑名字',s2:'② 来源链',s3:'③ 路线图',all:'组合（推荐）'}[k]}</button>`).join('');
+  $('schemes').querySelectorAll('button').forEach(b=>
+    b.onclick=()=>{ scheme=b.dataset.s; dialog=false; graphOpen=false; render(); });
+}
+
+/* ── 左列：全部会话（主线）/ 分支树 ───────────────────────────────────── */
+function renderList(){
+  if(branchRoot===null){
+    $('listTitle').textContent = '全部会话';
+    const main = S.filter(s=>!s.parent);
+    $('listSub').innerHTML =
+      `主线 ${main.length} 条 · 分支 ${S.length-main.length} 条在分支视图里 · 族长 test5`;
+    $('rows').innerHTML = main.map(s=>`
+      <div class="row ${s.id===selected?'sel':''}" data-open="${s.id}">
+        <div class="t"><span class="n"><span class="nm">${s.name}</span></span>
+          <span class="tm">${s.t}</span></div>
+        <div class="p">最近：跑一下 CLOCK 的变体，看看命中率能不能再抬一点
+          · <span class="who" data-branches="${s.id}">▸ ${descendants(s.id)} 条分支</span></div>
+      </div>`).join('');
+    $('rows').querySelectorAll('.row').forEach(r=>{
+      r.onclick=e=>{
+        const b=e.target.closest('[data-branches]');
+        if(b){ branchRoot=+b.dataset.branches; render(); return; }
+        selected=+r.dataset.open; render();
+      };
+    });
+    return;
+  }
+  /* 分支树 */
+  const root = byId(branchRoot);
+  $('listTitle').textContent = `${root.name} 的分支`;
+  const showGraph = ['s3','all'].includes(scheme);
+  $('listSub').innerHTML =
+    `${descendants(branchRoot)} 条（含更深层） · 最深 ${deepest(branchRoot)} 层
+     · ${showGraph?'<span class="lnk" id="btnGraph">路线图</span> · ':''}
+     <span class="lnk" id="btnExit">← 全部会话</span>`;
+  if(showGraph){ $('btnGraph').onclick=()=>{ graphOpen=true; render(); }; }
+  $('btnExit').onclick=()=>{ branchRoot=null; render(); };
+  $('rows').innerHTML = treeRows(branchRoot,0);
+  bindTree();
+}
+function deepest(id){ let d=0, st=[[id,0]], seen=new Set();
+  while(st.length){ const [p,l]=st.pop();
+    for(const k of S.filter(s=>s.parent===p)){ if(seen.add(k.id)){ d=Math.max(d,l+1); st.push([k.id,l+1]); } } } return d; }
+
+/* 分支树的一行：② 起带完整出身链 */
+function treeRows(root,depth){
+  return kidsOf(root).map(k=>{
+    const kids2 = kidsOf(k.id), open = expanded.has(k.id);
+    const ch = chain(k);
+    const lineage = scheme==='now'
+      ? `↳ 从 ${ch.length?ch[ch.length-1]:'?'} 分叉`
+      : `↳ 分叉自 ${ch.map((n,i)=>
+          i===ch.length-1 ? `<span class="who" data-open="${byIdName(n)}">${n}</span>` : n
+        ).join(' <span style="color:var(--faint)">←</span> ')}`;
+    return `<div class="row child ${k.id===selected?'sel':''}"
+        style="padding-left:${12+Math.min(depth,6)*14}px" data-open="${k.id}" title="${ch.join(' ← ')}">
+      <div class="t">
+        <span class="caret ${kids2.length&&open?'on':''}" data-caret="${k.id}">${kids2.length?(open?'−':'+'):'&nbsp;'}</span>
+        <span class="n"><span class="nm">${k.name}</span>
+          ${kids2.length&&!open?`<span class="kids">+${descendants(k.id)}</span>`:''}</span>
+        <span class="tm">${k.t}</span>
+      </div>
+      <div class="p">${lineage}${k.at?` · 分叉点 ${k.at}`:''}</div>
+      ${k.orig?`<div class="orig">原名「${k.orig}」</div>`:''}
+    </div>` + (open ? kids2.map(c=>treeRows(k.id,depth+1)).join('') : '');
+  }).join('');
+}
+const byIdName = n => S.find(s=>s.name===n).id;
+
+function bindTree(){
+  $('rows').querySelectorAll('.row').forEach(r=>{
+    r.onclick=e=>{
+      const c=e.target.closest('[data-caret]');
+      if(c){ e.stopPropagation();
+        const id=+c.dataset.caret;
+        expanded.has(id)?expanded.delete(id):expanded.add(id);
+        render(); return; }
+      const w=e.target.closest('[data-open]');
+      if(w){ selected=+w.dataset.open; render(); toast('打开「'+byId(selected).name+'」'); return; }
+      selected=+r.dataset.open; render();
+    };
+  });
+}
+
+/* ── 聊天区 ──────────────────────────────────────────────────────────── */
+function renderChat(){
+  const s = byId(selected);
+  const ch = chain(s);
+  $('chatTitle').textContent = s.name;
+  $('chatId').textContent = '#'+s.id;
+  $('chatFrom').textContent = ch.length ? `⑂ 分叉自 ${ch.join(' ← ')}` : '主线';
+  $('body').innerHTML = TIMELINE.map((e,i)=>{
+    if(e.k==='me')  return `<div class="bubble me">${e.text}</div>`;
+    if(e.k==='bot') return `<div class="bubble">${e.text}</div>`;
+    return `<div class="card">
+      <div class="ch"><span class="ttl">${e.tool}</span><span class="sub">run · ${e.dur} · entry ${e.entry} · 第 ${e.no.replace('第 ','').replace(' 条','')} 条</span><span class="sp"></span>
+        <span class="fkbtn" data-fork="${i}">⑂ 从这次调用开分支</span></div>
+      <div class="snip">${e.snip}</div></div>`;
+  }).join('');
+  $('body').querySelectorAll('[data-fork]').forEach(b=>
+    b.onclick=()=>{ forkTarget=TIMELINE[+b.dataset.fork]; dialog=true; render(); });
+}
+
+/* ── 分叉弹窗 ─────────────────────────────────────────────────────────── */
+function renderDlg(){
+  const d=$('dlg');
+  if(!dialog){ d.classList.remove('on'); $('scrim').classList.remove('on'); return; }
+  const editable = ['s1','all'].includes(scheme);
+  const s = byId(selected), ch = chain(s);
+  const defName = `${s.name} · 从 ${forkTarget.tool} 分叉`;
+  const nameBox = editable
+    ? `<label>新分支的名字</label><input id="forkName" value="${defName}">`
+    : `<label>新分支的名字</label><div class="ro">${defName}</div>`;
+  d.innerHTML = `<div class="hh"><span class="t">⑂ 从这次调用开分支</span><span class="x" id="dlgX">✕</span></div>
+    <div class="bd pn">
+      <div class="kv">
+        <span>分叉点</span><div>${forkTarget.entry} · 本轮 ${forkTarget.tool} 之后</div>
+        <span>从</span><div class="chain">${ch.length?ch.join(' ← '):'主线（test5）'} · #${s.id}</div>
+        <span>会带上</span><div>这段对话到分叉点为止的全部上下文（含这轮 ${forkTarget.tool} 的结果）</div>
+      </div>
+      ${nameBox}
+      <div class="note">分叉出去是一条独立会话：这边接着聊不受影响，那边从这条往下走。
+      ${editable?'名字留空就沿用引擎的默认名；也可以现在就起个好名字（免得叉完再右键重命名）。':'要改名得分叉完去会话列表右键「重命名」。'}</div>
+    </div>
+    <div class="ft"><button class="btn2" id="dlgCancel">取消</button>
+      <button class="btn2 pri" id="dlgGo">开分支</button></div>`;
+  d.classList.add('on'); $('scrim').classList.add('on');
+  $('dlgX').onclick=$('dlgCancel').onclick=()=>{dialog=false;render();};
+  $('dlgGo').onclick=()=>{
+    const nm = editable ? ($('forkName').value.trim() || '(引擎默认名)') : '(默认名，不可改)';
+    const child = {id:nextId++, name:nm=== '(引擎默认名)'?defName:nm,
+                   parent:s.id, at:forkTarget.entry, t:'刚刚'};
+    S.push(child);
+    dialog=false; selected=child.id; branchRoot=s.id;
+    expanded.add(s.id);
+    render();
+    toast(`已开分支「${child.name}」· 从 #${s.id} 的 ${forkTarget.entry} 分叉 · 已切到它的分支视图`);
+  };
+  if(editable) setTimeout(()=>{ const i=$('forkName'); i.focus(); i.select(); },0);
+}
+
+/* ── 路线图：pele gitGraph 式泳道（自动排道）────────────────────────────── */
+function renderGraph(){
+  const g=$('graph');
+  if(!graphOpen){ g.classList.remove('on'); return; }
+  /* 横坐标：DFS 先序（一条链在横轴上连续，分叉才不会交叉）；
+     泳道手排：主线一条道，连续分叉各占一道 —— git 图的标准长相。 */
+  const order=[]; { const q=[S.find(s=>!s.parent)], seen=new Set();
+    while(q.length){ const n=q.shift(); if(seen.has(n.id))continue; seen.add(n.id); order.push(n);
+      kidsOf(n.id).forEach(c=>q.push(c)); } }
+  const LANE = {139651:0, 140102:0, 140355:0, 140410:0, 140512:0, 140533:0, 140544:0,
+                140466:1, 140388:2, 140477:2, 140201:3, 140300:4, 140340:5};
+  const X={}; order.forEach((s,i)=>X[s.id]=90+i*64);
+  order.forEach(s=>{ if(!(s.id in LANE)) LANE[s.id]=Math.max(0,...Object.values(LANE))+1; });
+  const maxLane = Math.max(...Object.values(LANE));
+  const Y={}; S.forEach(s=>Y[s.id]=38+LANE[s.id]*62);
+  const W=90+order.length*64+150, H=38+(maxLane+1)*62+16;
+
+  let svg=`<svg viewBox="0 0 ${W} ${H}">`;
+  /* 泳道横线：同一条道里相邻节点相连 */
+  for(let L=0; L<=maxLane; L++){
+    const nodes=S.filter(s=>LANE[s.id]===L).sort((a,b)=>X[a.id]-X[b.id]);
+    for(let i=0;i<nodes.length-1;i++)
+      svg+=`<line class="gline" x1="${X[nodes[i].id]+7}" y1="${Y[nodes[i].id]}" x2="${X[nodes[i+1].id]-7}" y2="${Y[nodes[i+1].id]}"/>`;
+  }
+  /* 分叉连接：父节点底 → 中线 → 子节点顶（绿色，跟主线灰区分） */
+  S.filter(s=>s.parent).forEach(s=>{
+    const p=byId(s.parent), mid=(Y[p.id]+Y[s.id])/2;
+    svg+=`<path class="gfork" d="M ${X[p.id]} ${Y[p.id]+7} V ${mid} H ${X[s.id]} V ${Y[s.id]-7}"/>`;
+  });
+  /* 泳道标签：⑂ 自谁 */
+  S.filter(s=>s.parent).forEach(s=>{
+    const p=byId(s.parent), label='⑂ 自 '+shortName(p.name);
+    svg+=`<g><rect class="gtagrect" x="${X[s.id]-6}" y="${Y[s.id]-24}" width="${label.length*7+16}" height="17" rx="4"/>
+      <text class="gtag" x="${X[s.id]+2}" y="${Y[s.id]-12.5}">${label}</text></g>`;
+  });
+  /* 节点 */
+  S.forEach(s=>{
+    const sel=s.id===selected;
+    svg+=`<g class="gnode" data-open="${s.id}">
+      <circle class="gdot ${s.parent?'':'main'} ${sel?'sel':''}" cx="${X[s.id]}" cy="${Y[s.id]}" r="5.5"/>
+      <text class="glabel ${sel?'sel':''}" x="${X[s.id]+13}" y="${Y[s.id]+4}">${s.name}
+        <tspan class="gmute"> ${s.at||''}</tspan></text>
+      ${s.orig?`<text class="gmute" x="${X[s.id]+13}" y="${Y[s.id]+16}">原名「${s.orig}」</text>`:''}
+    </g>`;
+  });
+  svg+=`</svg>`;
+  g.innerHTML=`<div class="hh"><span class="t">路线图 · test5 的家族</span>
+      <span class="s">${S.length} 条会话 · 横轴 = 分叉顺序 · 自动排泳道</span><span class="x" id="gX">✕</span></div>
+    ${svg}
+    <div class="legend">
+      <span><i style="background:var(--text-2)"></i>主线（test5）</span>
+      <span><i style="background:#fff;border:1.6px solid var(--text-2)"></i>分支</span>
+      <span><i style="background:var(--accent)"></i>当前会话</span>
+      <span><i style="width:14px;height:0;border-top:1.4px solid var(--accent);border-radius:0;background:none"></i>分叉连接</span>
+    </div>
+    <div class="ft">数据全部来自会话树的 <span style="font-family:var(--mono)">parent</span> 指针 —— 引擎已经给全，客户端零协议改动。重命名过的会话（缓存方案 / 部署脚本）链照样认得：图认指针，不认名字。点节点打开会话。</div>`;
+  g.classList.add('on');
+  $('gX').onclick=()=>{graphOpen=false;render();};
+  g.querySelectorAll('.gnode[data-open]').forEach(n=>
+    n.onclick=()=>{ selected=+n.dataset.open; graphOpen=false; render(); toast('打开「'+byId(selected).name+'」'); });
+}
+
+function render(){
+  renderSchemes();
+  $('why').innerHTML=WHY[scheme];
+  renderList(); renderChat(); renderDlg(); renderGraph();
+  $('scrim').onclick=()=>{dialog=false;render();};
+}
+render();
+</script>
+</body>
+</html>
