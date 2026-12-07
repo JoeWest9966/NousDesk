@@ -569,8 +569,13 @@ pub fn render(
     }
 
     let svg_el = |bytes: &str, color: u32| {
+        // `paint_svg` 要一整份 SVG 文档（usvg 报「document does not have a root
+        // node」就是裸片段）—— 根元素带 xmlns，尺寸跟画布一致。
+        let doc = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w:.0}\" height=\"{h:.0}\">{bytes}</svg>"
+        );
         svg()
-            .data(bytes.as_bytes())
+            .data(doc.as_bytes())
             .text_color(rgb(color))
             .w(px(w))
             .h(px(h))
