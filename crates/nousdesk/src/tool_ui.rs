@@ -346,6 +346,9 @@ pub fn diag_code(run: &ToolRun) -> Option<String> {
 }
 
 /// chip 尾巴：失败的给诊断码（一眼看出是哪一种坏），其余给耗时。
+/// 11a 摘要卡不再用（失败码进了 chips 行、耗时进了面包屑）；单测还在验它，
+/// 留着当工具状态的参考实现。
+#[allow(dead_code)]
 pub fn chip_suffix(run: &ToolRun, entry: Option<&crate::history::ToolFact>) -> String {
     if matches!(ToolState::of(run).tone(), Tone::Bad) {
         return diag_code(run)
@@ -358,6 +361,8 @@ pub fn chip_suffix(run: &ToolRun, entry: Option<&crate::history::ToolFact>) -> S
 /// 聚合卡底部那条 park 提示（`⏸ wait 睡到 14:32:00 · 等 ci.done=ci-1`）。
 ///
 /// 只给还停在 park 的调用；已经完成的 park 不在卡上再念一遍。
+/// 11a 摘要卡没带这行（decisions 反悔点：需要时加回卡脚上方）；单测还在验它。
+#[allow(dead_code)]
 pub fn park_note(run: &ToolRun) -> Option<String> {
     let state = ToolState::of(run);
     let fact = park_line(run);
