@@ -49,7 +49,27 @@ type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 ///
 /// 图标条 60 + 会话列表 253 + 目录列 240 + 聊天区：960 时聊天区还剩 400 出头，
 /// 再窄就只剩一格，不如把目录列收起来（抽屉里照样能跳）。
+///
+/// **这是「没地方放」，不是「不想看」**：用户手动折叠走 [`nav_column_shown`] 的
+/// `folded` 那一半（demo `demo/nav-collapse` 方案 1，见 `decisions.md`）。
+/// 两件事不合并：窄窗时抽屉照样能跳，手动折叠也不影响窄窗那道闸。
 pub(crate) const NAV_COLUMN_MIN_W: f32 = 960.;
+
+/// 这一帧画不画「你问过的」目录列。
+///
+/// 两个闸串联：**手动折叠优先**（用户说了不想看），**其次才是窗口放不下**。
+/// 渲染层只认这一处判定 —— `render()` 画不画这一列、聊天区算宽度要不要扣
+/// `nav_ui::NAV_W`，都从这里取，别各写一遍 `if`。
+pub(crate) fn nav_column_shown(viewport_w: f32, folded: bool) -> bool {
+    !folded && viewport_w >= NAV_COLUMN_MIN_W
+}
+
+/// 收起之后那颗「展开目录」的入口画不画。
+///
+/// 窗口本来就放不下这一列时不画：点了只会立刻撞回 960 那道闸，等于骗人点一下。
+pub(crate) fn nav_expand_shown(viewport_w: f32, folded: bool) -> bool {
+    folded && viewport_w >= NAV_COLUMN_MIN_W
+}
 
 /// 「↻ 已重连」那条绿条在场多久（Desk#62）。一闪即隐，别让它变成常驻状态栏。
 const LINK_FLASH: Duration = Duration::from_millis(1200);
@@ -857,6 +877,13 @@ pub struct Desktop {
     pub(crate) newchat: crate::board::NewChat,
     /// 会话内跳转：按天分组的目录 + 9 号方案的历史抽屉。纯内存的「我眼下看到哪」。
     pub(crate) nav: SessionNav,
+    /// 「你问过的」目录列是不是被用户手动折起来了（demo `demo/nav-collapse` 方案 1）。
+    ///
+    /// **纯界面状态**：不落盘、不进引擎 —— 目录是目录，不是清单。
+    /// 也不归 `SessionNav`：那一份会跟着切会话重置（抽屉 / 折叠组 / 高亮），
+    /// 而「这条列我嫌占地方」是窗口级的，换个会话不该跳回来。
+    /// 画不画一律问 [`nav_column_shown`]。
+    nav_folded: bool,
     /// Desk-A6R3（#95）：上下文条目级管理的本地态（勾选 / 幂等锚 / 上一次回执）。
     /// **不存灰态** —— 那是 #94 的投影，这里只存「我眼下勾了谁」。
     pub(crate) ctxedit: crate::context_edit::ContextEdit,
@@ -1956,6 +1983,7 @@ impl Desktop {
             archive_view: false,
             newchat: crate::board::NewChat::new(window, cx),
             nav: SessionNav::new(),
+            nav_folded: false,
             ctxedit: crate::context_edit::ContextEdit::default(),
             _subs: subs,
         };
@@ -7815,14 +7843,19 @@ impl Desktop {
 
     /// 聊天区：9 号方案的短主视图 + 右侧历史抽屉。目录列由 `render()` 插在它左边。
     fn render_chat(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport_w = window.viewport_size().width.as_f32();
         // 窄窗（< 960）时顶栏要收着点：副标题和「历史与目录」四个字一起塞，
         // 640 宽会把右边那个按钮裁掉一半（截图里只剩「历史与目」）。
-        let narrow = window.viewport_size().width.as_f32() < NAV_COLUMN_MIN_W;
+        let narrow = viewport_w < NAV_COLUMN_MIN_W;
         // 会话页的弹层跟盘面共用同一套（`board_sheet`）。但**右格宽度不一样**：
         // 会话页比盘面多一栏「历史与目录」（`nav_ui::NAV_W`），`pane_width` 没算它
         // —— 不扣掉的话弹层会按盘面的宽度居中，整块偏到右边去。
+        // 这一列被折叠（或窄窗本来就不画）时就不能扣：否则弹层会缩成一条、偏左。
+        let column_drawn = nav_column_shown(viewport_w, self.nav_folded);
         let mut m = crate::board_art::M::new(window.viewport_size(), self.tab);
-        m.w = (m.w - crate::nav_ui::NAV_W).max(1.);
+        if column_drawn {
+            m.w = (m.w - crate::nav_ui::NAV_W).max(1.);
+        }
         let Some(id) = self.selected else {
             // 空态全 app 一个画法（`states`）：一句为什么 + 下一步，不居中、不铺满。
             return crate::states::view(
@@ -7929,6 +7962,12 @@ impl Desktop {
                     .gap(t().d(9.))
                     .px(t().d(12.))
                     .bg(rgb(t().p.list_bg))
+                    // 目录列折叠后，聊天区顶栏最左边就是它的「再打开」入口 —— 位置
+                    // 就是那一列原来占的左缘（demo 方案 1）。窗口本来就放不下这一列时
+                    // 不画，否则点了只会撞回 960 那道闸。
+                    .children(nav_expand_shown(viewport_w, self.nav_folded).then(|| {
+                        crate::nav_ui::expand_button(cx)
+                    }))
                     .child(div().flex_none().truncate().child(title))
                     .children((!narrow).then(|| {
                         div()
@@ -10449,6 +10488,16 @@ impl Desktop {
         cx.notify();
     }
 
+    /// 折叠 / 展开「你问过的」目录列（demo `demo/nav-collapse` 方案 1）。
+    ///
+    /// 纯界面动作：不碰引擎、不存盘，也不碰 `SessionNav`（抽屉 / 折叠组 / 高亮）——
+    /// 抽屉是「我正在读全量」，折叠列是「这条列占地方」，两件事分开。
+    /// 所以收起时**不顺手关抽屉**：那会把用户刚打开的一段阅读上下文抽走。
+    pub(crate) fn nav_toggle_column(&mut self, cx: &mut Context<Self>) {
+        self.nav_folded = !self.nav_folded;
+        cx.notify();
+    }
+
     pub(crate) fn nav_toggle_fold(&mut self, cx: &mut Context<Self>) {
         let groups = self.nav_groups();
         let current_label = groups
@@ -12754,9 +12803,12 @@ impl Render for Desktop {
                     && !self.newchat.open
                     && !self.settings_open
                     && !self.archive_open
-                    // 窄窗让位：三个纵列（图标条 + 会话列表 + 目录列）一起要 550 多像素，
-                    // 窗口只有一半宽时聊天区会被挤成一格（见 坑.md 58）。
-                    && window.viewport_size().width.as_f32() >= NAV_COLUMN_MIN_W)
+                    // 画不画只认 `nav_column_shown`：手动折叠（「不想看」）与
+                    // 窄窗让位（「没地方放」，坑.md 58）串联，别在这里另写条件。
+                    && nav_column_shown(
+                        window.viewport_size().width.as_f32(),
+                        self.nav_folded,
+                    ))
                     .then(|| {
                         let groups = self.nav_groups();
                         if groups.is_empty() {
@@ -13064,10 +13116,10 @@ fn entry_at_child(entries: &[Entry], child: usize, from: usize, loading: bool) -
 #[allow(non_snake_case)]
 mod tests {
     use super::{
-        Bar, ListIndex, NoticeKind, NoticeState, Recent, VerifyHook, apply_default_receipt,
-        boundary_notice, brief_of, bumped_sessions, entry_at_child, error_notice,
-        nav_child_index, nearest_visible, next_selection_after_archive, order_ids, short_cwd,
-        short_model, sort_sessions, when_text,
+        Bar, ListIndex, NAV_COLUMN_MIN_W, NoticeKind, NoticeState, Recent, VerifyHook,
+        apply_default_receipt, boundary_notice, brief_of, bumped_sessions, entry_at_child,
+        error_notice, nav_child_index, nav_column_shown, nav_expand_shown, nearest_visible,
+        next_selection_after_archive, order_ids, short_cwd, short_model, sort_sessions, when_text,
     };
     use nous_engine::EngineError;
     use nous_engine::types::{Entry, Session, Unread, UnreadState};
@@ -13102,6 +13154,40 @@ mod tests {
             provider: "p".into(), model_id: "two".into(), extra: Default::default(),
         });
         assert_eq!(models.default_key().as_deref(), Some("p/two"));
+    }
+
+    /// 目录列折叠（demo `demo/nav-collapse` 方案 1）的两道闸。
+    ///
+    /// 守住三件事：
+    /// - 手动折叠**优先**：宽窗下 folded 就是一定不画（用户说了不想看）；
+    /// - 窄窗那道闸不能被折叠绕过（`nav_column_shown(959, false)` 也得是 false）；
+    /// - 「再打开」只在**放得下**的时候出现 —— 窄窗里冒出颗点了没用的按钮 = 骗人点。
+    #[test]
+    fn nav_column_fold_gates() {
+        let wide = 1280.;
+        let narrow = NAV_COLUMN_MIN_W - 1.;
+
+        assert!(nav_column_shown(wide, false), "宽窗默认要画目录列");
+        assert!(!nav_column_shown(wide, true), "手动折叠优先：宽窗也不画");
+        assert!(!nav_column_shown(narrow, false), "窄窗让位：960 以下不画");
+        assert!(!nav_column_shown(narrow, true), "两个闸串联，折叠不会把窄窗打开");
+        assert!(nav_column_shown(NAV_COLUMN_MIN_W, false), "960 整是放得下的下界");
+
+        assert!(!nav_expand_shown(wide, false), "展开着的时候不要再给一颗「展开」");
+        assert!(nav_expand_shown(wide, true), "收起后宽窗给一颗再打开");
+        assert!(
+            !nav_expand_shown(narrow, true),
+            "窄窗里这一列本来放不下，别给一颗点了撞闸的按钮"
+        );
+        assert!(!nav_expand_shown(narrow, false));
+
+        // 任何宽度下两者不能同时为真：一列要么在、要么给一颗「展开」。
+        for w in [0., narrow, NAV_COLUMN_MIN_W, wide] {
+            assert!(
+                !(nav_column_shown(w, true) && nav_expand_shown(w, true)),
+                "w={w}: 收起了却还画着列"
+            );
+        }
     }
 
     /// Desk#17：selection 轮询/同步的**语义**（不是计时器实现）。

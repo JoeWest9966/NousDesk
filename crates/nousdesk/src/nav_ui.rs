@@ -15,6 +15,9 @@ fn t() -> crate::theme::Skin {
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::component::hover_card::HoverCard;
+// 目录列收起 / 再打开的两颗键（`Icon::new` + lucide 的左右箭头）。
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use nous_engine::types::Entry;
@@ -234,7 +237,10 @@ pub fn nav_column(
                         .text_size(t().fs(11.))
                         .text_color(rgb(day_muted()))
                         .child(format!("按天 · {total} 条")),
-                ),
+                )
+                // `‹` 推到右端：收起键在它收的那一列头上（demo 方案 1）。
+                .child(div().flex_1())
+                .child(fold_button(cx)),
         )
         .child(nav_toggles(nav, ctxedit, gate.as_deref(), cx))
         .child(
@@ -1159,6 +1165,57 @@ pub fn drawer(
                         )),
                 ),
         )
+        .into_any_element()
+}
+
+/// 目录列头上的收起键（demo `demo/nav-collapse` 方案 1）：放在它收的那一列头上，
+/// 收起之后由聊天区顶栏那颗 [`expand_button`] 在同一侧再打开。
+fn fold_button(cx: &mut Context<crate::app::Desktop>) -> AnyElement {
+    div()
+        .id("nav-fold")
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(t().d(20.))
+        .h(t().d(20.))
+        .rounded(t().r(5.))
+        .text_color(rgb(t().p.muted))
+        .cursor_pointer()
+        .hover(|el| {
+            el.bg(rgb(t().p.hover))
+                .text_color(rgb(t().p.text))
+        })
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.nav_toggle_column(cx)))
+        .child(Icon::new(IconName::ChevronLeft).size(t().d(14.)))
+        .into_any_element()
+}
+
+/// 目录列收起之后，聊天区顶栏最左那颗「再打开」（demo 方案 1 的另一半）。
+///
+/// 画不画由 `app::nav_expand_shown` 判 —— 窄窗（< 960）时这一列本来就放不下，
+/// 这里不画，否则点了只会撞回那道闸。
+pub fn expand_button(cx: &mut Context<crate::app::Desktop>) -> AnyElement {
+    div()
+        .id("nav-expand")
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(t().d(29.4))
+        .h(t().d(29.4))
+        .rounded(t().r(5.))
+        .border_1()
+        .border_color(rgb(t().p.line))
+        .bg(rgb(t().p.panel))
+        .text_color(rgb(t().p.text_2))
+        .cursor_pointer()
+        .hover(|el| {
+            el.bg(rgb(t().p.hover))
+                .text_color(rgb(t().p.text))
+        })
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.nav_toggle_column(cx)))
+        .child(Icon::new(IconName::ChevronRight).size(t().d(14.)))
         .into_any_element()
 }
 
