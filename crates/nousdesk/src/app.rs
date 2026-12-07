@@ -11233,12 +11233,13 @@ impl Desktop {
         }).flatten();
         let owner = inherited_owner.unwrap_or(current);
         let from = session_name(self, owner);
+        let name = ForkPoint::default_name(&from, &run.name);
         self.fork_at = Some(ForkPoint {
             session: owner,
             entry,
             tool: run.name.clone(),
             from,
-            name: ForkPoint::default_name(&from, &run.name),
+            name,
         });
         // 名字框初值 + 抢焦点在渲染那一帧做（要 `window`，见 `fork_fresh`）。
         self.fork_fresh.set(true);
@@ -11293,29 +11294,30 @@ impl Desktop {
         if !self.graph_view.is_open() {
             return div().into_any_element();
         }
-        let win = window.window_bounds();
-        let w = (win.size.width.0 as f32 * 0.9).min(880.);
-        let h = win.size.height.0 as f32 * 0.88;
-        let g = crate::graph_view;
+        let win = window.bounds();
+        let w = (win.size.width.as_f32() * 0.9).min(880.);
+        let h = win.size.height.as_f32() * 0.88;
         let popup = gpui::Bounds {
             origin: gpui::point(
-                px((win.size.width.0 as f32 - w) / 2.),
-                px(win.size.height.0 as f32 * 0.03),
+                px((win.size.width.as_f32() - w) / 2.),
+                px(win.size.height.as_f32() * 0.03),
             ),
             size: gpui::size(px(w), px(h)),
         };
         let canvas = gpui::Bounds {
             origin: gpui::point(
-                px(popup.origin.x.0),
-                px(popup.origin.y.0 + g::HEAD_H + g::TOOL_H),
+                px(popup.origin.x.as_f32()),
+                px(popup.origin.y.as_f32()
+                    + crate::graph_view::HEAD_H
+                    + crate::graph_view::TOOL_H),
             ),
-            size: gpui::size(px(w), px(h - g::HEAD_H - g::TOOL_H - g::FOOT_H)),
+            size: gpui::size(px(w), px(h - crate::graph_view::HEAD_H - crate::graph_view::TOOL_H - crate::graph_view::FOOT_H)),
         };
         let data = self.graph_data();
         div()
             .children(vec![
-                g::scrim(cx),
-                g::render(&mut self.graph_view, &data, popup, canvas, cx),
+                crate::graph_view::scrim(cx),
+                crate::graph_view::render(&mut self.graph_view, &data, popup, canvas, cx),
             ])
             .into_any_element()
     }
@@ -11359,7 +11361,7 @@ impl Desktop {
         let Some(point) = self.fork_at.clone() else { return };
         let name = point.name.trim().to_string();
         if name.is_empty() {
-            self.notify("分支名字不能是空的", NoticeKind::Warn, cx);
+            self.notify("分支名字不能是空的", NoticeKind::Info, cx);
             return;
         }
         self.fork_at = None;
@@ -14400,7 +14402,7 @@ impl Render for Desktop {
             .children(self.publish_overlay(cx))
             // 路线图弹窗（Obsidian Graph View 风格）：遮罩 + 弹窗本体，按窗口几何
             // 定位 —— 必须挂在整窗这一层（跟配置面板同一个理由）。
-            .children(self.graph_layer(window, cx))
+            .child(self.graph_layer(window, cx))
             // 轻提示：最后一层，永远看得见。
             .children(self.render_notice());
 
@@ -14515,7 +14517,7 @@ fn entry_at_child(entries: &[Entry], child: usize, from: usize, loading: bool) -
 #[allow(non_snake_case)]
 mod tests {
     use super::{
-        Bar, ListIndex, NAV_COLUMN_MIN_W, NoticeKind, NoticeState, Recent, VerifyHook,
+        Bar, ForkPoint, ListIndex, NAV_COLUMN_MIN_W, NoticeKind, NoticeState, Recent, VerifyHook,
         active_sessions, apply_default_receipt, boundary_notice, brief_of, bumped_sessions,
         busy_is_fresh, busy_now, delivery_opens,
         entry_at_child, error_notice, nav_child_index, nav_column_shown, nav_expand_shown,
@@ -15427,6 +15429,13 @@ b
         assert!(!delivery_opens(false, false, false), "闲时回车直发");
         assert!(delivery_opens(false, true, true), "被拒那句：输入框空也得开");
     }
+
+    /// 分叉面板默认名（名字可编辑，默认值只是初值）。
+    #[test]
+    fn fork_default_name() {
+        assert_eq!(ForkPoint::default_name("test5", "bash"), "test5 · 从 bash 分叉");
+        assert_eq!(ForkPoint::default_name("test5", "  "), "test5 · 分叉");
+    }
 }
 
 /// 性能探针的假会话标记。实现放在这儿而不是 `perf.rs`：`perf` 不该知道 `Session`
@@ -15442,9 +15451,3 @@ impl crate::perf::FakeId for nous_engine::types::Session {
     }
 }
 
-/// 分叉面板默认名（名字可编辑，默认值只是初值 —— 2026-11-19 反转）。
-#[test]
-fn 分叉默认名() {
-    assert_eq!(ForkPoint::default_name("test5", "bash"), "test5 · 从 bash 分叉");
-    assert_eq!(ForkPoint::default_name("test5", "  "), "test5 · 分叉");
-}

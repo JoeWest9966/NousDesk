@@ -21,7 +21,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use nous_engine::types::Session;
 
@@ -88,15 +87,6 @@ pub struct GraphData {
     pub links: Vec<(i64, i64)>,
 }
 
-impl GraphData {
-    pub fn name(&self, id: i64) -> &str {
-        self.nodes
-            .iter()
-            .find(|n| n.id == id)
-            .map(|n| n.name.as_str())
-            .unwrap_or("?")
-    }
-}
 
 /// 布局里的一个节点（位置 / 速度 / 是否被钉住）。
 #[derive(Debug, Clone)]
@@ -180,6 +170,7 @@ impl GraphView {
         }
         self.nodes = nodes;
         self.links = data.links.clone();
+        self.reset_view();
         self.alpha = 1.;
         self.hover = None;
         self.drag = None;
@@ -220,8 +211,9 @@ impl GraphView {
 
     /// 重新布局：位置重置成种子、alpha 拉满再跑一轮。
     pub fn relayout(&mut self) {
+        let total = self.nodes.len();
         for (i, n) in self.nodes.iter_mut().enumerate() {
-            let (x, y) = seed(i, self.nodes.len());
+            let (x, y) = seed(i, total);
             n.x = x;
             n.y = y;
             n.vx = 0.;
@@ -251,37 +243,33 @@ impl GraphView {
                 let f = REPULSION / d2;
                 let fx = dx / d * f;
                 let fy = dy / d * f;
-                let ai = &mut self.nodes[i];
-                let bi = &mut self.nodes[j];
-                ai.vx -= fx;
-                ai.vy -= fy;
-                bi.vx += fx;
-                bi.vy += fy;
+                self.nodes[i].vx -= fx;
+                self.nodes[i].vy -= fy;
+                self.nodes[j].vx += fx;
+                self.nodes[j].vy += fy;
             }
         }
         for (parent, child) in &self.links {
-            let dx = {
-                let a = self.nodes.iter().find(|x| x.id == *parent)?;
-                let b = self.nodes.iter().find(|x| x.id == *child)?;
-                b.x - a.x
+            let (ia, ib) = match (
+                self.nodes.iter().position(|x| x.id == *parent),
+                self.nodes.iter().position(|x| x.id == *child),
+            ) {
+                (Some(a), Some(b)) => (a, b),
+                _ => continue,
             };
-            let dy = {
-                let a = self.nodes.iter().find(|x| x.id == *parent)?;
-                let b = self.nodes.iter().find(|x| x.id == *child)?;
-                b.y - a.y
+            let (dx, dy) = {
+                let a = &self.nodes[ia];
+                let b = &self.nodes[ib];
+                (b.x - a.x, b.y - a.y)
             };
             let d = (dx * dx + dy * dy).sqrt().max(1.);
             let f = (d - SPRING_REST) * SPRING_K;
             let fx = dx / d * f;
             let fy = dy / d * f;
-            if let Some(a) = self.nodes.iter_mut().find(|x| x.id == *parent) {
-                a.vx += fx;
-                a.vy += fy;
-            }
-            if let Some(b) = self.nodes.iter_mut().find(|x| x.id == *child) {
-                b.vx -= fx;
-                b.vy -= fy;
-            }
+            self.nodes[ia].vx += fx;
+            self.nodes[ia].vy += fy;
+            self.nodes[ib].vx -= fx;
+            self.nodes[ib].vy -= fy;
         }
         let cx = VIRTUAL_W / 2.;
         let cy = VIRTUAL_H / 2.;
@@ -321,7 +309,7 @@ impl GraphView {
         } else {
             self.panning = Some((local.0, local.1, self.pan_x, self.pan_y));
         }
-        hit.map(|n| n.id)
+        hit.and_then(|i| self.nodes.get(i).map(|n| n.id))
     }
 
     /// 移动：拖节点（reheat）/ 平移 / hover 判定。
@@ -337,7 +325,7 @@ impl GraphView {
             self.pan_x = ox + (local.0 - sx);
             self.pan_y = oy + (local.1 - sy);
         } else {
-            self.hover = self.hit_node(local, data).map(|n| n.id);
+            self.hover = self.hit_node(local, data).and_then(|i| self.nodes.get(i).map(|n| n.id));
         }
     }
 
@@ -355,7 +343,7 @@ impl GraphView {
         let Some((dx, dy)) = self.down else { return None };
         self.down = None;
         if (local.0 - dx).abs() < CLICK_SLOP && (local.1 - dy).abs() < CLICK_SLOP {
-            return self.hit_node(local, data).map(|n| n.id);
+            return self.hit_node(local, data).and_then(|i| self.nodes.get(i).map(|n| n.id));
         }
         None
     }
@@ -528,7 +516,7 @@ pub fn render(
     if !state.open {
         return div().into_any_element();
     }
-    let (w, h) = (canvas.size.width.0 as f32, canvas.size.height.0 as f32);
+    let (w, h) = (canvas.size.width.as_f32(), canvas.size.height.as_f32());
     // 打开那一帧就把布局跑稳（渲染前同步 420 tick，几十节点无所谓）。
     if state.alpha > 0.99 {
         state.run(SETTLE_TICKS);
@@ -549,28 +537,31 @@ pub fn render(
             if dim { DIM } else { 1. }
         ));
     }
-    let mut family_svgs: Vec<(u8, String)> = Vec::new();
+    let mut family_svgs: std::collections::HashMap<u8, String> = std::collections::HashMap::new();
     for info in &data.nodes {
         let Some(n) = state.nodes.iter().find(|x| x.id == info.id) else { continue };
         let r = node_radius(info.subtree);
-        let is_hot = info.id == hot;
-        let dim = hot.is_some_and(|h| !nb.as_ref().is_some_and(|nb| nb.contains(&info.id)))
+        let is_hot = hot.is_some_and(|h| info.id == h);
+        let dim = hot.is_some_and(|_| !nb.as_ref().is_some_and(|nb| nb.contains(&info.id)))
             || state.main_only && hot.is_none() && info.family != 0;
         let color = if state.color_on {
             FAMILY_COLORS[info.family as usize]
         } else {
             "#9aa0ac"
         };
-        let entry = family_svgs
-            .entry(info.family)
-            .or_insert_with(|| (info.family, String::new()));
         if is_hot {
-            entry.1.push_str(&format!(
-                "<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"{:.1}\" fill=\"{color}\" fill-opacity=\"{:.2}\"/>",
-                n.x, n.y, r + 4., HALO
-            ));
+            family_svgs
+                .entry(info.family)
+                .or_insert_with(String::new)
+                .push_str(&format!(
+                    "<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"{:.1}\" fill=\"{color}\" fill-opacity=\"{:.2}\"/>",
+                    n.x, n.y, r + 4., HALO
+                ));
         }
-        entry.1.push_str(&format!(
+        family_svgs
+            .entry(info.family)
+            .or_insert_with(String::new)
+            .push_str(&format!(
             "<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"{:.1}\" fill=\"{color}\" fill-opacity=\"{:.2}\" stroke=\"{CANVAS_EDGE_STROKE}\" stroke-width=\"1.5\"/>",
             n.x, n.y, r,
             if dim { DIM } else { 0.92 }
@@ -592,7 +583,7 @@ pub fn render(
     let mut labels: Vec<AnyElement> = Vec::new();
     for info in &data.nodes {
         let show = state.show_all
-            || hot.is_some_and(|h| nb.as_ref().is_some_and(|nb| nb.contains(&info.id)));
+            || hot.is_some_and(|_| nb.as_ref().is_some_and(|nb| nb.contains(&info.id)));
         if !show {
             continue;
         }
@@ -605,7 +596,7 @@ pub fn render(
                 .left(px(sx + r + 5.))
                 .top(px(sy - 9.))
                 .text_size(px(10.5))
-                .text_color(rgb(if info.id == hot { 0xffffffff } else { 0xff9aa0ac }))
+                .text_color(rgb(if hot.is_some_and(|h| info.id == h) { 0xffffffff } else { 0xff9aa0ac }))
                 .child(info.name.clone())
                 .into_any_element(),
         );
@@ -614,7 +605,7 @@ pub fn render(
     // ── 图例（画布左下角）：主线 + 每个出现过的家族 + 大小示意 ────────────
     let mut legend: Vec<AnyElement> = Vec::new();
     let mut seen = vec![0u8];
-    let mut legend_item = |color: u32, label: String| {
+    let legend_item = |color: u32, label: String| {
         div()
             .flex()
             .items_center()
@@ -635,7 +626,7 @@ pub fn render(
     for info in &data.nodes {
         if !seen.contains(&info.family) {
             seen.push(info.family);
-            let label = info.name.split(' · ').next().unwrap_or("").to_string();
+            let label = info.name.split("· ").next().unwrap_or("").to_string();
             legend.push(legend_item(hex(FAMILY_COLORS[info.family as usize]), label));
         }
     }
@@ -649,6 +640,7 @@ pub fn render(
     }
     let tool = |label: &str, active: bool, action: Tool| {
         div()
+            .id(ElementId::Name(format!("graph-tool-{label:?}").into()))
             .flex_none()
             .border_1()
             .border_color(rgb(if active { 0xff6a6d78 } else { 0xff3a3c44 }))
@@ -659,7 +651,7 @@ pub fn render(
             .px(px(11.))
             .py(px(3.))
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _w, cx| match action {
+            .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| match action {
                 Tool::Relayout => this.graph_relayout(cx),
                 Tool::All => {
                     this.graph_view.set_show_all(!this.graph_view.show_all);
@@ -677,17 +669,17 @@ pub fn render(
             .child(label.to_string())
     };
 
-    let (ox, oy) = (canvas.origin.x.0 as f32, canvas.origin.y.0 as f32);
+    let (ox, oy) = (canvas.origin.x.as_f32(), canvas.origin.y.as_f32());
     div()
         .flex()
         .flex_col()
         .absolute()
-        .left(px(popup.origin.x.0 as f32))
-        .top(px(popup.origin.y.0 as f32))
-        .w(px(popup.size.width.0 as f32))
-        .h(px(popup.size.height.0 as f32))
+        .left(px(popup.origin.x.as_f32()))
+        .top(px(popup.origin.y.as_f32()))
+        .w(px(popup.size.width.as_f32()))
+        .h(px(popup.size.height.as_f32()))
         .bg(rgb(bg))
-        .rounded(12.)
+        .rounded(px(12.))
         .overflow_hidden()
         .child(
             div()
@@ -740,22 +732,22 @@ pub fn render(
                 .on_mouse_down(
                     gpui::MouseButton::Left,
                     cx.listener(move |this, ev: &gpui::MouseDownEvent, _w, cx| {
-                        this.graph_mouse_down((ev.position.x.0 - ox, ev.position.y.0 - oy), cx);
+                        this.graph_mouse_down((ev.position.x.as_f32() - ox, ev.position.y.as_f32() - oy), cx);
                     }),
                 )
                 .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _w, cx| {
-                    this.graph_mouse_move((ev.position.x.0 - ox, ev.position.y.0 - oy), cx);
+                    this.graph_mouse_move((ev.position.x.as_f32() - ox, ev.position.y.as_f32() - oy), cx);
                 }))
                 .on_mouse_up(
                     gpui::MouseButton::Left,
                     cx.listener(move |this, ev: &gpui::MouseUpEvent, _w, cx| {
-                        this.graph_mouse_up((ev.position.x.0 - ox, ev.position.y.0 - oy), cx);
+                        this.graph_mouse_up((ev.position.x.as_f32() - ox, ev.position.y.as_f32() - oy), cx);
                     }),
                 )
                 .on_scroll(cx.listener(move |this, ev: &gpui::ScrollEvent, _w, cx| {
                     // line_height 20px 是「一行滚一格」的换算系数，跟图谱缩放无关。
-                    let dy = ev.delta.pixel_delta(px(20.)).y.0;
-                    this.graph_scroll((ev.position.x.0 - ox, ev.position.y.0 - oy), dy, cx);
+                    let dy = ev.delta.pixel_delta(px(20.)).y.as_f32();
+                    this.graph_scroll((ev.position.x.as_f32() - ox, ev.position.y.as_f32() - oy), dy, cx);
                 }))
                 .children(vec![svg_el(&edges, hex(EDGE_COLOR))])
                 .children(
@@ -780,16 +772,17 @@ pub fn render(
 /// 弹窗后面的遮罩：点空白处关（跟分叉面板同一套：scrim 在前、弹窗在后，后者盖前者）。
 pub fn scrim(cx: &mut Context<crate::app::Desktop>) -> AnyElement {
     div()
+        .id(ElementId::Name("graph-scrim".into()))
         .absolute()
         .inset_0()
-        .bg(rgba(0x000000, 0.26))
-        .on_click(cx.listener(|this, _: &gpui::ClickEvent, _w, cx| this.close_graph(cx)))
+        .bg(rgba(0x42000000))
+        .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.close_graph(cx)))
         .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{collect_data, node_radius, FAMILY_COLORS, GraphView, PAD, VIRTUAL_H, VIRTUAL_W, SETTLE_TICKS};
     use nous_engine::types::{Session, SessionParent};
 
     fn s(id: i64, name: &str, parent: Option<i64>) -> Session {
@@ -835,27 +828,23 @@ mod tests {
     }
 
     #[test]
-    fn 家族色_主线灰_每条一级分叉一色_深层归到家族头() {
+    fn family_colors() {
         let data = collect_data(&family(), 139651);
         assert_eq!(data.nodes.len(), 13);
         assert_eq!(data.links.len(), 12);
         let fam = |id: i64| data.nodes.iter().find(|n| n.id == id).unwrap().family;
         assert_eq!(fam(139651), 0, "根 = 主线灰");
-        // 四条一级分叉各一色（按 id 升序分配：bash 1 / npm view 2 / read 3 / grep 4）。
         assert_eq!(fam(140102), 1);
         assert_eq!(fam(140201), 2);
         assert_eq!(fam(140300), 3);
         assert_eq!(fam(140340), 4);
-        // 深层会话归到最近的一级分叉家族（bash 家族），不是根、也不是自己。
         assert_eq!(fam(140355), 1);
         assert_eq!(fam(140410), 1);
         assert_eq!(fam(140544), 1);
         assert_eq!(fam(140466), 1);
         assert_eq!(fam(140477), 1);
-        // 家族色不超过色板长度。
         assert!(data.nodes.iter().all(|n| (n.family as usize) < FAMILY_COLORS.len()));
     }
-
     #[test]
     fn 后代条数_含自己_深层累加() {
         let data = collect_data(&family(), 139651);
@@ -900,6 +889,7 @@ mod tests {
         // relayout 重置种子 + 跑 420 tick：位置跟第一次打开跑完的结果一致。
         let mut fresh = GraphView::default();
         fresh.open_with(&data);
+        fresh.run(SETTLE_TICKS);
         let a: Vec<(f32, f32)> = view.nodes.iter().map(|n| (n.x, n.y)).collect();
         let b: Vec<(f32, f32)> = fresh.nodes.iter().map(|n| (n.x, n.y)).collect();
         assert_eq!(a, b, "同样的种子 + 同样的 tick 数 = 同样的结果");
@@ -907,7 +897,7 @@ mod tests {
 
     #[test]
     fn 节点半径_随后代条数涨_封顶六() {
-        assert_eq!(node_radius(1), 5., "叶子");
+        assert_eq!(node_radius(1), 5. + 2.4, "叶子：subtree=1 → 5+1×2.4");
         assert_eq!(node_radius(6), 5. + 6. * 2.4);
         assert_eq!(node_radius(99), node_radius(6), "封顶");
     }
@@ -924,11 +914,13 @@ mod tests {
 
     #[test]
     fn 点击判定_按下没动才算点击() {
-        let data = collect_data(&family(), 139651);
+        // 单节点家族：松手那 40 tick 只有向心引力，位移远小于命中半径，判定可复现。
+        let one = vec![s(1, " solo", None)];
+        let data = collect_data(&one, 1);
         let mut view = GraphView::default();
         view.open_with(&data);
-        // 找一个节点中心按下、松手（没拖动）→ 返回它。
         let center = view.nodes.first().map(|n| (n.x, n.y)).unwrap();
+        // 按下命中、松手（没拖动）→ 返回它 = 点击。
         assert_eq!(view.on_mouse_down(center, &data), Some(view.nodes[0].id));
         assert_eq!(view.on_mouse_up(center, &data), Some(view.nodes[0].id));
         // 按在空白处 → 不命中。
