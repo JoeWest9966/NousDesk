@@ -96,6 +96,8 @@ pub fn overlay(id: &'static str, handle: &ScrollHandle, shown: bool, hovered: bo
 pub enum Tone {
     OnLight,
     OnDark,
+    /// 浮在白面板上的浮层（工具明细）：滑块要明显一点，苹果的 .42 那档。
+    Float,
 }
 
 impl Tone {
@@ -129,6 +131,7 @@ pub fn overlay_tone(
             hsla(0., 0., 1., 0.28).into(),
             hsla(0., 0., 1., 0.45).into(),
         ),
+        Tone::Float => (hsla(0., 0., 0., 0.26).into(), hsla(0., 0., 0., 0.45).into()),
     };
     div()
         .absolute()
@@ -152,14 +155,16 @@ pub fn overlay_tone(
                         .track_hover(|t| t.bg(hsla(0., 0., 0., 0.)))
                         .thumb(|el| {
                             el.bg(idle)
-                                .width(t.d(7.))
+                                // 苹果 overlay（macOS）：8px 圆角胶囊，压在内容右缘上。
+                                .width(t.d(8.))
                                 .inset(t.d(3.))
-                                .radius(t.r(3.5))
-                                // 内容再长也留 28px 抓得住，不然会话一多滑块细成一根线点不着。
-                                .min_length(t.d(28.))
+                                .radius(t.r(4.))
+                                // 内容再长也留 38px 抓得住（macOS 的最小滑块也大约这个量）。
+                                .min_length(t.d(38.))
                         })
-                        .thumb_hover(|el| el.bg(hot))
-                        .thumb_active(|el| el.bg(hot))
+                        // 悬停先变深；按住拖动时再粗一点（11px），「现在归我抓」这件事一眼看得见。
+                        .thumb_hover(|el| el.bg(hot).width(t.d(10.)).inset(t.d(2.)))
+                        .thumb_active(|el| el.bg(hot).width(t.d(11.)).inset(t.d(1.5)))
                 })
                 .viewport_bounds(handle.bounds()),
         )

@@ -843,6 +843,13 @@ pub struct Desktop {
     /// 窄态（聊天区 < `TOOL_CARD_NARROW_W`）点开的那一块：callId。
     /// 浮层里给完整实参 / 输出 / 读数（demo 方案 B）。
     tool_detail: Option<String>,
+    /// 明细浮层的滚动句柄（整块正文滚，不是每个输出各滚一个）。
+    tool_detail_scroll: ScrollHandle,
+    /// 浮层滚动条三位：元素在不在场 / 现在是「热」还是淡出中 / 这次闪烁的代号
+    /// （连滚时旧定时器要作废，不能把新的那一次收掉 —— 苹果的 overlay 条也是这样）。
+    detail_bar_shown: bool,
+    detail_bar_hot: bool,
+    detail_bar_gen: u64,
     /// Desk fork：确认面板正等着的是哪一次调用（`None` = 面板没开）。
     /// 用户拍板：入口 = 时间轴每块铭牌的「⑂ 分叉」+ 摘要卡卡头的「从这轮分叉」，
     /// 面板 = 居中弹窗，落点 = 开完**直接进新会话**（`decisions.md` 2026-12-18）。
@@ -2011,6 +2018,10 @@ impl Desktop {
             live_tools: vec![],
             rounds_open: std::collections::HashSet::new(),
             tool_detail: None,
+            tool_detail_scroll: ScrollHandle::new(),
+            detail_bar_shown: false,
+            detail_bar_hot: false,
+            detail_bar_gen: 0,
             fork_at: None,
             inherited: None,
             inherited_gen: 0,
@@ -12396,6 +12407,8 @@ impl Desktop {
                 .id(ElementId::Name("tool-detail-scrim".into()))
                 .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
                     this.tool_detail = None;
+                    this.detail_bar_shown = false;
+                    this.detail_bar_hot = false;
                     cx.notify();
                 }))
                 .child(
@@ -12403,7 +12416,7 @@ impl Desktop {
                         .flex()
                         .flex_col()
                         .w(relative(0.9))
-                        .max_w(t().d(560.))
+                        .max_w(t().d(680.))
                         .max_h(relative(0.82))
                         .rounded(t().r(10.))
                         .border_1()
@@ -12463,6 +12476,8 @@ impl Desktop {
                                         .hover(|el| el.bg(rgb(t().p.hover)))
                                         .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
                                             this.tool_detail = None;
+                                            this.detail_bar_shown = false;
+                                            this.detail_bar_hot = false;
                                             cx.notify();
                                         }))
                                         .child("关闭"),
@@ -12470,16 +12485,43 @@ impl Desktop {
                         )
                         .child(
                             div()
+                                .relative()
                                 .flex()
                                 .flex_col()
                                 .flex_1()
                                 .min_h(t().d(0.))
-                                .gap(t().d(4.))
-                                .px(t().d(12.))
-                                .py(t().d(9.))
-                                .id(ElementId::Name("tool-detail-body".into()))
-                                .overflow_y_scroll()
-                                .child(kv("开始", clock))
+                                .id(ElementId::Name("tool-detail-wrap".into()))
+                                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                    // 鼠标在浮层上 → 条在场（苹果：指针在滚动区域里时条不淡出）。
+                                    if *hovered {
+                                        this.detail_bar_shown = true;
+                                        this.detail_bar_hot = true;
+                                        cx.notify();
+                                    } else if this.detail_bar_hot {
+                                        this.detail_bar_hot = false;
+                                        this.fade_detail_bar(cx);
+                                    }
+                                }))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .flex_1()
+                                        .min_h(t().d(0.))
+                                        .gap(t().d(4.))
+                                        .px(t().d(12.))
+                                        .py(t().d(9.))
+                                        .id(ElementId::Name("tool-detail-body".into()))
+                                        .track_scroll(&self.tool_detail_scroll)
+                                        .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| {
+                                            // 一滚就亮（苹果 overlay）：900ms 后开始淡出，再 250ms 收掉。
+                                            this.detail_bar_shown = true;
+                                            this.detail_bar_hot = true;
+                                            this.fade_detail_bar(cx);
+                                            cx.notify();
+                                        }))
+                                        .overflow_y_scroll()
+                                        .child(kv("开始", clock))
                                 .child(kv("调用", run.id.clone()))
                                 .child(kv("实参", args))
                                 .child(kv(
@@ -12503,10 +12545,46 @@ impl Desktop {
                                         .child(selectable_code("tool-detail", &text))
                                         .into_any_element()
                                 })),
+                                )
+                                .child(scrollbar::overlay_tone(
+                                    "tool-detail-bar",
+                                    &self.tool_detail_scroll,
+                                    self.detail_bar_shown,
+                                    self.detail_bar_hot,
+                                    scrollbar::Tone::Float,
+                                )),
                         ),
                 )
                 .into_any_element(),
         )
+    }
+
+    /// 浮层滚动条的淡出计时：900ms 后开始淡出（hot=false），再 250ms 真的把元素撤掉。
+    /// 连滚时 `detail_bar_gen` 会变，旧定时器看到代号不对就自己退出。
+    fn fade_detail_bar(&mut self, cx: &mut Context<Self>) {
+        self.detail_bar_gen = self.detail_bar_gen.wrapping_add(1);
+        let ticket = self.detail_bar_gen;
+        cx.spawn(async move |this, cx| {
+            Timer::after(Duration::from_millis(900)).await;
+            this.update(cx, |this, cx| {
+                if this.detail_bar_gen != ticket {
+                    return;
+                }
+                this.detail_bar_hot = false;
+                cx.notify();
+            })
+            .ok();
+            Timer::after(scrollbar::FADE).await;
+            this.update(cx, |this, cx| {
+                if this.detail_bar_gen != ticket {
+                    return;
+                }
+                this.detail_bar_shown = false;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// 一块铭牌：竖排状态钢印 | 主体（名字 / 实参 / 说明 / 输出 / 诊断）| 读数栏，
@@ -12528,72 +12606,93 @@ impl Desktop {
         let key = run.id.clone();
         let head_key = key.clone();
         let body = if open { self.tool_body(run) } else { None };
+        let earned = crate::tool_ui::duration_ms(run, fact.as_ref());
         let mut rows: Vec<AnyElement> = Vec::new();
-        rows.push(
-            div()
-                .flex_none()
-                .text_size(t().fs(9.5))
-                .text_color(rgb(t().p.text_2))
-                .truncate()
-                .child(
-                    // demo 的 p-args：实参在前（有就显示实参）；park 的说明归下一行 meta。
-                    crate::tool_ui::args_text(run)
-                        .or_else(|| crate::tool_ui::park_line(run))
-                        .unwrap_or_else(|| "—".to_string()),
-                )
-                .into_any_element(),
-        );
-        rows.push(
-            div()
-                .flex_none()
-                .mt(t().d(2.))
-                .text_size(t().fs(9.5))
-                .text_color(rgb(t().p.muted))
-                .child(crate::tool_ui::meta_line(run, fact.as_ref()))
-                .into_any_element(),
-        );
-        // 模型原参数 vs 实参：`beforeTool` 改写过才出这两行（否则是同一份）。
-        if crate::tool_ui::args_rewritten(run)
-            && let Some(model) = &run.model_arguments
-        {
+        if narrow {
+            // demo B（2026-12-18 定案）：条里**不放实参**——长命令会把条撑得比别人高一倍，
+            // 一列参差不齐。条固定两行：状态 + 行数在抬头，这里只放读数。
+            rows.push(
+                div()
+                    .flex_none()
+                    .font_family(crate::board_art::mono())
+                    .text_size(t().fs(9.))
+                    .text_color(rgb(t().p.muted))
+                    .truncate()
+                    .child(format!(
+                        "{} | {} | {}",
+                        size_text(run.output.len()),
+                        crate::tool_ui::dur_text(earned),
+                        crate::tool_ui::short_call_id(&run.id),
+                    ))
+                    .into_any_element(),
+            );
+        } else {
+            rows.push(
+                div()
+                    .flex_none()
+                    .text_size(t().fs(9.5))
+                    .text_color(rgb(t().p.text_2))
+                    .truncate()
+                    .child(
+                        // demo 的 p-args：实参在前（有就显示实参）；park 的说明归下一行 meta。
+                        crate::tool_ui::args_text(run)
+                            .or_else(|| crate::tool_ui::park_line(run))
+                            .unwrap_or_else(|| "—".to_string()),
+                    )
+                    .into_any_element(),
+            );
             rows.push(
                 div()
                     .flex_none()
                     .mt(t().d(2.))
-                    .font_family(crate::board_art::mono())
-                    .text_size(t().fs(9.))
-                    .text_color(rgb(t().p.faint))
-                    .child(format!(
-                        "模型参数 {} → 实参 {}（beforeTool 改写）",
-                        crate::tool_ui::json_text(model),
-                        crate::tool_ui::args_text(run).unwrap_or_default()
-                    ))
+                    .text_size(t().fs(9.5))
+                    .text_color(rgb(t().p.muted))
+                    .child(crate::tool_ui::meta_line(run, fact.as_ref()))
                     .into_any_element(),
             );
-        }
-        if let Some(text) = &body {
-            let lines = text.lines().count().max(1);
-            // 高度跟着行数走，但封顶（长输出在块里滚，别把聊天区顶穿 —— 坑.md 16）。
-            let height = (lines as f32 * 15. + 12.).clamp(36., 132.);
-            rows.push(
-                div()
-                    .id(ElementId::Name(format!("tool-body-{key}").into()))
-                    .w_full()
-                    .min_w(t().d(0.))
-                    .h(gpui::px(height))
-                    .mt(t().d(5.))
-                    .px(t().d(8.))
-                    .py(t().d(5.))
-                    .border_1()
-                    .border_color(rgb(t().p.line_soft))
-                    .bg(rgb(t().p.code_bg))
-                    // 两轴都裁：窄栏里不回顶穿卡片（`overflow_y_scroll` 只管 y，x 还会露出来）。
-                    .overflow_y_scroll()
-                    .overflow_x_scroll()
-                    .whitespace_nowrap()
-                    .child(selectable_code(&format!("tl-{key}"), text))
-                    .into_any_element(),
-            );
+            // 模型原参数 vs 实参：`beforeTool` 改写过才出这两行（否则是同一份）。
+            if crate::tool_ui::args_rewritten(run)
+                && let Some(model) = &run.model_arguments
+            {
+                rows.push(
+                    div()
+                        .flex_none()
+                        .mt(t().d(2.))
+                        .font_family(crate::board_art::mono())
+                        .text_size(t().fs(9.))
+                        .text_color(rgb(t().p.faint))
+                        .child(format!(
+                            "模型参数 {} → 实参 {}（beforeTool 改写）",
+                            crate::tool_ui::json_text(model),
+                            crate::tool_ui::args_text(run).unwrap_or_default()
+                        ))
+                        .into_any_element(),
+                );
+            }
+            if let Some(text) = &body {
+                let lines = text.lines().count().max(1);
+                // 高度跟着行数走，但封顶（长输出在块里滚，别把聊天区顶穿 —— 坑.md 16）。
+                let height = (lines as f32 * 15. + 12.).clamp(36., 132.);
+                rows.push(
+                    div()
+                        .id(ElementId::Name(format!("tool-body-{key}").into()))
+                        .w_full()
+                        .min_w(t().d(0.))
+                        .h(gpui::px(height))
+                        .mt(t().d(5.))
+                        .px(t().d(8.))
+                        .py(t().d(5.))
+                        .border_1()
+                        .border_color(rgb(t().p.line_soft))
+                        .bg(rgb(t().p.code_bg))
+                        // 两轴都裁：窄栏里不回顶穿卡片（`overflow_y_scroll` 只管 y，x 还会露出来）。
+                        .overflow_y_scroll()
+                        .overflow_x_scroll()
+                        .whitespace_nowrap()
+                        .child(selectable_code(&format!("tl-{key}"), text))
+                        .into_any_element(),
+                );
+            }
         }
         // 诊断：失败的卡自己带码，不出全局模型失败红条（decisions 判据 6）。
         if let Some(code) = crate::tool_ui::diag_code(run) {
@@ -12633,7 +12732,6 @@ impl Desktop {
                     .into_any_element(),
             );
         }
-        let earned = crate::tool_ui::duration_ms(run, fact.as_ref());
         let readout = |label: &str, value: String| {
             div()
                 .flex()
@@ -12697,6 +12795,25 @@ impl Desktop {
                                 .child(run.id.clone()),
                         )
                     })
+                    // demo B：窄态抬头就把「这轮干了什么」说完（状态 + 行数），
+                    // 下面那行只留读数。条高固定 46px，一列齐平。
+                    .when(narrow, |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .min_w(t().d(0.))
+                                .ml(t().d(2.))
+                                .font_family(crate::board_art::mono())
+                                .text_size(t().fs(9.))
+                                .text_color(rgb(t().p.muted))
+                                .truncate()
+                                .child(format!(
+                                    "{} · {} 行",
+                                    state.zh(),
+                                    crate::tool_ui::line_count(&run.output)
+                                )),
+                        )
+                    })
                     // Desk fork：这颗铭牌的「⑂ 分叉」。只有落了结果的调用才出。
                     // B 形态下照出 —— 点块是「看明细」，点这颗才是「从这次调用开分支」，
                     // 点击时已 stop_propagation，不会顺带弹浮层。
@@ -12722,6 +12839,7 @@ impl Desktop {
             .flex()
             .flex_wrap()
             .items_stretch()
+            .when(narrow, |el| el.h(t().d(46.)).overflow_hidden())
             .border_1()
             .border_color(rgb(t().p.line))
             .bg(rgb(if bad { t().p.danger_soft } else { t().p.panel }))
