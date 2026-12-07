@@ -610,6 +610,10 @@ pub struct Desktop {
     paste_len: usize,
     /// 本机「最近打开过哪几条」：只喂排序，见 `recent.rs` 的模块注释。
     recent: Recent,
+    /// 当前库 id（Desk#105）。现在恒为 [`crate::local_store::DEFAULT_DB`]，但所有本地
+    /// 状态（recent / drafts / outbox / 未读）都按它分键 —— 等 #104/#106 切库时换这里就行，
+    /// 不在存储层写死成隐式全局。
+    db: String,
     /// 输入框草稿 + 清空/大改写前的快照（票 #59 · demo 02-C）。**纯本机**：
     /// 不写引擎、不上报、不进 `desktop.toml`，见 `draft_store.rs` 的模块注释。
     drafts: crate::draft_store::Store,
@@ -870,7 +874,8 @@ pub struct Desktop {
     /// 只存输出，见 `坑.md`）。
     pub(crate) live_tools: Vec<crate::live::ToolRun>,
     /// 每个会话的未读条数和水位。引擎按 EntryId 数好的，这边只画。
-    pub(crate) unread: Unread,
+    /// Desk#105：按库分（`dbId → 引擎 Unread`），不同库同 id 会话不串。
+    pub(crate) unread: crate::unread_cache::UnreadByDb,
     /// 后台心跳上一次看到的未读表。`None` = 还没有基线（刚启动 / 刚换过焦点）。
     ///
     /// **它不是第二份未读真相**：界面永远画 `self.unread`（前台轮询落下来的那份）。
@@ -1943,6 +1948,7 @@ impl Desktop {
             paste_len: 0,
             search,
             recent: Recent::load(),
+            db: crate::local_store::DEFAULT_DB.to_string(),
             // 草稿在 `Desktop::new` 末尾启一次恢复（那里有 `&mut Window`）。
             drafts: crate::draft_store::Store::load(),
             draft_for: None,
@@ -2021,7 +2027,7 @@ impl Desktop {
             fork_at: None,
             inherited: None,
             inherited_gen: 0,
-            unread: Unread::default(),
+            unread: crate::unread_cache::UnreadByDb::default(),
             bg_seen: None,
             branches: false,
             branch_of: None,
@@ -2139,10 +2145,11 @@ impl Desktop {
 
         let cfg = self.conn.clone();
         let recent = self.recent.clone();
+        let db = self.db.clone();
         cx.spawn(async move |this, cx| {
             let handle = crate::TOKIO.get().cloned();
             let outcome = match handle {
-                Some(h) => match h.spawn(load_engine(cfg, recent)).await {
+                Some(h) => match h.spawn(load_engine(cfg, recent, db)).await {
                     Ok(Ok(v)) => Ok(v),
                     Ok(Err(e)) => Err(e),
                     Err(e) => Err(format!("任务挂了：{e}")),
@@ -2536,9 +2543,9 @@ impl Desktop {
                 if !targets.sessions && !targets.unread && !targets.selection {
                     continue;
                 }
-                let (engine, selected, recent) =
+                let (engine, selected, recent, db) =
                     match this.update(cx, |this, _| {
-                        (this.engine.clone(), this.selected, this.recent.clone())
+                        (this.engine.clone(), this.selected, this.recent.clone(), this.db.clone())
                     }) {
                         Ok(v) => v,
                         Err(_) => break,
@@ -2567,7 +2574,7 @@ impl Desktop {
                 };
 
                 let mut next = active_sessions(list.items);
-                sort_sessions(&mut next, &recent);
+                sort_sessions(&mut next, &recent, &db);
                 let _ = this.update(cx, |this, cx| {
                     // 每次成功轮询都记时刻（不是「内容变了才记」）：`busy` 只在新鲜时
                     // 算数，而「内容没变」不等于「引擎那边停下来了」。
@@ -2578,12 +2585,12 @@ impl Desktop {
                         let after = next.iter().find(|s| s.id == id).map(sig_of);
                         before != after
                     });
-                    // 未读变了也要重画（红点上不上、消不消）。
-                    if let Some(Ok(u)) = unread
-                        && this.unread != u
-                    {
-                        this.unread = u;
-                        cx.notify();
+                    // 未读变了也要重画（红点上不上、消不消）。按当前库分开存（Desk#105）。
+                    if let Some(Ok(u)) = unread {
+                        let db = this.db.clone();
+                        if this.unread.replace(&db, u) {
+                            cx.notify();
+                        }
                     }
                     if this.sessions.iter().map(sig_of).ne(next.iter().map(sig_of)) {
                         this.sessions = next;
@@ -2728,7 +2735,7 @@ impl Desktop {
     /// 写盘失败不拦人：排序退化成老样子，用户照样能用 —— 只往日志里扔一行。
     /// 文件很小（几百条 = 几 KB），点开会话本来就不是高频动作，不值得上防抖队列。
     fn touch_recent(&mut self, id: i64) {
-        self.recent.touch(id);
+        self.recent.touch(&self.db, id);
         if let Err(e) = self.recent.save() {
             log::warn!("最近打开记不下来：{e}");
         }
@@ -2917,7 +2924,7 @@ impl Desktop {
     /// 回执里带着引擎算好的 `unread: 0`，直接抄回表里 —— 水位的真相在服务端，
     /// 客户端不自己减。
     fn mark_read(&mut self, id: i64, cx: &mut Context<Self>) {
-        if self.unread.count(id) == 0 {
+        if self.unread.count(&self.db, id) == 0 {
             return;
         }
         let Some(engine) = self.engine.clone() else {
@@ -2926,11 +2933,12 @@ impl Desktop {
         let Some(h) = crate::TOKIO.get().cloned() else {
             return;
         };
-        log::info!("标已读：会话 {id}（{} 条未读）", self.unread.count(id));
+        let db = self.db.clone();
+        log::info!("标已读：会话 {id}（{} 条未读）", self.unread.count(&db, id));
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(r)) = h.spawn(async move { engine.mark_read(id).await }).await {
                 let _ = this.update(cx, |this, cx| {
-                    this.unread.apply(&r);
+                    this.unread.apply(&db, &r);
                     cx.notify();
                 });
             }
@@ -4665,6 +4673,7 @@ impl Desktop {
         // 「随后追问」，重启后不能悄悄变成普通排队）。
         let busy = busy.unwrap_or(crate::outbox::BusyPolicy::Queue);
         let n = self.outbox.enqueue(crate::outbox::Item::with_policy(
+            &self.db,
             session,
             text,
             anchor.to_string(),
@@ -5385,6 +5394,7 @@ impl Desktop {
         }
         let anchor = crate::retry::anchor();
         let n = self.outbox.enqueue(crate::outbox::Item::with_policy(
+            &self.db,
             session,
             &text,
             anchor.clone(),
@@ -6622,7 +6632,7 @@ impl Desktop {
                     return;
                 };
                 let mut next = active_sessions(list.items);
-                sort_sessions(&mut next, &this.recent);
+                sort_sessions(&mut next, &this.recent, &this.db);
                 this.sessions = next;
                 if let Some(gone) = archived.filter(|id| this.selected == Some(*id)) {
                     match next_selection_after_archive(&this.sessions, gone) {
@@ -7164,7 +7174,7 @@ impl Desktop {
     /// `draft_for` 记成它的会话 id —— 等 selection 同步过来，`select_session_inner`
     /// 会按「旧会话存回去 / 新会话取出来」的规矩把账算对，一个字都不会错挂。
     fn draft_restore_on_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((id, text)) = self.drafts.latest().map(|(id, t)| (id, t.to_string())) else {
+        let Some((id, text)) = self.drafts.latest(&self.db).map(|(id, t)| (id, t.to_string())) else {
             return;
         };
         if text.is_empty() {
@@ -7195,6 +7205,7 @@ impl Desktop {
         }
         let snapped = crate::draft_store::sample(
             &mut self.drafts,
+            &self.db,
             id,
             &self.draft_seen,
             &now_text,
@@ -7263,6 +7274,7 @@ impl Desktop {
         let text = self.draft_owned_text(cx);
         let filled = crate::draft_store::switch(
             &mut self.drafts,
+            &self.db,
             self.draft_for,
             next,
             &text,
@@ -7287,7 +7299,7 @@ impl Desktop {
     fn draft_note_cleared(&mut self, cx: &mut Context<Self>) {
         self.draft_seen.clear();
         if let Some(id) = self.draft_for {
-            self.drafts.clear_draft(id, crate::local_store::now_secs());
+            self.drafts.clear_draft(&self.db, id, crate::local_store::now_secs());
             self.draft_touch(cx);
         }
     }
@@ -7328,6 +7340,7 @@ impl Desktop {
         let before = self.draft_seen.clone();
         let snapped = crate::draft_store::sample(
             &mut self.drafts,
+            &self.db,
             id,
             &before,
             &text,
@@ -7391,7 +7404,7 @@ impl Desktop {
         let bottom = (vh - b.origin.y.as_f32() + 19.).max(12.);
 
         let now = crate::local_store::now_secs();
-        let snaps = self.drafts.snaps(id);
+        let snaps = self.drafts.snaps(&self.db, id);
         let rows: Vec<AnyElement> = if snaps.is_empty() {
             vec![
                 div()
@@ -10147,7 +10160,7 @@ impl Desktop {
     fn nav_groups(&self) -> Vec<crate::session_nav::NavDay> {
         let (read_at, has_unread) = self
             .selected
-            .and_then(|id| self.unread.of(id))
+            .and_then(|id| self.unread.of(&self.db, id))
             .map(|s| (s.read_at, s.unread > 0))
             .unwrap_or((None, false));
         // #94：灰态的两个来源都在引擎的投影面里 —— 上下文起点（reset / compaction
@@ -11391,7 +11404,7 @@ impl Desktop {
     ///
     /// `99+` 封顶：条数到三位数对谁都没信息量。
     fn unread_badge(&self, id: i64) -> Option<AnyElement> {
-        let n = self.unread.count(id);
+        let n = self.unread.count(&self.db, id);
         if n == 0 {
             return None;
         }
@@ -13566,6 +13579,7 @@ fn short_text(text: &str, max_chars: usize) -> String {
 async fn load_engine(
     cfg: Config,
     recent: Recent,
+    db: String,
 ) -> Result<
     (
         Arc<EngineClient>,
@@ -13583,7 +13597,7 @@ async fn load_engine(
         .map_err(|e| e.to_string())?;
     let sessions = active_sessions(engine.sessions().await.map_err(|e| e.to_string())?.items);
     let mut sessions = sessions;
-    sort_sessions(&mut sessions, &recent);
+    sort_sessions(&mut sessions, &recent, &db);
     // 设备信息只用于「关于」展示 + DEMO 角标，拿不到不妨碍连接。
     let device = engine.device().await.ok();
     // 能力表拿不到就当没有：所有功能面按 Unknown 灰掉，不猜。
@@ -13767,14 +13781,14 @@ fn new_context_anchor() -> String {
 ///    本地那份是唯一能让「我刚点开的那条」浮上来的东西。
 ///
 /// 置顶再叠在这一切之上（`order_ids`），不在这个比较器里。
-fn sort_sessions(sessions: &mut [Session], recent: &Recent) {
-    sessions.sort_by_key(|s| std::cmp::Reverse(sort_key(s, recent)));
+fn sort_sessions(sessions: &mut [Session], recent: &Recent, db: &str) {
+    sessions.sort_by_key(|s| std::cmp::Reverse(sort_key(s, recent, db)));
 }
 
 /// 排序键。三段的含义见 `sort_sessions`：`(层, 层内小档, 数值)`，整套降序。
 ///
 /// 第一段的取值：`2` = 有对话，`1` = 空会话。
-fn sort_key(s: &Session, recent: &Recent) -> (u8, u8, u64) {
+fn sort_key(s: &Session, recent: &Recent, db: &str) -> (u8, u8, u64) {
     if let Some(entry) = s.last.as_ref().and_then(|l| l.id.as_i64()) {
         return (2, 0, entry.max(0) as u64);
     }
@@ -13783,7 +13797,7 @@ fn sort_key(s: &Session, recent: &Recent) -> (u8, u8, u64) {
     if let Some(ms) = s.updated_at {
         return (1, 2, (ms.max(0) as u64) / 1000);
     }
-    if let Some(ts) = recent.ts(s.id) {
+    if let Some(ts) = recent.ts(db, s.id) {
         return (1, 1, ts);
     }
     (1, 0, s.id.max(0) as u64)
@@ -14986,7 +15000,7 @@ b
     #[test]
     fn 聊过的永远在空壳前面() {
         let mut list = vec![s(1539, None), s(2, Some(411)), s(1533, None), s(25, Some(300))];
-        sort_sessions(&mut list, &Recent::default());
+        sort_sessions(&mut list, &Recent::default(), "default");
         let ids: Vec<i64> = list.iter().map(|s| s.id).collect();
         assert_eq!(ids, vec![2, 25, 1539, 1533], "聊过的按 last.id 倒序在前，空壳按 id 倒序在后");
     }
@@ -14995,12 +15009,24 @@ b
     #[test]
     fn 空壳按本机最近打开排_没点过的按_id() {
         let mut recent = Recent::default();
-        recent.remember(100, 1_700_000_500);
-        recent.remember(900, 1_700_000_900);
+        recent.remember("default", 100, 1_700_000_500);
+        recent.remember("default", 900, 1_700_000_900);
         let mut list = vec![s(1500, None), s(100, None), s(900, None), s(700, None)];
-        sort_sessions(&mut list, &recent);
+        sort_sessions(&mut list, &recent, "default");
         let ids: Vec<i64> = list.iter().map(|s| s.id).collect();
         assert_eq!(ids, vec![900, 100, 1500, 700], "点过的按时间倒序，剩下的按 id 倒序");
+    }
+
+    /// **本库列表只认本库的最近打开**（Desk#105）：别库同 id 会话的时间不能串进来把本库顶上去。
+    #[test]
+    fn 排序只认本库的最近打开() {
+        let mut recent = Recent::default();
+        // 只有 work 库记过 5 号；default 列表里的 5 号不该借它的时间往上爬。
+        recent.remember("work", 5, 1_700_000_900);
+        let mut list = vec![s(5, None), s(7, None)];
+        sort_sessions(&mut list, &recent, "default");
+        let ids: Vec<i64> = list.iter().map(|s| s.id).collect();
+        assert_eq!(ids, vec![7, 5], "别库的时间不串进来，空壳按 id 倒序");
     }
 
     /// 引擎自己给了 `updatedAt` 时以它为准 —— 本机记录只是引擎没话说时的兜底，
@@ -15008,13 +15034,13 @@ b
     #[test]
     fn 引擎给了时间就优先于本机记录() {
         let mut recent = Recent::default();
-        recent.remember(20, 1_700_000_900);
+        recent.remember("default", 20, 1_700_000_900);
         let engine_old = Session {
             updated_at: Some(1_700_000_100_000),
             ..s(10, None)
         };
         let mut list = vec![s(20, None), engine_old];
-        sort_sessions(&mut list, &recent);
+        sort_sessions(&mut list, &recent, "default");
         assert_eq!(list[0].id, 10, "引擎时间（早）与本地时间（晚）不可直接比数值 —— 引擎那条先");
     }
 
@@ -15022,9 +15048,9 @@ b
     #[test]
     fn 本机记录不会改变聊过那堆的内部顺序() {
         let mut recent = Recent::default();
-        recent.remember(2, 1_700_000_900);
+        recent.remember("default", 2, 1_700_000_900);
         let mut list = vec![s(2, Some(411)), s(25, Some(700))];
-        sort_sessions(&mut list, &recent);
+        sort_sessions(&mut list, &recent, "default");
         let ids: Vec<i64> = list.iter().map(|s| s.id).collect();
         assert_eq!(ids, vec![25, 2], "最后说话的在上，不看本机打开时间");
     }

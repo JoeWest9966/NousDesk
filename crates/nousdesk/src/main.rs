@@ -55,6 +55,8 @@ mod link_bar;
 mod live;
 mod list_action_icons;
 mod local_store;
+// Desk#105：未读缓存的库维度包装（库 → 引擎 `Unread`），不落盘。
+mod unread_cache;
 mod md;
 mod nav_ui;
 #[cfg(test)]

@@ -11,6 +11,14 @@
 
 use std::path::Path;
 
+/// 默认库 id。多库（Desk#105）之前所有本地状态都只有「一个库」，迁移时旧数据
+/// 按这个库领养；新写盘一律带库维度，`(dbId, id)` 复合键，库 id 用真值。
+/// 引擎侧默认库也叫 `default`（NousDesk#103 产品口径）。
+///
+/// 这不是「引擎地址」那种配置项：它是一个**贯穿本地状态 schema 的常量**，
+/// 等 #106 把库维度接上引擎路由后由 `Desktop.db` 携带，别在调用点再写字面量。
+pub(crate) const DEFAULT_DB: &str = "default";
+
 /// 现在（unix 秒）。所有落盘函数都收 `at` 参数，测试就不必碰真时钟；
 /// 生产路径统一从这里取，别在调用点再写一遍 `SystemTime::now()`。
 pub(crate) fn now_secs() -> u64 {

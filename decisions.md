@@ -4660,3 +4660,39 @@ assistant 那条一帧都不发。旧 reducer 在 `message_update` 上找不到�
 **反悔点**：① 如果用户抱怨「展开之后聊天区太长、找不到最新一轮」，先加一条「回到底部」
 （`scroll_to_bottom` 已有），不要恢复抽屉。② 如果真遇到上千行卡顿，先做 `nav_rows`
 窗口化（`decisions.md` Desk#100 反悔点 ③ 同一条），再把 `PAGE` 调大。
+
+## 2026-12-08 · 本地状态加库维度：复合键 `(dbId, id)`，一个文件一个 schema（Desk#105）
+
+**选了什么**：`recent.json` / `drafts.json` / `outbox.json` 的本地状态全部从裸 `id` 键改成
+**`(dbId, id)` 复合键**，用**嵌套 map** `{dbId: {id: …}}`（不是 `"{db}|{id}"` 拼字符串）。
+未读缓存（`Desktop.unread`）在引擎类型外再包一层 `UnreadByDb { dbId → 引擎 Unread }`；
+`sort_sessions` 的本机水位 `recent.ts(db, id)` 也按库查。
+
+- `recent.json`：加版本位，v1 裸 map `{id: ts}` → v2 `{"v":2,"dbs":{db:{id:ts}}}`；
+  旧文件按 `default` 领养、**读旧 → 原子写回 v2**，重跑读到 v2 不再迁移（幂等）。
+- `drafts.json`：`VERSION 1 → 2`，`sessions` 从 `{id:Entry}` 变 `{db:{id:Entry}}`；
+  `latest()` 改成 `latest(db)`，**只在本库找**「最近编辑的那条」（票面 §9 风险 3：`latest()`
+  跨库会把别的库的草稿填进输入框）。
+- `outbox.json`：`VERSION 2 → 3`，`Item` 加 `db: String`（`#[serde(default)]`，旧条目缺省
+  `default`）；**只改存储键**，`requestId` 幂等锚 / 重试 / 发送逻辑一行没动（按库隔离是 #106）。
+- `dbId` 现在是常量 `crate::local_store::DEFAULT_DB = "default"`，由 `Desktop.db` 携带贯穿；
+  所有存储 API 的形状都收 `db` 参数，等 #104/#106 切库时换 `Desktop.db` 即可，不在存储层写死。
+
+**为什么不是按库分文件**（票面允许但不倾向）：`recent/<db>.json` 那种要三个目录、原子写 × N，
+`latest()` / flush 还得跨文件扫；而「一个文件一个 schema」是 `draft_store.rs` / `outbox.rs`
+早就立下的规矩（版本位就在文件里）。复合键一个 schema 一处迁移，测试也好写。
+
+**为什么用嵌套 map 而不是拼键**：JSON 键只能是字符串，`"{db}|{id}"` 需要库 id 不含 `|`
+（引擎没承诺、会话 id 是用户输入），拼键要转义、要防注入；嵌套 map 不用拼、不用转义、
+`BTreeMap` 天然有序。
+
+**代价 / 保守处**：`recent.json` 的 trim 上限（`KEEP`）与草稿的会话上限（`KEEP_SESSIONS`）
+改成**按库各算**（单库行为与原来逐字一致）；`outbox` 的补发范围仍是全局最小 `created_at`
+（#105 只加库字段，不碰发送；「只发当前库 / 发所有库」是 #106 的产品决定）。
+迁移只对**更旧**的版本写回（`v < VERSION`），将来格式（`v > VERSION`）只读不写，
+免得把不认识的字段抹掉。
+
+**反悔点**：① 若将来真要把「一个库一个文件」以便单独备份/清理，只需在 `DEFAULT_DB` 之外的
+读写门（`path()`）按库分路径，schema 不用再动；② 若 `outbox` 确定「只发当前库」，在
+`next_step` 加一个 `db` 过滤即可，`Item.db` 已经存好了；③ 若未读将来要落盘，`UnreadByDb`
+就是现成的 key 结构，直接沿用它序列化。
