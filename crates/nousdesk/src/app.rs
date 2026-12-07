@@ -11417,13 +11417,16 @@ impl Desktop {
     /// 展开态 = 方案 11 的时间轴：一条竖轴串起本轮，左列是**调用顺序**（方点 = 状态），
     /// 每块铭牌带实参 / 诊断 / 子调用子刻度。
     ///
-    /// 左列不写墙钟：引擎的 `live.tools[]` **不给开始时刻**（没有 `startedAt`），
-    /// 编一个时间是伪造事实。轴上的刻度用序号（创建序 = 到达序，父先于子）。
+    /// 左列 = 调用开始时刻（epoch 毫秒 → 本地 `HH:MM:SS`）。
+    ///
+    /// 真相优先取引擎 `tasks[].startedAt`；引擎跑的过程中不推快照，拿不到时退回
+    /// 「desk 收到 `tool_execution_start` 的时刻」（本地观测，`live.rs::ToolRun::seen_at`）。
+    /// 两样都没有（重建的历史卡）就不写时间，不编。
     fn tools_timeline(&self, cx: &mut Context<Self>) -> AnyElement {
         let account = crate::tool_ui::summary(&self.live_tools);
         let groups = crate::tool_ui::groups(&self.live_tools);
         let mut items: Vec<AnyElement> = Vec::new();
-        for (index, group) in groups.iter().enumerate() {
+        for group in groups.iter() {
             let state = crate::tool_ui::ToolState::of(group.run);
             let tone = state.tone();
             items.push(
@@ -11434,14 +11437,14 @@ impl Desktop {
                     .child(
                         div()
                             .flex_none()
-                            .w(t().d(44.))
+                            .w(t().d(52.))
                             .pt(t().d(8.))
                             .pr(t().d(4.))
                             .text_right()
                             .font_family(crate::board_art::mono())
                             .text_size(t().fs(8.5))
                             .text_color(rgb(t().p.muted))
-                            .child(format!("{:02}", index + 1)),
+                            .child(tool_clock(group.run)),
                     )
                     .child(
                         div()
@@ -11572,8 +11575,8 @@ impl Desktop {
                     .text_color(rgb(t().p.muted))
                     .mb(t().d(9.))
                     .child(
-                        "左列 = 调用顺序（引擎不给开始时刻，不编时间），方点 = 状态；\
-                         嵌套子调用在父铭牌钢架里带子刻度",
+                        "左列 = 调用开始时刻（引擎 tasks[].startedAt；引擎没推就退回收到 start 帧的时刻），\
+                         方点 = 状态；嵌套子调用在父铭牌钢架里带子刻度",
                     ),
             )
             // ── 竖轴 + 铭牌 ──
@@ -11585,7 +11588,7 @@ impl Desktop {
                     .child(
                         div()
                             .absolute()
-                            .left(t().d(54.))
+                            .left(t().d(62.))
                             .top(t().d(2.))
                             .bottom(t().d(8.))
                             .w(gpui::px(1.))
@@ -11672,7 +11675,9 @@ impl Desktop {
                     .border_1()
                     .border_color(rgb(t().p.line_soft))
                     .bg(rgb(t().p.code_bg))
+                    // 两轴都裁：窄栏里不回顶穿卡片（`overflow_y_scroll` 只管 y，x 还会露出来）。
                     .overflow_y_scroll()
+                    .overflow_x_scroll()
                     .whitespace_nowrap()
                     .child(selectable_code(&format!("tl-{key}"), text))
                     .into_any_element(),
@@ -11769,18 +11774,23 @@ impl Desktop {
                     )
                     .child(
                         div()
-                            .flex_none()
+                            .flex_1()
+                            .min_w(t().d(0.))
                             .ml_auto()
                             .font_family(crate::board_art::mono())
                             .text_size(t().fs(8.5))
                             .text_color(rgb(t().p.faint))
+                            .truncate()
                             .child(run.id.clone()),
                     ),
             )
             .children(rows);
         // 铭牌那一行：钢印 | 主体 | 读数栏（抬头是折叠开关，见下面的包法）。
+        // `flex_wrap`：窄栏（右格只有 300 来 px）时读数栏自己换到下一行，
+        // 不把主体挤成 40px 一条、也不往卡外顶。
         let row = div()
             .flex()
+            .flex_wrap()
             .items_stretch()
             .border_1()
             .border_color(rgb(t().p.line))
@@ -12061,7 +12071,11 @@ impl Desktop {
                         // 那一套，见坑.md 16）。
                         .w(t().d(560.))
                         .h(t().d(190.))
+                        // 窄栏（右格 ~300px）里 560px 宽的块会溢出卡片：夹到父宽
+                        .max_w_full()
+                        .min_w(t().d(0.))
                         .overflow_y_scroll()
+                        .overflow_x_scroll()
                         // 不折行：等宽代码一折行缩进就全乱了，宁可让它在块里横向滚
                         .whitespace_nowrap()
                         .px(t().d(10.))
@@ -12630,6 +12644,20 @@ fn size_text(bytes: usize) -> String {
 ///
 /// 映射只有这一处：`run = 主色`（正在长）、`park = 警告`、`done = 成功`、
 /// `bad = 错误`、`other = 淡灰`（认不出的状态不假装是四类之一）。
+/// 时间线左列：这次调用的**开始时刻**（`HH:MM:SS`，本地时区）。
+///
+/// 真相优先用引擎 `tasks[].startedAt`（快照里给的）；引擎跑的过程中不推快照，
+/// 拿不到时就退回「desk 收到 start 帧的时刻」（本地观测，`live.rs::ToolRun::seen_at`）。
+/// 两样都没有就不写时刻（`--:--:--`），**不编一个**。
+fn tool_clock(run: &crate::live::ToolRun) -> String {
+    use chrono::TimeZone as _;
+    let epoch = run.started_at.or(run.seen_at);
+    match epoch.and_then(|ms| chrono::Local.timestamp_millis_opt(ms).single()) {
+        Some(time) => time.format("%H:%M:%S").to_string(),
+        None => "--:--:--".to_string(),
+    }
+}
+
 fn tool_tone_color(tone: crate::tool_ui::Tone) -> u32 {
     use crate::tool_ui::Tone;
     match tone {
