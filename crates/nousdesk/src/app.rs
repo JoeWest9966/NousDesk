@@ -502,6 +502,9 @@ pub struct Desktop {
     /// 真相在技能私库的 `sources.json`，这里只是最近一次读回来的投影。
     pub(crate) upstream: crate::upstream::UpstreamState,
     pub(crate) sessions: Vec<Session>,
+    /// 上面那份列表是什么时候拉回来的。引擎的 `busy` 只在**新鲜**时算「此刻在跑」
+    /// （一轮跑完最多要 3 秒才从 `busy` 里消失）。
+    pub(crate) sessions_at: Option<std::time::Instant>,
     pub(crate) selected: Option<i64>,
     entries: Vec<Entry>,
     entries_loading: bool,
@@ -1271,8 +1274,9 @@ impl Desktop {
                             {
                                 return true;
                             }
-                            // Desk-A4（demo 07）：Ctrl K 开/收投递面板、Ctrl 2 切到发件箱 tab。
-                            // 放在编辑器之后 —— 编辑器开着时 Ctrl K 仍是它的命令面板。
+                            // Desk-A4（demo 07）：只剩 `Ctrl 2` 切发件箱 tab（面板开着时）。
+                            // `Ctrl K` 已退役（判错忙闲就没入口，入口改工具行按钮）。
+                            // 放在编辑器之后 —— 编辑器开着时这些键仍是它自己的。
                             if !this.editor.open
                                 && this.delivery_key(&ev.keystroke, window, cx)
                             {
@@ -1825,6 +1829,7 @@ impl Desktop {
             engine: None,
             upstream: crate::upstream::UpstreamState::new(),
             sessions: vec![],
+            sessions_at: None,
             selected: None,
             entries: vec![],
             entries_loading: false,
@@ -2555,6 +2560,9 @@ impl Desktop {
                 let mut next = active_sessions(list.items);
                 sort_sessions(&mut next, &recent);
                 let _ = this.update(cx, |this, cx| {
+                    // 每次成功轮询都记时刻（不是「内容变了才记」）：`busy` 只在新鲜时
+                    // 算数，而「内容没变」不等于「引擎那边停下来了」。
+                    this.sessions_at = Some(std::time::Instant::now());
                     // 选中的那条被别人写了：重拉它的历史。
                     let stale_entries = selected.is_some_and(|id| {
                         let before = this.sessions.iter().find(|s| s.id == id).map(sig_of);
@@ -4032,6 +4040,57 @@ impl Desktop {
             .into_any_element()
     }
 
+    /// 工具行那颗「这条话去哪儿」（Desk-A4 / demo 07 的按钮版入口）。
+    ///
+    /// 跟 `cfg_first_tool` 同一套尺寸 / 圆角 / hover，只是图标是「路线」。
+    /// **忙闲不参与**：原来那条 `Ctrl K` 要判「这一轮在不在跑」，判错就没入口
+    /// （真机连踩两次）；按钮是人的显式动作，永远给面板。
+    fn deliver_tool(&self, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.delivery.is_open();
+        div()
+            .id(ElementId::Name("tool-deliver".into()))
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(t().d(28.))
+            .rounded(t().r(6.))
+            .when(open, |el| el.bg(rgba(t().p.accent_tint)))
+            .hover(|s| s.cursor_pointer().bg(rgba(t().p.scrim)))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                if this.delivery.is_open() {
+                    this.delivery_close(window, cx);
+                } else {
+                    this.open_delivery_panel(window, cx);
+                }
+            }))
+            .child(
+                Icon::new(IconName::Route)
+                    .size(t().d(18.))
+                    .text_color(rgb(if open { t().p.accent_fg } else { t().p.text_2 })),
+            )
+            .into_any_element()
+    }
+
+    /// 工具行按钮直接开面板（**不看忙闲**）：`Ctrl K` 的忙时判定一旦错，面板就没入口
+    /// （2026-12-07 真机）。面板自己按事实画：忙时四个去向，闲时去向都灰着、理由照
+    /// 能力门写；发件箱 tab 永远能看。
+    fn open_delivery_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected.is_none() || self.newchat.open {
+            return;
+        }
+        let options = self.delivery_options();
+        self.delivery.open_at(&options);
+        self.delivery.set_tab(crate::delivery::Tab::Dest);
+        // 面板拿走键盘：输入框 blur 掉，否则敲的字会悄悄落进正文（面板里没有编辑框）。
+        window.blur(cx);
+        log::info!(
+            "投递面板：打开（工具行按钮，tab={:?}，忙={}）",
+            self.delivery.tab(),
+            self.busy()
+        );
+        cx.notify();
+    }
+
     /// 把面板浮在聊天区左下角。挂在**整窗**根节点上，父容器够大，hitbox 不会被裁。
     fn cfg_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let g = crate::config_panel::Geometry::fit(
@@ -4169,7 +4228,7 @@ impl Desktop {
     /// followUp、steer、还是本机发件箱有歧义 —— 先开「这条话去哪儿」面板让人挑。
     /// 想少按一下的走 `Ctrl ⏎`（追问一条就发，等价于面板第一项）。
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.streaming && self.delivery_open(window, cx) {
+        if self.busy() && self.delivery_open(window, cx) {
             return false;
         }
         self.send_with(None, None, window, cx)
@@ -4204,13 +4263,13 @@ impl Desktop {
         // - followUp 可用 → 按「随后追问」发（引擎 queue 别名，忙时排队）；
         // - steer 可用 → 只有面板里那一行能选（`Alt ⏎`）；不默认插话；
         // - 都不支持 → 退回明确拦下（面板那两行灰着，理由照能力门写）。
-        let was_busy = self.streaming;
+        let was_busy = self.busy();
         let (busy, abort) = if was_busy {
             self.busy_send_policy(choice)
         } else {
             (None, crate::outbox::AbortPolicy::Withdraw)
         };
-        if self.streaming && busy.is_none() {
+        if was_busy && busy.is_none() {
             log::info!("正在生成且能力不支持忙时发送，这一句不发（回车被拦下）");
             return false;
         }
@@ -4422,6 +4481,14 @@ impl Desktop {
                 let err = match outcome {
                     // 送达：正文走 SSE，这一轮的回执不用。
                     crate::retry::Outcome::Delivered(submission) => {
+                        // 收据里的 `submissionId` 是**引擎认得的那条**：先记进状态机。
+                        // 它此刻通常还是 `queued`（run 稍后才起），这正是「本轮还没收场」
+                        // 的一手证据（2026-12-07 真机：等快照告诉我们就晚了 2 秒）。
+                        let sid = submission
+                            .submission_id
+                            .as_i64()
+                            .or_else(|| submission.submission_id.as_str().and_then(|s| s.parse().ok()));
+                        live.note_submission(sid, &anchor);
                         delivered = Some(submission);
                         break SendEnd::Sent
                     }
@@ -4952,7 +5019,7 @@ impl Desktop {
     // 状态机 / 排队 / 发件箱 / 能力门全在它们自己的地方。这里只干三件事：
     // 1. 把事实拼成 `View`（本机条目、引擎队列、被拒那行、四个去向的灰态）；
     // 2. 把面板上的动作接回已有的出口（`send_with` / `outbox.enqueue` / `retry_last`）；
-    // 3. 键盘（`Ctrl K` / ↑↓ / ⏎ / Alt ⏎ / Tab / Del / `Ctrl 2` / `esc`）。
+    // 3. 键盘（↑↓ / ⏎ / Alt ⏎ / Tab / Del / `Ctrl 2` / `esc`；开合只剩按钮）。
     //
     // **边界**：忙时 reset 排队提示不在面板里（归 Desk-A6 / #85 的输入区 pill），
     // 停止时的 keep / withdraw 也不在这儿选（demo 07 的叠条写明「停止策略在停止时另选」）。
@@ -4978,22 +5045,22 @@ impl Desktop {
                 .pending
                 .as_ref()
                 .is_some_and(|pending| Some(pending.session) == self.selected);
-        if !self.streaming && !rejected {
-            // 闲时不需要「去哪儿」：直接发 / 直接不发都是回车一颗键的事。
-            log::info!("投递面板：没有在生成、也没有被拒的那句，不弹面板（闲时回车直发）");
-            return false;
-        }
+        let busy = self.busy();
         let body = self.input.read(cx).value().trim().to_string();
-        // 被拒那句得能开（正文已经在 `pending` 里，重试不靠输入框）。
-        if body.is_empty() && !rejected {
-            log::info!("投递面板：输入框是空的，没什么可投递");
+        if !delivery_opens(busy, rejected, body.is_empty()) {
+            if !busy && !rejected {
+                // 闲时不需要「去哪儿」：直接发 / 直接不发都是回车一颗键的事。
+                log::info!("投递面板：没有在生成、也没有被拒的那句，不弹面板（闲时回车直发）");
+            } else {
+                log::info!("投递面板：输入框是空的，没什么可投递");
+            }
             return false;
         }
         let options = self.delivery_options();
         self.delivery.open_at(&options);
         // 不在生成 = 四个去向里的两个忙时项没意义：直接停发件箱 tab，
         // 让人看见被拒那行（而不是先展示四个点不动的去向）。
-        if !self.streaming {
+        if !busy {
             self.delivery.set_tab(crate::delivery::Tab::Outbox);
         }
         // 面板拿走键盘：输入框 blur 掉，否则敲的字会悄悄落进正文（面板里没有编辑框）。
@@ -5035,8 +5102,9 @@ impl Desktop {
     /// 面板的键盘。返回 `true` = 这个组合归面板（外层 `interceptor` 会
     /// `stop_propagation`，输入框的 Enter / 上 / 下 一个都不会跑）。
     ///
-    /// 两个调用点：Ctrl 分支（`Ctrl K` / `Ctrl 2`）和裸键分支（↑↓ / ⏎ / …）。
-    /// 面板关着时除了 `Ctrl K` 什么都不接 —— 不给别的页面凭空添键位。
+    /// 两个调用点：Ctrl 分支（只剩 `Ctrl 2` 切 tab）和裸键分支（↑↓ / ⏎ / …）。
+    /// 面板关着时什么都不接 —— 不给别的页面凭空添键位（`Ctrl K` 已退役，
+    /// 入口是工具行那颗按钮，见 `open_delivery_panel`）。
     fn delivery_key(
         &mut self,
         ks: &Keystroke,
@@ -5051,16 +5119,9 @@ impl Desktop {
                 return false;
             }
             return match key {
-                // demo 07 的名字就是它：`Ctrl K` 开 / 收。编辑器开着时这条走不到
-                // （interceptor 的 Ctrl 分支先问编辑器，见那里的注释）。
-                "k" => {
-                    if self.delivery.is_open() {
-                        self.delivery_close(window, cx);
-                    } else {
-                        self.delivery_open(window, cx);
-                    }
-                    true
-                }
+                // `Ctrl K` **退役**（2026-12-07 用户拍板）：它要先判「这一轮在不在跑」，
+                // 判错就没入口 —— 真机连踩两次（`坑.md` 147 / 148）。入口只留工具行
+                // 那颗「这条话去哪儿」按钮：人的显式动作，不看忙闲。
                 // 发件箱 tab（demo 的 `Ctrl 2`）。面板关着就不抢这个键；
                 // 开着就两边切（再按一次回「投递去向」，不至于按进去出不来）。
                 "2" => {
@@ -5710,6 +5771,14 @@ impl Desktop {
                             // （2026-12-06 真机：回执晚几秒，看门狗把刚画好的回答整段清掉）
                             // 秒回收场（1 秒）先于看门狗（2 秒 / 8 秒）：两条都是兜底，
                             // 但「这一轮在等 + 已 idle + 有回复」这条判据更具体。
+                            // 引擎自己在 `/v1/sessions` 里说这条会话还在跑：两秒没帧
+                            // 只是模型在想 / 工具还没回，**不是收场证据**。静默计时
+                            // 清零等下一拍（引擎那边真结束了，`busy` 3 秒内就没了）。
+                            // 这就是 2026-12-07 两次「Ctrl K 没反应」的兜底判据。
+                            if this.link.is_online() && this.engine_busy(Some(id)) {
+                                last_change = std::time::Instant::now();
+                                return true;
+                            }
                             if this.settle_quiet(idle_since, ever_saw_run, idle_snapshot, cx) {
                                 reload = true;
                                 return true;
@@ -5877,7 +5946,9 @@ impl Desktop {
                         // **每一拍都要判**（`坑.md` 248）：它的输入是「静默满 1 秒」这个
                         // 时间条件，只在「有新帧」这条分支里判的话，下一帧不来就永远轮不到
                         // 它 —— 真机就是看门狗（2 秒）以 1 秒之差先开了火。
-                        if this.settle_quiet(idle_since, ever_saw_run, idle_snapshot, cx) {
+                        if !this.engine_busy(Some(id))
+                            && this.settle_quiet(idle_since, ever_saw_run, idle_snapshot, cx)
+                        {
                             reload = true;
                         }
                         // Desk-A5（#84）：run 在场与否 + 任务带 `abortRequested` ——
@@ -6062,7 +6133,7 @@ impl Desktop {
         };
         // 停止的可见性 = run 在场（afterRun 期间 run 还在、输入区可发，停止按钮
         // 照样该在 —— 判据 10）。`streaming` 不含 afterRun，不能只认它。
-        if !self.streaming && !self.run_live {
+        if !self.busy() {
             return;
         }
         // 重复点击不重复发请求（请求中 / 收尾中 / 已停止都是噪音）；失败期间
@@ -8371,6 +8442,8 @@ impl Desktop {
                     first_tool: self.cfg_first_tool(cx),
                     // 02-C：「草稿历史」那颗（跟设置同一套注入方式，composer 不持状态）。
                     draft_tool: self.drafts_tool(cx),
+                    // Desk-A4：「这条话去哪儿」。**不看忙闲** —— 点它就开面板。
+                    deliver_tool: self.deliver_tool(cx),
                     paste: crate::composer::Paste {
                         bar: self.paste_bar(cx),
                         on_paste: {
@@ -10137,10 +10210,36 @@ impl Desktop {
         .detach();
     }
 
+    /// 引擎在 `/v1/sessions` 里给这条会话标的 `busy`（`"running"` / `"waiting"` …）。
+    ///
+    /// 只在列表新鲜时算数：一轮跑完最多 3 秒才从 `busy` 里消失，太旧的数据会让
+    /// 刚发出去的那句回车又去弹面板（本该直发）。
+    fn engine_busy(&self, id: Option<i64>) -> bool {
+        busy_is_fresh(self.sessions_at.map(|at| at.elapsed()))
+            && id.is_some_and(|id| {
+                self.sessions
+                    .iter()
+                    .any(|s| s.id == id && s.busy.is_some())
+            })
+    }
+
+    /// 这条会话「此刻在跑吗」——**三路合一**，别再各处自己拼：
+    ///
+    /// 1. `streaming`：我们自己发出了、还没结算的那一轮；
+    /// 2. `run_live`：最近一次快照/事件说 `pi.live.run` 在场（含 afterRun）；
+    /// 3. `engine_busy`：引擎在会话列表里标的 `busy` —— **引擎真相**。
+    ///
+    /// 2026-12-07 真机两次踩空（`坑.md` 147 / 148）：先是我们自己的提交回声被当成
+    /// 收场，后是「提交已排上队、run 还没起」的空快照被当成收场，`streaming` 一清，
+    /// `Ctrl K` 就只剩「没有在生成」。第 3 条不依赖我们自己的推断，专门堵这个洞。
+    fn busy(&self) -> bool {
+        busy_now(self.streaming, self.run_live, self.engine_busy(self.selected))
+    }
+
     /// 这一轮在跑吗（`pi.live.run` 非 null 或正在收流）。排除会 **409 不排队** ——
     /// 先在这儿说一句，别让人点下去才知道。
     fn context_busy(&self) -> bool {
-        self.streaming || self.run_live
+        self.busy()
     }
 
     /// 聊天区顶栏那颗「运行中 · 排除会 409」—— 忙时为什么点不动/会失败，先说。
@@ -13451,6 +13550,25 @@ pub(crate) struct PollTargets {
     pub selection: bool,
 }
 
+/// 「忙」的两路来源合一：任一成立就算在跑（`Desktop::busy` 的口径，测试钉在这里）。
+///
+/// 单列成自由函数是为了能被测：两条来路各自都出过事（`streaming` 被秒回看门狗
+/// 清掉、`run_live` 依赖快照），合成规则只该有一份。
+pub(crate) fn busy_now(streaming: bool, run_live: bool, engine_busy: bool) -> bool {
+    streaming || run_live || engine_busy
+}
+
+/// 会话列表那份快照还新不新（引擎 `busy` 只在 5 秒内算数）。
+pub(crate) fn busy_is_fresh(age: Option<std::time::Duration>) -> bool {
+    age.is_some_and(|age| age < std::time::Duration::from_secs(5))
+}
+
+/// 投递面板该不该开：**忙**（三路合一）或被引擎拒过那一句，而且手上有字
+/// （被拒那句的正文在 `pending` 里，不占输入框）。
+pub(crate) fn delivery_opens(busy: bool, rejected: bool, body_empty: bool) -> bool {
+    (busy || rejected) && !(body_empty && !rejected)
+}
+
 pub(crate) fn poll_targets(
     focused: bool,
     streaming: bool,
@@ -13458,7 +13576,16 @@ pub(crate) fn poll_targets(
     has_engine: bool,
 ) -> PollTargets {
     let go = selection_poll_allowed(focused, streaming, editing, has_engine);
-    PollTargets { sessions: go, unread: go, selection: go }
+    // **会话列表比另外两项要早一步理解**（2026-12-07）：引擎在 `/v1/sessions` 的
+    // `busy` 是「这一轮到底在不在跑」唯一靠得住的来源（快照是连接时那份，一轮起在
+    // 连上之后就没有 run 可看）。它要是只在「空闲且没在打字」时才拉，偏偏在用
+    // 投递面板的那一刻是**最旧的** —— 那还判什么忙闲。所以聚焦且连着引擎就拉：
+    // 每 3 秒一个小 JSON，比一次误判便宜。
+    PollTargets {
+        sessions: focused && has_engine,
+        unread: go,
+        selection: go,
+    }
 }
 
 pub(crate) fn should_adopt_remote_selection(
@@ -14232,6 +14359,7 @@ mod tests {
     use super::{
         Bar, ListIndex, NAV_COLUMN_MIN_W, NoticeKind, NoticeState, Recent, VerifyHook,
         active_sessions, apply_default_receipt, boundary_notice, brief_of, bumped_sessions,
+        busy_is_fresh, busy_now, delivery_opens,
         entry_at_child, error_notice, nav_child_index, nav_column_shown, nav_expand_shown,
         nearest_visible, next_selection_after_archive, order_ids, short_cwd, short_model,
         sort_sessions, when_text,
@@ -14351,6 +14479,15 @@ mod tests {
 
         let no_engine = poll_targets(true, false, false, false);
         assert!(!no_engine.selection && !no_engine.sessions && !no_engine.unread);
+
+        // 会话列表**不再**跟着「编辑中 / 发送中」停：引擎的 `busy` 是判忙闲的一手证据，
+        // 偏偏在用投递面板的那一刻最容易是旧的（2026-12-07）。
+        let editing = poll_targets(true, false, true, true);
+        assert!(editing.sessions, "编辑中也要拉会话列表（引擎 busy 要新鲜）");
+        assert!(!editing.selection, "编辑中仍然不抢焦点（不 adopt 远端 selection）");
+        let streaming = poll_targets(true, true, false, true);
+        assert!(streaming.sessions, "发送中也要拉会话列表");
+        assert!(!streaming.selection, "发送中不抢焦点");
 
         // 调用点绑定：`start_poll` 必须拿这个结构决定是否发请求，不能只是摆设。
         let src = include_str!("app.rs");
@@ -15098,6 +15235,39 @@ b
         assert_eq!(target, 1);
         // from=0：排在它前面的只有那条空正文 entry（不画）→ 孩子下标 0。
         assert_eq!(nav_child_index(&es, target, 0, false), Some(0));
+    }
+
+    /// Desk-A4（#83）：2026-12-07 真机 —— 引擎的 run 好好跑着，Desk 却因为
+    /// 「两秒没有新帧」把 `streaming` 判了收场，Ctrl K 直接不成立。
+    /// 判据：三条来路任一成立就算忙，缺一条就会出现「引擎在跑、Desk 说闲」。
+    #[test]
+    fn 忙_三路任一成立都算在跑() {
+        assert!(busy_now(true, false, false), "自己在收流");
+        assert!(busy_now(false, true, false), "快照 / 事件里有 run（含 afterRun）");
+        assert!(
+            busy_now(false, false, true),
+            "引擎在 /v1/sessions 里标了 busy：不依赖我们自己的推断"
+        );
+        assert!(!busy_now(false, false, false), "三路都没有 = 真的闲");
+    }
+
+    /// 引擎的 `busy` 只能信 5 秒内的列表快照（3 秒一轮 + 一点网络余量）。
+    #[test]
+    fn 引擎的_busy_只在五秒内算数() {
+        use std::time::Duration;
+        assert!(!busy_is_fresh(None), "还没拉过列表 = 不能当忙");
+        assert!(busy_is_fresh(Some(Duration::from_secs(3))));
+        assert!(!busy_is_fresh(Some(Duration::from_secs(9))));
+    }
+
+    /// 面板该不该弹：忙（或上一句被拒）且手上有字；被拒那句正文在 `pending` 里，
+    /// 输入框空着也得能开（不然「同锚重试」没入口）。
+    #[test]
+    fn 投递面板_忙且有字才弹() {
+        assert!(delivery_opens(true, false, false), "忙 + 有字");
+        assert!(!delivery_opens(true, false, true), "忙 + 空输入：不弹");
+        assert!(!delivery_opens(false, false, false), "闲时回车直发");
+        assert!(delivery_opens(false, true, true), "被拒那句：输入框空也得开");
     }
 }
 

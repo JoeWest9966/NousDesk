@@ -146,6 +146,12 @@ pub struct Tools {
     pub first_tool: AnyElement,
     /// 工具行里第二颗真按钮：「草稿历史」（票 #59 · demo 02-C）。
     pub draft_tool: AnyElement,
+    /// 工具行里第三颗真按钮：「这条话去哪儿」（Desk-A4 / demo 2.0 方案 07）。
+    ///
+    /// 为什么在一排附件图标里再加一颗：忙时的 `Ctrl K` 只在「我们真的知道这一轮在跑」
+    /// 时才成立；这条判断一错，面板就没入口（2026-12-07 真机）。按钮**不看忙闲**
+    /// —— 点它等于说「我就要看这个面板」，判定全交给面板自己按事实画。
+    pub deliver_tool: AnyElement,
     /// 长粘贴的拦截 + 上方那条选择条（Desk#63）。见 [`Paste`]。
     pub paste: Paste,
 }
@@ -192,6 +198,7 @@ pub fn render(
     let Tools {
         first_tool,
         draft_tool,
+        deliver_tool,
         paste,
     } = tools;
     let Paste { bar: paste_bar, on_paste } = paste;
@@ -322,6 +329,7 @@ pub fn render(
                                 .when(dimmed, |el| el.opacity(0.4))
                                 .child(first_tool)
                                 .child(draft_tool)
+                                .child(deliver_tool)
                                 // 这四颗图标由 `ToolIcon` 一处登记，render 不再手写
                                 // 第二份图标名 / id / 禁用理由。
                                 .children(ToolIcon::TOOLBAR.iter().copied().map(tool_icon_button)),
@@ -860,6 +868,10 @@ mod tests {
         assert!(src.contains(&send_needle), "发送按钮没有 handler");
         assert!(src.contains(&stop_needle), "停止按钮没有 handler");
         assert!(src.contains(".child(first_tool)"), "设置按钮没接到调用方 handler");
+        assert!(
+            src.contains(".child(deliver_tool)"),
+            "「这条话去哪儿」按钮没接到调用方 handler"
+        );
         assert_eq!(
             super::disabled_reason_line(),
             "表情 / 更多 / 文件 / 截图 / 语音：引擎暂不支持，按钮已禁用"
