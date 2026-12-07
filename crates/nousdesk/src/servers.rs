@@ -112,13 +112,18 @@ impl Record {
 
     /// 是不是本机（`127.0.0.1` / `localhost` / `[::1]`）。只用于界面上的小标。
     pub(crate) fn is_local(&self) -> bool {
-        matches!(self.hostname().as_deref(), Some("127.0.0.1" | "localhost" | "::1"))
+        is_local_host(&self.host)
     }
 
     /// 主机名（不带端口、不带 scheme、不带路径）。
     pub(crate) fn hostname(&self) -> Option<String> {
         authority(&self.host).map(|(host, _)| host)
     }
+}
+
+/// 本机地址的判据（迁移时给默认名字、卡面上打小标都用它）。
+fn is_local_host(host: &str) -> bool {
+    matches!(authority(host).map(|(h, _)| h).as_deref(), Some("127.0.0.1" | "localhost" | "::1"))
 }
 
 /// 拆 `scheme://host[:port][/path]` → `(主机名, 端口)`。
@@ -334,7 +339,7 @@ pub(crate) fn check_host(raw: &str) -> Result<String, String> {
     if host.is_empty() {
         return Err("地址不能空着".to_string());
     }
-    let (scheme, rest) = host
+    let (scheme, _rest) = host
         .split_once("://")
         .ok_or_else(|| "地址要带 http:// 或 https://".to_string())?;
     if !matches!(scheme, "http" | "https") {
@@ -479,16 +484,7 @@ impl Registry {
             // 老配置里的地址不合法：不造记录，界面会照「一台都没有」显示并让人手填。
             return Migration::default();
         };
-        let name = if Record {
-            id: ServerId::from_host(&host),
-            name: String::new(),
-            host: host.clone(),
-            enabled: true,
-            created_at: now,
-            updated_at: now,
-        }
-        .is_local()
-        {
+        let name = if is_local_host(&host) {
             "本机".to_string()
         } else {
             host.trim_start_matches("http://")
