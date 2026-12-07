@@ -10922,9 +10922,17 @@ impl Desktop {
                             .child(Self::meta_line(s))
                             .into_any_element()
                     } else {
-                        // 有内容但不画：**只撤掉这一段文字**。留一个空的 `flex_1` 占位，
-                        // 行高（`min_h 56`）、名字的居中、红点的位置 —— 一像素都不动。
-                        div().flex_1().min_w(t().d(0.)).into_any_element()
+                        // 有内容但不画：**只撤掉那段字**，但把那一行**同字号的空行**留下。
+                        //
+                        // 不是 `.into_any_element()` 空 div —— 空 div 没有行盒，整行会矮 3px，
+                        // 于是第二行以后的会话全部上移，看着像「顺手把列表挤紧了」。
+                        // 这里塞一个不断行空格：占位、不可见、行盒高度跟删掉的那行一模一样。
+                        div()
+                            .flex_1()
+                            .min_w(t().d(0.))
+                            .text_size(t().fs(12.))
+                            .child("\u{00a0}")
+                            .into_any_element()
                     })
                     .children(self.unread_badge(id)),
             );
