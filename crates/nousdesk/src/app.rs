@@ -362,18 +362,21 @@ pub(crate) struct ForkPoint {
     tool: String,
     /// 父会话的名字（面板上写「从 test5」）。
     from: String,
+    /// 新分支的名字（默认名打底，面板里可编辑；提交时 trim，空拦下）。
+    name: String,
 }
 
 impl ForkPoint {
-    /// 新分支的默认名：`父会话名 · 从 <工具> 分叉`。
+    /// 默认名：`父会话名 · 从 <工具> 分叉`。
     ///
-    /// 不做名字输入框（`先删后加`）：默认值够用，要改就分叉完在会话列表右键「重命名」。
-    fn name(&self) -> String {
-        let tool = self.tool.trim();
+    /// 2026-11-19 反转：面板里有输入框了（用户拍板），默认值只是初值 ——
+    /// 要改就当场改，分叉完也能在会话列表右键「重命名」。
+    fn default_name(from: &str, tool: &str) -> String {
+        let tool = tool.trim();
         if tool.is_empty() {
-            format!("{} · 分叉", self.from)
+            format!("{from} · 分叉")
         } else {
-            format!("{} · 从 {} 分叉", self.from, tool)
+            format!("{from} · 从 {tool} 分叉")
         }
     }
 }
@@ -854,6 +857,13 @@ pub struct Desktop {
     /// 用户拍板：入口 = 时间轴每块铭牌的「⑂ 分叉」+ 摘要卡卡头的「从这轮分叉」，
     /// 面板 = 居中弹窗，落点 = 开完**直接进新会话**（`decisions.md` 2026-12-18）。
     fork_at: Option<ForkPoint>,
+    /// 分叉面板的名字输入框：刚打开那一帧要填默认名 + 抢焦点（跟
+    /// `rename_box` 的 `fresh` 同一个套路 —— 填初值和抢焦点都要 `window`）。
+    fork_fresh: std::cell::Cell<bool>,
+    /// 路线图弹窗（Obsidian Graph View 风格，`graph_view.rs`）。
+    pub(crate) graph_view: crate::graph_view::GraphView,
+    /// 路线图画的是哪棵家族（打开时记下的根）。
+    pub(crate) graph_root: Option<i64>,
     /// Desk fork：这条会话是从父会话分出来的话，继承段（父会话 `id <= at` 的那些 entry）。
     /// 引擎 0.1.50 不返回子会话的父链历史，所以由客户端拉父会话再截断。
     inherited: Option<Inherited>,
@@ -1239,9 +1249,27 @@ impl Desktop {
                 }
             }),
             cx.subscribe_in(&rename_input, window, {
-                // 输入框里按回车 = 点「完成」。`InputEvent` 是**额外**的一条路：
-                // Esc 走拦截器（那里要先于组件的 Esc action）。
                 move |this, _, event: &InputEvent, window, cx| {
+                    if this.fork_at.is_some() {
+                        // 分叉面板的名字框（跟重命名共用这一份输入框 —— 两个弹层
+                        // 不会同时开：分叉面板开着时遮罩盖住了右键菜单的入口）。
+                        // 回车 = 开分支；改动实时同步进 `fork_at.name`，提交时 trim。
+                        if let InputEvent::PressEnter { shift, .. } = event
+                            && !*shift
+                        {
+                            this.do_fork(cx);
+                            return;
+                        }
+                        if let InputEvent::Change = event {
+                            let v = this.rename_input.read(cx).value().to_string();
+                            if let Some(point) = this.fork_at.as_mut() {
+                                point.name = v;
+                            }
+                        }
+                        return;
+                    }
+                    // 输入框里按回车 = 点「完成」。`InputEvent` 是**额外**的一条路：
+                    // Esc 走拦截器（那里要先于组件的 Esc action）。
                     if let InputEvent::PressEnter { shift, .. } = event
                         && !*shift
                     {
@@ -1586,6 +1614,17 @@ impl Desktop {
                             }
                             if this.archive_open {
                                 this.archive_open = false;
+                                cx.notify();
+                                return true;
+                            }
+                            // 分叉面板（居中弹窗，跟遮罩同一套 Esc 语义）。
+                            if this.fork_at.is_some() {
+                                this.close_fork(cx);
+                                return true;
+                            }
+                            // 路线图弹窗：Esc 关，不动底下任何状态。
+                            if this.graph_view.is_open() {
+                                this.graph_view.on_esc();
                                 cx.notify();
                                 return true;
                             }
@@ -2010,6 +2049,9 @@ impl Desktop {
             detail_bar_hot: false,
             detail_bar_gen: 0,
             fork_at: None,
+            fork_fresh: std::cell::Cell::new(false),
+            graph_view: crate::graph_view::GraphView::default(),
+            graph_root: None,
             inherited: None,
             inherited_gen: 0,
             unread: Unread::default(),
@@ -8285,7 +8327,7 @@ impl Desktop {
                     // Desk-A2（#81）窄态：点一块看完整明细（demo 方案 B 的浮层）。
                     .children(self.tool_detail_overlay(cx))
                     // Desk fork：从某次调用开分支的确认面板（居中弹窗，盖在最上面）。
-                    .children(self.fork_overlay(cx)),
+                    .children(self.fork_overlay(window, cx)),
             )
             // Desk-A5（#84）：范围摘要行（demo 的「范围先行」）。常驻一行；
             // 点开才是三段归属（这一轮 / 跑完之后 / 后台常驻 / 排队输入）。
@@ -11196,7 +11238,10 @@ impl Desktop {
             entry,
             tool: run.name.clone(),
             from,
+            name: ForkPoint::default_name(&from, &run.name),
         });
+        // 名字框初值 + 抢焦点在渲染那一帧做（要 `window`，见 `fork_fresh`）。
+        self.fork_fresh.set(true);
         log::info!(
             "分叉面板：从 #{owner} 的 entry #{entry}（{}，{}）",
             run.name,
@@ -11205,18 +11250,120 @@ impl Desktop {
         cx.notify();
     }
 
-    /// 关掉分叉面板（遮罩 / 取消 / ✕ 都走这里，状态只有一个出口）。
+    /// 关掉分叉面板（遮罩 / 取消 / ✕ / Esc 都走这里，状态只有一个出口）。
     fn close_fork(&mut self, cx: &mut Context<Self>) {
         if self.fork_at.take().is_some() {
             cx.notify();
         }
     }
 
-    /// 面板上的「开分支」：分叉点与默认名都定好了，直接发。
+    // ── 路线图弹窗（Obsidian Graph View 风格，`graph_view.rs`）──────────────
+
+    /// 打开路线图：画 `root` 那棵家族（根 + 全部后代）。
+    pub(crate) fn open_graph(&mut self, root: i64, cx: &mut Context<Self>) {
+        self.graph_root = Some(root);
+        let data = self.graph_data();
+        self.graph_view.open_with(&data);
+        log::info!(
+            "路线图：根 {root}，{} 节点 / {} 边",
+            data.nodes.len(),
+            data.links.len()
+        );
+        cx.notify();
+    }
+
+    pub(crate) fn close_graph(&mut self, cx: &mut Context<Self>) {
+        if self.graph_view.is_open() {
+            self.graph_view.close();
+            cx.notify();
+        }
+    }
+
+    /// 每帧从会话列表拍一份图数据（开着时每帧重拍：轮询回来新会话要能长出来）。
+    pub(crate) fn graph_data(&self) -> crate::graph_view::GraphData {
+        let Some(root) = self.graph_root else {
+            return crate::graph_view::GraphData::default();
+        };
+        crate::graph_view::collect_data(&self.sessions, root)
+    }
+
+    /// 路线图弹窗层（遮罩 + 弹窗本体）。挂在整窗 `body`（relative）上 ——
+    /// 弹窗按**窗口几何**定位 absolute，要 window 大小的坐标系。
+    fn graph_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if !self.graph_view.is_open() {
+            return div().into_any_element();
+        }
+        let win = window.window_bounds();
+        let w = (win.size.width.0 as f32 * 0.9).min(880.);
+        let h = win.size.height.0 as f32 * 0.88;
+        let g = crate::graph_view;
+        let popup = gpui::Bounds {
+            origin: gpui::point(
+                px((win.size.width.0 as f32 - w) / 2.),
+                px(win.size.height.0 as f32 * 0.03),
+            ),
+            size: gpui::size(px(w), px(h)),
+        };
+        let canvas = gpui::Bounds {
+            origin: gpui::point(
+                px(popup.origin.x.0),
+                px(popup.origin.y.0 + g::HEAD_H + g::TOOL_H),
+            ),
+            size: gpui::size(px(w), px(h - g::HEAD_H - g::TOOL_H - g::FOOT_H)),
+        };
+        let data = self.graph_data();
+        div()
+            .children(vec![
+                g::scrim(cx),
+                g::render(&mut self.graph_view, &data, popup, canvas, cx),
+            ])
+            .into_any_element()
+    }
+
+    /// 画布事件 → 图状态。坐标已由 `graph_view::render` 的回调换算成画布 local。
+    pub(crate) fn graph_mouse_down(&mut self, local: (f32, f32), cx: &mut Context<Self>) {
+        let data = self.graph_data();
+        let _ = self.graph_view.on_mouse_down(local, &data);
+        cx.notify();
+    }
+
+    pub(crate) fn graph_mouse_move(&mut self, local: (f32, f32), cx: &mut Context<Self>) {
+        let data = self.graph_data();
+        self.graph_view.on_mouse_move(local, &data);
+        cx.notify();
+    }
+
+    pub(crate) fn graph_mouse_up(&mut self, local: (f32, f32), cx: &mut Context<Self>) {
+        let data = self.graph_data();
+        if let Some(id) = self.graph_view.on_mouse_up(local, &data) {
+            // 点节点 = 打开那条会话，顺手收图（用户要看的就是它）。
+            self.graph_view.close();
+            self.choose_session(id, cx);
+            return;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn graph_scroll(&mut self, local: (f32, f32), dy: f32, cx: &mut Context<Self>) {
+        self.graph_view.on_scroll(local, dy);
+        cx.notify();
+    }
+
+    pub(crate) fn graph_relayout(&mut self, cx: &mut Context<Self>) {
+        self.graph_view.relayout();
+        cx.notify();
+    }
+
+    /// 面板上的「开分支」：名字用面板里那份（可能改过），trim 后空就拦下。
     fn do_fork(&mut self, cx: &mut Context<Self>) {
         let Some(point) = self.fork_at.clone() else { return };
+        let name = point.name.trim().to_string();
+        if name.is_empty() {
+            self.notify("分支名字不能是空的", NoticeKind::Warn, cx);
+            return;
+        }
         self.fork_at = None;
-        self.fork_session_at(point.session, Some(point.entry), Some(point.name()), cx);
+        self.fork_session_at(point.session, Some(point.entry), Some(name), cx);
     }
 
     /// Desk fork：拉一条分支会话的**继承段**（父会话 `id <= at` 的 entry）。
@@ -11821,9 +11968,18 @@ impl Desktop {
     /// Desk fork：确认面板（demo 的「① 居中弹窗」）。
     ///
     /// 只写**已经知道的事实**：分叉点 entry、从哪条会话、带上到这里的上下文。
-    /// 名字是默认名（`父会话 · 从 <工具> 分叉`），不做输入框 —— 改名有现成的会话重命名。
-    fn fork_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// 名字是**输入框**（2026-11-19 反转 `decisions.md`）：默认名打底，当场可改，
+    /// 回车或「开分支」提交；空名字拦下不发。
+    fn fork_overlay(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let point = self.fork_at.as_ref()?;
+        // 刚打开：默认名填进输入框、抢焦点（跟 rename_box 同一个套路）。
+        if self.fork_fresh.replace(false) {
+            self.rename_input.update(cx, |input, cx| {
+                input.set_value(point.name.clone(), window, cx);
+            });
+            let handle = self.rename_input.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+        }
         let kv = |label: &str, value: String| {
             div()
                 .flex()
@@ -11949,8 +12105,7 @@ impl Desktop {
                                 .rounded(t().r(7.))
                                 .border_1()
                                 .border_color(rgb(t().p.line))
-                                .text_size(t().fs(12.5))
-                                .child(point.name()),
+                                .child(Input::new(&self.rename_input).small()),
                         )
                         .child(
                             div()
@@ -14243,6 +14398,9 @@ impl Render for Desktop {
             .children(self.picker_overlay(cx))
             .children(self.text_edit_overlay(cx))
             .children(self.publish_overlay(cx))
+            // 路线图弹窗（Obsidian Graph View 风格）：遮罩 + 弹窗本体，按窗口几何
+            // 定位 —— 必须挂在整窗这一层（跟配置面板同一个理由）。
+            .children(self.graph_layer(window, cx))
             // 轻提示：最后一层，永远看得见。
             .children(self.render_notice());
 
@@ -15282,4 +15440,11 @@ impl crate::perf::FakeId for nous_engine::types::Session {
         // 列表按主线过滤之后一行不剩 —— 量出来 0 行，看着像「探针没生效」。
         self.parent = None;
     }
+}
+
+/// 分叉面板默认名（名字可编辑，默认值只是初值 —— 2026-11-19 反转）。
+#[test]
+fn 分叉默认名() {
+    assert_eq!(ForkPoint::default_name("test5", "bash"), "test5 · 从 bash 分叉");
+    assert_eq!(ForkPoint::default_name("test5", "  "), "test5 · 分叉");
 }

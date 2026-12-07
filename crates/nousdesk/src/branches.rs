@@ -21,6 +21,29 @@ use nous_engine::types::Session;
 
 use crate::app::{Desktop, MUTED, activity_of};
 
+/// 来源链：从 `s` 顺着 `parent` 上溯到根，**直接父在最前、根在最后**（名字沿路现取 ——
+/// 引擎侧改名不断链，链只认 id）。
+///
+/// 分支树每行第二行用它：「↳ 分叉自 直接父 ← 祖先 ← … ← 根」。
+pub(crate) fn lineage(sessions: &[Session], s: &Session) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = s.parent.clone();
+    while let Some(p) = cur {
+        out.push(
+            sessions
+                .iter()
+                .find(|x| x.id == p.id)
+                .map(|x| x.name.clone())
+                .unwrap_or_else(|| format!("会话 {}", p.id)),
+        );
+        cur = sessions
+            .iter()
+            .find(|x| x.id == p.id)
+            .and_then(|x| x.parent.clone());
+    }
+    out
+}
+
 /// 缩进宽度 / 层。封顶 [`MAX_DEPTH`] 层。
 const INDENT: f32 = 14.;
 /// 缩进封顶：第 7 层和第 6 层画在同一列。
@@ -183,6 +206,21 @@ impl Desktop {
                                     .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
                                         this.collapse_all(cx)
                                     })),
+                            )
+                            .child(
+                                // 路线图（Obsidian Graph View 风格弹窗）：画这棵
+                                // 家族的力导向图。入口只在这里 —— 分支视图本来
+                                // 就是「看这族从哪长出来的」那个地方。
+                                div()
+                                    .id(ElementId::Name("open-graph".into()))
+                                    .cursor_pointer()
+                                    .text_color(rgb(t().p.link))
+                                    .child("⑂ 路线图")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                        if let Some(root) = this.branch_of {
+                                            this.open_graph(root, cx);
+                                        }
+                                    })),
                             ),
                     ),
             )
@@ -284,16 +322,27 @@ impl Desktop {
                 }));
         }
 
-        let from = s
-            .parent
-            .as_ref()
-            .and_then(|p| self.sessions.iter().find(|x| x.id == p.id))
-            .map(|p| p.name.clone())
-            .unwrap_or_else(|| "?".to_string());
-        let sub = match crate::app::when_text(s.updated_at) {
-            Some(t) => format!("↳ 从 {from} 分叉 · {t}"),
-            None => format!("↳ 从 {from} 分叉"),
-        };
+        // 来源链：直接父在最前、根在最后（名字现取 —— 改名不断链）。
+        let chain = lineage(&self.sessions, s);
+        let direct = chain.first().cloned().unwrap_or_else(|| "?".to_string());
+        let ancestors: String = chain.iter().skip(1).cloned().collect::<Vec<_>>().join(" ← ");
+        let time = crate::app::when_text(s.updated_at);
+        let sub = div()
+            .truncate()
+            .text_size(t().fs(12.))
+            .text_color(rgb(MUTED))
+            .child("↳ 分叉自 ".to_string())
+            .when(!ancestors.is_empty(), |el| {
+                el.child(format!("{ancestors} ← "))
+            })
+            .child(
+                div()
+                    .text_color(rgb(t().p.accent_fg))
+                    .child(direct),
+            )
+            .when(time.is_some(), |el| {
+                el.child(format!(" · {}", time.expect("刚查过"))))
+            });
         div()
             .flex()
             .items_center()
@@ -313,13 +362,7 @@ impl Desktop {
                     .flex_col()
                     .gap(t().d(2.))
                     .child(div().truncate().child(s.name.clone()))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(t().fs(12.))
-                            .text_color(rgb(MUTED))
-                            .child(sub),
-                    ),
+                    .child(sub),
             )
             .when(kids > 0 && !open, |el| {
                 el.child(
@@ -340,5 +383,56 @@ impl Desktop {
                 this.choose_session(id, cx);
             }))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lineage;
+    use nous_engine::types::{Session, SessionParent};
+
+    fn s(id: i64, name: &str, parent: Option<i64>) -> Session {
+        Session {
+            id,
+            name: name.to_string(),
+            parent: parent.map(|p| SessionParent { id: p, at: None }),
+            owner: None,
+            model: None,
+            thinking_level: None,
+            thinking_levels: vec![],
+            skills: vec![],
+            template: None,
+            read_only: false,
+            cwd: None,
+            machine: None,
+            busy: None,
+            updated_at: None,
+            last: None,
+            archived: None,
+            pinned: false,
+            extra: Default::default(),
+        }
+    }
+
+    /// 来源链：直接父在最后、一路上溯到根（改名不断链 —— 名字只是显示值）。
+    #[test]
+    fn 来源链_直接父在最后_上溯到根() {
+        let sessions = vec![
+            s(1, "test5", None),
+            s(2, "test5 · 从 bash 分叉", Some(1)),
+            s(3, "性能调优", Some(2)),
+            s(4, "缓存方案", Some(3)),
+        ];
+        assert_eq!(lineage(&sessions, &sessions[3]), vec!["性能调优", "test5 · 从 bash 分叉", "test5"]);
+        assert_eq!(lineage(&sessions, &sessions[1]), vec!["test5"]);
+        assert!(lineage(&sessions, &sessions[0]).is_empty(), "根没有来源");
+    }
+
+    /// 父会话不在列表里（分叉刚回来、列表还没刷）：链断在那，不 panic、不编名字。
+    #[test]
+    fn 来源链_父不在列表_用会话号() {
+        let sessions = vec![s(4, "缓存方案", Some(3))];
+        let chain = lineage(&sessions, &sessions[0]);
+        assert_eq!(chain, vec!["会话 3"]);
     }
 }

@@ -4569,3 +4569,42 @@ assistant 那条一帧都不发。旧 reducer 在 `message_update` 上找不到�
 **反悔点**：① 如果用户抱怨「展开之后聊天区太长、找不到最新一轮」，先加一条「回到底部」
 （`scroll_to_bottom` 已有），不要恢复抽屉。② 如果真遇到上千行卡顿，先做 `nav_rows`
 窗口化（`decisions.md` Desk#100 反悔点 ③ 同一条），再把 `PAGE` 调大。
+
+## 2026-12-07 · 分叉三件套：可编辑名字 + 分支来源链 + Obsidian Graph View 路线图
+
+**背景**：用户报「分叉确认弹窗不给自定义名字」。查下来是 2026-11-18 的有意决定
+（`ForkPoint::name()` 注释「不做名字输入框，先删后加」），但用户看完 demo 后拍板反转，
+并把路线图弹窗从 pelegit 泳道（demo/fork-lineage）换成 **Obsidian Graph View 风格**
+（demo/fork-graph/preview.html，用户原话「03 就是现在这套」）。
+
+**选了什么**（三件套，互不重叠）：
+1. **分叉弹窗名字可编辑**（`app.rs` `ForkPoint` 带 `name`，复用 `rename_input` 那份
+   `InputState`，打开时填默认名）。引擎 `POST /v1/sessions/:id/fork` 的 `name` 本来就收
+   （`client.rs::fork`），零协议改动。反转 2026-11-18「名字不做输入框」。
+2. **分支树来源链**（`branches.rs` `tree_row`）：从「↳ 从直接父分叉」改成整条链
+   「↳ 分叉自 A ← B ← C」，直接父用强调色、祖先 muted。链由 `parent` 指针上溯拼，
+   改名不断链（引擎侧名字会变，客户端只认 id）。
+3. **路线图弹窗 = Obsidian Graph View**（新模块 `graph_view.rs`）：
+   - 力导向物理布局（节点斥力 + 边弹簧 + 向心引力，常数照 demo），打开跑 420 tick 稳定；
+   - 节点大小 = 后代条数；边 = `parent` 指针；
+   - 按一级分叉家族着色（主线灰、每家族一色，固定 5 色板）；
+   - hover / 点选亮起邻域、其余压暗（Obsidian local graph 手感）；
+   - 拖节点重排（带 reheat）、拖空白平移、滚轮缩放；
+   - 画布是**自带的深色舞台**（`#191a1e` / 深色主题 `#0f1013`），不跟主题 palette ——
+     图谱这类「画布」跟 Obsidian 一样固定深底，节点色板也因此固定；
+   - 范围 = 分支视图根的那棵家族（按钮挂在分支视图头部「⑂ 路线图」）。
+
+**为什么不是 pelegit 泳道**：十套图型 demo（`demo/fork-lineage-graphs/`）都试过，
+用户不满意弹窗路线图的形态；Graph View 的力导向 + 邻域高亮最贴近「这族从 test5 长出来
+的形状」这个直觉。泳道那套（`demo/fork-lineage/`）留档不落地。
+
+**代价**：① 力导向是 O(n²) 斥力 —— 家族上百条会话前无所谓，上了先换 Barnes-Hut 或
+固定布局；② 画布坐标靠 `window.window_bounds()` 推算弹窗几何（弹窗是定死的相对
+尺寸），窗口 resize 那一帧才修正，不是测量值；③ SVG 单色渲染（`paint_svg` 是 alpha
+蒙版），所以边一层 SVG、每个家族一层 SVG，标签用 div 叠上去（中文走 gpui 字体不走
+usvg）；④ 分叉名字输入框与「重命名」共用同一份 `InputState` —— 两个弹层不会同时开，
+但真撞上了后开者覆盖先开者。
+
+**反悔点**：① 家族 > 100 条会话时力导向卡，先换布局算法再换数据结构；② 用户若嫌
+「拖节点重排」多余，去掉 drag、只留平移缩放；③ 画布若要做浅色主题版，加
+`theme.toml` 开关再动，别硬凑 palette。
