@@ -182,9 +182,9 @@ pub fn nav_column(
     cx: &mut Context<crate::app::Desktop>,
 ) -> AnyElement {
     let total: usize = groups.iter().map(|g| g.rounds.len()).sum();
-    // 勾选模式批量条上的「−N tokens」：正文按 `attachments::est_tokens` 估（同一把尺，
-    // 跟大粘贴那句一致）。只算**手上能拿到的正文**：审计 / 边界 / 内部 record 都不是
-    // 可排除目标，本来也不进 `Map::rounds`。
+    // 勾选模式批量条上的「−N tokens」：正文按 `attachments::est_tokens` 估（跟大粘贴
+    // 那句同一把尺）。只算拿得到正文的条目；审计 / 边界 / 内部 record 不进
+    // `Map::rounds`，本来也不可排除。
     let tok: HashMap<i64, usize> = entries
         .iter()
         .filter_map(|e| {
