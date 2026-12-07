@@ -3529,7 +3529,7 @@ impl Desktop {
                 Some(h) => h
                     .spawn(async move {
                         let created = engine.create(&body).await?;
-                        let sessions = engine.sessions().await?.items;
+                        let sessions = crate::app::active_sessions(engine.sessions().await?.items);
                         Ok((created, sessions))
                     })
                     .await

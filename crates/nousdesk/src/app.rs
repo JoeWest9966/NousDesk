@@ -2557,7 +2557,7 @@ impl Desktop {
                     continue;
                 };
 
-                let mut next = list.items;
+                let mut next = active_sessions(list.items);
                 sort_sessions(&mut next, &recent);
                 let _ = this.update(cx, |this, cx| {
                     // 选中的那条被别人写了：重拉它的历史。
@@ -6491,7 +6491,7 @@ impl Desktop {
                     // 拉失败就交给下一次轮询，不把半截状态写进列表。
                     return;
                 };
-                let mut next = list.items;
+                let mut next = active_sessions(list.items);
                 sort_sessions(&mut next, &this.recent);
                 this.sessions = next;
                 if let Some(gone) = archived.filter(|id| this.selected == Some(*id)) {
@@ -7604,7 +7604,7 @@ impl Desktop {
                     Some(h) => {
                         h.spawn(async move {
                             let created = engine.create(&body).await?;
-                            let sessions = engine.sessions().await?.items;
+                            let sessions = active_sessions(engine.sessions().await?.items);
                             Ok((created, sessions))
                         })
                         .await
@@ -13358,7 +13358,7 @@ async fn load_engine(
     let token = cfg.resolve_token();
     let engine = EngineClient::with_token(&cfg.host, Duration::from_secs(10), token.as_deref())
         .map_err(|e| e.to_string())?;
-    let sessions = engine.sessions().await.map_err(|e| e.to_string())?.items;
+    let sessions = active_sessions(engine.sessions().await.map_err(|e| e.to_string())?.items);
     let mut sessions = sessions;
     sort_sessions(&mut sessions, &recent);
     // 设备信息只用于「关于」展示 + DEMO 角标，拿不到不妨碍连接。
@@ -13461,6 +13461,18 @@ pub(crate) fn apply_default_receipt(
 /// 取不到就 `None`，调用方据此回空态（清 entries + 停 SSE）。
 pub(crate) fn next_selection_after_archive(sessions: &[Session], gone: i64) -> Option<i64> {
     sessions.iter().find(|s| s.id != gone).map(|s| s.id)
+}
+
+/// 侧栏只列**没归档**的会话。
+///
+/// 引擎按 #67 口径会把已归档会话连同 `archived` 墓碑一起返回（`wire.md`
+/// 「本库口径」：显示/隐藏是客户端的事，不许在引擎里滤行）。墓碑是对象不是布尔，
+/// 出现过一次（`purged` 前 / 后）都算归档；捞回后墓碑回到 `null`，那一行自然回来。
+///
+/// 所有「把 `GET /v1/sessions` 灌进侧栏」的入口都必须过这里 —— 少一处，
+/// 归档成功那一行就还挂在列表里，看起来像「点了没反应」。
+pub(crate) fn active_sessions(items: Vec<Session>) -> Vec<Session> {
+    items.into_iter().filter(|s| s.archived.is_none()).collect()
 }
 
 /// 引擎错误的提示语：[`EngineError::Engine`] 的 `message` **原文**逐字给用户
@@ -14186,12 +14198,13 @@ fn entry_at_child(entries: &[Entry], child: usize, from: usize, loading: bool) -
 mod tests {
     use super::{
         Bar, ListIndex, NAV_COLUMN_MIN_W, NoticeKind, NoticeState, Recent, VerifyHook,
-        apply_default_receipt, boundary_notice, brief_of, bumped_sessions, entry_at_child,
-        error_notice, nav_child_index, nav_column_shown, nav_expand_shown, nearest_visible,
-        next_selection_after_archive, order_ids, short_cwd, short_model, sort_sessions, when_text,
+        active_sessions, apply_default_receipt, boundary_notice, brief_of, bumped_sessions,
+        entry_at_child, error_notice, nav_child_index, nav_column_shown, nav_expand_shown,
+        nearest_visible, next_selection_after_archive, order_ids, short_cwd, short_model,
+        sort_sessions, when_text,
     };
     use nous_engine::EngineError;
-    use nous_engine::types::{Entry, Session, Unread, UnreadState};
+    use nous_engine::types::{ArchiveTombstone, Entry, Session, Unread, UnreadState};
     use serde_json::json;
     use std::collections::HashMap;
 
@@ -14818,6 +14831,40 @@ b
     fn 归档最后一条会话后没有可退的() {
         assert_eq!(next_selection_after_archive(&[s(7, None)], 7), None);
         assert_eq!(next_selection_after_archive(&[], 7), None);
+    }
+
+    /// 2026-12-07 的 bug 回归：引擎按 #67 口径把已归档会话连同 `archived` 墓碑一起
+    /// 放进 `GET /v1/sessions`（`wire.md`：显示/隐藏是客户端的事）。侧栏必须自己滤掉，
+    /// 否则归档成功那一行还挂着 —— 看起来就是「点了没反应」。
+    #[test]
+    fn 归档过的会话不进侧栏() {
+        let tombstone = |purged| ArchiveTombstone {
+            r#gen: "20261207".to_string(),
+            purged,
+            ..Default::default()
+        };
+        let items = vec![
+            s(3, Some(30)),
+            Session {
+                archived: Some(tombstone(false)),
+                ..s(2, Some(20))
+            },
+            Session {
+                archived: Some(tombstone(true)),
+                ..s(1, Some(10))
+            },
+        ];
+        let ids: Vec<i64> = active_sessions(items).iter().map(|s| s.id).collect();
+        assert_eq!(ids, vec![3], "原件在 / 已撕掉都算归档，都不留在侧栏");
+    }
+
+    /// 墓碑是 `null`（没归档过，或捞回后抹掉）才该出现在侧栏；老引擎整个字段缺席也收成 `None`。
+    #[test]
+    fn 没有墓碑的会话照常留在侧栏() {
+        let items = vec![s(2, Some(20)), s(1, None)];
+        let ids: Vec<i64> = active_sessions(items).iter().map(|s| s.id).collect();
+        assert_eq!(ids, vec![2, 1]);
+        assert!(active_sessions(Vec::new()).is_empty());
     }
 
     /// 连弹两条提示时，第一条的定时器回来对不上号 —— 不许把第二条提前收掉。
