@@ -153,7 +153,7 @@ html,body{margin:0;background:#f2f3f5;color:var(--text);font:13px/1.55 var(--san
 .sibs .row2 .r{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sibs .row2 .d{color:var(--faint);font-size:8.5px;flex:none}
 .sibs .row2.me{background:var(--accent-soft)}
-.sibs .row2.me .n::after{content:" · 这一条"
+.sibs .row2.me .n::after{content:" · 这一条"}
 
 /* ── 滚动条：轨道常显（不靠 hover 才出现）─────────────────────────── */
 .sb{position:absolute;top:0;right:0;bottom:0;width:12px;cursor:default}
@@ -479,6 +479,24 @@ if(q.get('w')) width=+q.get('w');
 if(q.get('old')) legacy=true;
 sync();
 if(q.get('open')) setTimeout(()=>openSheet(+q.get('open')), 60);
+
+if(q.get('probe')){
+  setTimeout(()=>{
+    const sc=document.getElementById('bs'), sb=document.getElementById('sb'), th=document.getElementById('th');
+    const r=el=>{ if(!el) return 'none'; const b=el.getBoundingClientRect();
+      return [Math.round(b.x),Math.round(b.y),Math.round(b.width),Math.round(b.height)].join(','); };
+    const cs = th ? getComputedStyle(th) : null;
+    document.title = 'PROBE ' + JSON.stringify({
+      cls: document.body.className, box: r(document.querySelector('.box')), hdr: r(document.querySelector('.hh')),
+      sc: r(sc), sb: r(sb), th: r(th),
+      thBg: cs ? (cs.backgroundImage !== 'none' ? 'grad' : cs.backgroundColor) : 'none',
+      scH: sc && sc.clientHeight, scSH: sc && sc.scrollHeight,
+      scrollTop: sc && Math.round(sc.scrollTop), thTop: th && th.style.top, thH: th && th.style.height,
+      plates: Array.from(document.querySelectorAll('.item .plate')).map(e=>Math.round(e.getBoundingClientRect().height)).join('/')
+    });
+  }, 250);
+}
+
 </script>
 </body>
 </html>
