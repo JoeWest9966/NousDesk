@@ -10770,10 +10770,9 @@ impl Desktop {
     }
 
     fn session_row(&self, s: &Session, q: &str, cx: &mut Context<Self>) -> AnyElement {
-        // 预览是最后一条 entry 的摘要（`history::list_preview` 唯一口径）：
-        // 工具 / reset / compaction / system 各说各的话，内部 record 不冒充聊天。
-        // 它内部已做 markdown 摘记号（`preview::plain`）+ 摊平成一行（`flat_one_line`），
-        // 配合 `.truncate()` 才是那种单行摘要。
+        // 预览只是拿来做「有没有内容」的判断：**内容本身不再进列表**（2026-12-07 拍板，
+        // 列表只留标题）。摘要的生成出口没变（`history::list_preview` 单一口径），
+        // 会话搜索的预览栏还用它（`search.rs`）。
         let preview = crate::history::list_preview(s.last.as_ref());
         let selected = self.selected == Some(s.id);
         // `busy` 是 `"queued" | "running" | <task kind> | null`，不是布尔（`wire.md`）。
@@ -10877,7 +10876,7 @@ impl Desktop {
                             .child(m.to_string())
                     })),
             )
-            // 第二行只有一个出口：左边是「正在输入…」或预览（`flex_1` + truncate），
+            // 第二行只有一个出口：左边是「正在输入…」或**空**（内容不再画），
             // 右边是未读红点（`flex_none`）。
             //
             // 早先拆成两个分支、红点挂在 `flex_col` 上，结果红点被拉伸成整条红带
@@ -10910,15 +10909,10 @@ impl Desktop {
                                     .child("正在输入…"),
                             )
                             .into_any_element()
-                    } else if !preview.is_empty() {
-                        div()
-                            .flex_1()
-                            .min_w(t().d(0.))
-                            .child(Self::hl_line(&preview, q, Some(12.), Some(t().p.muted)))
-                            .into_any_element()
-                    } else {
+                    } else if preview.is_empty() {
                         // 空会话：写元信息（`#id · 模板 · 模型 · cwd`），不写「空」两个字
                         // ——「空」在 149 行里重复 142 次，跟空白一样没信息量。
+                        // 这行**不是对话内容**（是这条会话的标签），照旧画。
                         div()
                             .flex_1()
                             .min_w(t().d(0.))
@@ -10927,6 +10921,11 @@ impl Desktop {
                             .text_color(rgb(t().p.faint))
                             .child(Self::meta_line(s))
                             .into_any_element()
+                    } else {
+                        // 有内容但不画 —— 也**不留空行**（第二行只留给状态与红点）。
+                        // 行高自然回落到 `min_h(56)`；`justify_center` 会把标题居中，
+                        // 于是「没有内容的行」跟「原本就没有内容的行」长得一样。
+                        div().flex_1().min_w(t().d(0.)).into_any_element()
                     })
                     .children(self.unread_badge(id)),
             );
