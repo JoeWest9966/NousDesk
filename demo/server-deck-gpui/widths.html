@@ -1,0 +1,537 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NousDesk · 服务器卡组 A 叠层 · 窗口宽度 1440→640（desk#102）</title>
+<style>
+/* 真实 Desk 默认皮 token（crates/nousdesk/src/theme.rs · Palette::DEFAULT） */
+:root{
+  --rail:#2e2e2e; --rail-hover:#3a3a3a; --rail-idle:#9a9a9a;
+  --list:#f7f7f7; --chat:#ededed; --panel:#ffffff; --panel-alt:#fafafa; --surface:#f6f6f6;
+  --text:#1a1a1a; --text2:#333333; --muted:#999999; --faint:#aaaaaa;
+  --line:#e6e6e6; --line-soft:#eeeeee; --line-strong:#e2e2e2;
+  --accent:#07c160; --accent-hover:#06ad56; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
+  --sel:#d9d9d9; --hover:#f0f0f0; --badge:#fa5151; --ok:#079c50;
+  --danger:#d32f2f; --danger-soft:#fff1f0; --danger-fg:#c0392b;
+  --warn:#c77700; --warn-soft:#fff8ee;
+  --sans:"PingFang SC","Noto Sans CJK SC","Hiragino Sans GB","Microsoft YaHei",-apple-system,"Segoe UI",sans-serif;
+  --mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,"Noto Sans Mono CJK SC",monospace;
+  --deck-ms:220ms;
+  --w:1280px; --h:800px;
+}
+body.dark{
+  --list:#232323; --chat:#1b1b1b; --panel:#262626; --panel-alt:#212121; --surface:#2a2a2a;
+  --text:#e9e9e9; --text2:#c9c9c9; --muted:#8f8f8f; --faint:#6f6f6f;
+  --line:#383838; --line-soft:#313131; --line-strong:#454545;
+  --accent-soft:rgba(7,193,96,.16); --danger-soft:rgba(211,47,47,.16); --warn-soft:rgba(199,119,0,.14);
+  --sel:#3a3a3a; --hover:#2f2f2f;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{background:#dcdcdc;font-family:var(--sans);color:var(--text);-webkit-font-smoothing:antialiased;overflow:hidden}
+body.dark{background:#171717}
+body.reduced{--deck-ms:0ms}
+
+#hud{position:fixed;top:0;left:0;right:0;height:44px;z-index:60;display:flex;align-items:center;gap:10px;
+  padding:0 12px;background:#dcdcdc;border-bottom:1px solid var(--line);user-select:none;overflow:hidden}
+body.dark #hud{background:#1d1d1d;border-color:#333}
+#hud-title{font-size:12.5px;font-weight:600;color:var(--text2);white-space:nowrap}
+#hud-sub{font-size:10.5px;color:var(--muted);white-space:nowrap}
+.opts{display:flex;gap:5px;flex:none}
+obtn{font-size:11px;color:var(--text2);background:#f7f7f7;border:1px solid var(--line);border-radius:6px;
+  padding:3px 8px;cursor:pointer;white-space:nowrap}
+obtn:hover{background:#efefef}
+obtn.on{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+#rule{font-size:10.5px;color:var(--text2);background:#fafafa;border:1px solid var(--line-soft);border-radius:6px;
+  padding:3px 9px;max-width:520px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#rule b{color:var(--accent-fg)}
+#hud-right{margin-left:auto;display:flex;gap:6px;flex:none}
+.hbtn{font-size:11px;color:var(--text2);background:#fff;border:1px solid var(--line);border-radius:6px;
+  padding:3px 9px;cursor:pointer;white-space:nowrap}
+.hbtn:hover{background:var(--hover)}
+.hbtn.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-fg);font-weight:600}
+
+#stagewrap{position:fixed;top:44px;left:0;right:0;bottom:30px;display:flex;align-items:center;justify-content:center;overflow:auto;padding:12px}
+#caption{position:fixed;left:0;right:0;bottom:0;height:30px;z-index:60;display:flex;align-items:center;gap:14px;padding:0 12px;
+  background:#dcdcdc;border-top:1px solid var(--line);font-size:10.5px;color:var(--muted);user-select:none;overflow:hidden;white-space:nowrap}
+body.dark #caption{background:#1d1d1d;border-color:#333}
+#caption b{color:var(--text2)} #caption .mono{font-family:var(--mono)}
+
+/* Desk 窗口：尺寸由 --w/--h 驱动（真实像素，不缩放） */
+.desk{width:var(--w);height:var(--h);flex:none;background:var(--list);border-radius:8px;overflow:hidden;
+  box-shadow:0 18px 50px rgba(0,0,0,.28),0 2px 8px rgba(0,0,0,.16);display:flex;flex-direction:column;font-size:13px}
+.tbar{height:34px;flex:none;background:var(--list);border-bottom:1px solid var(--line-soft);display:flex;align-items:center;padding:0 12px;gap:10px;user-select:none}
+.tbar-brand{font-size:12.5px;font-weight:600;color:var(--text2)}
+.tbar-right{margin-left:auto;display:flex;gap:8px;align-items:center}
+.tbar-btn{width:12px;height:12px;border-radius:50%;background:#c8c8c8}
+.dbody{flex:1;display:flex;min-height:0}
+
+.rail{width:60px;flex:none;background:var(--rail);display:flex;flex-direction:column;align-items:center;padding:10px 0;gap:4px}
+.rail-btn{width:40px;height:40px;border-radius:8px;display:flex;align-items:center;justify-content:center;color:var(--rail-idle);position:relative;cursor:pointer}
+.rail-btn:hover{background:var(--rail-hover)}
+.rail-btn.on{color:var(--accent)}
+.rail-btn svg{width:22px;height:22px}
+.rail-btn .num{position:absolute;bottom:3px;right:4px;font-size:7.5px;font-family:var(--mono);color:var(--rail-idle)}
+.rail-btn.on .num{color:var(--accent)}
+
+.listcol{width:280px;flex:none;background:var(--list);display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line-soft)}
+.listcol[hidden]{display:none}
+.lc-search{margin:12px 12px 8px;display:flex;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:5px 9px}
+.lc-search input{border:none;outline:none;background:transparent;font-size:12px;color:var(--text);width:100%;font-family:var(--sans)}
+.lc-search input::placeholder{color:var(--faint)}
+.lc-cap{padding:12px 14px 6px;font-size:9.5px;font-weight:600;letter-spacing:.12em;color:var(--faint);display:flex;align-items:center;gap:6px}
+.lc-cap .add{margin-left:auto;font-size:11px;color:var(--accent-fg);cursor:pointer;letter-spacing:0;font-weight:500}
+.lc-list{flex:1;overflow-y:auto;min-height:0;padding:0 8px 14px}
+.lc-list::-webkit-scrollbar{width:0}
+.lrow{display:flex;flex-direction:column;justify-content:center;gap:3px;min-height:52px;padding:6px 10px;
+  border-left:2px solid transparent;cursor:pointer;transition:background .14s;position:relative}
+.lrow:hover{background:var(--hover)}
+.lrow.sel{background:var(--sel)}
+.lrow.sel::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:2px;background:var(--accent);border-radius:2px}
+.lrow .r1{display:flex;align-items:center;gap:6px}
+.lrow .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px;font-weight:500}
+.lrow.sel .nm{font-weight:600;color:var(--accent-fg)}
+.lrow .dot{width:7px;height:7px;border-radius:50%;flex:none}
+.lrow .dot.on{background:var(--ok)} .lrow .dot.off{background:var(--badge)}
+.lrow .r2{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted)}
+.lrow .r2 .mono{font-family:var(--mono);font-size:10.5px;color:var(--faint)}
+
+.main{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--panel);position:relative;overflow:hidden}
+.pg-head{height:56px;flex:none;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--line-soft);background:var(--list);min-width:0}
+.pg-head .titles{min-width:0}
+.pg-title{font-size:14px;font-weight:600;white-space:nowrap}
+.pg-sub{font-size:11px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pg-spacer{flex:1}
+.pg-head.narrow .pg-sub{display:none}
+/* 窄窗的服务器选择器（列表列收起时顶上这一颗） */
+.picker{display:none;align-items:center;gap:6px;font-size:12px;color:var(--text2);background:var(--panel);
+  border:1px solid var(--line);border-radius:6px;padding:5px 9px;cursor:pointer;max-width:220px;white-space:nowrap}
+.picker.on{display:flex}
+.picker .nm{min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:500}
+.picker .car{font-size:9px;color:var(--faint)}
+.primary{font-size:12px;font-weight:600;color:#fff;background:var(--accent);border:none;border-radius:6px;padding:7px 13px;cursor:pointer;white-space:nowrap}
+.primary:hover{background:var(--accent-hover)}
+.ghost{font-size:12px;color:var(--text2);background:#fff;border:1px solid var(--line);border-radius:6px;padding:6px 12px;cursor:pointer;white-space:nowrap}
+body.dark .ghost{background:var(--panel-alt)}
+.ghost:hover{background:var(--hover)}
+.ghost.danger{color:var(--danger-fg);border-color:#f0c8c8}
+.chip{font-size:10px;border:1px solid var(--line);background:var(--panel);color:var(--text2);border-radius:4px;padding:1px 6px;white-space:nowrap}
+.chip.ok{border-color:#bfe8cf;background:var(--accent-soft);color:var(--accent-fg)}
+.chip.mono{font-family:var(--mono);font-size:9.5px}
+.st-pill{font-size:10.5px;border-radius:4px;padding:2px 8px;white-space:nowrap}
+.st-pill.on{background:var(--accent-soft);color:var(--accent-fg)}
+.st-pill.off{background:var(--danger-soft);color:var(--danger-fg)}
+
+/* 卡组：没有 transform，只有逐帧重排（left/width/height/font-size/opacity） */
+.deck-wrap{flex:0 0 auto;height:46%;min-height:150px;position:relative;display:flex;align-items:center;justify-content:center;min-height:0;overflow:hidden;
+  background:radial-gradient(620px 280px at 50% 60%, rgba(7,193,96,.05), transparent 62%), var(--panel)}
+.deck{position:relative;width:100%;height:100%;flex:none}
+.dcard{position:absolute;top:50%;border-radius:14px;border:1px solid var(--line-strong);overflow:hidden;
+  background:linear-gradient(165deg,var(--panel),var(--panel-alt));
+  box-shadow:0 10px 26px rgba(0,0,0,.10);cursor:pointer;padding:1.15em 1.25em;
+  display:flex;flex-direction:column;
+  transition:left var(--deck-ms) cubic-bezier(.22,.61,.36,1), width var(--deck-ms) cubic-bezier(.22,.61,.36,1),
+             height var(--deck-ms) cubic-bezier(.22,.61,.36,1), opacity var(--deck-ms) linear,
+             box-shadow var(--deck-ms) linear, border-color var(--deck-ms) linear, font-size var(--deck-ms) linear;
+  transform:translate(-50%,-50%)}
+.dcard.sel{border-color:var(--accent);box-shadow:0 18px 40px rgba(7,193,96,.16),0 3px 10px rgba(0,0,0,.12)}
+.dcard.off{filter:saturate(.35)}
+.dcard-top{display:flex;align-items:center;gap:.6em;min-width:0}
+.dcard-top .nm{font-size:1.15em;font-weight:600;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dcard .idx{font-family:var(--mono);font-size:.72em;color:var(--faint);white-space:nowrap}
+.dcard .host{font-family:var(--mono);font-size:.78em;color:var(--muted);margin-top:.3em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dcard .dev{flex:1;display:flex;align-items:center;justify-content:center;min-height:0}
+.dcard .dev svg{width:100%;height:100%;max-height:11em}
+.dcard .chips{display:flex;gap:.4em;flex-wrap:wrap}
+.deck-arrow{position:absolute;top:50%;margin-top:-16px;z-index:20;width:32px;height:32px;border-radius:50%;
+  border:1px solid var(--line);background:var(--panel);color:var(--text2);font-size:14px;cursor:pointer;
+  display:flex;align-items:center;justify-content:center}
+.deck-arrow:hover{background:var(--hover)}
+.deck-arrow.l{left:10px} .deck-arrow.r{right:10px}
+.deck-arrow.dis{opacity:0;pointer-events:none}
+.deck-empty{padding:40px;text-align:center;color:var(--faint);font-size:12px}
+
+/* 底条：当前卡的详情 + 动作 */
+.strip{flex:1 1 auto;min-height:0;display:flex;align-items:flex-start;gap:18px;padding:14px 18px 16px;border-top:1px solid var(--line-soft);
+  background:var(--panel-alt);overflow:auto;min-height:0}
+.strip::-webkit-scrollbar{width:0}
+.strip.narrow{flex-direction:column;gap:10px}
+.strip.narrow .sv{flex:0 0 auto}
+.strip.narrow .acts{max-width:none;justify-content:flex-start;flex-wrap:wrap}
+.strip .sv{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.strip .acts{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;max-width:420px}
+.u-name{font-size:14px;font-weight:600}
+.kv{display:flex;gap:10px;font-size:11.5px;line-height:1.5}
+.kv .k{color:var(--muted);width:76px;flex:none}
+.kv .v{color:var(--text2);min-width:0;overflow-wrap:anywhere;word-break:normal}
+.kv .v.mono{font-family:var(--mono);font-size:11px}
+.ref-line{font-size:11px;color:var(--muted);line-height:1.7}
+.ref-line b{color:var(--text2);font-weight:600}
+.tight .kv{font-size:11px}
+.tight .kv .k{width:64px}
+
+/* 表单弹层 */
+.scrim{position:absolute;inset:0;background:rgba(0,0,0,.28);display:none;align-items:center;justify-content:center;z-index:30;padding:16px}
+.scrim.on{display:flex}
+.form-card{width:520px;max-width:100%;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px 20px;
+  box-shadow:0 18px 50px rgba(0,0,0,.22);max-height:100%;overflow:auto}
+.f-title{font-size:14px;font-weight:600;display:flex;align-items:center;gap:8px;margin-bottom:4px}
+.f-note{font-size:11px;color:var(--muted);line-height:1.6;margin-bottom:14px}
+.field{margin-bottom:12px}
+.field label{display:block;font-size:11px;color:var(--muted);margin-bottom:5px}
+.field input{width:100%;border:1px solid var(--line);border-radius:6px;background:var(--surface);padding:7px 10px;font-size:12.5px;color:var(--text);outline:none}
+.field input.mono{font-family:var(--mono);font-size:11.5px}
+.field .sub{font-size:10.5px;color:var(--faint);margin-top:5px;line-height:1.5}
+.test-result{display:none;font-size:11.5px;border-radius:6px;padding:8px 11px;margin-bottom:12px;line-height:1.6}
+.test-result.on{display:block}
+.test-result.ok{background:var(--accent-soft);color:var(--accent-fg);border:1px solid #bfe8cf}
+.test-result.warn{background:var(--warn-soft);color:var(--warn);border:1px solid #ecd9ae}
+.test-result.bad{background:var(--danger-soft);color:var(--danger-fg);border:1px solid #f3c1c1}
+.form-acts{display:flex;gap:8px;margin-top:16px;align-items:center;flex-wrap:wrap}
+.form-acts .spacer{flex:1}
+</style>
+</head>
+<body>
+
+<div id="hud">
+  <span id="hud-title">A 叠层 · 宽度 1440→640</span>
+  <div class="opts" id="widths"></div>
+  <span id="rule"></span>
+  <div id="hud-right">
+    <button class="hbtn" id="btn-form">表单</button>
+    <button class="hbtn" id="btn-reduced">reduced</button>
+    <button class="hbtn" id="btn-dark">深色</button>
+  </div>
+</div>
+
+<div id="stagewrap">
+  <div class="desk">
+    <div class="tbar">
+      <span class="tbar-brand">NousDesk</span>
+      <span class="chip mono">feat/102-servers-page</span>
+      <div class="tbar-right"><i class="tbar-btn"></i><i class="tbar-btn"></i><i class="tbar-btn"></i></div>
+    </div>
+    <div class="dbody">
+      <div class="rail" id="rail"></div>
+
+      <div class="listcol" id="listcol">
+        <div class="lc-search"><input placeholder="搜服务器"></div>
+        <div class="lc-cap"><span>服务器 · <span id="srv-count">3</span></span><span class="add" data-act="add">＋ 添加</span></div>
+        <div class="lc-list" id="srv-list"></div>
+      </div>
+
+      <div class="main">
+        <div class="pg-head" id="pghead">
+          <div class="titles">
+            <div class="pg-title">服务器</div>
+            <div class="pg-sub">Desk 管 Nous 服务器 · SSH 机器是元素 · Gondolin 是扩展接入的 microVM</div>
+          </div>
+          <div class="picker" id="picker" data-act="picker">
+            <span class="nm" id="picker-nm">本机</span><span class="car">▾</span>
+          </div>
+          <div class="pg-spacer"></div>
+          <button class="ghost" data-act="newchat">＋ 新会话</button>
+          <button class="primary" data-act="add">＋ 插入新卡</button>
+        </div>
+        <div class="deck-wrap">
+          <button class="deck-arrow l" data-act="prev">‹</button>
+          <button class="deck-arrow r" data-act="next">›</button>
+          <div class="deck" id="deck"></div>
+        </div>
+        <div class="strip" id="strip"></div>
+
+        <div class="scrim" id="scrim">
+          <div class="form-card">
+            <div class="f-title">添加服务器 <span class="chip mono">servers.json</span></div>
+            <div class="f-note">地址与显示名只存这台机器；token 另存 0600 文件。测试连接打 <span class="mono">GET /v1/device</span> + <span class="mono">GET /v1/capabilities</span>。</div>
+            <div class="field"><label>显示名</label><input id="f-name" value="新机器"></div>
+            <div class="field"><label>Nous host</label><input class="mono" id="f-host" value="http://192.168.1.9:4789"></div>
+            <div class="field"><label>Token</label><input class="mono" id="f-token" type="password" value="nous_demo_token"></div>
+            <div class="test-result" id="f-result"></div>
+            <div class="form-acts">
+              <button class="ghost" id="btn-test">测试连接</button>
+              <button class="primary" id="btn-save" disabled>保存</button>
+              <span class="spacer"></span>
+              <button class="ghost" id="btn-cancel">取消</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="caption">
+  <span><b>键盘</b> <span class="mono">← →</span> 换卡 · <span class="mono">Esc</span> 收弹层 · <span class="mono">1..7</span> 换宽度</span>
+  <span><b>断点</b> <span class="mono">≥1080</span> 三栏 · <span class="mono">960–1080</span> 收列表 · <span class="mono">720–960</span> 卡更窄 · <span class="mono">&lt;720</span> 单卡</span>
+  <span><b>高度</b> 800 / 640 / 480 都试一遍：底条最多 46% 高，里面自己滚，不把卡组挤没</span>
+</div>
+
+<script>
+var SERVERS = [
+  { id:'srv-1', name:'本机', host:'http://127.0.0.1:4789', online:true,
+    contract:'contract 2', caps:'33 项', gondo:null,
+    token:'••••9f2a', ssh:{ alias:'local-dev', user:'root', host:'127.0.0.1', port:22, cwd:'/root/work', secret:'credential://ssh-local' } },
+  { id:'srv-2', name:'j1900', host:'http://192.168.1.7:4789', online:true,
+    contract:'contract 2', caps:'33 项', gondo:true,
+    token:'••••2mzx', ssh:{ alias:'j1900-docker', user:'nous', host:'192.168.1.7', port:22, cwd:'/var/lib/nous', secret:'credential://ssh-j1900' } },
+  { id:'srv-3', name:'备份 NAS（很长的显示名用来试截断）', host:'http://192.168.1.9:4789', online:false,
+    contract:'', caps:'—', gondo:null, token:'••••', ssh:null }
+];
+var S = { sel:'srv-1', W:1280, H:800, single:false };
+var PRESETS = [1440, 1280, 1080, 960, 860, 720, 640];
+var Q = new URLSearchParams(location.search);
+if (Q.get('w')) S.W = +Q.get('w');
+if (Q.get('h')) S.H = +Q.get('h');
+if (Q.get('sel')) S.sel = Q.get('sel');
+if (Q.get('dark')) document.body.classList.add('dark');
+if (Q.get('reduced')) document.body.classList.add('reduced');
+
+var RAIL = [
+  ['01–13','<path d="M5.4 8.4a6.6 6.6 0 0 1 13.2 0v7.2a3.6 3.6 0 0 1-3.6 3.6H9a3.6 3.6 0 0 1-3.6-3.6V8.4Z"/><circle cx="9.6" cy="11.6" r="1.05" fill="currentColor" stroke="none"/><circle cx="14.2" cy="11.6" r="1.05" fill="currentColor" stroke="none"/>'],
+  ['02–01','<rect x="6.4" y="6.4" width="11.2" height="11.2" rx="1.4"/><path d="M4.5 9.2H6.4M17.6 9.2H19.5M4.5 12H6.4M17.6 12H19.5M4.5 14.8H6.4M17.6 14.8H19.5"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/>'],
+  ['03–18','<circle cx="6.4" cy="12" r="2.6"/><path d="M10.4 8.2a5.4 5.4 0 0 1 0 7.6M13.6 6a9 9 0 0 1 0 12M16.8 3.8a12.6 12.6 0 0 1 0 16.4"/>'],
+  ['04–03','<rect x="4" y="3.6" width="16" height="16.8" rx="1.6"/><path d="M4 9.2h16M4 14.8h16"/><circle cx="6.6" cy="6.4" r=".75" fill="currentColor" stroke="none"/><circle cx="6.6" cy="12" r=".75" fill="currentColor" stroke="none"/><circle cx="6.6" cy="17.6" r=".75" fill="currentColor" stroke="none"/>'],
+  ['04–28','<circle cx="9" cy="9" r="4"/><circle cx="9" cy="9" r="2.25"/><path d="M15.4 12.6 19.4 16.6"/><circle cx="20.4" cy="17.6" r="2.2"/>'],
+  ['06–01','<path d="M12 3.4c4.6 0 8.2 1.3 8.2 3s-3.6 3-8.2 3-8.2-1.3-8.2-3 3.6-3 8.2-3Z"/><path d="M3.8 6.4v11.2c0 1.7 3.6 3 8.2 3s8.2-1.3 8.2-3V6.4"/><path d="M3.8 12c0 1.7 3.6 3 8.2 3s8.2-1.3 8.2-3"/>']
+];
+var SRV_ICON = '<rect x="3.4" y="5.4" width="17.2" height="6.2" rx="1.6"/><rect x="3.4" y="12.4" width="17.2" height="6.2" rx="1.6"/><circle cx="6.9" cy="8.5" r=".95" fill="currentColor" stroke="none"/><circle cx="6.9" cy="15.5" r=".95" fill="currentColor" stroke="none"/><path d="M10.6 8.5h6.4M10.6 15.5h6.4"/>';
+
+/* ═══════ 断点：跟 app.rs 的既有阈值对齐（NAV_COLUMN_MIN_W=960 / TREE_FOLD_W=1000 / MIN_WINDOW_W=640） ═══════
+   纵向也一样重要：480 高的窗口里卡组只剩 ~170，卡必须跟着矮，不能把「名字 / 地址」顶出可视区。 */
+function metrics(W,H){
+  var list = W >= 1000;               /* < 1000 跟 TREE_FOLD_W 一个口径：列表列让位 */
+  var avail = W - 60 - (list ? 280 : 0);
+  var m;
+  if (W >= 1080){
+    var cw = clamp(Math.round(avail * .47), 380, 460);
+    m = { list:list, cw:cw, gapR:[0,.47,.68,.82], single:false,
+          why:'三栏（rail + 服务器列表 280 + 卡组）· 中心卡 ' + cw };
+  } else if (W >= 960){
+    var cw2 = clamp(Math.round(avail * .48), 360, 430);
+    m = { list:list, cw:cw2, gapR:[0,.46,.66,.80], single:false,
+          why:(list ? '三栏（1000 以上仍留列表）' : '列表列让位 · 顶部「服务器 ▾」选择器') + ' · 中心卡 ' + cw2 };
+  } else if (W >= 720){
+    var cw3 = clamp(Math.round(avail * .52), 320, 420);
+    m = { list:false, cw:cw3, gapR:[0,.50,.72,.86], single:false,
+          why:'只有 rail + 卡组 · 中心卡 ' + cw3 + ' · 两侧露边收窄' };
+  } else {
+    var cw4 = clamp(avail - 96, 280, 460);
+    m = { list:false, cw:cw4, gapR:[0,0,0,0], single:true,
+          why:'单卡模式（< 720）：只画当前卡，箭头切 · 卡宽 ' + cw4 };
+  }
+  /* 纵向预算：tbar 34 + 页头 56，卡组拿走剩下的 42%（底条最多拿走其余，里面自己滚） */
+  var hBudget = clamp((H - 90) * .42, 150, 340);
+  var ch = Math.min(m.cw * .68, hBudget);
+  var cw = Math.min(m.cw, ch / .68);
+  m.ch = Math.round(ch);
+  m.card = Math.round(cw);
+  m.gap = m.gapR.map(function(r){ return Math.round(cw * r); });
+  m.k = [1,.82,.66,.55];
+  m.op = [1,.95,.62,.34];
+  /* 卡矮了就减内容：先丢插图，再丢次要 chip —— 名字 / 地址 / 在线状态永远在 */
+  m.compact = m.ch < 232;
+  m.noArt = m.ch < 196;
+  m.why += ' · ' + m.card + '×' + m.ch + (m.noArt ? '（无插图）' : (m.compact ? '（精简）' : ''));
+  return m;
+}
+function M(){ return metrics(S.W, S.H); }
+function clamp(v,a,b){ return Math.max(a, Math.min(b, v)); }
+function index(){ for (var i=0;i<SERVERS.length;i++) if (SERVERS[i].id===S.sel) return i; return 0; }
+function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+
+/* ═══════ 卡 ═══════ */
+function deviceSVG(sv, on){
+  var ledColor = sv.online ? 'var(--ok)' : '#d78a8a';
+  var ledLink  = sv.online ? 'var(--accent)' : '#4a4a4a';
+  return '<svg viewBox="0 0 210 120" preserveAspectRatio="xMidYMid meet">' +
+    '<rect x="26" y="16" width="158" height="88" rx="9" fill="var(--panel-alt)" stroke="var(--line-strong)" stroke-width="1.2"/>' +
+    '<rect x="38" y="26" width="134" height="11" rx="2" fill="var(--line)"/>' +
+    '<rect x="38" y="43" width="134" height="11" rx="2" fill="var(--line)"/>' +
+    '<rect x="38" y="60" width="134" height="11" rx="2" fill="var(--line)"/>' +
+    '<circle cx="43" cy="84" r="3.6" fill="'+ledColor+'"/><circle cx="56" cy="84" r="3.6" fill="'+ledLink+'"/>' +
+    '<circle cx="69" cy="84" r="3.6" fill="#ffd76a" opacity="'+(sv.online?'.9':'.25')+'"/>' +
+    '<rect x="84" y="80" width="58" height="8" rx="4" fill="var(--line-soft)"/>' +
+    (sv.gondo === true ? '<g transform="translate(160,82)"><path d="M0 -11l9.6 -5.5v11L0 11 9.6 5.5v-11z" fill="none" stroke="var(--accent)" stroke-width="1.6"/><path d="M0 -4.4l4.3 -2.5v5L0 4.4l-4.3 -2.5v-5z" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.2"/></g>' : '') +
+    (on ? '' : '') + '</svg>';
+}
+function stPill(sv){ return sv.online ? '<span class="st-pill on">● 在线</span>' : '<span class="st-pill off">○ 离线</span>'; }
+
+function deckHTML(){
+  var m = M(), cur = index(), h = '';
+  for (var i=0;i<SERVERS.length;i++){
+    var sv = SERVERS[i], d = i - cur, ad = Math.min(Math.abs(d), 3);
+    var show = m.single ? d === 0 : Math.abs(d) <= 2;
+    var k = m.k[ad], w = Math.round(m.card * k), hh = Math.round(m.ch * k), x = m.gap[ad] * (d === 0 ? 0 : (d > 0 ? 1 : -1));
+    h += '<div class="dcard'+(d===0?' sel':'')+(sv.online?'':' off')+'" data-act="sel" data-id="'+sv.id+'" data-idx="'+i+'"' +
+      ' style="left:calc(50% + '+x+'px);width:'+w+'px;height:'+hh+'px;opacity:'+(show?m.op[ad]:0)+
+      ';font-size:'+(13*Math.max(.78, k))+'px;z-index:'+(10-ad)+';visibility:'+(show?'visible':'hidden')+'">' +
+      '<div class="dcard-top"><span class="nm">'+esc(sv.name)+'</span><span class="idx">'+String(i+1).padStart(2,'0')+' / '+String(SERVERS.length).padStart(2,'0')+'</span></div>' +
+      '<div class="host">'+esc(sv.host.replace(/^https?:\/\//,''))+'</div>' +
+      (m.noArt ? '<div style="flex:1"></div>' : '<div class="dev">'+deviceSVG(sv)+'</div>') +
+      '<div class="chips">'+stPill(sv) +
+        (sv.contract?'<span class="chip ok mono">'+sv.contract+'</span>':'<span class="chip">contract —</span>') +
+        (m.compact ? '' : '<span class="chip'+(sv.online?' ok':'')+'">caps '+sv.caps+'</span>') +
+        (m.compact ? '' : (sv.gondo===true?'<span class="chip ok">⬢ Gondolin</span>':'<span class="chip">Gondolin —</span>')) +
+      '</div></div>';
+  }
+  if (!SERVERS.length) h = '<div class="deck-empty">还没有服务器 —— 点「＋ 插入新卡」。</div>';
+  return h;
+}
+
+function paintDeck(){
+  var m = M(), cur = index();
+  var cards = document.querySelectorAll('.dcard');
+  for (var i=0;i<cards.length;i++){
+    var idx = +cards[i].getAttribute('data-idx'), d = idx - cur, ad = Math.min(Math.abs(d), 3);
+    var show = m.single ? d === 0 : Math.abs(d) <= 2;
+    var k = m.k[ad], w = Math.round(m.card*k), hh = Math.round(m.ch*k), x = m.gap[ad]*(d===0?0:(d>0?1:-1));
+    cards[i].style.left = 'calc(50% + ' + x + 'px)';
+    cards[i].style.width = w + 'px';
+    cards[i].style.height = hh + 'px';
+    cards[i].style.fontSize = (13 * Math.max(.78, k)) + 'px';
+    cards[i].style.opacity = show ? m.op[ad] : 0;
+    cards[i].style.visibility = show ? 'visible' : 'hidden';
+    cards[i].style.zIndex = 10 - ad;
+    cards[i].className = 'dcard' + (d===0?' sel':'') + (SERVERS[idx].online?'':' off');
+  }
+  var empty = document.querySelector('.deck-empty');
+  if (empty) empty.style.display = '';
+  document.querySelector('.deck-arrow.l').className = 'deck-arrow l' + (cur>0?'':' dis');
+  document.querySelector('.deck-arrow.r').className = 'deck-arrow r' + (cur<SERVERS.length-1?'':' dis');
+}
+
+function stripHTML(sv){
+  if (!sv) return '<div class="ref-line">还没有服务器。</div>';
+  var machine = sv.ssh
+    ? '<b>'+esc(sv.ssh.alias)+'</b> · '+esc(sv.ssh.user)+'@'+esc(sv.ssh.host)+':'+sv.ssh.port+' · cwd '+esc(sv.ssh.cwd)+' · '+esc(sv.ssh.secret)
+    : '未设置执行机器 —— 去元素库选 SSH 元素';
+  return '<div class="sv">' +
+      '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span class="u-name">'+esc(sv.name)+'</span>'+stPill(sv)+'</div>' +
+      '<div class="kv"><span class="k">地址</span><span class="v mono">'+esc(sv.host)+'</span></div>' +
+      '<div class="kv"><span class="k">Token</span><span class="v mono">'+esc(sv.token)+'（掩码）</span></div>' +
+      '<div class="kv"><span class="k">contract</span><span class="v">'+(sv.contract||'未探测')+'</span></div>' +
+      '<div class="kv"><span class="k">caps</span><span class="v">'+(sv.online?'GET /v1/capabilities 已返回 · '+sv.caps:'未探测（离线）—— 不靠 404 猜能力')+'</span></div>' +
+      '<div class="kv"><span class="k">执行机器</span><span class="v ref-line">'+machine+'</span></div>' +
+    '</div>' +
+    '<div class="acts">' +
+      '<button class="ghost" data-act="edit">编辑</button>' +
+      (sv.online ? '<button class="ghost danger" data-act="disable">停用</button>' : '<button class="ghost" data-act="reconnect">重新连接</button>') +
+      '<button class="ghost" data-act="test">测试连接</button>' +
+      '<button class="ghost" data-act="goto-ssh">SSH 元素</button>' +
+    '</div>';
+}
+
+function listHTML(){
+  var h = '';
+  for (var i=0;i<SERVERS.length;i++){
+    var sv = SERVERS[i];
+    h += '<div class="lrow'+(sv.id===S.sel?' sel':'')+'" data-act="sel" data-id="'+sv.id+'">' +
+      '<div class="r1"><span class="nm">'+esc(sv.name)+'</span><i class="dot '+(sv.online?'on':'off')+'"></i></div>' +
+      '<div class="r2"><span class="mono">'+esc(sv.host.replace(/^https?:\/\//,''))+'</span></div></div>';
+  }
+  return h;
+}
+
+/* ═══════ 布局 ═══════ */
+function layout(){
+  document.documentElement.style.setProperty('--w', S.W + 'px');
+  document.documentElement.style.setProperty('--h', S.H + 'px');
+  var m = M();
+  document.getElementById('listcol').hidden = !m.list;
+  document.getElementById('picker').classList.toggle('on', !m.list && S.W < 1080);
+  document.getElementById('pghead').classList.toggle('narrow', S.W < 900);
+  document.getElementById('strip').className = 'strip' + (S.W < 1000 ? ' narrow' : '') + (S.H < 640 ? ' tight' : '');
+  document.getElementById('picker-nm').textContent = SERVERS[index()].name;
+  document.getElementById('srv-list').innerHTML = listHTML();
+  document.getElementById('deck').innerHTML = deckHTML();
+  document.getElementById('strip').innerHTML = stripHTML(SERVERS[index()]);
+  document.getElementById('rule').innerHTML = '<b>' + S.W + '×' + S.H + '</b> · ' + m.why;
+  for (var i=0;i<document.querySelectorAll('#widths obtn').length;i++){
+    var b = document.querySelectorAll('#widths obtn')[i];
+    b.className = (+b.getAttribute('data-w') === S.W) ? 'on' : '';
+  }
+  document.querySelectorAll('#heights obtn').forEach(function(x){});
+}
+
+function renderWidths(){
+  var h = '';
+  for (var i=0;i<PRESETS.length;i++){
+    h += '<obtn data-w="'+PRESETS[i]+'">'+PRESETS[i]+'</obtn>';
+  }
+  h += '<span style="width:8px"></span>';
+  [800,640,480].forEach(function(x){ h += '<obtn data-h="'+x+'">h'+x+'</obtn>'; });
+  document.getElementById('widths').innerHTML = h;
+}
+
+function select(id){
+  S.sel = id;
+  layout(); paintDeck();
+}
+function step(dir){
+  var cur = index() + dir;
+  if (cur < 0 || cur >= SERVERS.length) return;
+  select(SERVERS[cur].id);
+}
+
+document.addEventListener('click', function(e){
+  var el = e.target.closest('[data-w],[data-h],[data-act]');
+  if (!el) return;
+  var w = el.getAttribute('data-w'), hh = el.getAttribute('data-h'), act = el.getAttribute('data-act');
+  if (w){ S.W = +w; layout(); return; }
+  if (hh){ S.H = +hh; layout(); return; }
+  if (act === 'sel') select(el.getAttribute('data-id'));
+  else if (act === 'prev') step(-1);
+  else if (act === 'next') step(1);
+  else if (act === 'add') document.getElementById('scrim').classList.add('on');
+  else if (act === 'disable'){ SERVERS[index()].online = false; layout(); }
+  else if (act === 'reconnect'){ SERVERS[index()].online = true; layout(); }
+  else if (act === 'edit') document.getElementById('scrim').classList.add('on');
+});
+document.addEventListener('keydown', function(e){
+  if (e.key >= '1' && e.key <= '7'){ S.W = PRESETS[+e.key - 1]; layout(); }
+  else if (e.key === 'ArrowLeft') step(-1);
+  else if (e.key === 'ArrowRight') step(1);
+  else if (e.key === 'Escape') document.getElementById('scrim').classList.remove('on');
+});
+document.getElementById('btn-dark').addEventListener('click', function(){ document.body.classList.toggle('dark'); this.classList.toggle('on'); });
+document.getElementById('btn-reduced').addEventListener('click', function(){ document.body.classList.toggle('reduced'); this.classList.toggle('on'); });
+document.getElementById('btn-form').addEventListener('click', function(){ document.getElementById('scrim').classList.toggle('on'); });
+document.getElementById('btn-cancel').addEventListener('click', function(){ document.getElementById('scrim').classList.remove('on'); });
+
+var TEST_STATES = [
+  ['ok',  '✓ 连接成功 · contract 2 · capabilities 33 项 · device nous 0.1.52'],
+  ['bad', '✗ 401：token 不对（无 token 与错 token 都是 401）—— 地址是通的'],
+  ['warn','! contract 不匹配：客户端认 2，引擎回 1 —— 出「版本不匹配」横幅，不降级猜字段'],
+  ['bad', '✗ 连不上：TCP 超时（DNS 解不出 / 端口没开 / 防火墙）']
+];
+var testIx = -1;
+document.getElementById('btn-test').addEventListener('click', function(){
+  var box = document.getElementById('f-result'), save = document.getElementById('btn-save'), self = this;
+  box.className = 'test-result on warn'; box.textContent = '探测中… GET /v1/device → GET /v1/capabilities';
+  self.disabled = true;
+  setTimeout(function(){
+    testIx = (testIx + 1) % TEST_STATES.length;
+    box.className = 'test-result on ' + TEST_STATES[testIx][0];
+    box.textContent = TEST_STATES[testIx][1];
+    save.disabled = TEST_STATES[testIx][0] !== 'ok';
+    self.disabled = false;
+  }, 650);
+});
+
+/* rail */
+document.getElementById('rail').innerHTML = (function(){
+  var h = '';
+  for (var i=0;i<RAIL.length;i++){
+    h += '<div class="rail-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'+RAIL[i][1]+'</svg><span class="num">'+RAIL[i][0]+'</span></div>';
+  }
+  h += '<div style="height:8px"></div><div class="rail-btn on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'+SRV_ICON+'</svg><span class="num">07</span></div>';
+  return h;
+})();
+
+renderWidths();
+layout();
+</script>
+</body>
+</html>
