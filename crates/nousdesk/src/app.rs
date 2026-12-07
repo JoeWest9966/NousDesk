@@ -5903,9 +5903,11 @@ impl Desktop {
                             }
                             // 历史整份重画，乐观气泡账清空（keep 项下一轮由历史接管）。
                             this.optimistic.clear();
-                            // 转成历史之前先收起来：历史版会按引擎的说法重画一遍。
+                            // 转成历史之前，**工具卡不收**：11a 摘要卡是这一轮的收成，
+                            // 回复定稿后继续留在提问下面（下一句发送 / 换会话才收，
+                            // 见 `nav_rows` 的插入位置）。结果 entry 的正文由卡接管
+                            // （`timeline_owns`），不会画两遍。
                             this.live_messages.clear();
-                            this.live_tools.clear();
                             this.sync_nav_floor();
                             // Desk-A4（demo 07「等这一轮结束 · 本机待发」）：这一轮真的收场了，
                             // 才轮到发件箱里那几条 —— 它们本来就是「排在本轮之后」而落的本机。
@@ -9725,19 +9727,26 @@ impl Desktop {
     /// 主视图撞同一批 ElementId（`tools-expand` / `tool-body-*`），点一下两处一起动；
     /// 抽屉是全量正文，不重复叙事这一轮的时间线。
     fn nav_rows(&self, slice: &[Entry], with_round: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut out: Vec<AnyElement> = slice
-            .iter()
+        // Desk-A2（#81）：这一轮的工具收成**一张**（折叠 = 11a 式状态摘要卡，
+        // 展开 = 11 式时间轴）。插在**本轮提问**（最后一条 pi.user）之后：
+        // 跑的时候卡在问题下面长，收场后回复变历史气泡，卡不跳到回复底下去 ——
+        // 11a 的卡属于这一轮，不是全局尾注（下一句发送 / 换会话时由那两处清空
+        // 遇场）。切片里没有提问（窗口切掉了）就退回尾部。
+        let mut card_pending = with_round && !self.live_tools.is_empty();
+        let mut out: Vec<AnyElement> = Vec::new();
+        for e in slice.iter() {
             // 空正文的气泡不画 —— 引擎对「有 entry 没内容」会给空串/null，
             // 画出来就是一个白方块（坑.md 第 7 条）。已被时间线接管的正文只在主视图
             // 隐去（抽屉是全量正文，照样画）。
-            .filter(|e| entry_visible(e) && !(with_round && self.timeline_owns(e)))
-            .map(|e| self.bubble(e, cx).into_any_element())
-            .collect();
-        // Desk-A2（#81）：这一轮的工具收成**一张**（折叠 = 11a 式状态摘要卡，
-        // 展开 = 11 式时间轴）。起先是一卡一画、嵌套跳过 —— 现在叙事归时间线：
-        // 名字 / 状态 / 耗时 / 嵌套 / 诊断都从 `live.rs` 的 `ToolRun` 读，
-        // 结果 entry 的正文由时间线卡片自己接管（见 `timeline_owns`）。
-        if with_round && !self.live_tools.is_empty() {
+            if entry_visible(e) && !(with_round && self.timeline_owns(e)) {
+                out.push(self.bubble(e, cx).into_any_element());
+            }
+            if card_pending && crate::history::classify(&e.kind) == crate::history::Kind::User {
+                out.push(self.tools_round(cx));
+                card_pending = false;
+            }
+        }
+        if card_pending {
             out.push(self.tools_round(cx));
         }
         // 正在生成的消息：跟助手气泡同一个样子，只是文字还在长。
