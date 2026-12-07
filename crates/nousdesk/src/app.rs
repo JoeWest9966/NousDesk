@@ -14536,7 +14536,8 @@ mod tests {
         nav.main_from = Some(2);
         let from = nav.from_of(es.len());
         assert_eq!(from, 2, "窗口起点就是那一轮");
-        assert_eq!(nav_child_index(&es, 2, from, false), Some(0), "顶上那两行装饰也没了");
+        // 顶上还是「更早 2 条」+ 说明两行（窗口没到 0），这一轮排在它们后面。
+        assert_eq!(nav_child_index(&es, 2, from, false), Some(2));
         // 「收起」还原成最近 KEEP 条。
         nav.main_from = None;
         assert_eq!(nav.from_of(es.len()), main_from(es.len()));
