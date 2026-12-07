@@ -117,40 +117,48 @@ html,body{margin:0;background:#f2f3f5;color:var(--text);font:13px/1.55 var(--san
   white-space:nowrap;overflow:visible;text-overflow:clip;min-width:0;flex:1}
 .legacy .item .main .l2{display:none}
 
-/* ══ 浮层 ═════════════════════════════════════════════════════════════ */
+/* ══ 浮层（整窗一个滚动容器，S2 滚动条贴在弹窗右缘）══════════════════ */
 .sheet{position:fixed;inset:0;background:rgba(0,0,0,.3);display:none;align-items:center;justify-content:center;z-index:60}
 .sheet.on{display:flex}
-.sheet .box{background:#fff;border-radius:12px;width:min(680px,94vw);max-height:82vh;display:flex;flex-direction:column;
-            box-shadow:0 22px 60px rgba(0,0,0,.26);overflow:hidden}
+.sheet .box{background:#fff;border-radius:12px;width:min(700px,94vw);height:min(640px,86vh);
+            display:flex;flex-direction:column;box-shadow:0 22px 60px rgba(0,0,0,.26);overflow:hidden}
 .hh{display:flex;align-items:center;gap:8px;padding:11px 14px;border-bottom:1px solid var(--line);flex:none}
 .hh .nm{font-size:13px;font-weight:650}
 .hh .cid{font:9px var(--mono);color:var(--faint)}
 .hh .x{margin-left:auto;cursor:pointer;color:var(--muted);font-size:13px;padding:0 4px}
 .hh .x:hover{color:var(--text)}
-.bd{padding:12px 14px 0;flex:none}
+/* 整窗滚动区：原生条藏掉，自绘在右缘 */
+.boxscroll{position:relative;flex:1;min-height:0;overflow-y:auto;scrollbar-width:none;-ms-overflow-style:none}
+.boxscroll::-webkit-scrollbar{display:none}
+.bd{padding:12px 14px 0}
 .kv{display:grid;grid-template-columns:64px 1fr;gap:3px 10px;font:9.5px/1.65 var(--mono);color:var(--text-2)}
 .kv span{color:var(--muted);font-size:8.5px;letter-spacing:.04em;text-transform:uppercase}
 .kv .arg{border:1px solid var(--line-soft);background:var(--code-bg);border-radius:4px;padding:4px 7px;
          white-space:pre-wrap;word-break:break-all;color:var(--text);font-size:10px}
-.outhead{display:flex;align-items:center;gap:8px;padding:10px 14px 4px;flex:none;
+.outhead{display:flex;align-items:center;gap:8px;padding:12px 14px 5px;
          font:9px var(--mono);color:var(--muted);letter-spacing:.06em;text-transform:uppercase}
 .outhead .sp{flex:1}
 .outhead .cnt{font-size:8.5px;color:var(--faint);text-transform:none;letter-spacing:0}
-
-/* 滚动视口：原生条全部藏掉，自绘 */
-.vp{position:relative;margin:0 14px 14px;flex:1;min-height:0;border:1px solid var(--line-soft);
-    background:var(--code-bg);border-radius:6px;overflow:hidden}
-.vp pre{margin:0;padding:10px 30px 12px 12px;font:9.5px/1.65 var(--mono);color:var(--text-2);
-        white-space:pre-wrap;word-break:break-all;overflow:auto;height:100%;
-        scrollbar-width:none;-ms-overflow-style:none}
-.vp pre::-webkit-scrollbar{display:none}
-.vp .ln{color:var(--faint);user-select:none;padding-right:8px}
+.out{margin:0 14px;border:1px solid var(--line-soft);background:var(--code-bg);border-radius:6px;
+     padding:9px 12px;font:9.5px/1.6 var(--mono);color:var(--text-2);white-space:pre-wrap;
+     word-break:break-all}
+.out .ln{color:var(--faint);user-select:none;padding-right:8px}
+.sibs{margin:0 14px 16px;border:1px solid var(--line-soft);border-radius:6px;overflow:hidden}
+.sibs .row2{display:flex;align-items:center;gap:8px;padding:5px 9px;border-bottom:1px solid var(--line-soft);
+            font:9.5px var(--mono);color:var(--text-2)}
+.sibs .row2:last-child{border-bottom:0}
+.sibs .row2 .t{color:var(--muted);font-size:8.5px;width:58px;flex:none}
+.sibs .row2 .n{font-weight:600;font-size:9px;text-transform:uppercase;width:38px;flex:none}
+.sibs .row2 .r{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sibs .row2 .d{color:var(--faint);font-size:8.5px;flex:none}
+.sibs .row2.me{background:var(--accent-soft)}
+.sibs .row2.me .n::after{content:" · 这一条"
 
 /* ── 滚动条：轨道常显（不靠 hover 才出现）─────────────────────────── */
 .sb{position:absolute;top:0;right:0;bottom:0;width:12px;cursor:default}
 .sb .rail{position:absolute;top:6px;bottom:6px;right:3px;width:3px;border-radius:3px;
           background:#e4e4e4;transition:background .18s ease,width .18s ease}
-.sb .th{position:absolute;right:2px;width:5px;border-radius:3px;background:#bdbdbd;
+.sb .th{position:absolute;right:2px;top:6px;width:5px;border-radius:3px;background:#bdbdbd;
         transition:width .16s ease,background .16s ease,right .16s ease,box-shadow .2s ease}
 .vp:hover .sb .th{width:8px;right:1px;background:#9e9e9e}
 .sb:hover .th{width:8px;right:1px;background:var(--text)}
@@ -191,14 +199,14 @@ body.s3 .sb .pct{right:22px;background:var(--accent-fg);border-radius:999px}
 .facts code{font:11px var(--mono);background:#eef0f2;border-radius:3px;padding:0 4px}
 </style>
 </head>
-<body class="s1">
+<body class="s2">
 
 <div class="top">
   <div class="name">Desk-A2 <span>真数据：test5（139651）最近 6 次调用 · 条统一 46px · 浮层滚动条三套</span></div>
   <div class="grp">
     <label>滚动条</label>
-    <button class="btn on" data-s="s1">S1 墨线</button>
-    <button class="btn" data-s="s2">S2 刻度</button>
+    <button class="btn" data-s="s1">S1 墨线</button>
+    <button class="btn on" data-s="s2">S2 刻度</button>
     <button class="btn" data-s="s3">S3 胶囊</button>
   </div>
   <div class="grp">
@@ -370,62 +378,59 @@ function collapse(){ /* demo 里不做摘要卡 */ }
 function openSheet(i){
   const r = RUNS[i]; if(!r) return;
   const lines = (r.out || '').replace(/\n$/, '').split('\n');
+  const sibs = RUNS.map((x, k)=>{
+    if (k === i) return '';
+    return `<div class="row2"><span class="t">${x.tm}</span><span class="n">${x.name}</span>
+      <span class="r">${x.res} · ${x.args}</span><span class="d">${x.dur}</span></div>`;
+  }).join('');
   document.getElementById('box').innerHTML = `
     <div class="hh"><span class="nm">${r.name}</span><span class="cid">${r.call}</span>
       <span class="x" onclick="closeSheet()">✕</span></div>
-    <div class="bd">
-      <div class="kv">
-        <span>实参</span><div class="arg">${r.args}</div>
-        <span>结果</span><div>${r.res}</div>
-        <span>用量</span><div>${r.bytes} · ${r.dur} · ${lines.length} 行</div>
+    <div class="boxscroll" id="bs">
+      <div class="bd">
+        <div class="kv">
+          <span>实参</span><div class="arg">${r.args}</div>
+          <span>结果</span><div>${r.res}</div>
+          <span>用量</span><div>${r.bytes} · ${r.dur} · ${lines.length} 行</div>
+        </div>
       </div>
-    </div>
-    <div class="outhead"><span>输出</span><span class="sp"></span><span class="cnt">${lines.length} 行 · 滚动查看</span></div>
-    <div class="vp">
-      <pre id="pre">${lines.map((l,k)=>`<span class="ln">${String(k+1).padStart(3,' ')}</span>${l}`).join('\n')}</pre>
+      <div class="outhead"><span>输出</span><span class="sp"></span><span class="cnt">${lines.length} 行</span></div>
+      <pre class="out">${lines.map((l,k)=>`<span class="ln">${String(k+1).padStart(3,' ')}</span>${escapeHtml(l)}`).join('\n')}</pre>
+      <div class="outhead"><span>本轮其他调用</span><span class="sp"></span><span class="cnt">${RUNS.length-1} 次</span></div>
+      <div class="sibs">${sibs}</div>
       <div class="sb" id="sb"><div class="rail"></div><div class="th" id="th"></div><div class="pct" id="pct">0%</div></div>
     </div>`;
   document.getElementById('sheet').classList.add('on');
-  requestAnimationFrame(()=>{ computeThumb(); wireBar(); });
+  initBar(document.getElementById('bs'), document.getElementById('sb'), document.getElementById('th'), document.getElementById('pct'));
 }
+function escapeHtml(t){ return t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 function closeSheet(){ document.getElementById('sheet').classList.remove('on'); }
 document.getElementById('sheet').addEventListener('click', e=>{ if(e.target.id==='sheet') closeSheet(); });
 
-let pre, sb, th, pct;
-function computeThumb(){
-  pre = document.getElementById('pre');
-  sb  = document.getElementById('sb');
-  th  = document.getElementById('th');
-  pct = document.getElementById('pct');
-  if(!pre || !th) return;
-  const track = sb.clientHeight - 12;                 // 上下各 6px
-  const ratio = pre.clientHeight / Math.max(1, pre.scrollHeight);
-  const h = Math.max(28, Math.round(track * ratio));  // 最小 28px，好抓
-  th.style.height = h + 'px';
-  th.style.top = '6px';
-  updateThumb();
-}
-function updateThumb(){
-  if(!pre || !th) return;
-  const track = sb.clientHeight - 12;
-  const h = parseFloat(th.style.height) || 28;
-  const max = Math.max(1, pre.scrollHeight - pre.clientHeight);
-  const p = pre.scrollTop / max;
-  th.style.top = (6 + p * (track - h)) + 'px';
-  pct.textContent = Math.round(p * 100) + '%';
-}
-function wireBar(){
-  pre.onscroll = updateThumb;
+/* S2 滚动条：轨道 = 7px 一格的刻度，滑块 = 方块，右缘贴边；滚轮 / 拖滑块 / 点轨道 */
+function initBar(sc, sb, th, pct){
+  if(!sc || !sb || !th) return;
+  const pad = 6;
+  const thumbH = ()=> Math.max(26, Math.round((sb.clientHeight - pad*2) * sc.clientHeight / Math.max(1, sc.scrollHeight)));
+  const upd = ()=>{
+    const track = sb.clientHeight - pad*2;
+    const h = thumbH();
+    const max = Math.max(1, sc.scrollHeight - sc.clientHeight);
+    const p = sc.scrollTop / max;
+    th.style.height = h + 'px';
+    th.style.top = (pad + p * (track - h)) + 'px';
+    pct.textContent = Math.round(p*100) + '%';
+  };
+  sc.onscroll = upd;
+  window.addEventListener('resize', upd, {passive:true});
+  setTimeout(upd, 0);
   th.onmousedown = ev=>{
-    ev.preventDefault();
-    th.classList.add('drag');
-    const startY = ev.clientY, startTop = pre.scrollTop;
-    const track = sb.clientHeight - 12;
-    const ratio = pre.scrollHeight / Math.max(1, pre.clientHeight);
-    const move = e=>{
-      const dy = e.clientY - startY;
-      pre.scrollTop = startTop + dy * ratio * (track / (track - parseFloat(th.style.height) || 1));
-    };
+    ev.preventDefault(); th.classList.add('drag');
+    const startY = ev.clientY, startTop = sc.scrollTop;
+    const ratio = sc.scrollHeight / Math.max(1, sc.clientHeight);
+    const track = sb.clientHeight - pad*2;
+    const h = thumbH();
+    const move = e=>{ sc.scrollTop = startTop + (e.clientY - startY) * ratio * (track / Math.max(1, track - h)); };
     const up = ()=>{ th.classList.remove('drag'); window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); };
     window.addEventListener('mousemove', move);
     window.addEventListener('mouseup', up);
@@ -433,12 +438,12 @@ function wireBar(){
   sb.onclick = ev=>{
     if(ev.target === th) return;
     const rect = sb.getBoundingClientRect();
-    const p = (ev.clientY - rect.top - 6) / Math.max(1, rect.height - 12);
-    pre.scrollTop = p * Math.max(1, pre.scrollHeight - pre.clientHeight);
+    const p = (ev.clientY - rect.top - pad) / Math.max(1, rect.height - pad*2);
+    sc.scrollTop = p * Math.max(1, sc.scrollHeight - sc.clientHeight);
   };
 }
 
-let scheme='s1', width=960, legacy=false;
+let scheme='s2', width=960, legacy=false;
 function sync(){
   document.body.className = scheme + (legacy ? ' legacy' : '');
   document.getElementById('chat').className = 'chat w' + width;
