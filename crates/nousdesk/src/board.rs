@@ -940,7 +940,7 @@ impl Desktop {
                     let created: CreatedSession = engine.create(&body).await?;
                     // 创建成功之后才切那只眼；切不过去不该把这个会话判死。
                     let _ = engine.set_selection(Some(created.id)).await;
-                    let sessions = engine.sessions().await?.items;
+                    let sessions = crate::app::active_sessions(engine.sessions().await?.items);
                     Ok::<_, EngineError>((created, sessions))
                 })
                 .await
