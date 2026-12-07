@@ -756,6 +756,9 @@ pub struct Desktop {
     pub(crate) editor: crate::editor::EditorState,
     /// 启动时（`NOUS_DESKTOP_OPEN=editor`）等列表回来就自动开编辑器，只为验界面。
     pub(crate) auto_editor: bool,
+    /// 启动时（`NOUS_DESKTOP_OPEN=graph`）会话一到就进分支视图 + 开路线图。
+    /// 只为验界面（真机上点两下才有弹窗，排错时省事）。
+    pub(crate) auto_graph: bool,
     /// 启动时（`NOUS_DESKTOP_OPEN=upstream`）直接开在上游工作台：验死链红标 / 确认层用，
     /// 省得在 headless 里点两层。只为验界面，不是功能。
     pub(crate) auto_upstream: bool,
@@ -1888,6 +1891,7 @@ impl Desktop {
             settings_open: matches!(open_at_start.as_str(), "settings" | "plugins"),
             // `NOUS_DESKTOP_OPEN=editor`：列表一拉回来就打开第一条的编辑器（验编辑器用）。
             auto_editor: open_at_start == "editor",
+            auto_graph: open_at_start == "graph",
             auto_upstream: open_at_start == "upstream",
             auto_newcat: match open_at_start.as_str() {
                 "newcat" => 1,
@@ -11314,11 +11318,20 @@ impl Desktop {
             size: gpui::size(px(w), px(h - crate::graph_view::HEAD_H - crate::graph_view::TOOL_H - crate::graph_view::FOOT_H)),
         };
         let data = self.graph_data();
+        // 外层必须是**满窗的绝对容器**：弹窗 / 遮罩里的 `.absolute()` 是相对它解析的
+        // （套一层普通 div 的话，它是流里一个零尺寸盒子，绝对子元素会被摆到窗外 ——
+        // 表现得就像「点了没反应」）。`compaction` 那层是同一个写法。
         div()
-            .children(vec![
-                crate::graph_view::scrim(cx),
-                crate::graph_view::render(&mut self.graph_view, &data, popup, canvas, cx),
-            ])
+            .absolute()
+            .inset_0()
+            .child(crate::graph_view::scrim(cx))
+            .child(crate::graph_view::render(
+                &mut self.graph_view,
+                &data,
+                popup,
+                canvas,
+                cx,
+            ))
             .into_any_element()
     }
 
@@ -14096,6 +14109,20 @@ impl Render for Desktop {
             let name = first.name.clone();
             let hook = std::mem::take(&mut self.verify_hook);
             self.run_verify_hook(hook, &name, window, cx);
+        }
+
+        // `NOUS_DESKTOP_OPEN=graph`：会话一到就进分支视图并开路线图（只为验界面）。
+        if self.auto_graph && !self.sessions.is_empty() && !self.graph_view.is_open() {
+            self.auto_graph = false;
+            let root = self
+                .sessions
+                .iter()
+                .filter(|s| s.parent.is_none())
+                .map(|s| s.id)
+                .next()
+                .unwrap_or(self.sessions[0].id);
+            self.enter_branches(root, cx);
+            self.open_graph(root, cx);
         }
 
         // `NOUS_DESKTOP_OPEN=newcat`：数据一到就把两步弹层拉起来（只为验界面）。
