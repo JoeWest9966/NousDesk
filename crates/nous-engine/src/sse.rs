@@ -905,6 +905,15 @@ impl Task {
         self.state.as_ref().and_then(|state| state.status.as_deref())
     }
 
+    /// 这条任务开始执行的时刻（epoch 毫秒）。
+    ///
+    /// 引擎把 `startedAt` 挂在任务上（`pi.tool` 任务的这个值 = 工具调用开始时刻），
+    /// 契约正文没单列它，所以走 `extra` 读（跟 `Device::device_facts` 同路）。
+    /// **没给就是 `None`** —— 界面不许自己编一个时刻。
+    pub fn started_at(&self) -> Option<i64> {
+        self.extra.get("startedAt").and_then(serde_json::Value::as_i64)
+    }
+
     /// 这条任务在等哪些 `(signal, key)`（`sleeping` / `waiting` 时才非空）。
     pub fn waiting(&self) -> &[WaitingSignal] {
         self.state

@@ -182,6 +182,15 @@ pub struct ToolRun {
     pub diagnostics: Vec<nous_engine::sse::ToolDiagnostic>,
     /// 结果 entry id（顶层槽的 `entry`；结果正文在 entry 里）。
     pub entry: Option<i64>,
+    /// 引擎记的**调用开始时刻**（epoch 毫秒）。来源是快照 `tasks[].startedAt`，
+    /// 按 `taskId` 对上——`tool_execution_start` 帧里不带时间。
+    /// 跑的过程中引擎不推快照，所以常见 `None`（那时看 [`ToolRun::seen_at`]）。
+    pub started_at: Option<i64>,
+    /// desk **收到 `tool_execution_start` 那一刻**（epoch 毫秒）。
+    ///
+    /// 这是本地观测，不是引擎真相：两台机器 NTP 正常时与引擎时钟一致，
+    /// 差得多就是钟不同步（不拿它冒充 `tasks[].startedAt`）。
+    pub seen_at: Option<i64>,
     /// 请求里没提供这个工具（`tool_unavailable`）。
     pub unoffered: bool,
     /// park 的截止时刻（epoch ms；任务 `state.until` 补的）—— sleeping 卡可见。
@@ -1194,6 +1203,8 @@ fn apply_tool_start(
         details: None,
         diagnostics: Vec::new(),
         entry: None,
+        started_at: None,
+        seen_at: Some(now_ms()),
         unoffered: false,
         park_deadline: None,
         park_signals: Vec::new(),
@@ -1326,7 +1337,7 @@ fn restore_tools(state: &mut LiveState, snap: &SnapshotState) {
         changed |= upsert_top_tool(state, slot, &parks, snap);
     }
     for slot in &snap.live.nested_tools {
-        changed |= upsert_nested_tool(state, slot, &parks);
+        changed |= upsert_nested_tool(state, slot, &parks, snap);
     }
     if changed {
         state.tools_dirty = true;
@@ -1348,8 +1359,9 @@ fn upsert_nested_tool(
     state: &mut LiveState,
     slot: &nous_engine::sse::NestedTool,
     parks: &HashMap<i64, ParkFacts>,
+    snap: &SnapshotState,
 ) -> bool {
-    upsert_card(state, nested_to_run(slot, parks))
+    upsert_card(state, nested_to_run(slot, parks, snap))
 }
 
 /// 顶层槽 → 条目。模型发起的调用没有 `arguments`（在 assistant entry 里）——
@@ -1386,6 +1398,8 @@ fn slot_to_run(
         details: slot.details.clone(),
         diagnostics: slot.diagnostics.clone().unwrap_or_default(),
         entry: slot.entry,
+        started_at: task_started_at(snap, slot.task_id),
+        seen_at: None,
         unoffered: slot.unoffered,
         park_deadline: park.deadline,
         park_signals: park.signals,
@@ -1402,6 +1416,7 @@ fn slot_to_run(
 fn nested_to_run(
     slot: &nous_engine::sse::NestedTool,
     parks: &HashMap<i64, ParkFacts>,
+    snap: &SnapshotState,
 ) -> ToolRun {
     let park = ParkFacts::of(parks, slot.task_id);
     ToolRun {
@@ -1423,6 +1438,8 @@ fn nested_to_run(
         details: slot.details.clone(),
         diagnostics: slot.diagnostics.clone().unwrap_or_default(),
         entry: None,
+        started_at: task_started_at(snap, slot.task_id),
+        seen_at: None,
         unoffered: false,
         park_deadline: park.deadline,
         park_signals: park.signals,
@@ -1444,7 +1461,12 @@ fn upsert_card(state: &mut LiveState, card: ToolRun) -> bool {
             let frozen = existing.output.clone();
             let was_truncated = existing.truncated;
             let snapshot_output = card.output.clone();
+            // 时刻只补不丢：快照里没带这条任务时，已记下的开始 / 观测时刻留住。
+            let started_at = card.started_at.or(existing.started_at);
+            let seen_at = card.seen_at.or(existing.seen_at);
             *existing = card;
+            existing.started_at = started_at;
+            existing.seen_at = seen_at;
             // 快照没带 output（终态槽）→ 冻结累积值；带了 → 以快照为准（权威）。
             existing.output = if snapshot_output.is_empty() && !frozen.is_empty() {
                 frozen
@@ -1493,6 +1515,87 @@ enum ToolUpdateKind {
     Set,
     /// `output.append`：追加。
     Append,
+}
+
+/// Desk-A2（#81）历史重建：一串历史 entry → 这一轮工具调用的 `ToolRun`。
+///
+/// 为什么要这一层：`live_tools` 只活在内存里的**当前轮**，收场 / 换会话 / 重启就没了 ——
+/// 那时一轮工具会退回「每个结果一张小卡」，A2 在历史里等于不存在（2026-12-17 真机）。
+/// 所以历史按**结果 entry** 反推同一份 [`ToolRun`]，卡片渲染只认这一份形状，
+/// 实时与历史共用一套画法（`app.rs::tools_round`）。
+///
+/// 只用引擎给过的事实：
+/// - 名字 / `isError` / `durationMs` / callId ← `pi.tool-result` 的 `model[0]`（`history::tool_fact`）
+/// - 实参 ← assistant entry 里同 callId 的 `toolCall` 块（模型发的那份）
+/// - 开始时刻 ← 结果 entry 的 `timestamp - durationMs`（两个真值相减，不编）
+/// - 嵌套 ← callId 带 `/`（durable 的两级身份，`history::tool_fact.nested`），父 id 取前缀
+pub fn history_runs(entries: &[nous_engine::types::Entry]) -> Vec<ToolRun> {
+    let args = crate::history::tool_arguments(entries);
+    let mut out: Vec<ToolRun> = Vec::new();
+    for entry in entries {
+        let Some(fact) = crate::history::tool_fact(entry) else {
+            continue;
+        };
+        let Some(id) = fact.call_id.clone() else {
+            continue;
+        };
+        let dur = fact.duration_ms.map(|ms| ms.max(0) as u64);
+        let finished = crate::history::entry_time(entry);
+        let started_at = finished.map(|at| at - dur.unwrap_or(0) as i64);
+        let text = entry.text.clone().unwrap_or_default();
+        out.push(ToolRun {
+            id: id.clone(),
+            name: fact.name.clone().unwrap_or_else(|| "工具".into()),
+            // 历史里的结果 entry 只有两个结局：成功 / 这次调用失败（不是整轮失败）。
+            status: if fact.is_error { "blocked".into() } else { "done".into() },
+            parent_call_id: fact
+                .nested
+                .then(|| id.rsplit_once('/').map(|(parent, _)| parent.to_string()))
+                .flatten(),
+            parent_task_id: None,
+            task_id: None,
+            model_arguments: args.get(&id).cloned(),
+            arguments: args.get(&id).cloned(),
+            output: text.clone(),
+            summary: Some(nous_engine::sse::NestedToolSummary {
+                is_error: fact.is_error,
+                duration_ms: dur,
+                usage: None,
+                error: fact.is_error.then(|| text.clone()).filter(|t| !t.is_empty()),
+                extra: Default::default(),
+            }),
+            details: None,
+            diagnostics: Vec::new(),
+            entry: None,
+            started_at,
+            seen_at: None,
+            unoffered: false,
+            park_deadline: None,
+            park_signals: Vec::new(),
+            park_on: Vec::new(),
+            park_policy: None,
+            park_phase: None,
+            dropped_bytes: None,
+            dropped_lines: None,
+            truncated: false,
+        });
+    }
+    out
+}
+
+/// 任务 id → 开始时刻（epoch 毫秒）。快照的 `tasks[]` 里有 `startedAt`，
+/// 工具槽只带 `taskId`：对上就是引擎真相，对不上就是 `None`（不编）。
+fn task_started_at(snap: &SnapshotState, task_id: Option<i64>) -> Option<i64> {
+    let id = task_id?;
+    snap.tasks
+        .iter()
+        .find(|task| task.id == id)
+        .and_then(nous_engine::Task::started_at)
+}
+
+/// 现在（epoch 毫秒）。只给「desk 观测到 start 帧」那种本地时刻用。
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
 }
 
 // 测试名用中文写：读起来就是那句断言。非 snake_case 的告警在这里关掉。
@@ -3524,3 +3627,4 @@ mod tests {
         assert_eq!(last.text.as_deref(), Some("你好！我是混元"));
     }
 }
+

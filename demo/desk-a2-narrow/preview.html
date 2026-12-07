@@ -1,0 +1,519 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Desk-A2 · 历史卡与窄态排版 · 三套候选</title>
+<style>
+/* ── Desk 真实色值（crates/nousdesk/src/theme.rs · Palette::DEFAULT）──────── */
+:root{
+  --sidebar:#2e2e2e; --sidebar-idle:#9a9a9a; --sidebar-hover:#3a3a3a; --sidebar-open:#3f3f3f;
+  --list-bg:#f7f7f7; --chat-bg:#ededed; --panel:#ffffff; --panel-alt:#fafafa;
+  --surface:#f6f6f6; --bubble-me:#95ec69; --bubble-other:#ffffff;
+  --text:#1a1a1a; --text-2:#333333; --muted:#999999; --faint:#aaaaaa;
+  --line:#e6e6e6; --line-strong:#e2e2e2; --line-soft:#eeeeee;
+  --accent:#07c160; --accent-hover:#06ad56; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
+  --danger:#d32f2f; --danger-soft:#fff1f0; --danger-fg:#c0392b;
+  --warn:#c77700; --warn-soft:#fff8ee; --ok:#079c50; --ok-fg:#2e7d32;
+  --code-bg:#f4f4f4; --badge:#fa5151; --hover:#f2f2f2; --selected:#d9d9d9;
+  --mono: ui-monospace,"DejaVu Sans Mono","Liberation Mono",Consolas,monospace;
+  --sans: -apple-system,"Inter","Noto Sans CJK SC","Source Han Sans SC",sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:#f2f3f5;color:var(--text);font:13px/1.55 var(--sans)}
+
+/* ── demo 顶栏（不属于 Desk，只是挑选器）──────────────────────────────── */
+.top{position:sticky;top:0;z-index:40;background:#fff;border-bottom:1px solid var(--line);
+     padding:10px 16px;display:flex;flex-wrap:wrap;gap:14px;align-items:center}
+.top .name{font-weight:650;font-size:13.5px;letter-spacing:-.01em}
+.top .name span{color:var(--muted);font-weight:400;margin-left:8px;font-size:12.5px}
+.grp{display:flex;align-items:center;gap:6px}
+.grp>label{font:500 9.5px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.btn{border:1px solid var(--line);background:#fff;color:var(--text-2);padding:4px 10px;border-radius:6px;
+     font:12px/1.4 var(--sans);cursor:pointer;white-space:nowrap}
+.btn:hover{background:var(--hover)}
+.btn.on{background:#1a1a1a;border-color:#1a1a1a;color:#fff}
+.pick{border:1px solid var(--accent);background:var(--accent-soft);color:var(--accent-fg);padding:4px 10px;
+      border-radius:6px;font:12px/1.4 var(--sans);cursor:pointer}
+.why{width:100%;font-size:12.5px;color:var(--muted);line-height:1.6}
+.why b{color:var(--text)}
+
+/* ── 舞台：真 Desk 四栏骨架 ──────────────────────────────────────────── */
+.stage{padding:14px 16px 40px;overflow-x:auto}
+.app{display:flex;height:760px;border:1px solid #d9dade;border-radius:10px;overflow:hidden;
+     background:#fff;box-shadow:0 8px 28px rgba(0,0,0,.07);width:max-content}
+
+/* 图标条 56 */
+.rail{width:56px;flex:none;background:var(--sidebar);display:flex;flex-direction:column;align-items:center;
+      padding:12px 0;gap:20px}
+.rail i{width:20px;height:20px;border-radius:5px;background:var(--sidebar-idle);opacity:.55;display:block}
+.rail i.on{background:#fff;opacity:.95}
+.rail .sp{flex:1}
+
+/* 会话列表 253 */
+.list{width:253px;flex:none;background:var(--list-bg);border-right:1px solid var(--line);display:flex;flex-direction:column}
+.list .hd{padding:10px 12px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line-soft)}
+.list .hd .sb{flex:1;height:26px;border-radius:6px;background:#fff;border:1px solid var(--line);
+              display:flex;align-items:center;padding:0 8px;color:var(--muted);font-size:12px}
+.list .rows{flex:1;overflow:hidden}
+.row{padding:9px 12px;display:flex;flex-direction:column;gap:3px;border-bottom:1px solid var(--line-soft)}
+.row.sel{background:var(--selected)}
+.row .t{display:flex;gap:8px;align-items:baseline}
+.row .n{font-size:13px;font-weight:500}
+.row .tm{margin-left:auto;font:10px var(--mono);color:var(--faint)}
+.row .p{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* 目录列 240（窄了就不画，跟真 Desk 一样） */
+.nav{width:240px;flex:none;background:#fff;border-right:1px solid var(--line);display:flex;flex-direction:column}
+.nav .hd{padding:11px 12px;border-bottom:1px solid var(--line-soft);font-size:12.5px;color:var(--text-2)}
+.nav .sub{padding:8px 12px;font:9.5px var(--mono);color:var(--faint);letter-spacing:.06em;text-transform:uppercase}
+.nav .it{padding:7px 12px;display:flex;gap:8px;font-size:12.5px;color:var(--text-2)}
+.nav .it .n{font:10px var(--mono);color:var(--faint);min-width:22px}
+.nav .it.sel{background:var(--hover)}
+
+/* 聊天区（宽度由按钮决定） */
+.chat{display:flex;flex-direction:column;background:var(--chat-bg);border-left:1px solid var(--line);flex:none}
+.chat .chd{height:48px;flex:none;display:flex;align-items:center;gap:9px;padding:0 12px;
+           background:var(--list-bg);border-bottom:1px solid var(--line)}
+.chat .chd .ti{font-size:13.5px;font-weight:500}
+.chat .chd .me{font:10px var(--mono);color:var(--faint)}
+.chat .chd .rt{margin-left:auto;display:flex;gap:6px}
+.chat .chd .rt .b{border:1px solid var(--line);background:#fff;border-radius:6px;padding:3px 9px;
+                  font-size:12px;color:var(--text-2);white-space:nowrap}
+.chat .chd .rt .b.g{background:var(--accent-soft);border-color:var(--accent-soft);color:var(--accent-fg)}
+.chat .body{flex:1;overflow-y:auto;padding:14px 0 22px;display:flex;flex-direction:column}
+.chat .more{align-self:flex-end;margin:0 12px 12px;background:#e3eaF7;color:#2f5aa8;border-radius:999px;
+            padding:4px 12px;font-size:11.5px}
+.chat .banner{margin:0 12px 12px;background:var(--accent-soft);border:1px solid #cfe9d9;border-radius:8px;
+              padding:6px 10px;font:11px var(--mono);color:var(--accent-fg);display:flex}
+.chat .banner .rt{margin-left:auto;text-decoration:underline}
+
+/* 气泡 */
+.bwrap{display:flex;padding:0 12px;margin-bottom:12px}
+.bwrap.me{justify-content:flex-end}
+.bubble{max-width:min(78%,640px);background:var(--bubble-other);border-radius:8px;padding:9px 12px;
+        font-size:13px;line-height:1.62;color:var(--text)}
+.bwrap.me .bubble{background:var(--bubble-me)}
+.bubble .h{font-size:15px;font-weight:600;margin:10px 0 6px}
+.bubble .h:first-child{margin-top:0}
+.bubble p{margin:6px 0}
+.bubble .code{position:relative;background:var(--code-bg);border:1px solid var(--line-soft);border-radius:6px;
+              padding:8px 10px;margin:8px 0}
+.bubble .code code{font:11.5px/1.6 var(--mono);color:var(--text-2);white-space:pre;display:block;
+                   overflow-x:auto;padding-right:34px}
+.bubble .code .cp{position:absolute;right:4px;top:4px;background:#fff;border:1px solid var(--line);
+                  border-radius:4px;padding:1px 6px;font:9.5px var(--mono);color:var(--muted);cursor:pointer}
+
+/* ══ 工具卡：三种候选共用外壳 ═══════════════════════════════════════════ */
+.card{margin:0 12px 14px;max-width:100%;border:1px solid var(--line);border-radius:10px;background:var(--panel);
+      box-shadow:0 1px 3px rgba(0,0,0,.04);overflow:hidden}
+.card .ch{display:flex;align-items:center;gap:8px;padding:8px 11px;flex-wrap:wrap}
+.card .ch .ttl{font-size:13px;font-weight:600;white-space:nowrap}
+.card .ch .sub{font:9.5px var(--mono);color:var(--faint);white-space:nowrap}
+.card .ch .sp{flex:1}
+.card .ch .dur{font:9px var(--mono);color:var(--text);white-space:nowrap}
+.card .ch .ex{font-size:10.5px;color:var(--accent-fg);padding:2px 5px;border-radius:4px;cursor:pointer;white-space:nowrap}
+.card .ch .ex:hover{background:var(--accent-soft)}
+.card .cb{padding:0 11px 11px}
+.bar4{display:flex;height:5px;border-radius:3px;background:var(--surface);overflow:hidden;margin:2px 0 7px}
+.bar4 i{display:block;height:100%}
+.bar4 .d{background:var(--ok)} .bar4 .r{background:var(--text)} .bar4 .p{background:#c77700} .bar4 .b{background:var(--danger)}
+.counts{display:flex;gap:11px;flex-wrap:wrap;font:9.5px var(--mono);color:var(--muted)}
+.counts i{display:inline-block;width:5px;height:5px;border-radius:50%;margin-right:4px;vertical-align:1px}
+.snip{margin-top:9px;background:var(--code-bg);border:1px solid var(--line-soft);border-radius:4px;
+      padding:5px 7px;font:9.5px/1.55 var(--mono);color:var(--text-2);height:52px;overflow:hidden;
+      white-space:pre-wrap;word-break:break-all}
+.snip::after{content:"▌";color:var(--text)}
+.nest{margin-top:6px;font:8.5px/1.55 var(--mono);color:var(--muted);word-break:break-word}
+.nest b{color:var(--text);letter-spacing:.06em;text-transform:uppercase}
+.chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
+.chip{font:8px var(--mono);color:var(--danger-fg);border:1px solid #d9b6b1;border-radius:3px;padding:1px 4px}
+.cf{margin-top:8px;padding-top:5px;border-top:1px solid var(--line-soft);display:flex;gap:8px;
+    font:8.5px var(--mono);color:var(--muted)}
+.cf .sp{flex:1}
+
+/* ══ 展开态：11 时间轴 ═════════════════════════════════════════════════ */
+.tlbar{display:flex;align-items:center;gap:7px;border:1px solid var(--line);background:var(--panel);
+       padding:4px 8px;margin:0 12px 8px;font:8.5px var(--mono);color:var(--muted);flex-wrap:wrap}
+.tlbar .sq{width:5px;height:5px;background:var(--text)}
+.tlbar b{font:600 9px var(--mono);color:var(--text);letter-spacing:.06em;text-transform:uppercase}
+.tlbar .ex{margin-left:auto;border:1px solid var(--line);padding:3px 6px;font:8.5px var(--mono);cursor:pointer}
+.tlhd{margin:0 12px;padding-bottom:6px;margin-bottom:5px;border-bottom:1px solid var(--line);
+      display:flex;flex-wrap:wrap;gap:9px;align-items:baseline;font:9px var(--mono);color:var(--muted)}
+.tlhd b{font-weight:600;font-size:10.5px;color:var(--text)}
+.tlctx{margin:0 12px 9px;font-size:10px;color:var(--muted)}
+.axis{margin:0 12px;position:relative;padding-left:72px}
+.axis .line{position:absolute;left:62px;top:2px;bottom:8px;width:1px;background:var(--faint)}
+.item{display:flex;gap:0;margin-bottom:7px;align-items:flex-start}
+.item .tm{position:absolute;left:0;width:52px;text-align:right;font:8.5px var(--mono);color:var(--muted);
+          padding-top:8px;padding-right:4px}
+.item .dotw{position:absolute;left:62px;width:20px;display:flex;justify-content:center;padding-top:9px}
+.item .dot{width:7px;height:7px;border-radius:1px;flex:none}
+.item .plate{flex:1;min-width:0;margin-left:14px;border:1px solid var(--line);background:var(--panel);
+             display:flex;flex-wrap:wrap;align-items:stretch}
+.item .plate.bad{background:var(--danger-soft)}
+.item .seal{flex:none;width:26px;display:flex;align-items:center;justify-content:center;
+            padding:4px 0;font:8px var(--mono);color:#fff;letter-spacing:2px;
+            writing-mode:vertical-rl;text-orientation:mixed;overflow:hidden}
+.item .main{flex:1;min-width:0;padding:6px 10px;display:flex;flex-direction:column;gap:2px}
+.item .main .hd{display:flex;align-items:center;gap:7px;min-width:0}
+.item .main .hd .cv{font-size:8px;color:var(--faint);flex:none}
+.item .main .hd .nm{font-size:11px;font-weight:600;white-space:nowrap;flex:none}
+.item .main .hd .cid{font:8.5px var(--mono);color:var(--faint);margin-left:auto;min-width:0;
+                     overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;text-align:right}
+.item .main .args{font-size:9.5px;color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item .main .meta{font-size:9.5px;color:var(--muted)}
+.item .main .out{margin-top:5px;background:var(--code-bg);border:1px solid var(--line-soft);padding:4px 7px;
+                 font:9px/1.5 var(--mono);color:var(--text-2);max-height:96px;overflow:auto;
+                 white-space:pre;word-break:normal}
+.item .main .diag{margin-top:4px;font:9px var(--mono);color:var(--danger-fg)}
+.item .ro{flex:none;width:128px;border-left:1px solid var(--line);display:flex;flex-direction:column;
+          justify-content:center;font:8.5px var(--mono)}
+.item .ro div{display:flex;justify-content:space-between;gap:6px;padding:1px 6px;border-bottom:1px solid var(--line-soft)}
+.item .ro div:last-child{border-bottom:0}
+.item .ro span{color:var(--muted);font-size:7.5px}
+.item .ro em{font-style:normal;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* ══ S0 现状复刻：八张「工具输出」小卡 ═══════════════════════════════════ */
+.oldcard{margin:0 12px 6px;background:var(--panel);border:1px solid var(--line);border-radius:8px;
+         display:flex;align-items:center;gap:8px;padding:7px 10px}
+.oldcard .d{width:6px;height:6px;border-radius:50%;background:var(--ok);flex:none}
+.oldcard .n{font-size:12.5px}
+.oldcard .s{font:9.5px var(--mono);color:var(--faint)}
+.oldcard .cp{margin-left:auto;border:1px solid var(--line);border-radius:4px;padding:1px 6px;
+             font:9.5px var(--mono);color:var(--muted);background:#fff;cursor:pointer}
+
+/* ══ 窄态：按聊天区宽度加类 .w960/.w731/.w520/.w400/.w300 ═══════════════ */
+
+/* A 换行降级：读数栏换行成四格、卡头分行、正文折行 */
+.sA .w520 .item .ro,.sA .w400 .item .ro,.sA .w300 .item .ro{width:100%;border-left:0;border-top:1px solid var(--line);
+     flex-direction:row;justify-content:flex-start}
+.sA .w520 .item .ro,.sA .w400 .item .ro,.sA .w300 .item .ro{flex-wrap:wrap}
+.sA .w520 .item .ro div,.sA .w400 .item .ro div,.sA .w300 .item .ro div{border-bottom:0;border-right:1px solid var(--line-soft);flex:1 1 44%}
+.sA .w300 .item .ro div{flex:1 1 44%}
+.sA .w400 .item .main .out,.sA .w300 .item .main .out{white-space:pre-wrap;word-break:break-all}
+.sA .w400 .card .ch .sub,.sA .w300 .card .ch .sub{white-space:normal}
+.sA .w300 .axis{padding-left:52px}
+.sA .w300 .axis .line{left:44px}
+.sA .w300 .item .tm{width:38px}
+.sA .w300 .item .dotw{left:44px}
+.sA .w300 .item .plate{margin-left:10px}
+.sA .w300 .item .main .hd .cid{display:none}
+
+/* B 窄态精简：每块一行半，点开浮层；摘要卡精简 */
+.sB .w520 .item .main .out,.sB .w400 .item .main .out,.sB .w300 .item .main .out{display:none}
+.sB .w520 .item .ro,.sB .w400 .item .ro,.sB .w300 .item .ro{display:none}
+.sB .w520 .snip,.sB .w400 .snip,.sB .w300 .snip{display:none}
+.sB .w520 .item .main .hd .cid,.sB .w400 .item .main .hd .cid,.sB .w300 .item .main .hd .cid{display:none}
+.sB .w520 .item .plate,.sB .w400 .item .plate,.sB .w300 .item .plate{cursor:pointer;position:relative}
+.sB .w520 .item .plate::after,.sB .w400 .item .plate::after,.sB .w300 .item .plate::after{content:"看明细";
+  position:absolute;right:6px;top:5px;font:7.5px var(--mono);color:var(--faint);letter-spacing:.06em}
+.sB .w400 .item .plate:hover,.sB .w300 .item .plate:hover{border-color:var(--muted)}
+.sB .w400 .item .main,.sB .w300 .item .main{padding:5px 8px}
+.sB .w400 .item .main .args,.sB .w300 .item .main .args{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sB .w300 .tlbar{padding:3px 6px;gap:5px}
+.sB .w300 .tlbar>span:not(.sq):not(.ex){display:none}
+.sB .w300 .tlctx{display:none}
+.sB .w400 .tlctx{display:none}
+.sB .w520 .tlctx{display:none}
+.sB .w300 .card .ch .dur{display:none}
+
+/* C 三档自适应：≥560 完整 / 360–560 中 / <360 紧凑 */
+.sC .w520 .item .ro{width:100%;border-left:0;border-top:1px solid var(--line);flex-direction:row}
+.sC .w520 .item .ro div{border-bottom:0;border-right:1px solid var(--line-soft);flex:1}
+.sC .w400 .item .ro,.sC .w300 .item .ro{display:none}
+.sC .w400 .item .main .out,.sC .w300 .item .main .out{display:none}
+.sC .w400 .snip,.sC .w300 .snip{display:none}
+.sC .w400 .item .main .hd .cid,.sC .w300 .item .main .hd .cid{display:none}
+.sC .w300 .axis{padding-left:14px}
+.sC .w300 .axis .line{display:none}
+.sC .w300 .item .tm{position:static;width:auto;text-align:left;padding:0;margin-right:6px}
+.sC .w300 .item{flex-wrap:wrap}
+.sC .w300 .item .dotw{position:static;width:auto;padding:0;margin-right:6px}
+.sC .w300 .item .plate{margin-left:0;width:100%}
+.sC .w300 .tlctx{display:none}
+.sC .w300 .item .plate{cursor:pointer;position:relative}
+.sC .w300 .item .plate::after{content:"看输出";position:absolute;right:6px;top:5px;font:7.5px var(--mono);color:var(--faint)}
+.sC .w300 .item.open .main .out{display:block !important}
+.sC .w300 .item.open .plate::after{content:"收起"}
+
+/* 点开的浮层（B 用） */
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.28);display:none;align-items:center;justify-content:center;z-index:50}
+.sheet.on{display:flex}
+.sheet .box{background:#fff;border-radius:10px;width:min(620px,92vw);max-height:80vh;overflow:auto;
+            box-shadow:0 18px 50px rgba(0,0,0,.22)}
+.sheet .box .hh{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)}
+.sheet .box .hh .nm{font-size:13px;font-weight:600}
+.sheet .box .hh .x{margin-left:auto;cursor:pointer;color:var(--muted);font-size:13px}
+.sheet .box .bd{padding:12px}
+.sheet .box .bd .kv{display:grid;grid-template-columns:74px 1fr;gap:2px 10px;font:9.5px/1.7 var(--mono);
+                    color:var(--text-2);margin-bottom:10px}
+.sheet .box .bd .kv span{color:var(--muted);font-size:8.5px}
+.sheet .box .bd pre{margin:0;background:var(--code-bg);border:1px solid var(--line-soft);border-radius:4px;
+                    padding:8px;font:9.5px/1.6 var(--mono);white-space:pre-wrap;word-break:break-all;color:var(--text-2)}
+
+/* 各宽度下的聊天区宽度（真值） */
+.chat.w960{width:960px} .chat.w731{width:731px} .chat.w520{width:520px}
+.chat.w400{width:400px} .chat.w300{width:300px}
+</style>
+</head>
+<body>
+
+<div class="top">
+  <div class="name">Desk-A2 <span>历史卡 · 窄态排版 · 三套候选</span></div>
+  <div class="grp" id="schemes">
+    <label>方案</label>
+    <button class="btn" data-s="s0">现状复刻</button>
+    <button class="btn on" data-s="sA">A 换行降级</button>
+    <button class="btn" data-s="sB">B 窄态精简</button>
+    <button class="btn" data-s="sC">C 三档自适应</button>
+  </div>
+  <div class="grp" id="widths">
+    <label>聊天区宽</label>
+    <button class="btn" data-w="960">960</button>
+    <button class="btn on" data-w="731">731</button>
+    <button class="btn" data-w="520">520</button>
+    <button class="btn" data-w="400">400</button>
+    <button class="btn" data-w="300">300</button>
+  </div>
+  <div class="grp" id="states">
+    <label>工具卡</label>
+    <button class="btn on" data-st="summary">摘要卡</button>
+    <button class="btn" data-st="tree">时间轴</button>
+  </div>
+  <div class="why" id="why"></div>
+</div>
+
+<div class="stage">
+  <div class="app" id="app"></div>
+</div>
+
+<div class="sheet" id="sheet"><div class="box" id="sheetBox"></div></div>
+
+<script>
+/* ── 真实数据（取自 test5 那一轮 8 次调用，体积/行数为引擎原值）──────────── */
+const CALLS = [
+  {tm:'12:33:02', name:'bash',   args:'{"command":"ls -la"}',                 st:'done', dur:'0.9 s',  task:70, bytes:'2.5 KB',  lines:21,  out:"total 148\ndrwxr-xr-x 12 root root  4096 Dec  7 12:33 .\ndrwxr-xr-x  3 root root  4096 Dec  7 12:28 ..\n-rw-r--r--  1 root root  1252 Dec  7 12:20 .gitconfig"},
+  {tm:'12:33:04', name:'bash',   args:'{"command":"dmesg | tail -5"}',        st:'bad',  dur:'18 ms',  task:71, bytes:'207 B',   lines:1,   out:"dmesg: read kernel buffer failed: 不允许的操作", diag:'tool_error'},
+  {tm:'12:33:06', name:'bash',   args:'{"command":"npm view @earendil-works/pi-durable"}', st:'done', dur:'1.2 s', task:72, bytes:'6.7 KB', lines:74, out:"{ \"name\": \"@earendil-works/pi-durable\", \"version\": \"1.8.0\" }"},
+  {tm:'12:33:09', name:'read',   args:'{"path":"packages/durable/README.md"}', st:'done', dur:'12 ms',  task:73, bytes:'1000 B',  lines:8,   out:"# @earendil-works/pi-durable\n\n> **Experimental.** The API changes."},
+  {tm:'12:33:12', name:'search', args:'{"q":"pi durable","limit":5}',          st:'done', dur:'3.0 s',  task:74, bytes:'3.0 KB',  lines:60,  out:"npm registry · dist-tags { latest: 1.8.0 }\nGitHub earendil-works/pi"},
+  {tm:'12:33:16', name:'bash',   args:'{"command":"git log --oneline -5"}',    st:'done', dur:'0.4 s',  task:75, bytes:'179 B',   lines:3,   out:"1477ba7 release 1.8.0\n8ce1801 beforeRequest reject"},
+  {tm:'12:33:19', name:'read',   args:'{"path":"CHANGELOG.md"}',               st:'done', dur:'26 ms',  task:76, bytes:'49.1 KB', lines:270, out:"### Added\n\n- A second image processor beside Photon"},
+  {tm:'12:33:24', name:'bash',   args:'{"command":"curl -s earendil.com/posts/pi-1-0"}', st:'run', dur:'8 s', task:77, bytes:'10.5 KB', lines:150, out:"<title>Pi 1.0</title>\n<a href=\"…\">Pi 1.0</a>"}
+];
+const NEST = 'search ▸ read ✓ 3.0 s · read ▸ 8 s · 结果不进顶层';
+
+let scheme='sA', width=731, state='summary';
+
+const TONE = {done:'#079c50', run:'#1a1a1a', park:'#c77700', bad:'#d32f2f'};
+const SEAL = {done:'DONE', run:'RUN', park:'WAIT', bad:'BLOCK'};
+
+function counts(){
+  const c={done:0,run:0,park:0,bad:0};
+  CALLS.forEach(x=>c[x.st]++);
+  return c;
+}
+
+/* ── 摘要卡（11a）────────────────────────────────────────────────────── */
+function summaryCard(){
+  const c=counts(), total=CALLS.length;
+  const w=n=>(n/total*100).toFixed(2)+'%';
+  const last=CALLS[CALLS.length-1];
+  const tail=last.out.split("\n").slice(-3).join("\n");
+  return `<div class="card">
+    <div class="ch">
+      <span class="ttl">本轮执行</span>
+      <span class="sub">task 70 · ${total} 次调用 · 1 嵌套</span>
+      <span class="sp"></span>
+      <span class="dur">累计 42.6 s</span>
+      <span class="ex" data-go="tree">展开 ▸</span>
+    </div>
+    <div class="cb">
+      <div class="bar4">
+        <i class="d" style="width:${w(c.done)}"></i><i class="r" style="width:${w(c.run)}"></i>
+        <i class="p" style="width:${w(c.park)}"></i><i class="b" style="width:${w(c.bad)}"></i>
+      </div>
+      <div class="counts">
+        <span><i style="background:var(--ok)"></i>${c.done} 完成</span>
+        <span><i style="background:var(--text)"></i>${c.run} 运行</span>
+        <span><i style="background:#c77700"></i>${c.park} 等待</span>
+        <span><i style="background:var(--danger)"></i>${c.bad} 需处理</span>
+      </div>
+      <div class="snip">${esc(tail)}</div>
+      <div class="nest"><b>嵌套</b> ${NEST}</div>
+      <div class="chips"><span class="chip">tool_error</span></div>
+      <div class="cf"><span>最新输出按提交节奏长 · 失败原因带诊断码</span><span class="sp"></span>
+        <span>点卡片展开时间轴</span></div>
+    </div>
+  </div>`;
+}
+
+/* ── 时间轴（11）──────────────────────────────────────────────────────── */
+function treeCard(){
+  const items=CALLS.map((c,i)=>{
+    const bad=c.st==='bad';
+    return `<div class="item">
+      <div class="tm">${c.tm}</div>
+      <div class="dotw"><span class="dot" style="background:${TONE[c.st]}"></span></div>
+      <div class="plate ${bad?'bad':''}">
+        <div class="seal" style="background:${bad?'#d32f2f':'#1a1a1a'}">${SEAL[c.st]}</div>
+        <div class="main">
+          <div class="hd"><span class="cv">▸</span><span class="nm">${c.name.toUpperCase()}</span>
+            <span class="cid">chatmpl-tool-${(1000000+i*7919).toString(16)}</span></div>
+          <div class="args">${esc(c.args)}</div>
+          <div class="meta">${c.lines} 行 · ${c.bytes}${bad?' · 失败':''}</div>
+          <div class="out">${esc(c.out)}</div>
+          ${c.diag?`<div class="diag">[${c.diag}] ${esc(c.out)}</div>`:''}
+        </div>
+        <div class="ro">
+          <div><span>TASK</span><em>#${c.task}</em></div>
+          <div><span>CALL</span><em>c${i+1}</em></div>
+          <div><span>DUR</span><em>${c.dur}</em></div>
+          <div><span>BYTES</span><em>${c.bytes}</em></div>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+  return `<div class="tlbar"><span class="sq"></span><b>11a · 状态摘要卡</b>
+      <span>已展开为 11 的完整时间轴</span>
+      <span class="ex" data-go="summary">▾ 折叠成摘要卡</span></div>
+    <div class="tlhd"><b>RUN LOG · TOOL AXIS</b><span>/</span>session 139651<span>/</span>task 70
+      <span>/</span>${CALLS.length} 次调用<span>/</span>1 嵌套<span>/</span>now 12:38:20</div>
+    <div class="tlctx">左列 = 调用开始时刻（引擎 tasks[].startedAt），方点 = 状态；嵌套子调用在父铭牌钢架里带子刻度</div>
+    <div class="axis"><div class="line"></div>${items}</div>`;
+}
+
+/* ── 现状复刻：八张「工具输出」小卡 ─────────────────────────────────── */
+function oldCards(){
+  return CALLS.map(c=>`<div class="oldcard"><span class="d" style="background:${c.st==='bad'?'#d32f2f':'#079c50'}"></span>
+    <span class="n">工具输出</span><span class="s">${c.lines} 行 · ${c.bytes}</span>
+    <span class="cp">复制</span></div>`).join('');
+}
+
+function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+
+/* ── 骨架 ────────────────────────────────────────────────────────────── */
+function render(){
+  const showNav = width>=520;
+  const app=document.getElementById('app');
+  const round = scheme==='s0' ? oldCards() : (state==='summary'? summaryCard() : treeCard());
+  app.className='app '+scheme;
+  app.innerHTML=`
+    <div class="rail">
+      <i class="on"></i><i></i><i></i><i></i><i></i><i></i><div class="sp"></div><i></i>
+    </div>
+    <div class="list">
+      <div class="hd"><div class="sb">搜索会话</div></div>
+      <div class="rows">
+        <div class="row sel"><div class="t"><span class="n">test5</span><span class="tm">12:33</span></div>
+          <div class="p">EFF：调查「pi durable」官方版本与功能。我…</div></div>
+        <div class="row"><div class="t"><span class="n">a2-time-probe</span><span class="tm">12:17</span></div>
+          <div class="p">输出：ok</div></div>
+        <div class="row"><div class="t"><span class="n">test3</span><span class="tm">12:08</span></div>
+          <div class="p">EFF dmesg 查看 dmesg: read kernel bu…</div></div>
+        <div class="row"><div class="t"><span class="n">testA2</span><span class="tm">10:45</span></div>
+          <div class="p">是的，今天是星期三，2025年12月17日。</div></div>
+        <div class="row"><div class="t"><span class="n">probe-170</span><span class="tm">昨天</span></div>
+          <div class="p">2+2等于4。</div></div>
+      </div>
+    </div>
+    ${showNav?`<div class="nav">
+      <div class="hd">你问过的 按天 · 2 条</div>
+      <div class="sub">折叠归组 · 自动展开</div>
+      <div class="it sel"><span class="n">1</span><span>用工具运行 dmesg | tail -80，把…</span></div>
+      <div class="it"><span class="n">2</span><span>你看下现在 pi durable 官方是什…</span></div>
+    </div>`:''}
+    <div class="chat w${width}">
+      <div class="chd">
+        <span class="ti">test5</span><span class="me">smart-ass</span>
+        <span class="rt"><span class="b">分支</span><span class="b g">历史与目录</span></span>
+      </div>
+      <div class="body">
+        <div class="more">更早的 47 条 · 打开历史</div>
+        <div class="bwrap me"><div class="bubble">用工具运行 dmesg | tail -80，把原始输出原样给我</div></div>
+        ${round}
+        ${state==='summary'||scheme==='s0'?`<div class="bwrap"><div class="bubble">
+          <div class="h">结论</div>
+          <p>Pi Durable 官方最新版是 <b>1.8.0</b>，npm 的 <code>dist-tags.latest</code> 是 1.8.0，
+          <code>packages/durable/package.json</code> 是 1.8.0。</p>
+          <div class="code"><span class="cp">复制</span><code>npm install @earendil-works/pi-durable</code></div>
+        </div></div>`:''}
+      </div>
+    </div>`;
+}
+
+/* ── 交互 ────────────────────────────────────────────────────────────── */
+const WHY={
+  s0:'<b>现状复刻</b>：历史里一轮 8 次工具 → 8 张同构「工具输出」小卡，只有绿点 + 行数体积 + 复制。没有工具名、没有状态、没有轮次归属 —— A2 的卡在历史里不存在。',
+  sA:'<b>A 换行降级</b>：内容一条不删，只按宽度重排 —— 读数栏换成一行四格、卡头分行、正文折行。改动最小、信息最全；代价是窄的时候卡变高。',
+  sB:'<b>B 窄态精简</b>：宽格保持完整；≤520 起正文块与读数栏收起、每块可点开明细，每块压成一行半（状态方点 + 名字 + 时长，参数一行省略），点某块弹浮层看完整参数与输出。窄窗最好读，代价是多一次点击。',
+  sC:'<b>C 三档自适应</b>：≥560 完整 / 360–560 中档（读数栏换行、藏 CALL·BYTES） / &lt;360 紧凑档（每块一行半、点块就地展开输出）。同一套组件平顺过渡；代价是三档各写一遍、测试面最大。'
+};
+
+document.getElementById('schemes').onclick=e=>{
+  const b=e.target.closest('button'); if(!b) return;
+  [...e.currentTarget.children].forEach(x=>x.classList.toggle('on', x===b));
+  scheme=b.dataset.s; document.getElementById('why').innerHTML=WHY[scheme]; render();
+};
+document.getElementById('widths').onclick=e=>{
+  const b=e.target.closest('button'); if(!b) return;
+  [...e.currentTarget.children].forEach(x=>x.classList.toggle('on', x===b));
+  width=+b.dataset.w; render();
+};
+document.getElementById('states').onclick=e=>{
+  const b=e.target.closest('button'); if(!b) return;
+  [...e.currentTarget.children].forEach(x=>x.classList.toggle('on', x===b));
+  state=b.dataset.st; render();
+};
+document.getElementById('app').onclick=e=>{
+  const go=e.target.closest('[data-go]');
+  if(go){ state=go.dataset.go;
+    [...document.getElementById('states').children].forEach(x=>x.classList.toggle('on', x.dataset.st===state));
+    render(); return; }
+  const plate=e.target.closest('.item .plate');
+  if(!plate) return;
+  const item=plate.closest('.item');
+  if(scheme==='sB' && width<=520){ openSheet(+item.dataset.i); return; }
+  if(scheme==='sC' && width<=300){ item.classList.toggle('open'); }
+};
+document.getElementById('sheet').onclick=e=>{ if(e.target.id==='sheet') closeSheet(); };
+
+let itemIndex=0;
+function openSheet(i){
+  const c=CALLS[i]; const b=document.getElementById('sheetBox');
+  b.innerHTML=`<div class="hh"><span class="dot" style="width:7px;height:7px;border-radius:1px;background:${TONE[c.st]}"></span>
+      <span class="nm">${c.name.toUpperCase()}</span>
+      <span style="font:9px var(--mono);color:var(--muted)">${SEAL[c.st]} · ${c.dur}</span>
+      <span class="x" onclick="closeSheet()">关闭</span></div>
+    <div class="bd">
+      <div class="kv"><span>开始</span><div>${c.tm}</div>
+        <span>实参</span><div>${esc(c.args)}</div>
+        <span>TASK</span><div>#${c.task}</div>
+        <span>DUR</span><div>${c.dur}</div>
+        <span>BYTES</span><div>${c.bytes} · ${c.lines} 行</div></div>
+      <pre>${esc(c.out)}</pre>
+    </div>`;
+  document.getElementById('sheet').classList.add('on');
+}
+function closeSheet(){ document.getElementById('sheet').classList.remove('on'); }
+
+/* 给每个 item 标 index，供 B 的浮层用 */
+const _render=render;
+render=function(){ _render(); document.querySelectorAll('.item').forEach((el,i)=>el.dataset.i=i); };
+
+/* URL 参数：?s=sA&w=300&st=tree （截图/对照用） */
+(function(){
+  const q=new URLSearchParams(location.search);
+  if(q.get('s')) scheme=q.get('s');
+  if(q.get('w')) width=+q.get('w');
+  if(q.get('st')) state=q.get('st');
+  [...document.getElementById('schemes').children].forEach(b=>{ if(b.dataset){ b.classList.toggle('on', b.dataset.s===scheme); }});
+  [...document.getElementById('widths').children].forEach(b=>{ if(b.dataset){ b.classList.toggle('on', +b.dataset.w===width); }});
+  [...document.getElementById('states').children].forEach(b=>{ if(b.dataset){ b.classList.toggle('on', b.dataset.st===state); }});
+})();
+
+document.getElementById('why').innerHTML=WHY[scheme];
+render();
+</script>
+</body>
+</html>
