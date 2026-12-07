@@ -47,6 +47,7 @@ mod ext_batch;
 mod ext_batch_tests;
 mod export;
 mod fonts;
+mod graph_view;
 // Desk-A10（#89）：历史 / 目录 / 导出 / 搜索对新增 entry 类型的一致口径。
 mod history;
 // Desk-A6R3（#95）：上下文条目级管理（挑选态 · 请求装配 · 回执口径）。

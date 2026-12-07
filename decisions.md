@@ -4660,3 +4660,91 @@ assistant 那条一帧都不发。旧 reducer 在 `message_update` 上找不到�
 **反悔点**：① 如果用户抱怨「展开之后聊天区太长、找不到最新一轮」，先加一条「回到底部」
 （`scroll_to_bottom` 已有），不要恢复抽屉。② 如果真遇到上千行卡顿，先做 `nav_rows`
 窗口化（`decisions.md` Desk#100 反悔点 ③ 同一条），再把 `PAGE` 调大。
+
+## 2026-12-07 · 分叉三件套：可编辑名字 + 分支来源链 + Obsidian Graph View 路线图
+
+**背景**：用户报「分叉确认弹窗不给自定义名字」。查下来是 2026-11-18 的有意决定
+（`ForkPoint::name()` 注释「不做名字输入框，先删后加」），但用户看完 demo 后拍板反转，
+并把路线图弹窗从 pelegit 泳道（demo/fork-lineage）换成 **Obsidian Graph View 风格**
+（demo/fork-graph/preview.html，用户原话「03 就是现在这套」）。
+
+**选了什么**（三件套，互不重叠）：
+1. **分叉弹窗名字可编辑**（`app.rs` `ForkPoint` 带 `name`，复用 `rename_input` 那份
+   `InputState`，打开时填默认名）。引擎 `POST /v1/sessions/:id/fork` 的 `name` 本来就收
+   （`client.rs::fork`），零协议改动。反转 2026-11-18「名字不做输入框」。
+2. **分支树来源链**（`branches.rs` `tree_row`）：从「↳ 从直接父分叉」改成整条链
+   「↳ 分叉自 A ← B ← C」，直接父用强调色、祖先 muted。链由 `parent` 指针上溯拼，
+   改名不断链（引擎侧名字会变，客户端只认 id）。
+3. **路线图弹窗 = Obsidian Graph View**（新模块 `graph_view.rs`）：
+   - 力导向物理布局（节点斥力 + 边弹簧 + 向心引力，常数照 demo），打开跑 420 tick 稳定；
+   - 节点大小 = 后代条数；边 = `parent` 指针；
+   - 按一级分叉家族着色（主线灰、每家族一色，固定 5 色板）；
+   - hover / 点选亮起邻域、其余压暗（Obsidian local graph 手感）；
+   - 拖节点重排（带 reheat）、拖空白平移、滚轮缩放；
+   - 画布是**自带的深色舞台**（`#191a1e` / 深色主题 `#0f1013`），不跟主题 palette ——
+     图谱这类「画布」跟 Obsidian 一样固定深底，节点色板也因此固定；
+   - 范围 = 分支视图根的那棵家族（按钮挂在分支视图头部「⑂ 路线图」）。
+
+**为什么不是 pelegit 泳道**：十套图型 demo（`demo/fork-lineage-graphs/`）都试过，
+用户不满意弹窗路线图的形态；Graph View 的力导向 + 邻域高亮最贴近「这族从 test5 长出来
+的形状」这个直觉。泳道那套（`demo/fork-lineage/`）留档不落地。
+
+**代价**：① 力导向是 O(n²) 斥力 —— 家族上百条会话前无所谓，上了先换 Barnes-Hut 或
+固定布局；② 画布坐标靠 `window.window_bounds()` 推算弹窗几何（弹窗是定死的相对
+尺寸），窗口 resize 那一帧才修正，不是测量值；③ SVG 单色渲染（`paint_svg` 是 alpha
+蒙版），所以边一层 SVG、每个家族一层 SVG，标签用 div 叠上去（中文走 gpui 字体不走
+usvg）；④ 分叉名字输入框与「重命名」共用同一份 `InputState` —— 两个弹层不会同时开，
+但真撞上了后开者覆盖先开者。
+
+**反悔点**：① 家族 > 100 条会话时力导向卡，先换布局算法再换数据结构；② 用户若嫌
+「拖节点重排」多余，去掉 drag、只留平移缩放；③ 画布若要做浅色主题版，加
+`theme.toml` 开关再动，别硬凑 palette。
+
+## 2026-12-07 · 路线图重做成「共用件 + 画布」，不再手写物理 / 不走 SVG
+
+**背景**：Graph View 首版在真机上点开「看着没反应」。查下来三条病根全在同一层：
+① SVG 裸片段没包 `<svg>` 根（`paint_svg` 要整份文档）；② 弹窗外套了个普通 div，
+`.absolute()` 子元素相对那个零尺寸盒子解析 → 画到窗口外；③ 罩子和弹窗是兄弟，
+点击冒泡到遮罩（`坑.md` 61）→ 点什么都关窗。更根本的是这一层一开始就绕了三个弯：
+`paint_svg` 的单色蒙版（整张图染色、不能带变换）、标签用 div 单摆（各走各的坐标）、
+物理是自己 hand-roll 的 40 行。
+
+**选了什么**（用户拍板「采纳建议，按这个方向做」）：
+
+1. **物理换 `fdg-sim` 0.9**（d3-force-3d 的 Rust 移植：Handy / Fruchterman-Reingold
+   两套力、dt 驱动、自带走查）。删掉手写的斥力/弹簧/引力。
+   **为什么不是 `forceatlas2`**：它 0.8 / 0.7 / 0.6 / 0.4 / 0.3 全版本带
+   `#![feature(trait_alias)]` —— nightly-only，本项目钉 stable。核过 Cargo.toml
+   （edition 2024）也核过源码第一行，不是猜的。
+2. **画布换 GPUI 自己的 `canvas` + `paint_path`**（`board.rs` 里同一个写法，含
+   「paint_path 吃绝对坐标、要加 bounds.origin」那条坑）。连线、圆点、hover 光环
+   都在**同一次 paint** 里画，pan/zoom 一起套 —— 不再有「SVG 不动、标签乱动」。
+   标签仍用 div（中文走 gpui 字体，不走 usvg），坐标跟圆点同一套 `to_screen`。
+3. **图结构 / 家族归属 / 后代码数**保持 `collect_data`（`parent` 指针上溯）；
+   没有引入 `petgraph` —— `fdg-sim` 顺带重导出 `petgraph` 当它的图结构，够了。
+4. **确定性种子**：`fdg-sim` 的 `reset_node_placement` 抽随机数，每次打开都不一样
+   （单测也没法复现）。改成**自己按圆周摆位**（radius 跟条数走），再跑物理。
+5. **自适应视口 `fit()`**：物理跑完的摊开尺寸跟画布无关（实测 13 节点摊到 2600 宽，
+   画布才 880），不装一下就只看见边角一两个点。渲染那一帧拿到画布尺寸后，
+   算包围盒、居中、缩放到刚好放得下（留 40px）。
+6. **点击全部 `stop_propagation`**：弹窗本体 + 四个按钮 + 画布四路监听都 stop 一次
+   （`坑.md` 61 的同一道门）。
+
+**为什么这些是「共用件」而不是自己造**：跟 Juggl 的分层学 ——
+Juggl = cytoscape（数据+画+交互）+ cola/d3-force/cose/dagre/avsdf（**可换的布局引擎**）
++ svelte（壳）。我们对应的是：`fdg-sim`（布局引擎）+ `panic`（图结构）+
+GPUI `canvas`（画）+ `graph_view.rs`（壳：配色、交互、图例）。壳只写一层。
+
+**代价 / 已知边界**：
+- `fdg-sim` 拖入 glam / petgraph 0.6 / hashlink / quad-rand 四个传递依赖
+  （都是纯 Rust、无 C）。编译时间 +1 个 crate。
+- 物理是**每帧同步跑**（打开跑 260 帧、拖动每事件 2 帧），不做后台线程 ——
+  家族上百条会话之前无所谓，上了要先挪到 tokio 任务里（`decisions.md` 2026-11-19
+  反悔点 ① 的同一条）。
+- 缩放是**画坐标**不是放大像素：字号用 `10.5 * zoom` 跟着变（div 标签），
+  极端 zoom 下字会有舍入差 —— 可接受，不为此上 `paint_glyph`。
+
+**反悔点**：① 若家族 > 200 条，先把物理挪后台 + 加 `fit` 的 `needs_fit` 节流，
+不要退回手写物理；② 若要「确定性的分层布局」（按时间/层级排），换 `layout-rs`
+（dot/sfdp 的 Rust 移植）当第二个布局后端，壳不动；③ 若要 GPU 加速，先问
+「GPUI 的 painter 够不够」，别绕过框架自建 wgpu 管线。

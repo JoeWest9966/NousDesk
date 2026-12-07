@@ -32,6 +32,11 @@ smol = "2"
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 # 只用来把 epoch ms 转成本地时间（列表右上角那格）。别拿它做业务。
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# 路线图的物理引擎（2026-12-07 决策）：力导向共用件，不再手写斥力/弹簧/引力。
+# 原选 `forceatlas2`，但它全版本带 `#![feature(trait_alias)]` —— nightly-only，
+# 而本项目钉 stable。改吃 `fdg-sim`（d3-force-3d 的 Rust 移植：Handy / Fruchterman-
+# Reingold 两套力、dt 驱动、自带走查与命中查询），它顺带重导出 `petgraph` 当图结构。
+fdg-sim = "0.9" 
 
 # cargo-packager 的元数据：出 Windows 安装包用（见 .github/workflows/windows.yml）。
 [package.metadata.packager]
