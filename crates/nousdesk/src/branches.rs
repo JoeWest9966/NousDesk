@@ -341,7 +341,7 @@ impl Desktop {
                     .child(direct),
             )
             .when(time.is_some(), |el| {
-                el.child(format!(" · {}", time.expect("刚查过"))))
+                el.child(format!(" · {}", time.expect("刚查过")))
             });
         div()
             .flex()
