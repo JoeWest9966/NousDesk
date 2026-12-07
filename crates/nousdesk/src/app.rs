@@ -8013,7 +8013,6 @@ impl Desktop {
         // Desk fork：这条是分支会话 → 先把「分叉自谁 / 到第几条」和继承段画出来，
         // 再画本分支自己的。继承段只读、不进 `self.entries`（不参与分页与排除投影）。
         if let Some(inherited) = self.inherited.clone() {
-            main_rows.push(self.inherited_bar(&inherited));
             main_rows.extend(self.nav_rows(&inherited.entries, true, false, m.w, cx));
             main_rows.push(fork_divider(inherited.at));
         }
@@ -8088,10 +8087,20 @@ impl Desktop {
                             .text_color(rgb(t().p.muted))
                             .child(if self.nav.drawer_open {
                                 "目录指向抽屉里的全量历史".to_string()
-                            } else if short {
-                                format!("主视图最近 {} 条", self.entries.len() - from)
                             } else {
-                                format!("已展开 {} 条", self.entries.len() - from)
+                                // 继承段（父会话到分叉点为止）也算「看的这些条」，
+                                // 否则分支会话自己 0 条时会写「最近 0 条」。
+                                let inherited = self
+                                    .inherited
+                                    .as_ref()
+                                    .map(|inh| inh.entries.len())
+                                    .unwrap_or(0);
+                                let shown = self.entries.len() - from + inherited;
+                                if short {
+                                    format!("主视图最近 {shown} 条")
+                                } else {
+                                    format!("已展开 {shown} 条")
+                                }
                             })
                     }))
                     .child(div().flex_1())
@@ -8149,6 +8158,13 @@ impl Desktop {
             .children(
                 crate::link_bar::bar(&self.link, self.link_flash.is_some())
                     .map(|bar| crate::link_bar::render(bar, cx)),
+            )
+            // Desk fork：分支会话顶上常驻「分叉自 …」——它是上下文，不是内容，
+            // 放滚动区里会被几百条历史埋掉（真机第一次验就是这样）。
+            .children(
+                self.inherited
+                    .as_ref()
+                    .map(|inherited| self.inherited_bar(inherited)),
             )
             .child(
                 div()
