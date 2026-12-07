@@ -130,11 +130,13 @@ fn is_local_host(host: &str) -> bool {
 ///
 /// IPv6 字面量要按 `]` 找端口：`[::1]` 不带端口时，按最后一个 `:` 切会把主机名切成 `[`。
 fn authority(host: &str) -> Option<(String, Option<String>)> {
+    let host = host.trim();
+    // 先剥 scheme 再去尾斜杠：反过来的话 `http://` 会被削成 `http:`，让它冒充主机名。
     let rest = host
-        .trim_end_matches('/')
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(host);
+        .strip_prefix("https://")
+        .or_else(|| host.strip_prefix("http://"))
+        .unwrap_or(host)
+        .trim_end_matches('/');
     let authority = rest.split('/').next().unwrap_or(rest);
     if authority.is_empty() {
         return None;
@@ -339,7 +341,7 @@ pub(crate) fn check_host(raw: &str) -> Result<String, String> {
     if host.is_empty() {
         return Err("地址不能空着".to_string());
     }
-    let (scheme, _rest) = host
+    let (scheme, _) = host
         .split_once("://")
         .ok_or_else(|| "地址要带 http:// 或 https://".to_string())?;
     if !matches!(scheme, "http" | "https") {
