@@ -762,7 +762,7 @@ pub struct Desktop {
     /// `decisions.md` Desk-A2 判据 6），所以这里只记「我自己关掉的那些」，
     /// 不存一份「每张卡开没开」的镜像（那会跟状态变化打架）。
     closed_tools: std::collections::HashSet<String>,
-    /// 这一轮的工具时间线展开了没有（`false` = 05 式聚合卡，`true` = 11 式时间轴）。
+    /// 这一轮的工具时间线展开了没有（`false` = 11a 式状态摘要卡，`true` = 11 式时间轴）。
     /// 纯界面状态：换会话 / 开新一轮就收回折叠态（一轮一张卡）。
     tools_tree_open: bool,
     /// 正在生成的这一轮里调过的工具。只有实时流里有名字（历史里的 `pi.tool-result`
@@ -9733,7 +9733,7 @@ impl Desktop {
             .filter(|e| entry_visible(e) && !(with_round && self.timeline_owns(e)))
             .map(|e| self.bubble(e, cx).into_any_element())
             .collect();
-        // Desk-A2（#81）：这一轮的工具收成**一张**（折叠 = 05 式聚合卡，
+        // Desk-A2（#81）：这一轮的工具收成**一张**（折叠 = 11a 式状态摘要卡，
         // 展开 = 11 式时间轴）。起先是一卡一画、嵌套跳过 —— 现在叙事归时间线：
         // 名字 / 状态 / 耗时 / 嵌套 / 诊断都从 `live.rs` 的 `ToolRun` 读，
         // 结果 entry 的正文由时间线卡片自己接管（见 `timeline_owns`）。
@@ -11008,7 +11008,7 @@ impl Desktop {
             .into_any_element()
     }
 
-    // ── Desk-A2（#81）：工具时间线（demo 方案 12：05 聚合卡 ↔ 11 时间轴）──
+    // ── Desk-A2（#81）：工具时间线（v4 demo 方案 11a：状态摘要卡 ↔ 11 时间轴）──
     //
     // 语义归 `live.rs` 的 `ToolRun`（durable callId、set/append 分家、快照冻结），
     // 口径归 `tool_ui`（纯函数：状态 → 类别 / 耗时 / park 说法 / 父子分组），
@@ -11085,29 +11085,104 @@ impl Desktop {
         }
     }
 
-    /// 折叠态 = 方案 05 的聚合卡：一张卡说完「跑了几次、几条坏、谁在等」。
+    /// 折叠态 = v4 demo 方案 **11a「状态摘要卡」**：一张卡说完「跑到哪了、最新输出、
+    /// 谁嵌套在谁下、哪几条坏了」—— 分段条 + 计数 + 最新输出 + 嵌套面包屑 + 失败码。
+    /// 点整张卡（或「展开 ▸」）回到方案 11 的时间轴（同一份 `live_tools`，不另算状态）。
     fn tools_aggregate(&self, cx: &mut Context<Self>) -> AnyElement {
         let account = crate::tool_ui::summary(&self.live_tools);
         let groups = crate::tool_ui::groups(&self.live_tools);
-        let mut chips: Vec<AnyElement> = Vec::new();
-        for group in &groups {
-            chips.push(self.tool_chip(group.run, false));
-            for kid in &group.kids {
-                chips.push(self.tool_chip(kid, true));
-            }
-        }
-        let notes: Vec<AnyElement> = self
+
+        // task 号：本轮第一个顶层调用所在的任务（没有就 `—`，不编）。
+        let task_text = groups
+            .first()
+            .and_then(|g| g.run.task_id)
+            .map(|id| format!("task {id}"))
+            .unwrap_or_else(|| "task —".into());
+        // 累计耗时：各调用 duration 之和（引擎不给本轮开始时刻，不编墙钟）。
+        let total_ms: u64 = self
             .live_tools
             .iter()
-            .filter_map(crate::tool_ui::park_note)
-            .map(|note| {
-                div()
-                    .text_size(t().fs(10.))
-                    .text_color(rgb(t().p.warn))
-                    .child(note)
-                    .into_any_element()
+            .filter_map(|run| crate::tool_ui::duration_ms(run, self.tool_fact(run).as_ref()))
+            .sum();
+        let dur_text = crate::tool_ui::dur_text((total_ms > 0).then_some(total_ms));
+
+        // 最新输出 snippet：优先「正在跑」的那个的增量输出；没有就取最近有输出的；
+        // 都没有 → 最近一条结果 entry 的正文兜底（快工具没有「正在长」的过程，不造假）。
+        let snippet: Option<String> = self
+            .live_tools
+            .iter()
+            .rev()
+            .find(|run| {
+                !run.output.is_empty()
+                    && matches!(
+                        crate::tool_ui::ToolState::of(run).tone(),
+                        crate::tool_ui::Tone::Run
+                    )
+            })
+            .or_else(|| {
+                self.live_tools
+                    .iter()
+                    .rev()
+                    .find(|run| !run.output.is_empty())
+            })
+            .map(|run| run.output.clone())
+            .or_else(|| {
+                self.entries.iter().rev().find_map(|entry| {
+                    let fact = crate::history::tool_fact(entry)?;
+                    let hit = self
+                        .live_tools
+                        .iter()
+                        .any(|run| run.id == fact.call_id.as_deref().unwrap_or("\u{0}"));
+                    hit.then(|| entry.text.clone().unwrap_or_default())
+                })
+            })
+            .map(|text| {
+                // 只留尾部：snippet 是「现在长到哪」，不是完整输出（完整在时间轴铭牌里）。
+                let n = text.chars().count();
+                if n > 240 {
+                    text.chars().skip(n - 240).collect()
+                } else {
+                    text
+                }
+            });
+
+        // 嵌套面包屑：`script ▸ search ✓ 3.0s · read ▸ 8s · 结果不进顶层`。
+        let nestlines: Vec<String> = groups
+            .iter()
+            .filter(|g| !g.kids.is_empty())
+            .map(|g| {
+                let kids = g
+                    .kids
+                    .iter()
+                    .map(|kid| {
+                        let glyph = match crate::tool_ui::ToolState::of(kid).tone() {
+                            crate::tool_ui::Tone::Done => "✓",
+                            crate::tool_ui::Tone::Run => "▸",
+                            crate::tool_ui::Tone::Park => "⏸",
+                            crate::tool_ui::Tone::Bad => "✕",
+                            crate::tool_ui::Tone::Other => "·",
+                        };
+                        let dur =
+                            crate::tool_ui::duration_ms(kid, self.tool_fact(kid).as_ref())
+                                .map(|ms| format!(" {}", crate::tool_ui::dur_text(Some(ms))))
+                                .unwrap_or_default();
+                        format!("{} {}{}", kid.name, glyph, dur)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                format!("{} ▸ {} · 结果不进顶层", g.run.name, kids)
             })
             .collect();
+
+        // 失败码 chips：本轮所有调用的诊断码，去重保序。
+        let mut fail_codes: Vec<String> = Vec::new();
+        for run in &self.live_tools {
+            if let Some(code) = crate::tool_ui::diag_code(run)
+                && !fail_codes.contains(&code)
+            {
+                fail_codes.push(code);
+            }
+        }
         let segments: Vec<AnyElement> = [
             (crate::tool_ui::Tone::Done, ""),
             (crate::tool_ui::Tone::Run, ""),
@@ -11154,7 +11229,18 @@ impl Desktop {
             .shadow(vec![
                 BoxShadow::new(t().d(0.), t().d(1.), hsla(0., 0., 0., 0.04)).blur_radius(t().d(4.)),
             ])
-            // ── 卡头：本轮执行 · 几次调用 · 几个嵌套 · [展开全部调用 ›] ──
+            // 点整张卡回时间轴（demo 11a 的 `vcard.clickable`），按钮是同一件事的显式入口。
+            .id(ElementId::Name("tools-card".into()))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                this.tools_tree_open = true;
+                log::info!(
+                    "工具时间线 -> 展开（点摘要卡，{} 次调用）",
+                    this.live_tools.len()
+                );
+                cx.notify();
+            }))
+            // ── 卡头：本轮执行 · task · 几次调用 · 几个嵌套 · 累计 · [展开 ▸] ──
             .child(
                 div()
                     .flex()
@@ -11174,15 +11260,23 @@ impl Desktop {
                             .text_size(t().fs(9.5))
                             .text_color(rgb(t().p.faint))
                             .child(format!(
-                                "{} 次调用 · {} 嵌套",
-                                account.total, account.nested
+                                "{} · {} 次调用 · {} 嵌套",
+                                task_text, account.total, account.nested
                             )),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(crate::board_art::mono())
+                            .text_size(t().fs(9.))
+                            .text_color(rgb(t().p.text))
+                            .child(format!("累计 {dur_text}")),
                     )
                     .child(
                         div()
                             .id(ElementId::Name("tools-expand".into()))
                             .flex_none()
-                            .ml_auto()
                             .px(t().d(4.))
                             .py(t().d(2.))
                             .rounded(t().r(4.))
@@ -11198,7 +11292,7 @@ impl Desktop {
                                 );
                                 cx.notify();
                             }))
-                            .child("展开全部调用 ›"),
+                            .child("展开 ▸"),
                     ),
             )
             // ── 分段条：完成/运行/等待/需处理 各占几成 ──
@@ -11241,61 +11335,72 @@ impl Desktop {
                         "需处理",
                     )),
             )
-            // ── 调用 chip（父在前，嵌套带虚线框） ──
-            .child(
+            // ── 最新输出：现在长到哪（demo 11a 的 snippet，尾部 + 光标）──
+            .children(snippet.map(|text| {
                 div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(t().d(5.))
                     .mt(t().d(9.))
-                    .children(chips),
-            )
-            // ── 还在 park 的调用：谁在等什么，一眼可见 ──
-            .when(!notes.is_empty(), |el| {
+                    .px(t().d(7.))
+                    .py(t().d(5.))
+                    .h(t().d(52.))
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(rgb(t().p.line_soft))
+                    .bg(rgb(t().p.code_bg))
+                    .font_family(crate::board_art::mono())
+                    .text_size(t().fs(9.5))
+                    .text_color(rgb(t().p.text_2))
+                    .child(format!("{text}▌"))
+                    .into_any_element()
+            }))
+            // ── 嵌套面包屑：script ▸ search ✓ 3.0s · read ▸ 8s ──
+            .children(nestlines.iter().map(|line| {
+                div()
+                    .mt(t().d(6.))
+                    .font_family(crate::board_art::mono())
+                    .text_size(t().fs(8.5))
+                    .text_color(rgb(t().p.muted))
+                    .child(line.clone())
+                    .into_any_element()
+            }))
+            // ── 失败码 chips：哪种坏，带码一眼看出 ──
+            .when(!fail_codes.is_empty(), |el| {
                 el.child(
                     div()
                         .flex()
                         .flex_wrap()
-                        .gap(t().d(12.))
-                        .mt(t().d(9.))
-                        .children(notes),
+                        .gap(t().d(4.))
+                        .mt(t().d(6.))
+                        .children(fail_codes.iter().map(|code| {
+                            div()
+                                .flex_none()
+                                .px(t().d(4.))
+                                .py(t().d(1.))
+                                .border_1()
+                                .border_color(rgb(t().p.danger))
+                                .font_family(crate::board_art::mono())
+                                .text_size(t().fs(8.))
+                                .text_color(rgb(t().p.danger_fg))
+                                .child(code.clone())
+                                .into_any_element()
+                        })),
                 )
             })
-            .into_any_element()
-    }
-
-    /// 聚合卡上的一个调用 chip。失败的给诊断码（哪种坏一眼看出），其余给耗时。
-    fn tool_chip(&self, run: &crate::live::ToolRun, nested: bool) -> AnyElement {
-        let fact = self.tool_fact(run);
-        let state = crate::tool_ui::ToolState::of(run);
-        let tone = state.tone();
-        let bad = matches!(tone, crate::tool_ui::Tone::Bad);
-        div()
-            .flex()
-            .items_center()
-            .gap(t().d(4.))
-            .px(t().d(7.))
-            .py(t().d(2.))
-            .rounded(t().r(99.))
-            .border_1()
-            .border_color(rgb(if bad { t().p.danger } else { t().p.line }))
-            .bg(rgb(if bad { t().p.danger_soft } else { t().p.panel }))
-            .text_size(t().fs(if nested { 9.5 } else { 10. }))
-            .text_color(rgb(if bad { t().p.danger_fg } else { t().p.text_2 }))
+            // ── 卡脚：这张卡是什么、怎么展开 ──
             .child(
                 div()
-                    .flex_none()
-                    .size(t().d(5.))
-                    .rounded(t().r(3.))
-                    .bg(rgb(tool_tone_color(tone))),
-            )
-            .child(format!("{}{}", if nested { "↳ " } else { "" }, run.name))
-            .child(
-                div()
-                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(t().d(8.))
+                    .mt(t().d(8.))
+                    .pt(t().d(5.))
+                    .border_t_1()
+                    .border_color(rgb(t().p.line_soft))
                     .font_family(crate::board_art::mono())
-                    .text_color(rgb(t().p.faint))
-                    .child(crate::tool_ui::chip_suffix(run, fact.as_ref())),
+                    .text_size(t().fs(8.5))
+                    .text_color(rgb(t().p.muted))
+                    .child("最新输出按提交节奏长 · 失败原因带诊断码")
+                    .child(div().flex_1())
+                    .child("点卡片展开时间轴"),
             )
             .into_any_element()
     }
@@ -11354,7 +11459,7 @@ impl Desktop {
             .px(t().d(18.))
             .pt(t().d(12.))
             .pb(t().d(24.))
-            // ── 顶栏：这是 05 卡展开的样子，原路收回 ──
+            // ── 顶栏：这是 11a 摘要卡展开的样子，原路收回 ──
             .child(
                 div()
                     .flex()
@@ -11375,13 +11480,13 @@ impl Desktop {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_size(t().fs(9.))
                             .text_color(rgb(t().p.text))
-                            .child("05 聚合卡"),
+                            .child("11a · 状态摘要卡"),
                     )
                     .child(
                         div()
                             .flex_none()
                             .text_color(rgb(t().p.muted))
-                            .child("已展开为完整时间轴"),
+                            .child("已展开为 11 的完整时间轴"),
                     )
                     .child(
                         div()
@@ -11398,10 +11503,10 @@ impl Desktop {
                             .hover(|el| el.bg(rgb(t().p.panel_alt)))
                             .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
                                 this.tools_tree_open = false;
-                                log::info!("工具时间线 -> 折叠成聚合卡");
+                                log::info!("工具时间线 -> 折叠成摘要卡");
                                 cx.notify();
                             }))
-                            .child("▾ 折叠成聚合卡"),
+                            .child("▾ 折叠成摘要卡"),
                     ),
             )
             // ── 台账抬头（跟 demo 的 RUN LOG 同一行） ──
@@ -11434,9 +11539,23 @@ impl Desktop {
                             .unwrap_or_else(|| "—".into())
                     ))
                     .child("·")
+                    .child(format!(
+                        "task {}",
+                        groups
+                            .first()
+                            .and_then(|g| g.run.task_id)
+                            .map(|id| id.to_string())
+                            .unwrap_or_else(|| "—".into())
+                    ))
+                    .child("·")
                     .child(format!("{} 次调用", account.total))
                     .child("·")
-                    .child(format!("{} 嵌套", account.nested)),
+                    .child(format!("{} 嵌套", account.nested))
+                    .child("·")
+                    .child(format!(
+                        "now {}",
+                        chrono::Local::now().format("%H:%M:%S")
+                    )),
             )
             .child(
                 div()
