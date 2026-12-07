@@ -246,9 +246,24 @@ pub struct ReadReceipt {
 pub struct Forked {
     pub id: i64,
     /// 在父会话的哪条 entry 上分的叉。
+    ///
+    /// 引擎回的是数字（`at: 139797`），但老库里也有把 id 存成字符串的旁路，所以按
+    /// [`serde_json::Value`] 收着；要数字用 [`Forked::at_id`]，**别在这里 panic**。
     pub at: Option<serde_json::Value>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
+}
+
+impl Forked {
+    /// 分叉点那条 entry 的 id。数字直接取，字符串里的数字也认；
+    /// 别的形状（`null` / 对象）一律 `None` —— 那是「引擎没给分叉点」，不是 0。
+    pub fn at_id(&self) -> Option<i64> {
+        match self.at.as_ref()? {
+            serde_json::Value::Number(n) => n.as_i64(),
+            serde_json::Value::String(s) => s.parse().ok(),
+            _ => None,
+        }
+    }
 }
 
 /// `GET /v1/device`。

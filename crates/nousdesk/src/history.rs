@@ -587,6 +587,24 @@ pub fn tool_arguments(entries: &[Entry]) -> std::collections::HashMap<String, se
     out
 }
 
+/// Desk fork：这条会话从父会话分出来的话，**继承段** = 父会话里 `id <= at` 的 entry
+/// （含分叉点这条，实测引擎 `entryId:139797 → at:139797`）。
+///
+/// 引擎 0.1.50 的 `GET /v1/sessions/:id/entries` 与首帧快照的 `entries[]` 都**不返回**
+/// 子会话的父链历史（只存 `parent:{id, at}`，不复制 entry），所以这一段由客户端
+/// 拉父会话再截断 —— 不编造、不把父会话的 entry 写回本地（`decisions.md` 2026-12-17）。
+///
+/// 入参 = 引擎给的那份**新的在前**，出口翻成**老的在前**（跟 `entries` 同一个方向）。
+pub fn inherited_upto(entries: &[Entry], at: i64) -> Vec<Entry> {
+    let mut kept: Vec<Entry> = entries
+        .iter()
+        .filter(|entry| entry.id.as_i64().is_some_and(|id| id <= at))
+        .cloned()
+        .collect();
+    kept.sort_by_key(|entry| entry.id.as_i64().unwrap_or(i64::MIN));
+    kept
+}
+
 /// Desk-A2（#81）：把历史切成「轮」，每轮带上它的工具调用。
 ///
 /// 一轮 = 一条 `pi.user` 起到下一条 `pi.user` 之前（engine 的对话形状）。
@@ -678,6 +696,26 @@ mod tests {
                 }]),
             )]),
         }
+    }
+
+    /// Desk fork：继承段截到分叉点（含它），出口翻成老的在前。
+    ///
+    /// 引擎给的是**新的在前**（`/v1/sessions/:id/entries` 的顺序），这里判据是
+    /// 「`id <= at` 的都在、`> at` 的一条都不在、顺序跟 `entries` 一致」。
+    #[test]
+    fn 继承段截到分叉点且老的在前() {
+        let items = vec![
+            e(json!(105), "pi.assistant", "更晚的"),
+            e(json!(104), "pi.tool-result", "分叉点这条"),
+            e(json!(101), "pi.user", "更早的"),
+        ];
+        let kept = inherited_upto(&items, 104);
+        assert_eq!(
+            kept.iter().map(|x| x.id.as_i64().unwrap()).collect::<Vec<_>>(),
+            vec![101, 104],
+            "含分叉点、不含它之后的，且翻成老的在前"
+        );
+        assert!(inherited_upto(&items, 0).is_empty(), "at 之前没东西就是空");
     }
 
     /// 一条被排除的目标：`contextExcluded: true` + 决定它的审计 id（引擎投影形状）。

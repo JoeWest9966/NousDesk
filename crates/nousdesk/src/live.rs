@@ -1566,7 +1566,9 @@ pub fn history_runs(entries: &[nous_engine::types::Entry]) -> Vec<ToolRun> {
             }),
             details: None,
             diagnostics: Vec::new(),
-            entry: None,
+            // Desk fork：反推出来的这一份也要知道「自己是哪条结果 entry」——
+            // 分叉点就是它（`tool_fork_chip` 靠这个值决定有没有入口）。
+            entry: entry.id.as_i64(),
             started_at,
             seen_at: None,
             unoffered: false,

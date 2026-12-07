@@ -835,6 +835,13 @@ impl EngineClient {
     }
 
     /// 从这条会话分叉一条新的。`entry_id` 为 `None` = 从最后一条分叉。
+    ///
+    /// **body 的键是 `entryId`（驼峰）**，`wire.md`「POST /v1/sessions/:id/fork」写的就是它。
+    /// 2026-12-17 之前这里发的是 `entry_id`，引擎当作没给 → 每次都从最后一条分叉
+    /// （`at` 永远等于最新 entry），「从这条开分支」整条链路等于不存在。
+    ///
+    /// 语义：新会话可见的 entry 是 **`id <= at`**（含分叉点这条）；引擎不复制 entry，
+    /// 只写 `parent: {conversationId, at}`。会话正忙 → 409（引擎原话照传）。
     pub async fn fork(
         &self,
         id: i64,
@@ -843,7 +850,7 @@ impl EngineClient {
     ) -> Result<Forked, EngineError> {
         #[derive(Serialize)]
         struct Body<'a> {
-            #[serde(skip_serializing_if = "Option::is_none")]
+            #[serde(rename = "entryId", skip_serializing_if = "Option::is_none")]
             entry_id: Option<i64>,
             #[serde(skip_serializing_if = "Option::is_none")]
             name: Option<&'a str>,
