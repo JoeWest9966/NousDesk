@@ -143,6 +143,7 @@ html,body{margin:0;background:#f2f3f5;color:var(--text);font:13px/1.55 var(--san
      padding:9px 12px;font:9.5px/1.6 var(--mono);color:var(--text-2);white-space:pre-wrap;
      word-break:break-all}
 .out .ln{color:var(--faint);user-select:none;padding-right:8px}
+.out.ctx{font-family:var(--sans);font-size:11px;line-height:1.7;color:var(--text-2)}
 .sibs{margin:0 14px 16px;border:1px solid var(--line-soft);border-radius:6px;overflow:hidden}
 .sibs .row2{display:flex;align-items:center;gap:8px;padding:5px 9px;border-bottom:1px solid var(--line-soft);
             font:9.5px var(--mono);color:var(--text-2)}
@@ -226,7 +227,7 @@ body.s3 .sb .pct{right:22px;background:var(--accent-fg);border-radius:999px}
     <b>问题 2</b>：浮层里输出几百行，原生滚动条又细又滑。
     <b>S1</b> 墨线：平时 2px 轨道，hover 滑块 4→7px，带百分比；
     <b>S2</b> 刻度：轨道是 7px 一格的仪表刻度，方块滑块；
-    <b>S3</b> 胶囊：绿色胶囊 + 外发光，拖动时「呼吸」。
+    <b>S3</b> 胶囊：绿色胶囊 + 外发光，拖动时「呼吸」。<br>想玩滚动条：点 <b>4.9 KB · 365 ms</b> 那条（12:29:48，真实 Bing 页面输出，折行后两三百行）。
   </div>
 </div>
 
@@ -273,50 +274,16 @@ const RUNS = [
  {
   "seal": "BASH",
   "name": "bash",
-  "res": "exit 0 · 10 行",
-  "bytes": "528 B",
-  "dur": "383 ms",
-  "tm": "12:29:52",
-  "call": "af221f80f059",
-  "args": "curl -sL --max-time 15 \"https://www.bing.com/search?q=%22pi+durable%22+site%3Api.network\" | grep -oP '<h2[^>]*>.*?<\/h2>' | sed 's/<[^>]*>//g' | head -20",
-  "out": "Pi Durable：让 Agent 在中断后继续工作\nPi Durable: Guides, Videos &amp; Recovery Demo\npi/packages/durable at main &#183; earendil-works/pi &#183; GitHub\npi-durable-book/README.md at main &#183; robotbird/pi-durable-book\nPi Durable | Earendil\n从 Pi 到 Pi Durable：极简 Agent Harness，如何让智能体 ...\nPi Durable | Pi Coding Agent 学习蓝皮书\nPi 1.0 正式发布：原生 MCP + Pi Durable，终端编程代理的 ...\npi-durable-subagents &#183; Packages &#183; Pi\npi-durable-bot &#183; Packages &#183; Pi\n",
-  "bad": false
- },
- {
-  "seal": "BASH",
-  "name": "bash",
-  "res": "exit 0 · 10 行",
-  "bytes": "528 B",
-  "dur": "442 ms",
-  "tm": "12:29:52",
-  "call": "e86f31ccca81",
-  "args": "curl -sL --max-time 15 \"https://www.bing.com/search?q=%22pi+durable%22\" | grep -oP '<h2[^>]*>.*?<\/h2>' | sed 's/<[^>]*>//g' | head -20",
-  "out": "Pi Durable：让 Agent 在中断后继续工作\nPi Durable: Guides, Videos &amp; Recovery Demo\npi/packages/durable at main &#183; earendil-works/pi &#183; GitHub\npi-durable-book/README.md at main &#183; robotbird/pi-durable-book\nPi Durable | Earendil\n从 Pi 到 Pi Durable：极简 Agent Harness，如何让智能体 ...\nPi Durable | Pi Coding Agent 学习蓝皮书\nPi 1.0 正式发布：原生 MCP + Pi Durable，终端编程代理的 ...\npi-durable-subagents &#183; Packages &#183; Pi\npi-durable-bot &#183; Packages &#183; Pi\n",
-  "bad": false
- },
- {
-  "seal": "BASH",
-  "name": "bash",
-  "res": "exit 0 · 9 行",
-  "bytes": "4.9 KB",
-  "dur": "365 ms",
-  "tm": "12:29:48",
-  "call": "3b7e9ef20785",
-  "args": "curl -sL --max-time 15 \"https://www.bing.com/search?q=pi+durable\" | head -c 5000",
-  "out": "<!DOCTYPE html><html dir=\"ltr\" lang=\"zh\" xml:lang=\"zh\" xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:Web=\"http://schemas.live.com/Web/\"><script type=\"text/javascript\" nonce=\"1YCI1EeMpZqwjY5Yd73lGyuBJOi+EGkKld8P2CIGVEU=\" >\"use strict\";//<![CDATA[\nwindow.si_ST=new Date\n//]]><\/script><head><!--pc--><title>pi durable - 搜索<\/title><meta content=\"text/html; charset=utf-8\" http-equiv=\"content-type\" /><meta name=\"referrer\" content=\"origin-when-cross-origin\" /><meta property=\"og:description\" content=\"通过必应的智能搜索，可以更轻松地快速查找所需内容并获得奖励。\" /><meta property=\"og:site_name\" content=\"必应\" /><meta property=\"og:title\" content=\"pi durable - 必应\" /><meta property=\"og:url\" content=\"https://cn.bing.com/search?q=pi+durable\" /><meta property=\"fb:app_id\" content=\"3732605936979161\" /><meta property=\"og:image\" content=\"http://www.bing.com/sa/simg/facebook_sharing_5.png\" /><meta property=\"og:type\" content=\"website\" /><meta property=\"og:image:width\" content=\"600\" /><meta property=\"og:image:height\" content=\"315\" /><link rel=\"alternate\"\n                      href=\"/search?format=rss&amp;q=pi+durable\"title='XML'type='text/xml' /><link rel=\"alternate\"\n                      href=\"/search?format=rss&amp;q=pi+durable\"title='RSS'type='application/rss+xml' /><link rel=\"icon\"\n                      href=\"/sa/simg/favicon-trans-bg-blue-mg.ico\" /><link rel=\"preconnect\" href=\"https://r.bing.com\" /><link rel=\"preconnect\" href=\"https://r.bing.com\" crossorigin/><link rel=\"dns-prefetch\" href=\"https://r.bing.com\" /><link rel=\"dns-prefetch\" href=\"https://r.bing.com\" crossorigin/><link rel=\"preconnect\" href=\"https://th.bing.com\" /><link rel=\"preconnect\" href=\"https://th.bing.com\" crossorigin/><link rel=\"dns-prefetch\" href=\"https://th.bing.com\" /><link rel=\"dns-prefetch\" href=\"https://th.bing.com\" crossorigin/><script type=\"text/javascript\" nonce=\"1YCI1EeMpZqwjY5Yd73lGyuBJOi+EGkKld8P2CIGVEU=\">//<![CDATA[\n\"use strict\";\nwindow._G={Region:\"CN\",Lang:\"zh-CN\",ST:(typeof si_ST!=='undefined'?si_ST:new Date),Mkt:\"zh-CN\",RevIpCC:\"cn\",RTL:false,Ver:\"50\",IG:\"32B65C7BC15E4086AC32F2D295F87C9D\",EventID:\"6b16363c8ff04e568a407abfbdf67b0c\",V:\"web\",P:\"SERP\",DA:\"HKGE01\",CID:\"2860CAC003B560962455D2E802676183\",SUIH:\"jsHmqv5_yYfk9HngqJ7CwA\",adc:\"b_ad\",EF:{bmasynctrigger:1,getslctspt:1,clicktodynevent:1,newtabsloppyclick:1,chevroncheckmousemove:1,sharepreview:1,shareoutimage:1,sharefixreadnum:1,clickbackRSAfterOnP1:1,clickbackRSonTopW:1,cbRSHoveronTopW:1,clickbackRSonAdAlgo:1,cbrsmoprssup:1,enableClickbackRSInTab:1,isClickbackRSInTab:1,adscbajax:1,algocbrsboprs:1,enableMultiCBRS:1,sharepreviewthumbnailid:1,shareencodefix:1,chatskip2content:1,fablogfix:1,uaclickbackas:1,uaasnodisappear:1,hoverlinkoriginal:1,hoverlinkexclpa:1,hoverlinkexclbop:1,clearuspreo:1,noreidhv1:1,ftsa:1,bmbu:1,hideasbfr:1,noresbfv4:1,noresbfv6:1,noresbfrefocus:1,noresbfrequery:1,norescp:1,qserrfix:1,ajaxbfprstrm:1},gpUrl:\"\\/fd\\/ls\\/GLinkPing.aspx?\",Salt:\"CfDJ8IPh-nrhE-BJpQLhd2GHDYFGOke25wrvSZqvagqzhHmzzG7FsCogzqVmNY-qofICVtc4fEM89A6mM7XiVZk2f9wU2VFq5BKXk8XyyCmmQYMNwL1-tUE2AC2Z1BeN8ADGP8FkfHRm7EI6kUZy7uXdY7KXlwy-p-bkeCzbr8fvl901ZURWQPm_4m-Hi8_PhpIIqg\", }; _G.lsUrl=\"/fd/ls/l?IG=\"+_G.IG+\"&CID=\"+_G.CID ;window.curUrl=\"https:\\/\\/cn.bing.com\\/search\";_G.EnableCompression=true;_G.XLSC=\"\\/web\\/xlsc.aspx\"; _G.XLS=\"\\/web\\/xls.aspx\"; _G.XLSM=\"\\/threshold\\/xls.aspx\";_G.XLSOvr=8;_G.XLSThrottle=500;_G.XLSNoFlush=true; _G.DirectLogFlight=3; function directLog(d,g,f){if(window.Log&&Log.DirectLog){Log.DirectLog(d,g,f);}else if (window.sj_gx){var x=sj_gx();x.open('GET',_G.lsUrl+\"&Type=Event.ClientInst&DATA=\"+d+\"&dl=4\");x.send()}}; _G.LSP = \"/fd/ls/lsp.aspx?dl=3\";_G.DLPState = 1;function si_T(a){var ig='';if(!(a.length>2&&a.substring(0,3)===\"IG=\")){ig='IG='+_G.IG;}if(document.images){_G.GPImg=new Image;_G.GPImg.src=_G.gpUrl+ig+'&CID='+_G.CID+'&'+a;}return true;}_G.BAT=\"0\";_G.NTT=\"600000\";_G.RTO=\"86400000\";_G.CTT=\"3000\";_G.BNFN=\"BuyNowL1\";_G.LG=\"160\";_G.CBRSHT=\"400\";_G.CBRSHTAM=\"400\";_G.BDVFY=true;_G.multiCBRSType=\"3\";_G.maxMultiCBRS=\"4\";_G.RMHGTLOG=true;;_G.SID='360DCAA21EBF682C0FD0D28A1F6D6966';_G.InpOpt=true;;_G.TranslationINPOpt=true;;_G.EnableRMSINPOpt=true;;\n//]]><\/script><link rel=\"stylesheet\" href=\"/rp/qWiwW31pHZDf-FzVBLsHWs4iOoE.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/1vfy3VQlz8OBDgnbPUFd_XjVy_Q.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/inJpmcYIJ_PtzRPudu2LD4Q-yes.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/4cDnXWshmAgiq_zbVMKwV_TIOnA.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/MgdwfzTxRICu9vE_A626lmtKcmY.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/CK7ONy9GI-7bjbAtuJ4V6bf-iLI.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/Fpyj2hMvCztpvDkKZ63rFMZ2Lj4.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/IIdiv5oK0hq-Yxv-6ZUiXLiLkLs.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/XMgyqR5k_uBVDN07FJnVbIqe4ZA.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/m-0YEH4k9pO5hiSgeZFzh",
-  "bad": false
- },
- {
-  "seal": "BASH",
-  "name": "bash",
   "res": "exit 0 · 1 行",
-  "bytes": "11 B",
-  "dur": "334 ms",
-  "tm": "12:29:48",
-  "call": "e1763dde6031",
-  "args": "curl -sL --max-time 15 \"https://www.google.com/search?q=pi+durable\" | head -c 5000",
-  "out": "(no output)",
-  "bad": false
+  "bytes": "53 B",
+  "dur": "39 ms",
+  "tm": "12:08:56",
+  "call": "48e53407d07e",
+  "args": "dmesg | tail -80",
+  "out": "dmesg: read kernel buffer failed: 不允许的操作\n",
+  "bad": false,
+  "ask": "用工具运行 dmesg | tail -80，把原始输出原样给我",
+  "after": "```\ndmesg: read kernel buffer failed: 不允许的操作\n```"
  },
  {
   "seal": "BASH",
@@ -328,19 +295,65 @@ const RUNS = [
   "call": "23e1f5942add",
   "args": "curl -sL --max-time 15 \"https://html.duckduckgo.com/html/?q=pi+durable\" | head -c 5000",
   "out": "(no output)",
-  "bad": false
+  "bad": false,
+  "ask": "你看下现在pi durable官方是什么版本了 出了哪些功能 你全网调查下",
+  "after": "搜索结果不明确,继续确认「pi durable」具体指什么产品。"
  },
  {
   "seal": "BASH",
   "name": "bash",
   "res": "exit 0 · 1 行",
-  "bytes": "53 B",
-  "dur": "39 ms",
-  "tm": "12:08:56",
-  "call": "48e53407d07e",
-  "args": "dmesg | tail -80",
-  "out": "dmesg: read kernel buffer failed: 不允许的操作\n",
-  "bad": false
+  "bytes": "11 B",
+  "dur": "334 ms",
+  "tm": "12:29:48",
+  "call": "e1763dde6031",
+  "args": "curl -sL --max-time 15 \"https://www.google.com/search?q=pi+durable\" | head -c 5000",
+  "out": "(no output)",
+  "bad": false,
+  "ask": "你看下现在pi durable官方是什么版本了 出了哪些功能 你全网调查下",
+  "after": "搜索结果不明确,继续确认「pi durable」具体指什么产品。"
+ },
+ {
+  "seal": "BASH",
+  "name": "bash",
+  "res": "exit 0 · 9 行",
+  "bytes": "4.9 KB",
+  "dur": "365 ms",
+  "tm": "12:29:48",
+  "call": "3b7e9ef20785",
+  "args": "curl -sL --max-time 15 \"https://www.bing.com/search?q=pi+durable\" | head -c 5000",
+  "out": "<!DOCTYPE html><html dir=\"ltr\" lang=\"zh\" xml:lang=\"zh\" xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:Web=\"http://schemas.live.com/Web/\"><script type=\"text/javascript\" nonce=\"1YCI1EeMpZqwjY5Yd73lGyuBJOi+EGkKld8P2CIGVEU=\" >\"use strict\";//<![CDATA[\nwindow.si_ST=new Date\n//]]><\/script><head><!--pc--><title>pi durable - 搜索<\/title><meta content=\"text/html; charset=utf-8\" http-equiv=\"content-type\" /><meta name=\"referrer\" content=\"origin-when-cross-origin\" /><meta property=\"og:description\" content=\"通过必应的智能搜索，可以更轻松地快速查找所需内容并获得奖励。\" /><meta property=\"og:site_name\" content=\"必应\" /><meta property=\"og:title\" content=\"pi durable - 必应\" /><meta property=\"og:url\" content=\"https://cn.bing.com/search?q=pi+durable\" /><meta property=\"fb:app_id\" content=\"3732605936979161\" /><meta property=\"og:image\" content=\"http://www.bing.com/sa/simg/facebook_sharing_5.png\" /><meta property=\"og:type\" content=\"website\" /><meta property=\"og:image:width\" content=\"600\" /><meta property=\"og:image:height\" content=\"315\" /><link rel=\"alternate\"\n                      href=\"/search?format=rss&amp;q=pi+durable\"title='XML'type='text/xml' /><link rel=\"alternate\"\n                      href=\"/search?format=rss&amp;q=pi+durable\"title='RSS'type='application/rss+xml' /><link rel=\"icon\"\n                      href=\"/sa/simg/favicon-trans-bg-blue-mg.ico\" /><link rel=\"preconnect\" href=\"https://r.bing.com\" /><link rel=\"preconnect\" href=\"https://r.bing.com\" crossorigin/><link rel=\"dns-prefetch\" href=\"https://r.bing.com\" /><link rel=\"dns-prefetch\" href=\"https://r.bing.com\" crossorigin/><link rel=\"preconnect\" href=\"https://th.bing.com\" /><link rel=\"preconnect\" href=\"https://th.bing.com\" crossorigin/><link rel=\"dns-prefetch\" href=\"https://th.bing.com\" /><link rel=\"dns-prefetch\" href=\"https://th.bing.com\" crossorigin/><script type=\"text/javascript\" nonce=\"1YCI1EeMpZqwjY5Yd73lGyuBJOi+EGkKld8P2CIGVEU=\">//<![CDATA[\n\"use strict\";\nwindow._G={Region:\"CN\",Lang:\"zh-CN\",ST:(typeof si_ST!=='undefined'?si_ST:new Date),Mkt:\"zh-CN\",RevIpCC:\"cn\",RTL:false,Ver:\"50\",IG:\"32B65C7BC15E4086AC32F2D295F87C9D\",EventID:\"6b16363c8ff04e568a407abfbdf67b0c\",V:\"web\",P:\"SERP\",DA:\"HKGE01\",CID:\"2860CAC003B560962455D2E802676183\",SUIH:\"jsHmqv5_yYfk9HngqJ7CwA\",adc:\"b_ad\",EF:{bmasynctrigger:1,getslctspt:1,clicktodynevent:1,newtabsloppyclick:1,chevroncheckmousemove:1,sharepreview:1,shareoutimage:1,sharefixreadnum:1,clickbackRSAfterOnP1:1,clickbackRSonTopW:1,cbRSHoveronTopW:1,clickbackRSonAdAlgo:1,cbrsmoprssup:1,enableClickbackRSInTab:1,isClickbackRSInTab:1,adscbajax:1,algocbrsboprs:1,enableMultiCBRS:1,sharepreviewthumbnailid:1,shareencodefix:1,chatskip2content:1,fablogfix:1,uaclickbackas:1,uaasnodisappear:1,hoverlinkoriginal:1,hoverlinkexclpa:1,hoverlinkexclbop:1,clearuspreo:1,noreidhv1:1,ftsa:1,bmbu:1,hideasbfr:1,noresbfv4:1,noresbfv6:1,noresbfrefocus:1,noresbfrequery:1,norescp:1,qserrfix:1,ajaxbfprstrm:1},gpUrl:\"\\/fd\\/ls\\/GLinkPing.aspx?\",Salt:\"CfDJ8IPh-nrhE-BJpQLhd2GHDYFGOke25wrvSZqvagqzhHmzzG7FsCogzqVmNY-qofICVtc4fEM89A6mM7XiVZk2f9wU2VFq5BKXk8XyyCmmQYMNwL1-tUE2AC2Z1BeN8ADGP8FkfHRm7EI6kUZy7uXdY7KXlwy-p-bkeCzbr8fvl901ZURWQPm_4m-Hi8_PhpIIqg\", }; _G.lsUrl=\"/fd/ls/l?IG=\"+_G.IG+\"&CID=\"+_G.CID ;window.curUrl=\"https:\\/\\/cn.bing.com\\/search\";_G.EnableCompression=true;_G.XLSC=\"\\/web\\/xlsc.aspx\"; _G.XLS=\"\\/web\\/xls.aspx\"; _G.XLSM=\"\\/threshold\\/xls.aspx\";_G.XLSOvr=8;_G.XLSThrottle=500;_G.XLSNoFlush=true; _G.DirectLogFlight=3; function directLog(d,g,f){if(window.Log&&Log.DirectLog){Log.DirectLog(d,g,f);}else if (window.sj_gx){var x=sj_gx();x.open('GET',_G.lsUrl+\"&Type=Event.ClientInst&DATA=\"+d+\"&dl=4\");x.send()}}; _G.LSP = \"/fd/ls/lsp.aspx?dl=3\";_G.DLPState = 1;function si_T(a){var ig='';if(!(a.length>2&&a.substring(0,3)===\"IG=\")){ig='IG='+_G.IG;}if(document.images){_G.GPImg=new Image;_G.GPImg.src=_G.gpUrl+ig+'&CID='+_G.CID+'&'+a;}return true;}_G.BAT=\"0\";_G.NTT=\"600000\";_G.RTO=\"86400000\";_G.CTT=\"3000\";_G.BNFN=\"BuyNowL1\";_G.LG=\"160\";_G.CBRSHT=\"400\";_G.CBRSHTAM=\"400\";_G.BDVFY=true;_G.multiCBRSType=\"3\";_G.maxMultiCBRS=\"4\";_G.RMHGTLOG=true;;_G.SID='360DCAA21EBF682C0FD0D28A1F6D6966';_G.InpOpt=true;;_G.TranslationINPOpt=true;;_G.EnableRMSINPOpt=true;;\n//]]><\/script><link rel=\"stylesheet\" href=\"/rp/qWiwW31pHZDf-FzVBLsHWs4iOoE.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/1vfy3VQlz8OBDgnbPUFd_XjVy_Q.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/inJpmcYIJ_PtzRPudu2LD4Q-yes.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/4cDnXWshmAgiq_zbVMKwV_TIOnA.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/MgdwfzTxRICu9vE_A626lmtKcmY.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/CK7ONy9GI-7bjbAtuJ4V6bf-iLI.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/Fpyj2hMvCztpvDkKZ63rFMZ2Lj4.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/IIdiv5oK0hq-Yxv-6ZUiXLiLkLs.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/XMgyqR5k_uBVDN07FJnVbIqe4ZA.css\" type=\"text/css\"/><link rel=\"stylesheet\" href=\"/rp/m-0YEH4k9pO5hiSgeZFzh",
+  "bad": false,
+  "ask": "你看下现在pi durable官方是什么版本了 出了哪些功能 你全网调查下",
+  "after": "搜索结果不明确,继续确认「pi durable」具体指什么产品。"
+ },
+ {
+  "seal": "BASH",
+  "name": "bash",
+  "res": "exit 0 · 10 行",
+  "bytes": "528 B",
+  "dur": "442 ms",
+  "tm": "12:29:52",
+  "call": "e86f31ccca81",
+  "args": "curl -sL --max-time 15 \"https://www.bing.com/search?q=%22pi+durable%22\" | grep -oP '<h2[^>]*>.*?<\/h2>' | sed 's/<[^>]*>//g' | head -20",
+  "out": "Pi Durable：让 Agent 在中断后继续工作\nPi Durable: Guides, Videos &amp; Recovery Demo\npi/packages/durable at main &#183; earendil-works/pi &#183; GitHub\npi-durable-book/README.md at main &#183; robotbird/pi-durable-book\nPi Durable | Earendil\n从 Pi 到 Pi Durable：极简 Agent Harness，如何让智能体 ...\nPi Durable | Pi Coding Agent 学习蓝皮书\nPi 1.0 正式发布：原生 MCP + Pi Durable，终端编程代理的 ...\npi-durable-subagents &#183; Packages &#183; Pi\npi-durable-bot &#183; Packages &#183; Pi\n",
+  "bad": false,
+  "ask": "你看下现在pi durable官方是什么版本了 出了哪些功能 你全网调查下",
+  "after": "已定位到 Pi Coding Agent 官方仓库与站点,现在查官方版本和功能。"
+ },
+ {
+  "seal": "BASH",
+  "name": "bash",
+  "res": "exit 0 · 10 行",
+  "bytes": "528 B",
+  "dur": "383 ms",
+  "tm": "12:29:52",
+  "call": "af221f80f059",
+  "args": "curl -sL --max-time 15 \"https://www.bing.com/search?q=%22pi+durable%22+site%3Api.network\" | grep -oP '<h2[^>]*>.*?<\/h2>' | sed 's/<[^>]*>//g' | head -20",
+  "out": "Pi Durable：让 Agent 在中断后继续工作\nPi Durable: Guides, Videos &amp; Recovery Demo\npi/packages/durable at main &#183; earendil-works/pi &#183; GitHub\npi-durable-book/README.md at main &#183; robotbird/pi-durable-book\nPi Durable | Earendil\n从 Pi 到 Pi Durable：极简 Agent Harness，如何让智能体 ...\nPi Durable | Pi Coding Agent 学习蓝皮书\nPi 1.0 正式发布：原生 MCP + Pi Durable，终端编程代理的 ...\npi-durable-subagents &#183; Packages &#183; Pi\npi-durable-bot &#183; Packages &#183; Pi\n",
+  "bad": false,
+  "ask": "你看下现在pi durable官方是什么版本了 出了哪些功能 你全网调查下",
+  "after": "已定位到 Pi Coding Agent 官方仓库与站点,现在查官方版本和功能。"
  }
 ];
 
@@ -396,6 +409,10 @@ function openSheet(i){
       </div>
       <div class="outhead"><span>输出</span><span class="sp"></span><span class="cnt">${lines.length} 行</span></div>
       <pre class="out">${lines.map((l,k)=>`<span class="ln">${String(k+1).padStart(3,' ')}</span>${escapeHtml(l)}`).join('\n')}</pre>
+      <div class="outhead"><span>这一条之前的提问</span><span class="sp"></span><span class="cnt">pi.user</span></div>
+      <div class="out ctx">${escapeHtml(r.ask || '（无）')}</div>
+      <div class="outhead"><span>这一条之后的回答</span><span class="sp"></span><span class="cnt">pi.assistant</span></div>
+      <div class="out ctx">${escapeHtml(r.after || '（无）')}</div>
       <div class="outhead"><span>本轮其他调用</span><span class="sp"></span><span class="cnt">${RUNS.length-1} 次</span></div>
       <div class="sibs">${sibs}</div>
       <div class="sb" id="sb"><div class="rail"></div><div class="th" id="th"></div><div class="pct" id="pct">0%</div></div>
