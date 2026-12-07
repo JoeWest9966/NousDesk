@@ -549,6 +549,13 @@ pub struct Desktop {
     /// run 还在场吗（快照归账后更新；afterRun 期间 run 在场、输入区可发 ——
     /// 停止的可见性判据「run 在场」而不是 `streaming`，后者不含 afterRun）。
     run_live: bool,
+    /// Desk-A5 修复：本轮还在等**第一份带 `run` 的基线**。
+    /// 发送时置真；快照里看见 run 就清。老引擎轮内不补快照 —— 第一次收到助手侧
+    /// 内容时主动断流重连换一份（见 16ms 循环的 `baseline_wanted` 那段）。
+    baseline_wanted: bool,
+    /// 本轮发送那一刻 `snapshots_applied` 的读数：判断手里的基线是不是**发送之后**
+    /// 读的（`StopEvidence::snapshot_after_round`）。
+    round_baseline_snapshots: u64,
     /// Desk-A5（#84）：停止的范围（run / afterRun / 工具 / 后台常驻 / 排队输入），
     /// 由快照派生（`stop_state::Scope::from_state`）。摘要行与台账只读这一份。
     stop_scope: crate::stop_state::Scope,
@@ -1951,6 +1958,8 @@ impl Desktop {
             retry: crate::retry::State::default(),
             stop: crate::stop_state::StopState::default(),
             run_live: false,
+            baseline_wanted: false,
+            round_baseline_snapshots: 0,
             stop_scope: crate::stop_state::Scope::default(),
             stop_began: None,
             stop_attempt: 0,
@@ -4415,6 +4424,10 @@ impl Desktop {
         // 会 `live_state = Live::new()`（第一次发、刚 connect 完就是这种）。反过来先 clone，
         // 失败回执就写到那份孤儿 Live 上，谁都读不到（`notes/engine.md` §2.4）。
         self.start_stream(cx);
+        // Desk-A5 修复：记下「发送前基线」的分界线，并声明本轮要一份带 run 的新基线
+        // （`start_stream` 若重建了 Live，计数从 0 起 —— 首帧快照就是发送后的）。
+        self.round_baseline_snapshots = self.live_state.snapshots_applied();
+        self.baseline_wanted = true;
         let live = self.live_state.clone();
         cx.notify();
 
@@ -5592,6 +5605,28 @@ impl Desktop {
                                     Ok(item) => break item,
                                     Err(_) => {
                                         silence += crate::stream_watch::SILENCE_TICK;
+                                        // Desk-A5 修复：UI 侧请求的「重连换基线」也在这里
+                                        // 取走 —— 等的那一帧可能永远不来（没有 run 快照），
+                                        // 只在收到帧之后检查会让请求一直挂着。
+                                        if let Some(request) = live.take_resync() {
+                                            let seq = request.seq.unwrap_or(-1);
+                                            let now = std::time::Instant::now();
+                                            let stale = resync_gate
+                                                .lock()
+                                                .unwrap()
+                                                .should_trigger(seq, now);
+                                            if !stale {
+                                                log::warn!(
+                                                    "主动重同步（{} seq={:?}）：断开重连拿新快照",
+                                                    request.event,
+                                                    request.seq
+                                                );
+                                                return Some(ReadOutcome::Resync(format!(
+                                                    "主动重同步（{}）：主动重连",
+                                                    request.event
+                                                )));
+                                            }
+                                        }
                                         let awaiting = live.expecting();
                                         if crate::stream_watch::overdue(silence, awaiting) {
                                             return Some(ReadOutcome::Transport(format!(
@@ -5997,12 +6032,29 @@ impl Desktop {
                         {
                             reload = true;
                         }
-                        // Desk-A5（#84）：run 在场与否 + 任务带 `abortRequested` ——
-                        // 停止状态机的 durable 证据（重连 / Desk 重启 / 引擎重启后
-                        // 恢复同一个停止过程；只有这份证据能写「已停止」）。
-                        let (run_live, abort_requested) = drained.state.stop_evidence();
-                        this.run_live = run_live;
-                        this.stop.observe_evidence(!run_live, abort_requested);
+                        // Desk-A5（#84）：durable 证据四件（run 在不在场 / 这一轮见过
+                        // run 没有 / 基线是不是发送之后读的 / 任务有没有 abortRequested）
+                        // —— 停止状态机唯一的终态来源。**没见过 run 的旧基线不许写
+                        // 「已停止」**（订阅快照早于发送，老引擎轮内又不补快照）。
+                        let evidence = drained.state.stop_evidence(this.round_baseline_snapshots);
+                        this.run_live = evidence.run_live;
+                        this.stop.observe_evidence(evidence);
+                        // Desk-A5 修复（老引擎）：轮内不发快照时，手里那份基线是发送
+                        // **之前**读的（没有 run）。第一次收到助手侧内容 = run 一定已经在
+                        // 跑（正文 / 工具不可能先于 run），这时主动断流重连一次，把带 run
+                        // 的基线换回来。新引擎会自己补「run 开轮」快照，`run_seen` 已真，
+                        // 不会走到这里。
+                        if this.baseline_wanted {
+                            if evidence.run_seen {
+                                this.baseline_wanted = false;
+                            } else if !drained.state.messages.is_empty() || drained.tools.is_some() {
+                                this.baseline_wanted = false;
+                                live.request_resync("round-start-baseline");
+                                log::info!(
+                                    "本轮还没有带 run 的基线（老引擎轮内不补快照）：主动重连换一份"
+                                );
+                            }
+                        }
                         // 半截正文多少字：run 收场后 `live_messages` 会被历史替换，
                         // 这里留一份给「半截 N 字已留」（停止不是清空聊天）。
                         let chars: usize = this
@@ -6113,6 +6165,7 @@ impl Desktop {
                         if drained.notices.run_settled {
                             this.streaming = false;
                             this.run_live = false;
+                            this.baseline_wanted = false;
                             // 用户按过停止并拿到 durable 终态（Stopped）：**保留这一态**，
                             // 让「已停止 / 半截已留 / 回执只代表送达」那一行留在屏上，
                             // 直到下一句发送（`send` 自己会把状态机重置）。
@@ -6190,6 +6243,13 @@ impl Desktop {
         // 这一次停止什么时候开始的（收尾计时从点下那一刻算，不回执时刻）。
         self.stop_began = Some(std::time::Instant::now());
         self.stop_attempt += 1;
+        // 基线里还没有这一轮的 run（老引擎轮内不补快照）：先要一份新基线 ——
+        // `abortRequested` 的收尾证据与「run 离场」的终态都在快照里，没有它状态机
+        // 只能停在收尾中等一帧永远不会来的快照。读流任务在下一个 tick 拿它重连。
+        if self.stop_scope.run_id.is_none() {
+            self.live_state.request_resync("stop-baseline");
+            log::info!("停止时还没有带 run 的基线：主动重连换一份");
+        }
         // 重试 = 同一个停止过程的又一把：旧的红条（Stop）由这一把接管，
         // 卡片跟着相位走（Failed → Requesting 时自己消失），不是「网络异常请稍后再试」。
         if matches!(self.turn_error, Some(TurnError::Stop(_))) {
@@ -6251,6 +6311,10 @@ impl Desktop {
         self.stop_partial = 0;
         self.stop_scope_open = false;
         self.ledger_open = false;
+        // 基线口径跟着「换会话 / 新轮」一起归零：`send_with` 会在 start_stream 之后
+        // 记下本轮的读数（换会话时新 Live 的计数就是 0）。
+        self.baseline_wanted = false;
+        self.round_baseline_snapshots = 0;
     }
 
     /// 收尾计时的 1 秒循环。只在请求中 / 收尾中活着 —— 别的状态不点火，
@@ -8780,8 +8844,12 @@ impl Desktop {
 
     /// 顶部「运行台账 ⌘.」入口：有可看的东西才在场（空表不开一个永远空的按钮）。
     fn ledger_entry(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // 有可看的东西才在场：范围 / 停止过程，或**这一轮在跑但基线还没同步**
+        // （后者进去是一行「范围待同步」—— 比一颗不出现的入口更诚实）。
         if self.stop_scope.is_empty()
             && matches!(self.stop, crate::stop_state::StopState::Idle)
+            && !self.run_live
+            && !self.streaming
         {
             return None;
         }
@@ -8820,10 +8888,12 @@ impl Desktop {
 
     /// 范围摘要行（demo 的「范围先行」）：常驻一行，点开才是三段归属。
     fn stop_scope_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (tone, text) = crate::stop_state::summary(&self.stop_scope, self.stop);
+        let (tone, text) =
+            crate::stop_state::summary(&self.stop_scope, self.stop, self.run_live || self.streaming);
         if self.stop_scope.is_empty()
             && matches!(self.stop, crate::stop_state::StopState::Idle)
             && !self.run_live
+            && !self.streaming
         {
             return None;
         }
@@ -9089,7 +9159,11 @@ impl Desktop {
                     .p(t().d(10.))
                     .text_size(t().fs(11.))
                     .text_color(rgb(t().p.muted))
-                    .child("没有可停对象（run 已离场，队列也空着）。"),
+                    .child(if self.run_live || self.streaming {
+                        "范围待同步：这一轮在跑，但还没有带 run 的基线（正在重连拉快照）。"
+                    } else {
+                        "没有可停对象（run 已离场，队列也空着）。"
+                    }),
             );
         }
         groups.into_any_element()
@@ -9417,7 +9491,11 @@ impl Desktop {
                     .p(t().d(10.))
                     .text_size(t().fs(11.))
                     .text_color(rgb(t().p.muted))
-                    .child("这一轮没有可停对象。")
+                    .child(if self.run_live || self.streaming {
+                        "范围待同步：这一轮在跑，但还没有带 run 的基线（正在重连拉快照）。"
+                    } else {
+                        "这一轮没有可停对象。"
+                    })
                     .into_any_element(),
             );
         }
@@ -10169,6 +10247,23 @@ impl Desktop {
                 self.notify(text, kind, cx);
             }
             Step::Post(plan) => self.context_post(plan, cx),
+        }
+    }
+
+    /// 折 / 摊一条灰带（点带头的任意处）。纯本地视图态，不发请求。
+    pub(crate) fn nav_toggle_band(&mut self, segment: usize, cx: &mut Context<Self>) {
+        self.nav.toggle_band(segment);
+        cx.notify();
+    }
+
+    /// 鼠标停在带头上（`true`）还是走开（`false`）—— 带头右端那颗动作钮靠它显隐。
+    ///
+    /// 240 宽塞不下常驻按钮；而「恢复整段」是重量级动作，藏着比常驻更安全。
+    pub(crate) fn nav_band_hover(&mut self, segment: usize, hovered: bool, cx: &mut Context<Self>) {
+        let was = self.nav.band_hover;
+        self.nav.band_hover = hovered.then_some(segment);
+        if was != self.nav.band_hover {
+            cx.notify();
         }
     }
 
@@ -14253,6 +14348,7 @@ impl Render for Desktop {
                         let gate = self
                             .disabled_reason(crate::capability::Feature::ContextExclusions);
                         let busy_pill = self.context_busy_pill();
+                        let stats = self.context_stats();
                         crate::nav_ui::nav_column(
                             &self.entries,
                             &groups,
@@ -14261,6 +14357,7 @@ impl Render for Desktop {
                             self.bar(Bar::Nav),
                             &self.ctxedit,
                             &ctx_map,
+                            stats,
                             gate,
                             busy_pill,
                             cx,

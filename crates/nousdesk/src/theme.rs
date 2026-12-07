@@ -168,6 +168,12 @@ pub struct Palette {
     pub transparent: u32,
     /// 代码块 / 行内代码底。
     pub code_bg: u32,
+    /// 灰带（目录里连续同成因的灰轮折成的那一块）的底。
+    ///
+    /// 目录列自己的底是 `panel_alt`，所以这个槽**必须与它不同**，否则整块浅底
+    /// 在那一套皮里等于没画（ModelS 的 `panel_alt` 和 `code_bg` 都是 #efece7，
+    /// 2026-12-07 真踩过）。比 `panel_alt` 朝文字方向挪一档即可。
+    pub band_bg: u32,
 }
 
 impl Palette {
@@ -226,6 +232,7 @@ impl Palette {
         shadow: 0x00000014,
         transparent: 0x00000000,
         code_bg: 0xf4f4f4,
+        band_bg: 0xf4f4f4,
     };
 
     /// 「工业」：demo 的 industrial 皮。暖纸底 + 纯黑线 + 直角。
@@ -285,6 +292,7 @@ impl Palette {
         shadow: 0x00000018,
         transparent: 0x00000000,
         code_bg: 0xefece7,
+        band_bg: 0xe8e4dd,
     };
 
     /// 「单色」：demo 的 mono 皮。纯黑底、白字、白线、直角，**一点彩色都没有**
@@ -344,6 +352,7 @@ impl Palette {
         shadow: 0x00000040,
         transparent: 0x00000000,
         code_bg: 0x0a0a0a,
+        band_bg: 0x121212,
     };
 
     /// 「纸」：demo 的 paper 皮。暖白底 #fbfbfa + 黑线，不是纯白。
@@ -401,6 +410,7 @@ impl Palette {
         shadow: 0x00000014,
         transparent: 0x00000000,
         code_bg: 0xf5f5f3,
+        band_bg: 0xefefec,
     };
 
     /// 「琥珀」：demo 的 amber 皮。暖黑底 `#0d0c0a` + 琥珀强调 `#e8a33d`，
@@ -459,6 +469,7 @@ impl Palette {
         shadow: 0x00000040,
         transparent: 0x00000000,
         code_bg: 0x17150f,
+        band_bg: 0x1e1c14,
     };
 
     /// 「赛博」：demo `demo/style-sets` 的 03 号，用户挑的那套。
@@ -522,6 +533,7 @@ impl Palette {
         shadow: 0x00000030,
         transparent: 0x00000000,
         code_bg: 0x3b3e42,
+        band_bg: 0x363a3e,
     };
 }
 
@@ -1118,6 +1130,18 @@ mod tests {
 
     /// 加皮必须同时挂进 `ALL`、`id()`、`label()`、`skin()` 四处 ——
     /// 漏一处就是「设置页上有卡片但点不动」或者「写盘了读不回来」。
+    /// 灰带的底**必须与目录列的底（`panel_alt`）不同**，否则那一套皮里整块浅底等于没画。
+    ///
+    /// 反面教材就在眼前：ModelS 皮（INDUSTRIAL）的 `panel_alt` 与 `code_bg` 都是
+    /// #efece7 —— 2026-12-07 第一版拿 `code_bg` 当带底，那一套皮下面啥都看不见。
+    #[test]
+    fn 灰带的底与目录列的底不同_每一套皮() {
+        for name in ThemeName::ALL.iter().copied() {
+            let p = name.skin().p;
+            assert_ne!(p.band_bg, p.panel_alt, "{:?}：带的底和目录列同色 = 没画", name);
+        }
+    }
+
     #[test]
     fn every_theme_name_round_trips() {
         for name in ThemeName::ALL.iter().copied() {

@@ -89,30 +89,35 @@ impl StopState {
 
     /// durable 证据（快照归账后调用）。**唯一**能写「已停止」的入口。
     ///
-    /// - `run_gone` = 快照说 `live.run` 不在场 —— 终态真相（A1 的 `run_settled`
-    ///   同判据）；
+    /// 输入是 [`crate::session_state::StopEvidence`]：
+    /// - `run_live` = 快照说 `live.run` 在场；
+    /// - `run_seen` / `snapshot_after_round` = 这份「不在场」是**看见它离场**还是
+    ///   **手里基线太旧**（发送前读的）。后者不是证据（Desk-A5 真机：订阅快照早于发送，
+    ///   `run` 整轮没进过状态 → `run_gone` 恒真 → 一帧就跳到「已停止」）；
     /// - `abort_requested` = 快照里有任务带 `abortRequested` —— 收尾中（重连 /
     ///   Desk 重启 / 引擎重启后恢复**同一个**停止过程，不新造语义）。
-    pub fn observe_evidence(&mut self, run_gone: bool, abort_requested: bool) {
+    pub fn observe_evidence(&mut self, evidence: crate::session_state::StopEvidence) {
+        let run_left = evidence.run_left();
         match self {
             // 没在停止：run 没了就没事（新一轮自己说了算）；但快照带着
             // `abortRequested` 且 run 还在场 = Desk 重启 / 重连后恢复**同一个**
             // 停止过程（判据 6）—— 不新造语义，也不等用户再点一次。
             StopState::Idle => {
-                if abort_requested && !run_gone {
+                if evidence.abort_requested && evidence.run_live {
                     *self = StopState::Settling;
                 }
             }
             // 请求还在飞：证据先到（引擎很快）—— 按送达处理，继续等终态。
             StopState::Requesting => {
-                if abort_requested {
+                if evidence.abort_requested {
                     *self = StopState::Settling;
                 }
             }
-            // 收尾中：run 没了 = 终态（判据 2：只有 durable task/submission 终态
-            // 才结束停止态）。
+            // 收尾中：只有**真的看见 run 离场**才是终态（判据 2：只有 durable
+            // task/submission 终态才结束停止态）。基线没到就继续等 —— 宁可多等一帧
+            // 快照，也不许写一个没有证据的「已停止」。
             StopState::Settling => {
-                if run_gone {
+                if run_left {
                     *self = StopState::Stopped;
                 }
             }
@@ -120,7 +125,7 @@ impl StopState {
             // 证据**不许**把状态拖回收尾中（那会让放弃悄悄变成继续停止）。
             // run 自然离场 = 这个停止过程结束，回到空闲（下一轮自己说了算）。
             StopState::Continuing => {
-                if run_gone {
+                if run_left {
                     *self = StopState::Idle;
                 }
             }
@@ -129,7 +134,7 @@ impl StopState {
             // 这时上一个停止过程收场，回到空闲 —— 否则键会一直停在「发送」而 run 在跑，
             // 第一下点下去什么也不会停。
             StopState::Stopped => {
-                if !run_gone {
+                if evidence.run_live {
                     *self = StopState::Idle;
                 }
             }
@@ -137,7 +142,7 @@ impl StopState {
             // 卡片不许永远盖在屏幕上。失败本身仍是可重试的，但那时 `begin` 无可停之
             // run，重试也只会得到 404，不如老实回到空闲。
             StopState::Failed => {
-                if run_gone {
+                if run_left {
                     *self = StopState::Idle;
                 }
             }
@@ -278,8 +283,16 @@ pub fn clock(elapsed: std::time::Duration) -> String {
 /// 摘要行（demo 方案 11 的「范围先行」）：常驻一行，点开才是三段归属。
 ///
 /// 文案是纯函数：五态各自一句话，数据来自快照。渲染层不拼第二份。
-pub fn summary(scope: &Scope, state: StopState) -> (Tone, String) {
+///
+/// `run_live` 只用于一个退化态：**这一轮在跑、但手里还没有带 `run` 的基线**
+/// （订阅快照早于发送、老引擎轮内不补快照）—— 这时写「没有可停对象」是假的，
+/// 要如实说「范围待同步」。
+pub fn summary(scope: &Scope, state: StopState, run_live: bool) -> (Tone, String) {
     match state {
+        StopState::Idle if scope.is_empty() && run_live => (
+            Tone::Warn,
+            "范围待同步 · 正在取这一轮的快照".to_string(),
+        ),
         StopState::Idle => (Tone::Warn, scope.idle_line()),
         StopState::Requesting => {
             (Tone::Warn, format!("已发 · 范围锁定 {}", scope.targets()))
@@ -510,6 +523,17 @@ pub fn classify_err(e: &nous_engine::EngineError) -> Receipt {
 mod tests {
     use super::*;
 
+    /// 常规证据：这一轮已经见过 run（`run_seen = true`），「run 不在场」就是真离场。
+    /// 「从没见过 run」的旧基线场景在专门用例里显式构造。
+    fn ev(run_live: bool, abort_requested: bool) -> crate::session_state::StopEvidence {
+        crate::session_state::StopEvidence {
+            run_live,
+            run_seen: true,
+            snapshot_after_round: false,
+            abort_requested,
+        }
+    }
+
     /// 判据 1：Ok 回执**不等于**已停止 —— 只推进到「正在收尾」，终态等 durable 证据。
     #[test]
     fn 回执_ok_只推进到收尾_不写已停止() {
@@ -520,7 +544,7 @@ mod tests {
         assert_eq!(state, StopState::Settling, "回执不是终态证据");
         assert!(!state.is_final(), "还没拿到 durable 终态");
         // 终态证据（run 不在场）才写「已停止」。
-        state.observe_evidence(true, false);
+        state.observe_evidence(ev(false, false));
         assert_eq!(state, StopState::Stopped);
         assert!(state.is_final());
     }
@@ -533,7 +557,7 @@ mod tests {
         state.begin();
         state.on_receipt(Receipt::Conflict);
         assert_eq!(state, StopState::Settling, "409 = 没活可停，等快照确认");
-        state.observe_evidence(true, false);
+        state.observe_evidence(ev(false, false));
         assert_eq!(state, StopState::Stopped);
     }
 
@@ -558,7 +582,7 @@ mod tests {
         assert!(!state.begin(), "请求中再点 = 噪音");
         state.on_receipt(Receipt::Ok);
         assert!(!state.begin(), "收尾中再点 = 噪音");
-        state.observe_evidence(true, false);
+        state.observe_evidence(ev(false, false));
         assert!(!state.begin(), "已停止再点 = 噪音");
     }
 
@@ -570,17 +594,17 @@ mod tests {
         let mut state = StopState::default();
         state.begin();
         state.on_receipt(Receipt::Ok);
-        state.observe_evidence(false, true);
+        state.observe_evidence(ev(true, true));
         assert_eq!(state, StopState::Settling, "abortRequested 在场 = 还在收尾");
         // 引擎重启后 run 收场：终态。
-        state.observe_evidence(true, false);
+        state.observe_evidence(ev(false, false));
         assert_eq!(state, StopState::Stopped);
 
         // Desk 重启（状态从零开始）：快照直接带着证据 —— 同一个过程，不新造。
         let mut fresh = StopState::default();
-        fresh.observe_evidence(false, true);
+        fresh.observe_evidence(ev(true, true));
         assert_eq!(fresh, StopState::Settling, "重启后从快照恢复收尾中");
-        fresh.observe_evidence(true, false);
+        fresh.observe_evidence(ev(false, false));
         assert_eq!(fresh, StopState::Stopped);
     }
 
@@ -604,7 +628,7 @@ mod tests {
         state.begin();
         state.on_receipt(Receipt::Ok);
         for _ in 0..5 {
-            state.observe_evidence(false, true);
+            state.observe_evidence(ev(true, true));
         }
         assert_eq!(state, StopState::Settling, "慢收尾不许提前宣称已停止");
     }
@@ -618,7 +642,7 @@ mod tests {
         assert!(state.locks_input(), "请求中锁");
         state.on_receipt(Receipt::Ok);
         assert!(state.locks_input(), "收尾中锁");
-        state.observe_evidence(true, false);
+        state.observe_evidence(ev(false, false));
         assert!(!state.locks_input(), "已停止解锁");
     }
 
@@ -627,9 +651,9 @@ mod tests {
     #[test]
     fn run_gone_证据不动空闲态() {
         let mut state = StopState::default();
-        state.observe_evidence(true, false);
+        state.observe_evidence(ev(false, false));
         assert_eq!(state, StopState::Idle, "没有停止过程，run 没了也不造一个出来");
-        state.observe_evidence(true, true);
+        state.observe_evidence(ev(false, true));
         assert_eq!(state, StopState::Idle, "run 都没了，abortRequested 也不复活");
     }
 
@@ -692,7 +716,7 @@ mod tests {
         assert!(state.give_up(), "失败后可以放弃停止");
         assert_eq!(state, StopState::Continuing);
         // run 还活着（还带着上一次的 abortRequested）：状态留在 continuing。
-        state.observe_evidence(false, true);
+        state.observe_evidence(ev(true, true));
         assert_eq!(state, StopState::Continuing, "放弃不许被证据改回收尾中");
         assert!(state.is_final(), "放弃也是这次停止过程的终点");
         assert!(!state.locks_input(), "放弃后输入区不锁（run 继续跑）");
@@ -701,7 +725,7 @@ mod tests {
         assert_eq!(state, StopState::Requesting);
         // run 自然离场 = 这个停止过程结束。
         let mut done = StopState::Continuing;
-        done.observe_evidence(true, false);
+        done.observe_evidence(ev(false, false));
         assert_eq!(done, StopState::Idle, "run 离场后回到空闲");
     }
 
@@ -810,25 +834,30 @@ mod tests {
         assert_eq!(scope.targets(), "run 70 + task 701");
         assert!(!scope.is_empty());
 
-        let (tone, text) = summary(&scope, StopState::Idle);
+        let (tone, text) = summary(&scope, StopState::Idle, false);
         assert_eq!(tone, Tone::Warn);
         assert_eq!(text, scope.idle_line());
         assert_eq!(
-            summary(&scope, StopState::Settling).1,
+            summary(&scope, StopState::Settling, false).1,
             "收尾中 · 等 run 70 + task 701 离场"
         );
         assert_eq!(
-            summary(&scope, StopState::Requesting).1,
+            summary(&scope, StopState::Requesting, false).1,
             "已发 · 范围锁定 run 70 + task 701"
         );
-        assert_eq!(summary(&scope, StopState::Stopped).0, Tone::Ok);
-        assert_eq!(summary(&scope, StopState::Failed).0, Tone::Bad);
+        assert_eq!(summary(&scope, StopState::Stopped, false).0, Tone::Ok);
+        assert_eq!(summary(&scope, StopState::Failed, false).0, Tone::Bad);
         assert_eq!(
-            summary(&scope, StopState::Continuing).1,
+            summary(&scope, StopState::Continuing, false).1,
             "已继续跑 · 停止键可用"
         );
         assert!(Scope::default().is_empty());
         assert_eq!(Scope::default().idle_line(), "没有可停对象");
+        // 退化态：这一轮在跑、但基线里还没有 run —— 不许写「没有可停对象」。
+        assert_eq!(
+            summary(&Scope::default(), StopState::Idle, true).1,
+            "范围待同步 · 正在取这一轮的快照"
+        );
     }
 
     /// 范围从快照派生：run / afterRun / 工具 / 后台各归各的，后台任务**不**混进
@@ -897,15 +926,42 @@ mod tests {
         let mut state = StopState::default();
         state.begin();
         state.on_receipt(Receipt::Ok);
-        state.observe_evidence(true, false);
+        state.observe_evidence(ev(false, false));
         assert_eq!(state, StopState::Stopped);
         // 同一份快照重放（run 仍不在）—— 保持已停止，不来回抽。
-        state.observe_evidence(true, false);
+        state.observe_evidence(ev(false, false));
         assert_eq!(state, StopState::Stopped);
         // 又出现 run：上一段收场，回到空闲（键就是「停止」）。
-        state.observe_evidence(false, false);
+        state.observe_evidence(ev(true, false));
         assert_eq!(state, StopState::Idle);
         assert!(KeyView::of(state, true, true, None).label == "■ 停止");
+    }
+
+    /// Desk-A5 真机回归：**从没见过 run 的基线不能当「已停止」**。
+    ///
+    /// 订阅那帧快照是发送之前算的（`run = null`），老引擎轮内又不补快照 ——
+    /// `run_live = false` 但 `run_seen = false`、也没有「发送之后的新快照」。
+    /// 这不是离场证据，状态必须停在收尾中（等一次主动重连 / 引擎补帧）。
+    #[test]
+    fn 没见过run的旧基线不许写已停止() {
+        let mut state = StopState::default();
+        state.begin();
+        state.on_receipt(Receipt::Ok);
+        let stale = crate::session_state::StopEvidence {
+            run_live: false,
+            run_seen: false,
+            snapshot_after_round: false,
+            abort_requested: false,
+        };
+        state.observe_evidence(stale);
+        assert_eq!(state, StopState::Settling, "基线太旧不是终态证据");
+        // 发送之后收到过一帧新快照（引擎补帧 / 主动重连），run 仍不在 = 真离场。
+        let fresh = crate::session_state::StopEvidence {
+            snapshot_after_round: true,
+            ..stale
+        };
+        state.observe_evidence(fresh);
+        assert_eq!(state, StopState::Stopped);
     }
 
     /// 失败后 run 自然离场：冻结卡收掉（不能永远盖在屏幕上、挡住聊天）。
@@ -916,10 +972,10 @@ mod tests {
         state.on_receipt(Receipt::Failed("502".into()));
         assert_eq!(state, StopState::Failed);
         // run 还在：失败态保留（卡片 + 重试有意义）。
-        state.observe_evidence(false, false);
+        state.observe_evidence(ev(true, false));
         assert_eq!(state, StopState::Failed);
         // run 离场：没东西可停，回到空闲。
-        state.observe_evidence(true, false);
+        state.observe_evidence(ev(false, false));
         assert_eq!(state, StopState::Idle);
     }
 }

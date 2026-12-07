@@ -222,6 +222,29 @@ pub struct TaskState {
     pub failed: Option<String>,
 }
 
+/// Desk-A5（#84）停止过程的 durable 证据（`SessionState::stop_evidence` 产出）。
+///
+/// 「run 不在场」必须同时满足「这一轮见过 run」或「手里有发送之后的新快照」才算
+/// **离场**；否则只是基线太旧 —— 不许写「已停止」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StopEvidence {
+    /// 快照说 `live.run` 在场。
+    pub run_live: bool,
+    /// 这一轮观测到过 `live.run`。
+    pub run_seen: bool,
+    /// 这一轮发送之后收到过至少一帧快照（基线是新读的）。
+    pub snapshot_after_round: bool,
+    /// 有任务带 `abortRequested`（durable 取消已送达）。
+    pub abort_requested: bool,
+}
+
+impl StopEvidence {
+    /// `run` 是真的离场了（不是「还没见过」）。
+    pub fn run_left(&self) -> bool {
+        !self.run_live && (self.run_seen || self.snapshot_after_round)
+    }
+}
+
 /// 会话的实时状态。**以 session 为归属**（一份 `Live` 一条会话，切会话换 `Live`）。
 #[derive(Debug, Clone, Default)]
 pub struct SessionState {
@@ -265,6 +288,14 @@ pub struct SessionState {
     ///
     /// 判收场的证据必须来自**助手侧**：自己那句话的回声只证明「提交受理了」。
     round_seen_assistant: bool,
+    /// 这一轮**观测到过** `live.run`（快照里出现过）。`false` + `run` 不在场 =
+    /// 基线还没到（订阅那帧是发送**之前**算的），不是「run 离场」——
+    /// Desk-A5 修复：不许拿它写「已停止」。
+    run_seen: bool,
+    /// 这一份状态吃过几帧快照。`stop_evidence` 拿它和「本轮发送时的计数」比：
+    /// 大于发送时 = 手里这份基线是**发送之后**读的（老引擎轮内不补快照，
+    /// Desk 会主动断流重连换一份），这时「run 不在场」才是真的终态。
+    snapshots_applied: u64,
     /// 攒着、等 16ms 合帧取走的 UI 通知。
     notices: UiNotices,
 }
@@ -285,6 +316,8 @@ impl SessionState {
             idle_snapshot: false,
             round_had_tool: false,
             round_seen_assistant: false,
+            run_seen: false,
+            snapshots_applied: 0,
             notices: UiNotices::default(),
         }
     }
@@ -472,6 +505,8 @@ impl SessionState {
             .iter()
             .any(|message| message.finalized);
         let run_ended = had_run && new_run.is_none();
+        self.run_seen |= new_run.is_some();
+        self.snapshots_applied = self.snapshots_applied.saturating_add(1);
         self.run = new_run;
         if run_ended {
             self.notices.run_settled = true;
@@ -643,10 +678,15 @@ impl SessionState {
                 let status = match record.status.as_deref() {
                     Some("placed") => SubmissionStatus::Placed,
                     Some("unanswered") => {
+                        // **`reason` 优先**（引擎的归因枚举），`detail` 只是补充说明。
+                        // 反过来读会出事：`reason: "model_error"` +
+                        // `detail: "abort error: Request aborted"` —— 拿 detail 先分类，
+                        // 见到 "abort" 就判成「用户停止」，红条、错误音全都不出，
+                        // 界面只剩一条没人回答的问句（2026-12-07 真机，见 坑.md 152）。
                         let why = record
-                            .detail
+                            .reason
                             .clone()
-                            .or_else(|| record.reason.clone())
+                            .or_else(|| record.detail.clone())
                             .unwrap_or_default();
                         SubmissionStatus::Unanswered(UnansweredReason::classify(&why))
                     }
@@ -809,6 +849,17 @@ impl SessionState {
             self.notices.answered = self.messages.iter().any(|m| m.finalized);
             return true;
         }
+        // 我们**手上还有没结算的提交**（刚发出去、还 queued/placed）：这条
+        // task_failed 就是前台这一轮的失败，哪怕 run / 任务表里都还没来得及记它。
+        // 典型场景：任务从排队到失败不到 1 秒，Desk 一个快照都没拿到 run，于是
+        // `is_generation` 判不出来、`tasks` 里也没有它 —— 旧代码把这条当「旧 task
+        // 的迟到事件」丢掉，界面就是「发出去了、没反应」（2026-12-07 真机）。
+        if self.pending_submission() {
+            self.notices.foreground_error = Some(format!("生成失败：{message}"));
+            self.notices.run_settled = true;
+            self.notices.answered = self.messages.iter().any(|message| message.finalized);
+            return true;
+        }
         if let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) {
             // Desk-A10（#89）：同一条任务同一个失败重放：只记一次后台账
             // （UI 的通知凭这张单发，多一条就是多响一声）。
@@ -834,15 +885,26 @@ impl SessionState {
         self.notices.foreground_error.clone()
     }
 
-    /// Desk-A5（#84）：停止过程的 durable 证据 —— `(run 还在场, 有没有任务带
-    /// `abortRequested`)`。`stop_state.rs` 那台纯状态机的唯一事实来源：
-    /// 重连 / Desk 重启 / 引擎重启后从快照恢复**同一个**停止过程（判据 6），
+    /// Desk-A5（#84）：停止过程的 durable 证据。`stop_state.rs` 那台纯状态机的唯一
+    /// 事实来源：重连 / Desk 重启 / 引擎重启后从快照恢复**同一个**停止过程（判据 6），
     /// 不凭本地布尔宣称成功（判据：Stop 请求发出后杀引擎）。
-    pub fn stop_evidence(&self) -> (bool, bool) {
-        (
-            self.run.is_some(),
-            self.tasks.iter().any(|task| task.abort_requested),
-        )
+    ///
+    /// `baseline_floor` = 本轮发送时 [`Self::snapshots_applied`] 的读数。它让「run 不在场」
+    /// 分得清两种意思：**看见过它离场**（`run_seen`）vs **手里那份基线根本是发送前读的**
+    /// （`run_seen == false` 且没有新快照）。后者不是终态证据（Desk-A5 真机：
+    /// 订阅快照早于发送，`run` 在整个轮次里从没进过状态，`run_gone` 恒真 → 假「已停止」）。
+    pub fn stop_evidence(&self, baseline_floor: u64) -> StopEvidence {
+        StopEvidence {
+            run_live: self.run.is_some(),
+            run_seen: self.run_seen,
+            snapshot_after_round: self.snapshots_applied > baseline_floor,
+            abort_requested: self.tasks.iter().any(|task| task.abort_requested),
+        }
+    }
+
+    /// 这一份状态吃过几帧快照（`stop_evidence` 的基线读数来源）。
+    pub fn snapshots_applied(&self) -> u64 {
+        self.snapshots_applied
     }
 
     /// 这一轮 run 已经收下的 submission id（`pi.live.run.inputs`）。
@@ -1728,18 +1790,50 @@ mod tests {
             vec![],
             None,
         )));
-        assert_eq!(state.stop_evidence(), (true, true), "收尾中");
+        let evidence = state.stop_evidence(0);
+        assert!(evidence.run_live, "收尾中");
+        assert!(evidence.run_seen);
+        assert!(evidence.abort_requested);
 
         // 引擎重启后 run 收场：终态证据。
         state.apply_snapshot(&parse(snapshot(None, vec![], vec![], None)));
-        assert_eq!(state.stop_evidence(), (false, false), "run 不在场 = 已停止");
+        let evidence = state.stop_evidence(0);
+        assert!(!evidence.run_live);
+        assert!(evidence.run_left(), "见过 run、现在不在 = 真离场");
 
         // park 夹具那样的任务没有 abortRequested：证据说「没在停止」。
         let mut park = SessionState::new(1);
         park.apply_snapshot(&fixture(
             include_str!("../../../crates/nous-engine/tests/fixtures/agent/park.json"),
         ));
-        assert_eq!(park.stop_evidence(), (true, false));
+        let evidence = park.stop_evidence(0);
+        assert!(evidence.run_live);
+        assert!(!evidence.abort_requested);
+    }
+
+    /// Desk-A5 真机回归：订阅快照是**发送之前**读的（run 为空），老引擎轮内不补快照。
+    /// 这份基线不能当「run 离场」—— `run_seen == false` 且没有新快照时必须判「基线太旧」。
+    #[test]
+    fn 发送前的快照不算run离场() {
+        let mut state = SessionState::new(1);
+        // 订阅首帧：空闲基线，run 不在。
+        state.apply_snapshot(&parse(snapshot(None, vec![], vec![], None)));
+        let floor = state.snapshots_applied();
+        // 发送后（同一份旧基线）：绝不能被当成「run 已经离场」。
+        let evidence = state.stop_evidence(floor);
+        assert!(!evidence.run_live);
+        assert!(!evidence.run_seen);
+        assert!(!evidence.snapshot_after_round);
+        assert!(!evidence.run_left(), "发送前的快照不是终态证据");
+        // 发送后引擎补了一帧 run 开轮快照：run_seen = true。
+        state.apply_snapshot(&parse(snapshot(run_of(70), vec![], vec![], None)));
+        let evidence = state.stop_evidence(floor);
+        assert!(evidence.run_live);
+        assert!(evidence.run_seen);
+        assert!(evidence.snapshot_after_round);
+        // run 离场帧：真终态。
+        state.apply_snapshot(&parse(snapshot(None, vec![], vec![], None)));
+        assert!(state.stop_evidence(floor).run_left());
     }
 
     /// submission 事件按 durable submissionId 关联（不用数组下标 / 到达顺序）。
@@ -2446,5 +2540,58 @@ mod tests {
             signals: snap.signals.clone(),
             context: snap.context.clone(),
         }
+    }
+
+    /// 2026-12-07 真机：引擎给 `reason: "model_error"` + `detail: "abort error:
+    /// Request aborted"`。**按范围分类要看 reason** —— 拿 detail 先分类会把「模型
+    /// 挂了」判成「用户按了停止」，红条与错误音全都不出，界面只剩一条没人回答的问句。
+    #[test]
+    fn 中止的_detail_不许盖掉_model_error_的归因() {
+        let mut state = SessionState::new(1);
+        state.apply_event(
+            &SseEvent::Submission {
+                record: Some(nous_engine::sse::SubmissionRecord {
+                    status: Some("unanswered".into()),
+                    reason: Some("model_error".into()),
+                    detail: Some("abort error: Request aborted".into()),
+                }),
+                submission_id: Some(serde_json::json!(77)),
+                request_id: Some("req-77".into()),
+            },
+            1,
+        );
+        let notices = state.take_notices();
+        assert_eq!(
+            notices.foreground_error.as_deref(),
+            Some("生成失败，可以重试"),
+            "model_error 是**故障**：要红条，不是「被中止了」"
+        );
+        assert!(notices.run_settled, "这一轮要收场，composer 回到能发的样子");
+    }
+
+    /// 2026-12-07 真机：任务从排队到失败不到 1 秒 —— Desk 一个快照都没拿到 run，
+    /// `task_failed` 的 taskId 自然不在活任务表里。旧代码把它当「旧 task 的迟到
+    /// 事件」丢掉，界面于是「发出去了、没反应」。判据：手上还有没结算的提交，
+    /// 这个失败就是前台的。
+    #[test]
+    fn 还没见到_run_的前台失败也要出红条() {
+        let mut state = SessionState::new(1);
+        // 刚发出去：收据记了一笔（A4 的 `note_submission`），引擎还没放进 run。
+        state.note_submission(Some(88), "anchor-88");
+        // 失败先到，taskId 是我们没见过的 1001。
+        assert!(state.attribute_failure(Some(&serde_json::json!(1001)), "任务 1001 失败：abort error: Request aborted"));
+        let notices = state.take_notices();
+        assert!(
+            notices
+                .foreground_error
+                .as_deref()
+                .is_some_and(|text| text.starts_with("生成失败：")),
+            "前台这一轮得看见红条，而不是一条没人回答的问句"
+        );
+        assert!(notices.run_settled, "要收场，别让 composer 卡在「停止」");
+        assert!(
+            notices.background_failures.is_empty(),
+            "不是后台任务失败，别记到后台账上"
+        );
     }
 }

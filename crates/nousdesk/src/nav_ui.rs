@@ -65,6 +65,13 @@ pub struct SessionNav {
     pub nav_scroll: ScrollHandle,
     /// SSE 首帧带来的 entry 时间戳：id → epoch ms。
     pub times: HashMap<String, i64>,
+    /// Desk-A6R4（#95 收口，D 方案）：**展开着的灰带**（`NavRound::gray_segment`）。
+    ///
+    /// 默认全折叠（demo D 的「默认折」）；同一会话里记住，换会话 `reset` 清空。
+    pub bands_open: HashSet<usize>,
+    /// 鼠标停在哪个灰带的头上（`None` = 没停）。带头的动作（恢复整段 / 看边界）
+    /// 只在悬停时露出来 —— 240 宽塞不下常驻按钮，而「整段恢复」是可逆但重量级的。
+    pub band_hover: Option<usize>,
 }
 
 impl SessionNav {
@@ -85,6 +92,13 @@ impl SessionNav {
         self.hover_preview = !self.hover_preview;
     }
 
+    /// 折 / 摊一条灰带（点它的头）。
+    pub fn toggle_band(&mut self, segment: usize) {
+        if !self.bands_open.remove(&segment) {
+            self.bands_open.insert(segment);
+        }
+    }
+
     /// 换会话：窗口还原、折叠清空、时间清掉（等新会话的快照）。
     pub fn reset(&mut self) {
         self.main_from = None;
@@ -92,6 +106,8 @@ impl SessionNav {
         self.closed.clear();
         self.current = 0;
         self.times.clear();
+        self.bands_open.clear();
+        self.band_hover = None;
     }
 
     pub fn from_of(&self, len: usize) -> usize {
@@ -160,11 +176,22 @@ pub fn nav_column(
     bar: (bool, bool),
     ctxedit: &crate::context_edit::ContextEdit,
     ctx_map: &crate::context_edit::Map,
+    stats: crate::context_edit::Stats,
     gate: Option<String>,
     busy_pill: Option<AnyElement>,
     cx: &mut Context<crate::app::Desktop>,
 ) -> AnyElement {
     let total: usize = groups.iter().map(|g| g.rounds.len()).sum();
+    // 勾选模式批量条上的「−N tokens」：正文按 `attachments::est_tokens` 估（跟大粘贴
+    // 那句同一把尺）。只算拿得到正文的条目；审计 / 边界 / 内部 record 不进
+    // `Map::rounds`，本来也不可排除。
+    let tok: HashMap<i64, usize> = entries
+        .iter()
+        .filter_map(|e| {
+            let id = e.id.as_i64()?;
+            Some((id, crate::attachments::est_tokens(e.text.as_deref().unwrap_or(""))))
+        })
+        .collect();
     let previews: HashMap<usize, String> = groups
         .iter()
         .flat_map(|g| g.rounds.iter())
@@ -251,9 +278,11 @@ pub fn nav_column(
                     bar.1,
                 )),
         )
-        // Desk-A6R3（#95）：勾选模式底部批量条（方案 01 的那一行）。
+        // Desk-A6R4（#95 收口）：底栏两态。勾选模式 = 批量条（方案 01 那行）；
+        // 常态 = 一行摘要 `排除 N · reset 前 M · 上下文 K 条`（demo D 底栏）。
+        .when(!ctxedit.picking.on, |el| el.child(nav_foot(&stats)))
         .when(ctxedit.picking.on, |el| {
-            el.child(batch_bar(ctxedit, gate.as_deref(), busy_pill, cx))
+            el.child(batch_bar(ctxedit, &tok, gate.as_deref(), busy_pill, cx))
         })
         .into_any_element()
 }
@@ -300,10 +329,16 @@ fn nav_toggles(
         ))
         // 勾选模式：能力门关着时这颗不挂点击（点击也进不了 `context_act`，
         // 但 UI 层先不骗人去点）。
+        // 字跟着状态变（demo D）：`选择` ↔ `勾选中`。原来只有边框变色，真机上看不出
+        // 自己进没进这个模式 —— 这是个「点了没反应」的假象。
         .child(match gate {
             Some(_) => dim_toggle("选择", ctxedit.picking.on),
             None => toggle(
-                "选择",
+                if ctxedit.picking.on {
+                    "勾选中"
+                } else {
+                    "选择"
+                },
                 ctxedit.picking.on,
                 cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.context_act(crate::context_edit::Act::Picking, cx);
@@ -335,14 +370,71 @@ fn dim_toggle(label: &str, on: bool) -> AnyElement {
 ///
 /// 忙提示 / 能力门理由都印在这里 —— 点下去之前先说清后果；`inflight` 时
 /// 按钮灰着（一次只发一个）。
+/// token 数的短写（勾选批量条用）：1000 以上走 `1.2k`，别让 240 宽里挤出四位数。
+fn fmt_tok(n: usize) -> String {
+    if n >= 1000 {
+        format!("{:.1}k", n as f64 / 1000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+/// 底栏常态摘要（demo D 底栏）：`排除 N · reset 前 M` 左、`上下文 K 条` 右。
+///
+/// 三个数**只数正文**，由 [`crate::context_edit::stats`] 现算 —— 目录不自己另数一遍
+/// （数错了没人会发现）。这里原来是个零调用的死函数，A6R4 才接上。
+fn nav_foot(stats: &crate::context_edit::Stats) -> AnyElement {
+    let num = |n: usize| {
+        div()
+            .flex_none()
+            .text_color(rgb(t().p.text_2))
+            .child(n.to_string())
+            .into_any_element()
+    };
+    div()
+        .id("nav-foot")
+        .flex()
+        .items_center()
+        .gap(t().d(3.))
+        .w_full()
+        .px(t().d(8.))
+        .py(t().d(6.))
+        .border_t_1()
+        .border_color(rgb(t().p.line_soft))
+        .text_size(t().fs(10.))
+        .text_color(rgb(t().p.faint))
+        .child(div().flex_none().child("排除"))
+        .child(num(stats.excluded))
+        .child(div().flex_none().child("· reset 前"))
+        .child(num(stats.reset))
+        .child(div().flex_1())
+        .child(
+            div()
+                .flex_none()
+                .font_family(crate::board_art::mono())
+                .text_size(t().fs(9.5))
+                .child(format!("上下文 {} 条", stats.in_context)),
+        )
+        .into_any_element()
+}
+
+/// 勾选模式的批量条。
 fn batch_bar(
     ctxedit: &crate::context_edit::ContextEdit,
+    tok: &HashMap<i64, usize>,
     gate: Option<&str>,
     busy_pill: Option<AnyElement>,
     cx: &mut Context<crate::app::Desktop>,
 ) -> AnyElement {
     let n = ctxedit.picking.len();
     let blocked = gate.is_some() || ctxedit.inflight;
+    // 勾上的这些正文大约多少 token（「排除它们能省多少」—— 点下去之前就该看见）。
+    let sel_tok: usize = ctxedit
+        .picking
+        .selected
+        .iter()
+        .filter_map(|id| tok.get(id).copied())
+        .sum();
     let act_exclude =
         cx.listener(move |this, _: &ClickEvent, _, cx| {
             this.context_act(crate::context_edit::Act::ExcludeSelected, cx)
@@ -372,6 +464,7 @@ fn batch_bar(
                 .text_size(t().fs(10.5))
                 .text_color(rgb(t().p.muted))
                 .child(format!("已勾 {n} 条"))
+                .child(format!("−{} tokens", fmt_tok(sel_tok)))
                 .children(busy_pill)
                 .when_some(gate, |el, reason| {
                     el.child(
@@ -516,21 +609,277 @@ fn day_group(
                 ),
         )
         .when(!closed, |el| {
-            el.children(g.rounds.iter().map(|r| {
-                nav_row(
-                    r,
-                    g,
-                    groups,
-                    &previews,
-                    nav,
-                    main_from,
-                    ctxedit,
-                    ctx_map,
-                    gate,
-                    cx,
-                )
-            }))
+            el.children(day_items(
+                &g.rounds, g, groups, &previews, nav, main_from, ctxedit, ctx_map, gate, cx,
+            ))
         })
+        .into_any_element()
+}
+
+/// 一天的目录行序列：**连续、同成因的灰轮折成一条带**（Desk-A6R4 / D 方案），
+/// 其余轮照旧一行一轮。
+///
+/// 断段的判据就一条：`gray_segment` 变了就断（#94 已经把「连续且同成因」编成了同一个
+/// 段号；非灰轮的段号是 `None`）。成因不同不能并 —— 恢复方式完全不同。
+#[allow(clippy::too_many_arguments)]
+fn day_items(
+    rounds: &[NavRound],
+    g: &NavDay,
+    groups: &[NavDay],
+    previews: &HashMap<usize, String>,
+    nav: &SessionNav,
+    main_from: usize,
+    ctxedit: &crate::context_edit::ContextEdit,
+    ctx_map: &crate::context_edit::Map,
+    gate: Option<&str>,
+    cx: &mut Context<crate::app::Desktop>,
+) -> Vec<AnyElement> {
+    let mut out: Vec<AnyElement> = Vec::new();
+    for (seg, a, b) in band_runs(rounds) {
+        match seg {
+            None => out.push(nav_row(
+                &rounds[a], g, groups, previews, nav, main_from, ctxedit, ctx_map, gate, cx,
+            )),
+            Some(seg) => out.push(band_block(
+                seg,
+                &rounds[a..b],
+                g,
+                groups,
+                previews,
+                nav,
+                main_from,
+                ctxedit,
+                ctx_map,
+                gate,
+                cx,
+            )),
+        }
+    }
+    out
+}
+
+/// 一天的目录切成几段：`(灰段号, 起, 止)`，`None` = 单个正常轮。
+///
+/// 判据只有一条：`gray_segment` 变就断段（#94 已把「连续且同成因」编成同一个号，
+/// 非灰轮是 `None`）。成因不同**不许并** —— `Excluded` 能 restore，`Reset` 只能 fork。
+pub fn band_runs(rounds: &[NavRound]) -> Vec<(Option<usize>, usize, usize)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < rounds.len() {
+        match rounds[i].gray_segment {
+            None => {
+                out.push((None, i, i + 1));
+                i += 1;
+            }
+            Some(seg) => {
+                let mut j = i + 1;
+                while j < rounds.len() && rounds[j].gray_segment == Some(seg) {
+                    j += 1;
+                }
+                out.push((Some(seg), i, j));
+                i = j;
+            }
+        }
+    }
+    out
+}
+
+/// 一条灰带（demo D：**单行折带头 + 整块浅底**）。
+///
+/// 头一行读完：`▸ ⊘ 已排除 3 轮 3–5 9 条`；悬停才露出右端的动作 ——
+/// `Excluded` 是「恢复整段」（一次 restore 全部正文），`Reset` 是「看边界」
+/// （只是把主视图展开到那条边界，**不是** restore：边界前的条目回不来）。
+#[allow(clippy::too_many_arguments)]
+fn band_block(
+    seg: usize,
+    rounds: &[NavRound],
+    g: &NavDay,
+    groups: &[NavDay],
+    previews: &HashMap<usize, String>,
+    nav: &SessionNav,
+    main_from: usize,
+    ctxedit: &crate::context_edit::ContextEdit,
+    ctx_map: &crate::context_edit::Map,
+    gate: Option<&str>,
+    cx: &mut Context<crate::app::Desktop>,
+) -> AnyElement {
+    use crate::session_nav::GrayCause;
+
+    let open = nav.bands_open.contains(&seg);
+    let band = ctx_map.band(seg);
+    let cause = band.map(|b| b.cause).unwrap_or(GrayCause::Excluded);
+    let (label, icon, tint) = match cause {
+        GrayCause::Excluded => ("已排除", "⊘", t().p.warn),
+        GrayCause::Reset => ("边界前", "◫", t().p.faint),
+    };
+    // 头上的三个数**只数这一段里画出来的轮**：跨午夜的段会被两个日期组各画一半，
+    // 用整段的合计会让「3 轮」下面只看见 2 行。恢复目标点的是整段（一次 restore
+    // 全部，跟画多少行无关）。
+    let (first, last) = (rounds[0].index + 1, rounds[rounds.len() - 1].index + 1);
+    let entries: usize = rounds
+        .iter()
+        .filter_map(|r| ctx_map.rounds.get(&r.index))
+        .map(|ids| ids.all.len())
+        .sum();
+    let restoreable = band.map(|b| b.restoreable.clone()).unwrap_or_default();
+    let blocked = gate.is_some();
+    let hovered = nav.band_hover == Some(seg);
+    let mono = crate::board_art::mono();
+
+    // 右端动作（悬停才出现）。
+    let action: Option<AnyElement> = if !hovered {
+        None
+    } else if cause == GrayCause::Excluded {
+        Some(maxi_btn(
+            "恢复整段",
+            blocked || restoreable.is_empty(),
+            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.context_act(crate::context_edit::Act::Restore(restoreable.clone()), cx);
+            }),
+        ))
+    } else {
+        // 「看边界」= 跳到这一段的末轮（边界就在它后面那一格）。
+        let idx = rounds[rounds.len() - 1].index;
+        let label = g.label.clone();
+        Some(maxi_btn(
+            "看边界",
+            false,
+            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.nav_jump(idx, label.clone(), cx);
+            }),
+        ))
+    };
+
+    div()
+        .id(ElementId::Name(format!("nav-band-{seg}").into()))
+        .flex()
+        .flex_col()
+        .w_full()
+        // D 方案：整块浅底 + 上下各一条 1px 线 —— 灰段在目录里是一块「区域」，
+        // 扫一遍目录不用读字就知道这一段发生过什么。底走 `band_bg`：目录列自己的
+        // 底是 `panel_alt`，拿同一档色画会等于没画（ModelS 就是那样，真踩过）。
+        .bg(rgb(t().p.band_bg))
+        .border_t_1()
+        .border_b_1()
+        .border_color(rgb(t().p.line_soft))
+        .child(
+            div()
+                .id(ElementId::Name(format!("nav-band-head-{seg}").into()))
+                .flex()
+                .items_center()
+                .gap(t().d(4.))
+                .w_full()
+                .px(t().d(8.))
+                .py(t().d(5.))
+                .cursor_pointer()
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    this.nav_band_hover(seg, *hovered, cx)
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.nav_toggle_band(seg, cx);
+                }))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(t().d(9.))
+                        .text_size(t().fs(9.))
+                        .text_color(rgb(t().p.faint))
+                        .child(if open { "▾" } else { "▸" }),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(tint))
+                        .child(icon),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t().d(3.))
+                        .flex_1()
+                        .min_w(t().d(0.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(t().fs(10.5))
+                                .text_color(rgb(t().p.text_2))
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(t().fs(10.5))
+                                .text_color(rgb(t().p.text))
+                                .child(format!("{} 轮", rounds.len())),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_family(mono.clone())
+                                .text_size(t().fs(9.5))
+                                .text_color(rgb(t().p.muted))
+                                .child(format!("{first}–{last}")),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_family(mono)
+                                .text_size(t().fs(9.5))
+                                .text_color(rgb(t().p.muted))
+                                .child(format!("{entries} 条")),
+                        ),
+                )
+                .children(action),
+        )
+        .when(open, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .ml(t().d(13.))
+                    .pl(t().d(1.))
+                    .border_l_2()
+                    .border_color(rgb(t().p.line_soft))
+                    .children(rounds.iter().map(|r| {
+                        nav_row(r, g, groups, previews, nav, main_from, ctxedit, ctx_map, gate, cx)
+                    })),
+            )
+        })
+        .into_any_element()
+}
+
+/// 带头上那颗小动作钮（悬停时出现）。
+fn maxi_btn(
+    label: &str,
+    blocked: bool,
+    action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    div()
+        .id(ElementId::Name(format!("ctx-band-{label}").into()))
+        .flex_none()
+        .px(t().d(5.))
+        .py(t().d(1.))
+        .rounded(t().r(3.))
+        .border_1()
+        .border_color(rgb(if blocked {
+            t().p.line_soft
+        } else {
+            t().p.accent_soft
+        }))
+        .bg(rgb(if blocked { t().p.disabled } else { t().p.panel }))
+        .text_size(t().fs(9.5))
+        .text_color(rgb(if blocked { t().p.faint } else { t().p.accent_fg }))
+        .when(!blocked, |el| {
+            el.cursor_pointer()
+                .hover(|el| el.bg(rgb(t().p.accent_soft_hover)))
+        })
+        .when(!blocked, |el| el.on_click(action))
+        .child(label.to_string())
         .into_any_element()
 }
 
