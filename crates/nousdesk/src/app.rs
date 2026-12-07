@@ -55,9 +55,11 @@ type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 /// 两件事不合并：窄窗时抽屉照样能跳，手动折叠也不影响窄窗那道闸。
 pub(crate) const NAV_COLUMN_MIN_W: f32 = 960.;
 
-/// 工具卡窄态的分界：聊天区 < 这个宽度就换成 demo 方案 B 的紧凑形态
-/// （每块一行半 + 点开浮层看明细）。520 是 demo 里量出来的 —— 再宽读数栏就放得下。
-pub(crate) const TOOL_CARD_NARROW_W: f32 = 520.;
+/// 工具卡窄态的分界。**2026-12-07 起恒为无穷**：用户拍板「大屏小屏都要 demo
+/// `desk-a2-narrow` 方案 B 那种」（每块一行半 + 点块弹明细浮层），宽态那套 11a/11
+/// 的左列时刻 + 读数栏不再按宽度出现 —— 时间轴骨架还在，读数栏 / callId / 正文
+/// 统一收进浮层。反悔点：想恢复按宽度分档，把它改回 520. 即可（分档代码原样保留）。
+pub(crate) const TOOL_CARD_NARROW_W: f32 = f32::INFINITY;
 
 /// 当前轮那张工具卡的身份键（历史轮用「这一轮第一个 callId」当键）。
 pub(crate) const LIVE_ROUND: &str = "live";
@@ -11682,16 +11684,16 @@ impl Desktop {
                     .child(div().flex_1())
                     // Desk fork：整轮的分叉入口（分叉点 = 本轮最后一个落了结果的调用）。
                     // 与铭牌上那颗同一套；窄态不出（那里点整卡就是展开 / 浮层）。
-                    .children(if narrow {
-                        None
-                    } else {
+                    // Desk fork：整轮的分叉入口。B 形态下也留着 —— 点块是「看明细」，
+                    // 这颗是「从这轮最后一次调用开分支」，两件事各占一个热区。
+                    .children(
                         groups
                             .iter()
                             .rev()
                             .map(|g| &g.run)
                             .find(|run| run.entry.is_some())
-                            .and_then(|run| self.tool_fork_chip(run, cx))
-                    })
+                            .and_then(|run| self.tool_fork_chip(run, cx)),
+                    )
                     .child(
                         div()
                             .flex_none()
@@ -12695,9 +12697,10 @@ impl Desktop {
                                 .child(run.id.clone()),
                         )
                     })
-                    // Desk fork：这颗铭牌的「⑂ 分叉」（入口方案 B）。只有落了结果的调用才出，
-                    // 窄态不出 —— 那里点整块已经被「看明细」占了，塞第二颗按钮会点错。
-                    .children((!narrow).then(|| self.tool_fork_chip(run, cx)).flatten())
+                    // Desk fork：这颗铭牌的「⑂ 分叉」。只有落了结果的调用才出。
+                    // B 形态下照出 —— 点块是「看明细」，点这颗才是「从这次调用开分支」，
+                    // 点击时已 stop_propagation，不会顺带弹浮层。
+                    .children(self.tool_fork_chip(run, cx))
                     // 窄态：告诉人这块能点（demo B 的「看明细」）。
                     .when(narrow, |el| {
                         el.child(
