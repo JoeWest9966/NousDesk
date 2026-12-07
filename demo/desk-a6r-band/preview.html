@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>NousDesk · A6R 灰带合并 · 三方案（真四栏 · 240 栏宽 · 真字号）</title>
+<title>NousDesk · A6R 灰带合并 · 四方案（真四栏 · 240 栏宽 · 真字号）</title>
 <style>
   /* 真四栏骨架快照：图标条 56 / 会话 253 / 目录 240 / 聊天余下；默认窗口 1280×900。
      颜色、字号全部照 crates/nousdesk/src/theme.rs 默认皮与 nav_ui.rs 的实参。 */
@@ -102,6 +102,13 @@
   .vC .band-b .row{padding:4px 4px 5px}
   .band-act{display:flex;align-items:center;gap:5px;padding:3px 2px 4px;font-size:9.5px;color:var(--muted)}
   .band-act .txt{margin-right:auto}
+  /* D = A 的头 + C 的整块浅底 */
+  .vD .band{background:#fafafa;border-top:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft);margin:1px 0}
+  .vD .band-h{padding:5px 8px}
+  .vD .b1{font-size:10.5px;color:var(--text2)}
+  .vD .b1 b{font-weight:600;color:var(--text)}
+  .vD .b1 .range,.vD .b1 .cnt{font-family:var(--mono);font-size:9.5px;color:var(--muted);margin-left:3px}
+  .vD .band-b{border-left:2px solid #ececec;margin-left:14px;padding-left:1px}
   /* ── 底栏 ── */
   .foot{border-top:1px solid var(--line-soft);padding:6px 8px;font-size:10px;color:var(--faint);display:flex;align-items:center;gap:4px}
   .foot b{font-weight:600;color:var(--text2)}
@@ -113,7 +120,7 @@
   .btn{font:500 10px/1 var(--sans);padding:4px 6px;border-radius:4px;border:1px solid var(--line);background:#fff;color:var(--text2);white-space:nowrap}
   .btn.pri{background:var(--accent);border-color:var(--accent);color:#fff}
   /* 说明块 */
-  .notes{margin:26px 0 0;display:grid;grid-template-columns:repeat(3,1fr);gap:18px;max-width:1010px}
+  .notes{margin:26px 0 0;display:grid;grid-template-columns:repeat(4,1fr);gap:16px;max-width:1010px}
   .note{background:#fff;border:1px solid var(--line);border-radius:8px;padding:12px 13px}
   .note h3{margin:0 0 6px;font-size:12.5px;font-weight:600}
   .note p{margin:0 0 6px;font-size:11.5px;color:#666}
@@ -129,11 +136,11 @@
 </head>
 <body>
 <div class="page">
-  <h1>Desk-A6R · 灰带合并长什么样（三方案）</h1>
+  <h1>Desk-A6R · 灰带合并长什么样（四方案）</h1>
   <p class="lede">
     同一份真实数据、真 240 宽目录列、真字号（行 11.5 / 元信息 9.5 / 开关 10.5）· 颜色照 <b>theme.rs 默认皮</b>。
     灰带的活是 demo 01 里那句 <b>「连续、同成因的灰轮合并成一条带；中间夹非灰轮或换成因就断段」</b> ——
-    现在 Desk 里是每轮各画各的灰，带根本没画。三套只换「折叠头」的画法，展开后的带内行、底栏、批量条一致。
+    现在 Desk 里是每轮各画各的灰，带根本没画。前三套只换「折叠头」的画法，D = A 的头 + C 的整块浅底；展开后的带内行、底栏、批量条一致。
   </p>
 
   <div class="bar">
@@ -178,11 +185,22 @@
         <div class="footslot"></div>
       </div>
     </div>
+    <!-- ══ D ══ -->
+    <div class="col vD">
+      <p class="cap"><span class="no">D</span><span class="nm">折带 · 浅底块</span></p>
+      <p class="want">A 的单行头（成因 + 范围 + 条数都在字上）+ C 的整块浅底，灰段在目录里是一块「区域」而不是几行字。</p>
+      <div class="app" data-v="D">
+        <div class="navhead"><span class="t">你问过的 <em>按天 · 8 条</em></span><span class="fold">‹</span></div>
+        <div class="toggles"><span class="tg">折叠旧组</span><span class="tg">自动展开</span><span class="tg">悬停预览</span><span class="tg pick">选择</span></div>
+        <div class="body"></div>
+        <div class="footslot"></div>
+      </div>
+    </div>
   </div>
 
   <div class="notes">
     <div class="note">
-      <h3>A · 单行折带（推荐）</h3>
+      <h3>A · 单行折带</h3>
       <p>折叠头 26px：<code>▸ ⊘ 已排除 3 轮 12–14 9 条</code>，右边悬停出<code>恢复整段</code>。</p>
       <ul>
         <li>目录高度不涨：8 轮从 8 行变 6 行 + 1 行</li>
@@ -206,6 +224,15 @@
         <li>最省空间，接近一个「分割线」</li>
         <li>「◫ 边界前」和「⊘ 已排除」只靠图标分辨，得记符号</li>
         <li>折叠时完全看不到「能恢复吗」，要多点一下才知道</li>
+      </ul>
+    </div>
+    <div class="note">
+      <h3>D · 折带 + 浅底块（A+C）</h3>
+      <p>A 的单行头（成因 / 范围 / 条数一行读完）+ C 的整块浅底。</p>
+      <ul>
+        <li>灰段是一块「区域」，扫目录时不用读字就能看出「这一段发生过什么」</li>
+        <li>折叠态高度仍是 26px，跟 A 一样不涨</li>
+        <li>代价：浅底 + 上下各一条 1px 线，目录里会多一层块感（连两条带挨着时像分隔）</li>
       </ul>
     </div>
   </div>
@@ -256,7 +283,7 @@ function bandHead(seg, v) {
   const name = excl ? "已排除" : "边界前";
   const act = excl ? `<button class="mini">恢复整段</button>` : `<button class="mini">看边界</button>`;
   const open = state.expanded.has(v) ? "▾" : "▸";
-  if (v === "A") {
+  if (v === "A" || v === "D") {
     return `<div class="band-h"><span class="cv">${open}</span><span class="bi">${icon}</span>
       <div class="bh"><span class="b1"><b>${name}</b> ${n} 轮<span class="range">${first}–${last}</span><span class="cnt">${cnt} 条</span></span></div>
       <span class="acts">${act}</span></div>`;
@@ -302,7 +329,7 @@ function footHtml() {
 // 直达：?pick=1 进勾选模式 · ?expand=abc 全部展开 · ?hover=1 让 A/B 的头动作常显（截图用）
 const Q = new URLSearchParams(location.search);
 const state = {
-  expanded: new Set(Q.get("expand") === "all" ? ["A", "B", "C"] : (Q.get("expand") || "A").split("").filter(Boolean)),
+  expanded: new Set(Q.get("expand") === "all" ? ["A", "B", "C", "D"] : (Q.get("expand") || "AD").split("").filter(Boolean)),
   pick: Q.get("pick") === "1",
 };
 function render() {
@@ -322,7 +349,7 @@ function render() {
 ROUNDS.forEach(r => r.ents = r.gray === "excluded" ? 3 : r.gray === "reset" ? 2 : 1);
 
 document.getElementById("t-expand").addEventListener("click", () => {
-  if (state.expanded.size) state.expanded.clear(); else ["A","B","C"].forEach(v => state.expanded.add(v));
+  if (state.expanded.size) state.expanded.clear(); else ["A","B","C","D"].forEach(v => state.expanded.add(v));
   render();
 });
 document.getElementById("t-pick").addEventListener("click", () => {
