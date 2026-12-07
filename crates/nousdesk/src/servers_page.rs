@@ -830,7 +830,7 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         let probe = desk.srv_probe(&rec.id);
         let selected = i == cur;
         let id = rec.id.clone();
-        let dot = if !rec.enabled {
+        let led = if !rec.enabled {
             t().p.faint
         } else if probe.is_ok() {
             t().p.ok
@@ -869,7 +869,7 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                                 }))
                                 .child(rec.name.clone()),
                         )
-                        .child(dot(dot)),
+                        .child(dot(led)),
                 )
                 .child(
                     div()
