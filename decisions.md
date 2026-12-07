@@ -1,3 +1,28 @@
+## 2026-12-07（六更）· 「发送后毫无回应」：Desk 把引擎的 model_error 判成了用户停止
+
+- **真实现场**：用户发 `你好吗小鬼`，日志只有 `发送回执 48ms` → 0.1 秒后「引擎补帧：run
+  已离场」；界面没有回答、没有红条、没有错误音。
+- **引擎那边**：SSE 原始帧写着 `task_failed`（`abort error: Request aborted`）+
+  `submission{status:"unanswered",reason:"model_error",detail:"abort error: Request aborted"}`。
+  **不经 Desk**（curl 直发）也一样失败，换模型（`cn:hy4std`）、换新会话（140043）都一样
+  —— 所以这是**引擎/上游 provider 的故障**，不是 Desk 没发出去。
+- **Desk 的两个错**（这次的修复）：
+  1. `UnansweredReason::classify` 先读 `detail` 再读 `reason`：detail 里含 "abort" 就判成
+     「被中止」= 预期停止 → 红条与错误音全都不出。改成 **`reason` 优先**。
+  2. `attribute_failure` 只认「taskId == 当前 run 的 taskId」：任务从排队到失败不到 1 秒，
+     Desk 一个快照都没拿到 run，于是这条失败被判成「旧 task 的迟到事件」丢掉。改成
+     **手上有 queued / placed 的提交时，这条失败就是前台的**（红条 + 收场）。
+- **为什么这两个错要一起修**：任留一个，界面都是「发出去了、没反应」——用户根本分不清
+  是网络、是模型、还是客户端。**失败必须可见**，哪怕这轮是引擎那边挂的。
+- **验证**：修后同一句发送 → 聊天区底部红条「生成失败，可以重试」（Xvfb + OCR）。
+  全量 `cargo test --workspace` 见 验证.md。
+- **还没解决的**：引擎/上游本身 —— 每次 run 都在 1 秒内 `abort error: Request aborted`，
+  所有模型都一样。要引擎那台机器的日志才能定位（provider 凭据 / 网络 / 它的 abort 是谁发的）。
+- **反悔点**：`pending_submission` 这条兜底是「宁可多一条红条，也不要静默」；如果将来后台
+  任务与前台提交可能同时在场，需要在任务表里带上「谁发起的」，别让后台失败冒充前台。
+
+---
+
 ## 2026-12-07（五更）· 灰带在真会话里生不出来 —— 分母里混进了 write record
 
 - **症状**：带画好了、`band_runs` 也测过了，真会话里就是没有带。日志（临时 NAVDBG）：
