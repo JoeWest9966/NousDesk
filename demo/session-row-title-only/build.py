@@ -20,7 +20,7 @@ OUT = pathlib.Path(__file__).resolve().parent / "preview.html"
 
 # 左列（会话列表）在窗口里的位置：rail 60 → 会话列 280（`Skin::DEFAULT`）。窗口 1280×800。
 COL_X, COL_W = 60, 280
-COL_Y, COL_H = 0, 640  # 只取上半屏（前 8 行左右），2× 放大后还能一屏放下
+COL_Y, COL_H = 120, 400  # 从第一行开始取 400px（约 7 行），2× 放大正好 800 高
 
 
 def b64(p: pathlib.Path) -> str:
