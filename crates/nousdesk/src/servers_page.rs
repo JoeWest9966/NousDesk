@@ -1689,13 +1689,15 @@ mod tests {
 
     /// 401 / contract / 没 capabilities 各回各的话。
     ///
-    /// 这里刻意不用 `assert_eq!` 比整块 `Probe`：`classify(Result<…>)` 的类型参数
-    /// 太深，`#[test]` 宏展开会把默认的 recursion_limit 顶穿（真踩过，CI 报
-    /// 「recursion limit reached while expanding `#[test]`」）。改成 `matches!` + 取字段。
+    /// 刻意不写 `assert_eq!(classify(...), Probe::…)`、也不用 `json!` 宏：
+    /// `Result<(Option<Device>, Option<Capabilities>), EngineError>` 这套类型参数
+    /// 叠上 `#[test]` + `json!` 的宏展开会顶穿默认的 recursion_limit
+    /// （CI 报的是「recursion limit reached while expanding `#[test]`」，指到的行
+    /// 还是模块里第一个 test —— 别按那行查）。这里改成 `matches!` + 取字段 + 字符串。
     #[test]
     fn 探测结果分类() {
         let expected = 2;
-        let unauth = classify(
+        let unauth: Probe = classify(
             Err(EngineError::Engine {
                 status: 401,
                 message: "no token".into(),
@@ -1711,26 +1713,33 @@ mod tests {
             other => panic!("401 该判成 Unauthorized，实际 {other:?}"),
         }
 
-        let no_caps = classify(Ok((None, None)), expected);
+        let no_caps: Probe = classify(Ok((None, None)), expected);
         assert!(matches!(no_caps, Probe::Failed { kind: FailKind::NoCaps, .. }));
 
-        let caps: Capabilities = serde_json::from_value(serde_json::json!({
-            "contract": 1,
-            "server": {"name": "nous", "version": "0.1.0"},
-            "modules": [],
-            "runtime": {"provider": {"kind": "faux"}}
-        }))
-        .unwrap();
-        let mismatched = classify(Ok((None, Some(caps.clone()))), expected);
-        assert!(matches!(mismatched, Probe::Failed { kind: FailKind::Contract, .. }));
+        // 老引擎（contract 1）→ 不猜，明说版本不匹配。
+        let mismatched: Probe = classify(Ok((None, caps_json(1))), expected);
+        assert!(matches!(
+            mismatched,
+            Probe::Failed { kind: FailKind::Contract, .. }
+        ));
 
-        let mut caps = caps;
-        caps.contract = 2;
-        match classify(Ok((None, Some(caps))), expected) {
+        // 对上了 → 记 contract / 模块数 / DEMO。
+        let ok: Probe = classify(Ok((None, caps_json(2))), expected);
+        match ok {
             Probe::Ok { contract, caps, faux, machines } => {
                 assert_eq!((contract, caps, faux, machines), (2, 0, false, 0));
             }
             other => panic!("contract 对上了该判 Ok，实际 {other:?}"),
         }
     }
+
+    /// 造一份最小的 capabilities（字符串而不是 `json!`，见上面的注释）。
+    fn caps_json(contract: u32) -> Option<Capabilities> {
+        let text = format!(
+            r#"{{"contract":{contract},"server":{{"name":"nous","version":"0.1.0"}},
+                "modules":[],"runtime":{{"provider":{{"kind":"faux"}}}}}}"#
+        );
+        Some(serde_json::from_str(&text).expect("最小 capabilities 能解"))
+    }
+
 }
