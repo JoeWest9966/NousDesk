@@ -1,3 +1,17 @@
+## 2026-12-07（七更）· A6R 合并口径：「边界前」不押真机，以代码+单测为准
+
+- **拍板（用户）**：A6R 现在就合 main。已真机验过的是**排除 / 灰带渲染 / 恢复整段 / 底栏摘要 /
+  `−X tokens`**；**「边界前」灰带（`GrayCause::Reset`）在今天的引擎上不可能出现**。
+- **为什么**：引擎三项都缺 —— `POST /v1/sessions/:id/reset` 实测 404（`features.reset=false`）、
+  `compaction.manual=false`、`compaction.auto=false` + `triggers:[]`；六个会话的
+  `snapshot.session.context` 全为 `null`。**没有边界，就没有「边界前」**。
+- **不因此重写实现**：`gray_cause` / `bands_open` / 「看边界」都照着 `wire.md` 的 `context`
+  契约写，灯亮即用；`band_runs` 的断段/并段判据已有六条单测，`gray_cause → Reset` 也有单测。
+- **反悔点**：引擎把 `features.reset` 或 `compaction` 接上之后，**必须**回真机点一眼「边界前 +
+  看边界」，并把 验证.md 那行 `未验` 改掉；在那之前，任何「A6R 全绿」的说法都不成立。
+
+---
+
 ## 2026-12-07（六更）· 「发送后毫无回应」：Desk 把引擎的 model_error 判成了用户停止
 
 - **真实现场**：用户发 `你好吗小鬼`，日志只有 `发送回执 48ms` → 0.1 秒后「引擎补帧：run
