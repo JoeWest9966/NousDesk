@@ -15017,6 +15017,18 @@ b
         assert_eq!(ids, vec![900, 100, 1500, 700], "点过的按时间倒序，剩下的按 id 倒序");
     }
 
+    /// **本库列表只认本库的最近打开**（Desk#105）：别库同 id 会话的时间不能串进来把本库顶上去。
+    #[test]
+    fn 排序只认本库的最近打开() {
+        let mut recent = Recent::default();
+        // 只有 work 库记过 5 号；default 列表里的 5 号不该借它的时间往上爬。
+        recent.remember("work", 5, 1_700_000_900);
+        let mut list = vec![s(5, None), s(7, None)];
+        sort_sessions(&mut list, &recent, "default");
+        let ids: Vec<i64> = list.iter().map(|s| s.id).collect();
+        assert_eq!(ids, vec![7, 5], "别库的时间不串进来，空壳按 id 倒序");
+    }
+
     /// 引擎自己给了 `updatedAt` 时以它为准 —— 本机记录只是引擎没话说时的兜底，
     /// 两边不一致不能拿本地的把引擎的按下去（否则「忘了清理 recent.json」就会盖掉真相）。
     #[test]

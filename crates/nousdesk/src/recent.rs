@@ -263,6 +263,23 @@ mod tests {
         assert_eq!(back.ts("default", 900), None);
     }
 
+    /// 上限（`KEEP`）**按库各算**：一个库爆了不挤另一个库；本库自己超了才挤最老的。
+    #[test]
+    fn 上限按库各算不互相挤() {
+        let mut recent = Recent::default();
+        for i in 0..super::KEEP as i64 {
+            recent.remember("default", i, 1_000 + i as u64);
+        }
+        // default 已满；往 work 记一条不该把 default 挤掉。
+        recent.remember("work", 999, 9_000);
+        assert_eq!(recent.dbs.get("default").map(|m| m.len()), Some(super::KEEP));
+        assert_eq!(recent.ts("work", 999), Some(9_000));
+        // 再往 default 记一条最新的：挤掉最老的，总数仍 KEEP。
+        recent.remember("default", 100_000, 99_999);
+        assert_eq!(recent.dbs.get("default").map(|m| m.len()), Some(super::KEEP));
+        assert!(recent.ts("default", 100_000).is_some());
+    }
+
     /// **旧文件升级后原样可用**：v1 裸 map → default 库领养，且盘上写成 v2。
     #[test]
     fn 旧裸map按default领养并写回v2() {
