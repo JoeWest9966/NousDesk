@@ -1658,12 +1658,17 @@ mod tests {
             let m = deck_metrics_with(w, 800., RAIL, LIST);
             assert_eq!(m.list, list, "w={w} 的列表栏判定");
             assert_eq!(m.single, single, "w={w} 的单卡判定");
+            // **左右各一张（±1）必须整个塞进来**；±2 是「后面还有」的那道影，
+            // demo 里就是让它贴边裁的（1000 / 960 那两档尤其明显），不算溢出。
             let reach = if m.single {
                 m.card_w / 2.
             } else {
-                m.gap[2] + m.card_w * m.scale[2] / 2.
+                m.gap[1] + m.card_w * m.scale[1] / 2.
             };
             assert!(reach <= m.avail_w / 2. + 1., "w={w}：卡组 {reach} 超出可用 {}/2", m.avail_w);
+            if !m.single {
+                assert!(m.gap[2] > m.gap[1], "w={w}：第二档得比第一档更靠外");
+            }
             assert!((280. ..=460.).contains(&m.card_w), "w={w}：卡宽 {}", m.card_w);
         }
     }
