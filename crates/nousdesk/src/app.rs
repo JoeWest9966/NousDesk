@@ -10015,14 +10015,18 @@ impl Desktop {
 
     // ── 会话内跳转：目录 + 历史抽屉（J + 9） ────────────────────────────
 
-    /// Desk-A10（#89）判据 5：活跃 run 期间把主视图下限往前推到这一轮起点。
-    /// 不在跑就清掉（KEEP=12 的默认裁剪照旧）。
+    /// 主视图裁剪的下限：**永远从最后一条用户消息起**。
+    ///
+    /// 原来只在活跃 run 期间推（Desk-A10 判据 5），不在跑就按 KEEP=12 硬切 ——
+    /// 12 条按 entry 数，一刀下去常常落在最后一轮**中间**：那句提问被切掉，于是
+    /// `rounds_with_tools` 在这片里找不到 `pi.user`，整轮的工具卡凭空消失，
+    /// 退化成每个结果一张「工具输出」小卡（2026-12-18 真机：test5 最后那轮 8 次调用
+    /// 全变回老样子，用户反馈「卡片没了」）。
+    ///
+    /// 所以下限跟 run 在不在跑无关：最后一轮要么整轮在场（含它的卡），要么这一轮
+    /// 在抽屉里（`from` 本来就更早时不会切到它）。
     fn sync_nav_floor(&mut self) {
-        self.nav.floor = if self.streaming || self.run_live {
-            crate::session_nav::active_floor(&self.entries)
-        } else {
-            None
-        };
+        self.nav.floor = crate::session_nav::active_floor(&self.entries);
     }
 
     /// 目录按天分组。水位取引擎给的 `readAt`，没给就不标红点。
@@ -12415,7 +12419,7 @@ impl Desktop {
                     div()
                         .flex_1()
                         .min_w(t().d(0.))
-                        .child(selectable_code(&format!("kv-{label}"), &value)),
+                        .child(selectable_inline(&format!("kv-{label}"), &value)),
                 )
         };
         Some(

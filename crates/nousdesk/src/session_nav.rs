@@ -340,10 +340,11 @@ pub(crate) fn gray_cause(entry: &Entry, context_start: Option<i64>) -> Option<Gr
     entry.context_excluded().then_some(GrayCause::Excluded)
 }
 
-/// 当前活跃这一轮从哪条 entry 起（KEEP=12 不许把正在跑的那轮截掉）。
+/// 当前活跃这一轮从哪条 entry 起 —— 起点取最后一条用户消息；没有用户消息
+/// （`continue` 起头）就退到最后一次上下文边界；都没有就从第一条起。
 ///
-/// 起点取最后一条用户消息；没有用户消息（`continue`）就退到最后一次上下文边界；
-/// 都没有就从第一条起。**这是「主视图裁剪的下限」，不是未读水位。**
+/// 主视图裁剪用它（`Desktop::sync_nav_floor` → `main_from_floor`）：
+/// **不许把最后一轮切一半**，切一半的后果是那轮的工具有卡「凭空消失」（2026-12-18 真机）。
 pub fn active_floor(entries: &[Entry]) -> Option<usize> {
     entries
         .iter()
@@ -433,6 +434,26 @@ fn strip_md(s: &str) -> &str {
 #[allow(non_snake_case)]
 mod tests {
     use super::*;
+
+    /// 主视图裁剪的下限：最后一条用户消息（最后一轮的起点）。
+    #[test]
+    fn 主视图下限_是最后一条用户消息() {
+        let user = |id: i64| Entry {
+            id: serde_json::json!(id),
+            kind: "pi.user".into(),
+            text: Some("问".into()),
+            parent: None,
+            extra: Default::default(),
+        };
+        let mut tool = user(3);
+        tool.kind = "pi.tool-result".into();
+        let entries = vec![user(1), tool.clone(), user(2), tool];
+        assert_eq!(active_floor(&entries), Some(2));
+        // 没有用户消息（continue 起头）→ 没有下限，KEEP 照旧。
+        let mut t2 = user(1);
+        t2.kind = "pi.tool-result".into();
+        assert_eq!(active_floor(&[t2]), Some(0));
+    }
     use serde_json::json;
 
     fn e(id: i64, kind: &str, text: &str) -> Entry {
