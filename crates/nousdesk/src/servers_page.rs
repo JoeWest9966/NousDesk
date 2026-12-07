@@ -28,7 +28,8 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::StatefulInteractiveElement as _;
 use gpui_kit::*;
-use nous_engine::{Capabilities, Device, EngineClient, EngineError};
+use nous_engine::types::Device;
+use nous_engine::{Capabilities, EngineClient, EngineError};
 
 use crate::app::{Desktop, NoticeKind};
 use crate::servers::{self, Record, Registry, ServerId};

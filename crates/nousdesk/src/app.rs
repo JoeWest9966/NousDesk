@@ -807,7 +807,7 @@ pub struct Desktop {
     /// 这里只存**驱动出来的那一份结果**给渲染读。为什么不塞进 `EngineClient`：
     /// 谁能拿到「切没切会话 / 该 notify 谁」谁才该驱动它，而那是 `start_stream`
     /// （`decisions.md` 里「重连状态机放协议层、驱动力留在 app.rs」）。
-    link: Link,
+    pub(crate) link: Link,
     /// 「↻ 已重连」那条绿条还在不在（`Some(token)` = 在场，定时器到号自己收）。
     link_flash: Option<u64>,
     /// 离线发件箱（Desk#60 · demo 03-B 方案 B）：发不出去的消息先落这儿，
@@ -1035,7 +1035,7 @@ impl Desktop {
         let conn = Config::load().unwrap_or_default();
         // 多服务器注册表（Desk#102 §2.1）：读不到就把错误摆到页面上，**不清空文件**。
         // 首次启动把 `desktop.toml` 那一条收进来（反复启动不会重复建：id 由 host 派生）。
-        let (registry, registry_error) = match crate::servers::Registry::load() {
+        let (registry, registry_error) = match crate::servers::load() {
             Ok(mut reg) => {
                 let migrated = reg.migrate_from_config(&conn, crate::local_store::now_secs());
                 if migrated.created.is_some()
