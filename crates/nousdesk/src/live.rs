@@ -711,6 +711,30 @@ impl Live {
         self.0.lock().unwrap().resync.take()
     }
 
+    /// 从 UI 侧请求一次「断流重连拿新基线」（Desk-A5 修复）。
+    ///
+    /// 用途：老引擎轮内不补 `snapshot`，订阅那帧又是发送**之前**算的 —— 停止范围 /
+    /// `abortRequested` / run 离场都看不见。读流任务在下一帧或下一个静默 tick 取走它，
+    /// 走既有的重连循环（首帧新快照就是权威基线）。
+    ///
+    /// 已有一条在飞时不叠第二条：一次重连就够，叠了只是白断。
+    pub fn request_resync(&self, reason: &str) {
+        let mut state = self.0.lock().unwrap();
+        if state.resync.is_none() {
+            state.resync = Some(ResyncRequest {
+                event: reason.to_string(),
+                session_id: state.session,
+                seq: state.state.last_seq,
+            });
+        }
+    }
+
+    /// 这一份 Live 吃过几帧快照（`SessionState::snapshots_applied` 的转发）。
+    /// 发送时的读数就是「发送前基线」的分界线。
+    pub fn snapshots_applied(&self) -> u64 {
+        self.0.lock().unwrap().state.snapshots_applied()
+    }
+
     /// Desk-A3（#82）：能力表变了 —— 审批中心能不能答（`signals` / `approvals`）跟着换。
     ///
     /// 判定只在 `capability.rs`（调用方递进来的是 [`SignalPolicy::from_caps`] 的产物），
