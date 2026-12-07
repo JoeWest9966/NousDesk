@@ -14,7 +14,7 @@
 //! recursion_limit 了（同 `nav_toggle_tests.rs` / `data_console_tests.rs`）。
 
 use crate::history::BoundaryKind;
-use crate::nav_ui::{Mark, at_hhmm, row_chips, row_marks};
+use crate::nav_ui::{Mark, at_hhmm, band_runs, row_chips, row_marks};
 use crate::session_nav::NavRound;
 
 fn round() -> NavRound {
@@ -187,4 +187,74 @@ fn 时刻没有就不画() {
     assert_eq!(at.as_bytes()[2], b':', "`%H:%M` 中间是冒号：{at}");
     // 同一毫秒换个时区还是同一时刻，不该 panic / 变空（比的是本地钟面，不比绝对）。
     assert_eq!(at_hhmm(Some(1_764_000_000_000)).as_deref(), Some(at.as_str()));
+}
+
+// ── Desk-A6R4（#95 收口，D 方案）：灰带切段 ────────────────────────────────
+//
+// 判据只有一条：`gray_segment` 变就断（段号由 #94 的 `gray_segment` 编好；非灰轮是
+// `None`）。成因不同 **不许并** —— `Excluded` 能 restore、`Reset` 只能 fork，
+// 并成一条会给出一个做不成的「恢复整段」按钮。
+
+fn seg(index: usize, gray_segment: Option<usize>) -> NavRound {
+    let mut r = round();
+    r.index = index;
+    r.gray_segment = gray_segment;
+    r.gray = gray_segment.map(|_| crate::session_nav::GrayCause::Excluded);
+    r
+}
+
+#[test]
+fn 连续同成因的灰轮并成一条带() {
+    // 1(正常) 2,3(灰) 4(正常) 5,6,7(灰)
+    let runs = band_runs(&[
+        seg(0, None),
+        seg(1, Some(0)),
+        seg(2, Some(0)),
+        seg(3, None),
+        seg(4, Some(1)),
+        seg(5, Some(1)),
+        seg(6, Some(1)),
+    ]);
+    assert_eq!(
+        runs,
+        vec![
+            (None, 0, 1),
+            (Some(0), 1, 3),
+            (None, 3, 4),
+            (Some(1), 4, 7),
+        ]
+    );
+}
+
+#[test]
+fn 中间夹一轮非灰就断段() {
+    let runs = band_runs(&[seg(0, Some(0)), seg(1, None), seg(2, Some(1))]);
+    assert_eq!(runs, vec![(Some(0), 0, 1), (None, 1, 2), (Some(1), 2, 3)]);
+}
+
+#[test]
+fn 成因一换就断段_不许并成一条带() {
+    let mut excluded = seg(0, Some(0));
+    excluded.gray = Some(crate::session_nav::GrayCause::Excluded);
+    let mut reset = seg(1, Some(1));
+    reset.gray = Some(crate::session_nav::GrayCause::Reset);
+    // 段号不同（#94 按成因分段），所以这里是两条 —— 断言钉的就是这个契约。
+    assert_eq!(band_runs(&[excluded, reset]), vec![(Some(0), 0, 1), (Some(1), 1, 2)]);
+}
+
+#[test]
+fn 全灰的一天只有一条带() {
+    let runs = band_runs(&[seg(0, Some(0)), seg(1, Some(0))]);
+    assert_eq!(runs, vec![(Some(0), 0, 2)]);
+}
+
+#[test]
+fn 没有灰轮就一轮一行() {
+    let runs = band_runs(&[seg(0, None), seg(1, None)]);
+    assert_eq!(runs, vec![(None, 0, 1), (None, 1, 2)]);
+}
+
+#[test]
+fn 空目录不切段() {
+    assert!(band_runs(&[]).is_empty());
 }
