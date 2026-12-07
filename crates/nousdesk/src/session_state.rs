@@ -503,12 +503,29 @@ impl SessionState {
             }
         }
 
+        // 快照是权威基线：**没到终态的 submission 只可能出现在这份里**。放在 run
+        // 结算**之后**：`placed → Answered` 是上面那段做的，先清会把正要结算的那条
+        // 也清掉（`submission_按_durable_id_关联` 就是这么炸的）。留在这里的两个用处：
+        // 「队列空了」才能判收场，以及别让旧账永久压着界面停在「停止」。
+        self.submissions.retain(|submission| {
+            !matches!(
+                submission.status,
+                SubmissionStatus::Queued | SubmissionStatus::Placed
+            ) || snap
+                .submissions
+                .iter()
+                .any(|entry| Some(entry.id) == submission.id)
+        });
+
         // ── 「此刻没有正在生成」：run 与 generation.message **都**不在才算 ──
         // sleeping / waiting / park / 长 afterRun 都有 run 在场，不算空闲。
         if live.run.is_some() || generation_message.is_some() {
             self.round_seen_assistant = true;
         }
-        self.idle_snapshot = live.run.is_none() && generation_message.is_none();
+        // 三条都要缺席才算「此刻没有在生成」：run、半截 generation、**没结算的提交**。
+        self.idle_snapshot = live.run.is_none()
+            && generation_message.is_none()
+            && !self.pending_submission();
     }
 
     /// 增量事件。`round` 对不上就整条丢弃（旧 run 的迟到事件不改新 run）。
@@ -733,7 +750,9 @@ impl SessionState {
         // run 好好跑着，Ctrl K 却说「没有在生成」）。真的一帧都不来，还有读流侧的
         // 上限重连拿**新快照**那条路（`Live::reset_round` 的注释）。
         if !self.round_had_tool && self.round_seen_assistant {
-            self.idle_snapshot = self.run.is_none() && !self.messages.iter().any(|m| !m.finalized);
+            self.idle_snapshot = self.run.is_none()
+                && !self.messages.iter().any(|m| !m.finalized)
+                && !self.pending_submission();
         }
         touched
     }
@@ -834,6 +853,50 @@ impl SessionState {
             .as_ref()
             .map(|run| run.inputs.clone())
             .unwrap_or_default()
+    }
+
+    /// 我们自己刚发出去的那条（收据里带着 `submissionId`，队列位由引擎稍后定）。
+    ///
+    /// 为什么要客户端自己记一笔：2026-12-07 真机 —— 发送回执 66ms 就回来了，但引擎把这条
+    /// 当 `queued` 排着、run 还没起；这中间的那份快照 `live.run` 是空的，`submissions`
+    /// 里也还没有它。状态机于是判「本轮已收场」，看门狗 2 秒后清掉 `streaming`，
+    /// `Ctrl K` 就只剩一句「没有在生成」。收据是我们**确定知道**的事实，别等快照告诉我们。
+    pub fn note_submission(&mut self, id: Option<i64>, request_id: &str) {
+        if id.is_none() && request_id.is_empty() {
+            return;
+        }
+        if self.submissions.iter().any(|s| {
+            (id.is_some() && s.id == id) || (!request_id.is_empty() && s.request_id.as_deref() == Some(request_id))
+        }) {
+            return;
+        }
+        match id {
+            Some(id) => upsert_submission(
+                &mut self.submissions,
+                id,
+                Some(request_id.to_string()),
+                SubmissionStatus::Queued,
+            ),
+            // 还没拿到 durable id（老引擎回执里没有）：只按锚记一笔，等快照补 id。
+            None => self.submissions.push(SubmissionState {
+                id: None,
+                request_id: Some(request_id.to_string()),
+                status: SubmissionStatus::Queued,
+            }),
+        }
+    }
+
+    /// 有没有一条我们提交的、引擎还没走到终态的 submission（`queued` / `placed`）。
+    ///
+    /// **这就是「本轮不许判收场」的第三条硬证据**（2026-12-07 真机）：引擎对提交先回
+    /// `{"status":"queued"}`，run 是**稍后**才起的；这中间来一份快照，`live.run` 还是
+    /// 空的 —— 旧写法把它当「此刻没有生成」，2 秒的「秒回」看门狗立刻判收场，
+    /// `streaming` 变假，忙时的 `Ctrl K` 就只剩一句「没有在生成」（引擎那边
+    /// `sleep 30` 跑得好好的）。
+    fn pending_submission(&self) -> bool {
+        self.submissions
+            .iter()
+            .any(|s| matches!(s.status, SubmissionStatus::Queued | SubmissionStatus::Placed))
     }
 
     /// 按 durable id 查一条 submission（Desk-A4：不再用单一 `pending` 代表全部）。
@@ -1020,6 +1083,40 @@ mod tests {
                 delta: delta.into(),
             }],
         }
+    }
+
+    /// 2026-12-07 真机（Desk-A4 / #83）：引擎对提交先回 `queued`，run 是**稍后**才起的。
+    /// 这中间来的快照 `live.run` 是空的 —— 只看 run 就会把「刚排上队」判成「已经收场」，
+    /// 2 秒看门狗随即清掉 `streaming`（用户看到的是「Ctrl K 没反应」）。
+    ///
+    /// 判据：还有没走到终态的 submission（`queued` / `placed`）时**不算收场**；
+    /// 它们从快照里消失（= 终态）之后才恢复。
+    #[test]
+    fn 提交还在队列里就不算本轮收场() {
+        let queued = nous_engine::SubmissionEntry {
+            id: 42,
+            status: Some("queued".into()),
+            request_id: Some("desk-anchor-1".into()),
+            ..Default::default()
+        };
+        let mut state = SessionState::new(1);
+        state.apply_snapshot(&snapshot_state_of(snapshot(
+            None,
+            vec![],
+            vec![queued],
+            None,
+        )));
+        assert!(!state.idle_snapshot, "提交还在引擎队列里 = 这一轮还没收场");
+        assert!(state.pending_submission());
+
+        // 快照是权威基线：这条 submission 从里面消失 = 已经终态，收场判定恢复。
+        state.apply_snapshot(&snapshot_state_of(snapshot(None, vec![], vec![], None)));
+        assert!(state.idle_snapshot, "队列空了才允许判收场（秒回场景照旧 2 秒收场）");
+        assert!(
+            state.submissions.is_empty(),
+            "终态的那条要从本地清掉：{:#?}",
+            state.submissions
+        );
     }
 
     /// 2026-12-07 真机（Desk-A4 / #83）：发出去之后，引擎先回**我们这句话的回声**

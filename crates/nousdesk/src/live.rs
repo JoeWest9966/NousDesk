@@ -878,6 +878,12 @@ impl Live {
 
     /// 这一轮 run 已收下的 submission id（Desk-A10 / #89 历史对账用）。
     /// **只读一次状态机**，不另存一份。
+    /// 发送收据回来时记一笔（我们自己提交的那条）—— 见
+    /// `SessionState::note_submission` 为什么不能等快照。
+    pub fn note_submission(&self, id: Option<i64>, request_id: &str) {
+        self.0.lock().unwrap().state.note_submission(id, request_id);
+    }
+
     pub fn placed_inputs(&self) -> Vec<i64> {
         self.0.lock().unwrap().state.placed_inputs()
     }

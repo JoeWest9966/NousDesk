@@ -1,0 +1,112 @@
+<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>Desk-A4 · 投递图标三选一</title>
+<style>
+/* 真实皮：theme.rs Palette::DEFAULT（黑白灰 + 微信绿强调） */
+:root{--bg:#fff;--panel:#f7f7f7;--line:#e6e6e6;--text:#151515;--text2:#6b6b6b;--faint:#a3a3a3;
+      --accent:#07c160;--accent-soft:#e8f7ee;--hover:#f0f0f0}
+*{box-sizing:border-box}
+body{margin:0;background:#ededed;font-family:Inter,Manrope,system-ui,sans-serif;color:var(--text)}
+.wrap{max-width:1180px;margin:0 auto;padding:28px 20px 60px}
+h1{font-size:19px;font-weight:600;letter-spacing:.2px;margin:0 0 4px}
+.sub{font-size:12.5px;color:var(--text2);margin:0 0 22px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.card{background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:16px}
+.tag{font-size:11px;color:var(--faint);letter-spacing:.08em;text-transform:uppercase}
+.name{font-size:14px;font-weight:600;margin:2px 0 2px}
+.why{font-size:12px;color:var(--text2);line-height:1.5;margin:0 0 14px;min-height:34px}
+/* —— 输入区卡片：跟 composer.rs 的宽度/圆角/内边距一致 —— */
+.composer{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px 8px}
+.text{font-size:13px;color:var(--text);padding:2px 2px 14px}
+.text .caret{display:inline-block;width:1.5px;height:14px;background:var(--accent);vertical-align:-2px;margin-left:1px}
+/* —— 工具行：gap 2px、图标 28×28、圆角 6px（cfg_first_tool 同款） —— */
+.tools{display:flex;align-items:center;gap:2px}
+.btn{width:28px;height:28px;border-radius:6px;display:flex;align-items:center;justify-content:center;
+     color:var(--text2);cursor:pointer}
+.btn:hover{background:var(--hover)}
+.btn.new{background:var(--accent-soft);color:var(--accent)}
+.btn svg{width:18px;height:18px;stroke:currentColor;stroke-width:1.75;fill:none;
+         stroke-linecap:round;stroke-linejoin:round}
+.hint{flex:1;min-width:0;padding:0 4px;font-size:10px;color:var(--faint);
+      white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.send{width:64px;height:30px;border-radius:6px;background:#151515;color:#fff;font-size:12.5px;
+      display:flex;align-items:center;justify-content:center}
+.pop{margin-top:12px;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--bg);
+     box-shadow:0 12px 34px rgba(0,0,0,.10)}
+.pop .h{display:flex;justify-content:space-between;font-size:12.5px;font-weight:600}
+.pop .h span{font-weight:400;color:var(--faint);font-size:11px}
+.row{display:flex;gap:10px;align-items:center;font-size:12px;color:var(--text2);padding:6px 0}
+.kbd{border:1px solid var(--line);border-radius:4px;padding:1px 5px;font-size:10.5px;color:var(--text)}
+.op{opacity:.45}
+</style></head><body><div class="wrap">
+<h1>Desk-A4 · 忙时投递面板的入口图标</h1>
+<p class="sub">位置：输入区工具行（DNA 那颗同一排），摆在「草稿历史」右边、四个附件图标左边。点它 = 开「这条话去哪儿」面板（**不看忙闲，永远开**）。三套只差图标本身，尺寸/颜色/hover 完全一致。</p>
+<div class="grid">
+
+  <!-- A -->
+  <div class="card">
+    <div class="tag">方案 A</div><div class="name">Route · 路线</div>
+    <p class="why">「这句话走哪条路」—— 最贴四个去向（追问 / 插话 / 等这轮 / 不发）的语义，不跟发送按钮抢「发」。</p>
+    <div class="composer">
+      <div class="text">先别动，等我说完<span class="caret"></span></div>
+      <div class="tools">
+        <div class="btn" title="设置">🜂<svg viewBox="0 0 24 24"><path d="M4 14c0-3 2-4 4-4h8a4 4 0 0 0 0-8"/><path d="M4 20c0-3 2-4 4-4h8a4 4 0 0 1 0 8"/><circle cx="8" cy="10" r=".5"/></svg></div>
+        <div class="btn"><svg viewBox="0 0 24 24"><path d="M3 6h11"/><path d="M3 12h8"/><path d="M3 18h8"/><path d="m17 8 3 3-3 3"/></svg></div>
+        <div class="btn new" title="这条话去哪儿"><svg viewBox="0 0 24 24"><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M8 19h6a4 4 0 0 0 0-8H8"/><path d="M6 17V7a2 2 0 0 1 2-2h8"/></svg></div>
+        <div class="btn"><svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3v-7a8 8 0 1 1 18-4"/></svg></div>
+        <div class="btn"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="m3 8 9 5 9-5"/></svg></div>
+        <div class="btn"><svg viewBox="0 0 24 24"><path d="M3 7h18M3 12h18M3 17h12"/></svg></div>
+        <div class="btn"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg></div>
+        <div class="hint">懂你意思，当前这句会按「随后追问」发</div>
+        <div class="send">发送</div>
+      </div>
+    </div>
+    <div class="pop">
+      <div class="h">这条话去哪儿 <span>esc 留在输入框 ×</span></div>
+      <div class="row"><span class="kbd">Enter</span> 随后追问 · followUp<span class="op">— 排到这一轮之后</span></div>
+      <div class="row"><span class="kbd">Alt Enter</span> 插话 · steer<span class="op">— 插进当前这一步</span></div>
+      <div class="row"><span class="kbd">Tab</span> 等这一轮结束 · 本机待发</div>
+      <div class="row"><span class="kbd">Del</span> 不发，留在输入框</div>
+    </div>
+  </div>
+
+  <!-- B -->
+  <div class="card">
+    <div class="tag">方案 B</div><div class="name">Split · 岔路</div>
+    <p class="why">「一句话分岔成四条去向」，跟面板标题的画面感一致；细看像分叉，跟 ⑂ 分叉会话有一点点撞。</p>
+    <div class="composer">
+      <div class="text">先别动，等我说完<span class="caret"></span></div>
+      <div class="tools">
+        <div class="btn"><svg viewBox="0 0 24 24"><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M8 19h6a4 4 0 0 0 0-8H8"/><path d="M6 17V7a2 2 0 0 1 2-2h8"/></svg></div>
+        <div class="btn"><svg viewBox="0 0 24 24"><path d="M3 6h11"/><path d="M3 12h8"/><path d="M3 18h8"/><path d="m17 8 3 3-3 3"/></svg></div>
+        <div class="btn new" title="这条话去哪儿"><svg viewBox="0 0 24 24"><path d="M16 3h5v5"/><path d="M8 3H3v5"/><path d="M21 3 12 12l-3-3"/><path d="M3 3l4 4"/><path d="M12 12v4a3 3 0 0 0 3 3h6"/><path d="M12 16a3 3 0 0 1-3 3H3"/></svg></div>
+        <div class="btn"><svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3v-7a8 8 0 1 1 18-4"/></svg></div>
+        <div class="btn"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="m3 8 9 5 9-5"/></svg></div>
+        <div class="btn"><svg viewBox="0 0 24 24"><path d="M3 7h18M3 12h18M3 17h12"/></svg></div>
+        <div class="btn"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg></div>
+        <div class="hint">懂你意思，当前这句会按「随后追问」发</div>
+        <div class="send">发送</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- C -->
+  <div class="card">
+    <div class="tag">方案 C</div><div class="name">Inbox · 收件</div>
+    <p class="why">最「队列」的一颗，跟发件箱 tab 呼应；但「收」容易被读成收消息，而不是把这句投出去。</p>
+    <div class="composer">
+      <div class="text">先别动，等我说完<span class="caret"></span></div>
+      <div class="tools">
+        <div class="btn"><svg viewBox="0 0 24 24"><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M8 19h6a4 4 0 0 0 0-8H8"/><path d="M6 17V7a2 2 0 0 1 2-2h8"/></svg></div>
+        <div class="btn"><svg viewBox="0 0 24 24"><path d="M3 6h11"/><path d="M3 12h8"/><path d="M3 18h8"/><path d="m17 8 3 3-3 3"/></svg></div>
+        <div class="btn new" title="这条话去哪儿"><svg viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg></div>
+        <div class="btn"><svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3v-7a8 8 0 1 1 18-4"/></svg></div>
+        <div class="btn"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="m3 8 9 5 9-5"/></svg></div>
+        <div class="btn"><svg viewBox="0 0 24 24"><path d="M3 7h18M3 12h18M3 17h12"/></svg></div>
+        <div class="btn"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg></div>
+        <div class="hint">懂你意思，当前这句会按「随后追问」发</div>
+        <div class="send">发送</div>
+      </div>
+    </div>
+  </div>
+</div>
+<p class="sub" style="margin-top:20px">三套的共同点：亮度跟旁边附件图标一致（<code>--text2</code>），点开才有底色（<code>--accent-soft</code>），hover 是 <code>--hover</code>；<b>不加文字标签</b>，一句话提示留给行内那行淡灰字。</p>
+</div></body></html>
