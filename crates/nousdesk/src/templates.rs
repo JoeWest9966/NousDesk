@@ -5636,7 +5636,7 @@ pub(crate) fn preset_pick_overlay(&self, cx: &mut Context<Self>) -> Option<AnyEl
                     .shadow_md()
                     .overflow_hidden()
                     // 卡片里的空白（标题下、行之间）没有 hitbox：不挡的话点上去会落到罩子上，
-                    // 挑模板时手一抖就关（跟历史抽屉同一条，见 `nav_ui::drawer`）。
+                    // 挑模板时手一抖就关（跟发件箱抽屉同一条）。
                     .block_mouse_except_scroll()
                     .child(
                         div()
