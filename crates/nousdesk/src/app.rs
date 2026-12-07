@@ -4169,7 +4169,7 @@ impl Desktop {
     /// followUp、steer、还是本机发件箱有歧义 —— 先开「这条话去哪儿」面板让人挑。
     /// 想少按一下的走 `Ctrl ⏎`（追问一条就发，等价于面板第一项）。
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.streaming && self.delivery_open(window, cx) {
+        if self.busy() && self.delivery_open(window, cx) {
             return false;
         }
         self.send_with(None, None, window, cx)
@@ -4204,13 +4204,13 @@ impl Desktop {
         // - followUp 可用 → 按「随后追问」发（引擎 queue 别名，忙时排队）；
         // - steer 可用 → 只有面板里那一行能选（`Alt ⏎`）；不默认插话；
         // - 都不支持 → 退回明确拦下（面板那两行灰着，理由照能力门写）。
-        let was_busy = self.streaming;
+        let was_busy = self.busy();
         let (busy, abort) = if was_busy {
             self.busy_send_policy(choice)
         } else {
             (None, crate::outbox::AbortPolicy::Withdraw)
         };
-        if self.streaming && busy.is_none() {
+        if was_busy && busy.is_none() {
             log::info!("正在生成且能力不支持忙时发送，这一句不发（回车被拦下）");
             return false;
         }
@@ -4978,22 +4978,22 @@ impl Desktop {
                 .pending
                 .as_ref()
                 .is_some_and(|pending| Some(pending.session) == self.selected);
-        if !self.streaming && !rejected {
-            // 闲时不需要「去哪儿」：直接发 / 直接不发都是回车一颗键的事。
-            log::info!("投递面板：没有在生成、也没有被拒的那句，不弹面板（闲时回车直发）");
-            return false;
-        }
+        let busy = self.busy();
         let body = self.input.read(cx).value().trim().to_string();
-        // 被拒那句得能开（正文已经在 `pending` 里，重试不靠输入框）。
-        if body.is_empty() && !rejected {
-            log::info!("投递面板：输入框是空的，没什么可投递");
+        if !delivery_opens(busy, rejected, body.is_empty()) {
+            if !busy && !rejected {
+                // 闲时不需要「去哪儿」：直接发 / 直接不发都是回车一颗键的事。
+                log::info!("投递面板：没有在生成、也没有被拒的那句，不弹面板（闲时回车直发）");
+            } else {
+                log::info!("投递面板：输入框是空的，没什么可投递");
+            }
             return false;
         }
         let options = self.delivery_options();
         self.delivery.open_at(&options);
         // 不在生成 = 四个去向里的两个忙时项没意义：直接停发件箱 tab，
         // 让人看见被拒那行（而不是先展示四个点不动的去向）。
-        if !self.streaming {
+        if !busy {
             self.delivery.set_tab(crate::delivery::Tab::Outbox);
         }
         // 面板拿走键盘：输入框 blur 掉，否则敲的字会悄悄落进正文（面板里没有编辑框）。
@@ -6062,7 +6062,7 @@ impl Desktop {
         };
         // 停止的可见性 = run 在场（afterRun 期间 run 还在、输入区可发，停止按钮
         // 照样该在 —— 判据 10）。`streaming` 不含 afterRun，不能只认它。
-        if !self.streaming && !self.run_live {
+        if !self.busy() {
             return;
         }
         // 重复点击不重复发请求（请求中 / 收尾中 / 已停止都是噪音）；失败期间
@@ -10137,10 +10137,22 @@ impl Desktop {
         .detach();
     }
 
+    /// 这条会话「此刻在跑吗」——**两路合一**，别再各处自己拼：
+    ///
+    /// 1. `streaming`：我们自己发出了、还没结算的那一轮；
+    /// 2. `run_live`：最近一次快照/事件说 `pi.live.run` 在场（含 afterRun）。
+    ///
+    /// 2026-12-07 真机的教训：`streaming` 被「两秒没帧」的看门狗清掉过一次，
+    /// 于是 Ctrl K 不成立 —— 根因在状态机（用户消息的回声被当成「本轮已收场」），
+    /// 修在 `session_state::apply_event`；这里保留 `run_live` 那一路，别再只认一个。
+    fn busy(&self) -> bool {
+        busy_now(self.streaming, self.run_live)
+    }
+
     /// 这一轮在跑吗（`pi.live.run` 非 null 或正在收流）。排除会 **409 不排队** ——
     /// 先在这儿说一句，别让人点下去才知道。
     fn context_busy(&self) -> bool {
-        self.streaming || self.run_live
+        self.busy()
     }
 
     /// 聊天区顶栏那颗「运行中 · 排除会 409」—— 忙时为什么点不动/会失败，先说。
@@ -13451,6 +13463,20 @@ pub(crate) struct PollTargets {
     pub selection: bool,
 }
 
+/// 「忙」的两路来源合一：任一成立就算在跑（`Desktop::busy` 的口径，测试钉在这里）。
+///
+/// 单列成自由函数是为了能被测：两条来路各自都出过事（`streaming` 被秒回看门狗
+/// 清掉、`run_live` 依赖快照），合成规则只该有一份。
+pub(crate) fn busy_now(streaming: bool, run_live: bool) -> bool {
+    streaming || run_live
+}
+
+/// 投递面板该不该开：**忙**（三路合一）或被引擎拒过那一句，而且手上有字
+/// （被拒那句的正文在 `pending` 里，不占输入框）。
+pub(crate) fn delivery_opens(busy: bool, rejected: bool, body_empty: bool) -> bool {
+    (busy || rejected) && !(body_empty && !rejected)
+}
+
 pub(crate) fn poll_targets(
     focused: bool,
     streaming: bool,
@@ -14232,6 +14258,7 @@ mod tests {
     use super::{
         Bar, ListIndex, NAV_COLUMN_MIN_W, NoticeKind, NoticeState, Recent, VerifyHook,
         active_sessions, apply_default_receipt, boundary_notice, brief_of, bumped_sessions,
+        busy_now, delivery_opens,
         entry_at_child, error_notice, nav_child_index, nav_column_shown, nav_expand_shown,
         nearest_visible, next_selection_after_archive, order_ids, short_cwd, short_model,
         sort_sessions, when_text,
@@ -15098,6 +15125,27 @@ b
         assert_eq!(target, 1);
         // from=0：排在它前面的只有那条空正文 entry（不画）→ 孩子下标 0。
         assert_eq!(nav_child_index(&es, target, 0, false), Some(0));
+    }
+
+/// Desk-A4（#83）：2026-12-07 真机 —— 引擎的 run 好好跑着，Desk 却因为
+    /// 「两秒没有新帧」把 `streaming` 判了收场，Ctrl K 直接不成立。
+    /// 判据：只要「自己那一轮没收」或「快照里 run 还在」，就必须算忙。
+    #[test]
+    fn 忙_两路任一成立都算在跑() {
+        assert!(busy_now(true, false), "自己在收流");
+        assert!(busy_now(false, true), "快照 / 事件里有 run（含 afterRun）");
+        assert!(busy_now(true, true));
+        assert!(!busy_now(false, false), "两路都没有 = 真的闲");
+    }
+
+    /// 面板该不该弹：忙（或上一句被拒）且手上有字；被拒那句正文在 `pending` 里，
+    /// 输入框空着也得能开（不然「同锚重试」没入口）。
+    #[test]
+    fn 投递面板_忙且有字才弹() {
+        assert!(delivery_opens(true, false, false), "忙 + 有字");
+        assert!(!delivery_opens(true, false, true), "忙 + 空输入：不弹");
+        assert!(!delivery_opens(false, false, false), "闲时回车直发");
+        assert!(delivery_opens(false, true, true), "被拒那句：输入框空也得开");
     }
 }
 

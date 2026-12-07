@@ -253,6 +253,18 @@ pub struct SessionState {
     /// 这一轮动过工具（`tool_execution_start`）。动过就不按事件判「已收场」：
     /// 引擎不发 `tool_execution_end`，工具在跑的那段和「答完了」长得一模一样。
     round_had_tool: bool,
+    /// 这一轮有没有收到过**助手侧**的第一手帧（assistant 的 `message_start` /
+    /// 正文增量 / `message_end`，或快照里的 `run`）。
+    ///
+    /// 为什么需要它：2026-12-07 真机 —— 发出去之后引擎先回了**我们这句话的回声**
+    /// （`message_start` role=user → `EntryAppended`），状态机在「没有 run、没有未定稿
+    /// 消息」上重算 `idle_snapshot`，于是**刚发出去的 2 秒**就被判成「本轮已收场」：
+    /// 看门狗打「秒回场景」重拉历史，`streaming` 变假 —— 而引擎那边 run 好好跑着
+    /// （`/v1/sessions` 的 `busy: "running"`）。后果是 Ctrl K 不弹投递面板、日志只有
+    /// 「没有在生成」，回车也绕过面板直发（引擎那边排成 `queued`）。
+    ///
+    /// 判收场的证据必须来自**助手侧**：自己那句话的回声只证明「提交受理了」。
+    round_seen_assistant: bool,
     /// 攒着、等 16ms 合帧取走的 UI 通知。
     notices: UiNotices,
 }
@@ -272,6 +284,7 @@ impl SessionState {
             last_seq: None,
             idle_snapshot: false,
             round_had_tool: false,
+            round_seen_assistant: false,
             notices: UiNotices::default(),
         }
     }
@@ -492,6 +505,9 @@ impl SessionState {
 
         // ── 「此刻没有正在生成」：run 与 generation.message **都**不在才算 ──
         // sleeping / waiting / park / 长 afterRun 都有 run 在场，不算空闲。
+        if live.run.is_some() || generation_message.is_some() {
+            self.round_seen_assistant = true;
+        }
         self.idle_snapshot = live.run.is_none() && generation_message.is_none();
     }
 
@@ -515,6 +531,7 @@ impl SessionState {
                     // 新开一段：onYield 的续跑会再发一条 message_start，上一段
                     // **不清**（判据：第一段不被清）。
                     self.messages.push(MessageState::default());
+                    self.round_seen_assistant = true;
                     true
                 } else {
                     false
@@ -531,6 +548,8 @@ impl SessionState {
                 if self.messages.last().is_none_or(|m| m.finalized) {
                     self.messages.push(MessageState::default());
                 }
+                // 正文增量只可能来自助手：这就是「这一轮真的动起来了」的证据。
+                self.round_seen_assistant = true;
                 let Some(message) = self.messages.last_mut() else {
                     return false;
                 };
@@ -584,6 +603,7 @@ impl SessionState {
             }
             SseEvent::MessageEnd { entry, .. } => {
                 if entry.as_ref().map(|e| e.kind.as_str()) == Some("pi.assistant") {
+                    self.round_seen_assistant = true;
                     let Some(message) = self.messages.last_mut() else {
                         return false;
                     };
@@ -689,6 +709,7 @@ impl SessionState {
                 // 工具时间线归 Desk-A2（#81）；这里不重复存一份。
                 // 但「这一轮动过工具」要记：动过就不按事件收场（见 `idle_snapshot`）。
                 self.round_had_tool = true;
+                self.round_seen_assistant = true;
                 false
             }
             SseEvent::Other { type_name, .. } => {
@@ -705,7 +726,13 @@ impl SessionState {
         // 动过工具的那一轮**不算**：引擎不发 `tool_execution_end`，工具在跑和答完了
         // 长得一样，按事件判就会把工具的中间态当成收场；那种轮次退回快照那条路
         // （反悔点写在 `decisions.md` 2026-12-06）。
-        if !self.round_had_tool {
+        //
+        // 还没见过**助手侧**任何一帧的也不算（`round_seen_assistant`）：那时收到的
+        // 只可能是我们自己那句话的回声，拿它判「本轮已收场」等于把「提交受理了」
+        // 当成「回答完了」—— 看门狗 2 秒后就会把 `streaming` 清掉（2026-12-07 真机：
+        // run 好好跑着，Ctrl K 却说「没有在生成」）。真的一帧都不来，还有读流侧的
+        // 上限重连拿**新快照**那条路（`Live::reset_round` 的注释）。
+        if !self.round_had_tool && self.round_seen_assistant {
             self.idle_snapshot = self.run.is_none() && !self.messages.iter().any(|m| !m.finalized);
         }
         touched
@@ -993,6 +1020,51 @@ mod tests {
                 delta: delta.into(),
             }],
         }
+    }
+
+    /// 2026-12-07 真机（Desk-A4 / #83）：发出去之后，引擎先回**我们这句话的回声**
+    /// （`message_start` role=user + `EntryAppended`），中间还没有任何助手侧帧 ——
+    /// 旧写法在这里立刻把 `idle_snapshot` 判成 true，2 秒的「秒回」看门狗随即打
+    /// 「本轮已收场」，`streaming` 变假，Ctrl K 的投递面板再也弹不出来（引擎的
+    /// run 其实好好跑着，`/v1/sessions` 里 `busy: "running"`）。
+    ///
+    /// 判据：自己那句话的回声**不许**当收场证据；助手侧第一帧到了才恢复按事件判。
+    #[test]
+    fn 自己那句话的回声不判本轮收场() {
+        let mut state = SessionState::new(1);
+        state.apply_event(
+            &SseEvent::MessageStart {
+                message: Some(nous_engine::sse::RoleMessage {
+                    role: Some("user".into()),
+                }),
+                message_id: None,
+            },
+            1,
+        );
+        state.apply_event(
+            &SseEvent::EntryAppended {
+                entry: Some(nous_engine::sse::KindEntry {
+                    kind: "pi.user".into(),
+                    extra: serde_json::from_value(serde_json::json!({"id": 9, "text": "在忙吗"}))
+                        .unwrap(),
+                }),
+            },
+            1,
+        );
+        assert!(
+            !state.idle_snapshot,
+            "回声不是收场证据：run 可能就在引擎那边跑着"
+        );
+        assert!(
+            !state.round_seen_assistant,
+            "助手侧一帧都没来，不该记成「这一轮动过」"
+        );
+
+        // 助手动起来之后，收场判定回到老口径。
+        state.apply_event(&assistant_start(), 1);
+        assert!(!state.idle_snapshot, "刚开的一段没有定稿");
+        state.apply_event(&assistant_end("e10"), 1);
+        assert!(state.idle_snapshot, "message_end 之后才算收场");
     }
 
     /// 部署引擎只发 `role: "user"` 的 `message_start`：正文第一帧就必须开口，

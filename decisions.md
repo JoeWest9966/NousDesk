@@ -1,3 +1,32 @@
+## 2026-12-07 · Desk-A4（#83）Ctrl K 不弹面板：把「submit 受理了」当成「回答完了」
+
+- **症状**：agent 在跑（引擎 `/v1/sessions` 里 `busy: "running"`），按 `Ctrl K` **一点反应都没有**
+  —— 面板不弹、界面不报错，日志只有一行「投递面板：没有在生成、也没有被拒的那句」。回车
+  也不弹面板，直接发出去（引擎那边排成 `queued`）。
+- **根因（两层）**：
+  1. 状态机把**自己那句话的回声**当成了收场证据。发出去之后引擎先回 `message_start`
+     `role=user` + `entry_appended`，`apply_event` 每帧都重算
+     `idle_snapshot = run.is_none() && 没有未定稿消息` —— 这时 run 还没进快照（常连 SSE
+     只在连上时给一份），于是 `idle_snapshot` 立刻变 true。2 秒没有新帧 →「秒回」看门狗判
+     「本轮已收场」→ `streaming = false`。真机对上了：run 139861 起于 19:09:30，看门狗
+     在 19:09:32 就写了「从没见过 run（秒回场景）」。
+  2. 面板的门只看 `streaming`（`delivery_open`），不去看「快照里 run 还在」这条独立证据。
+- **改法**：
+  - `session_state`：新增 `round_seen_assistant`（assistant 的 `message_start` / 正文增量 /
+    `message_end` / 工具帧 / 快照里的 `run` 任一到达才置真）。按事件判收场**必须**见过
+    助手侧第一帧 —— 自己那句话的回声不算。一帧都不来的轮次仍走读流上限重连拿新快照那条老路。
+  - `app`：`busy()` = `streaming || run_live`（`busy_now`），`send` / `delivery_open` /
+    `stop_generation` / `context_busy` 一律用它；面板开合抽成纯函数 `delivery_opens`。
+- **判据**：`session_state::tests::自己那句话的回声不判本轮收场`、
+  `app::tests::忙_两路任一成立都算在跑`、`app::tests::投递面板_忙且有字才弹`。
+  真机（Xvfb + xdotool）：对 `busy: "running"` 的会话点进去按 `Ctrl K` → 面板弹
+  （`投递面板：打开（tab=Dest…）`），抬头是「运行台账」、输入区按钮是「停止」。
+- **反悔点**：常连 SSE 下「一帧都不发」的轮次，收场会晚到读流上限那一次重连（比原来多等
+  几十秒）；但那是**真的还在跑**，提前判收场换来的只是「看起来很干脆」。若以后引擎在
+  接管提交时就发一条「run 已创建」的帧，这条 `round_seen_assistant` 可以退成「见过 run 即可」。
+
+---
+
 ## 2026-12-18 · Desk-A2（#81）主视图下限 + 选区底色：两个「看不见」的坑
 
 - **主视图下限 = 最后一轮起点**（`sync_nav_floor` 不再只在 run 活跃时推，改为一律
