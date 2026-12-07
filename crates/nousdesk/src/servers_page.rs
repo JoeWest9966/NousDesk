@@ -742,18 +742,18 @@ pub(crate) fn render(desk: &Desktop, window: &mut Window, cx: &mut Context<Deskt
     let vp = window.viewport_size();
     let m = deck_metrics(vp.width.as_f32(), vp.height.as_f32());
 
-    let mut root = div()
-        .relative()
+    // 宽窗三栏：rail（外面）+ 服务器清单 + （页头 / 卡组 / 详情条）。
+    // 窄窗把清单收进页头那颗「服务器 ▾」里（跟 demo 的断点表一致）。
+    let mut right = div()
         .flex()
         .flex_col()
         .flex_1()
-        .h_full()
         .min_w(t().d(0.))
-        .overflow_hidden()
+        .h_full()
         .child(render_head(desk, &m, cx));
 
     if let Some(err) = desk.srv.error.clone() {
-        root = root.child(
+        right = right.child(
             div()
                 .px(t().d(14.))
                 .py(t().d(8.))
@@ -766,9 +766,22 @@ pub(crate) fn render(desk: &Desktop, window: &mut Window, cx: &mut Context<Deskt
         );
     }
 
-    root = root
+    right = right
         .child(render_deck(desk, &m, cx))
         .child(render_strip(desk, &m, cx));
+
+    let mut root = div()
+        .relative()
+        .flex()
+        .flex_row()
+        .flex_1()
+        .h_full()
+        .min_w(t().d(0.))
+        .overflow_hidden();
+    if m.list {
+        root = root.child(render_list(desk, cx));
+    }
+    root = root.child(right);
 
     if desk.srv.confirm_delete.is_some() {
         root = root.child(render_delete_confirm(desk, cx));
@@ -777,6 +790,100 @@ pub(crate) fn render(desk: &Desktop, window: &mut Window, cx: &mut Context<Deskt
         root = root.child(render_form(desk, cx));
     }
     root.into_any_element()
+}
+
+/// 左栏：服务器清单（宽窗才有）。跟卡组看同一份注册表与同一个「当前」。
+fn render_list(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let n = desk.registry.servers.len();
+    let cur = desk.registry.active_index().unwrap_or(0);
+    let mut col = div()
+        .flex()
+        .flex_col()
+        .w(px(t().list_w))
+        .flex_none()
+        .h_full()
+        .min_h(t().d(0.))
+        .bg(rgb(t().p.list_bg))
+        .border_r(t().d(1.))
+        .border_color(rgb(t().p.line_soft))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .px(t().d(14.))
+                .pt(t().d(14.))
+                .pb(t().d(6.))
+                .text_size(t().fs(9.5))
+                .text_color(rgb(t().p.faint))
+                .child(format!("服务器 · {n}")),
+        );
+
+    let mut rows = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h(t().d(0.))
+        .overflow_hidden()
+        .px(t().d(8.))
+        .pb(t().d(14.));
+    for (i, rec) in desk.registry.servers.iter().enumerate() {
+        let probe = desk.srv_probe(&rec.id);
+        let selected = i == cur;
+        let id = rec.id.clone();
+        let dot = if !rec.enabled {
+            t().p.faint
+        } else if probe.is_ok() {
+            t().p.ok
+        } else if matches!(probe, Probe::Testing) {
+            t().p.warn
+        } else {
+            t().p.badge
+        };
+        rows = rows.child(
+            div()
+                .id(ElementId::Name(format!("srv-row-{}", rec.id).into()))
+                .flex()
+                .flex_col()
+                .gap(t().d(2.))
+                .px(t().d(10.))
+                .py(t().d(7.))
+                .rounded(t().r(6.))
+                .cursor_pointer()
+                .when(selected, |el| el.bg(rgb(t().p.selected)))
+                .hover(|el| el.bg(rgb(t().p.hover)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t().d(6.))
+                        .min_w(t().d(0.))
+                        .child(
+                            div()
+                                .truncate()
+                                .flex_1()
+                                .text_size(t().fs(12.5))
+                                .text_color(rgb(if selected {
+                                    t().p.accent_fg
+                                } else {
+                                    t().p.text
+                                }))
+                                .child(rec.name.clone()),
+                        )
+                        .child(dot(dot)),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(t().p.faint))
+                        .child(rec.address_summary()),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.srv_select(id.clone(), cx);
+                })),
+        );
+    }
+    col.child(rows).into_any_element()
 }
 
 fn render_head(desk: &Desktop, m: &DeckMetrics, cx: &mut Context<Desktop>) -> AnyElement {
@@ -936,32 +1043,39 @@ fn render_deck(desk: &Desktop, m: &DeckMetrics, cx: &mut Context<Desktop>) -> An
 
     // 左箭头：还在「上一张」的方向就亮着。
     deck = deck
-        .child(deck_arrow(true, cur > 0, cx))
-        .child(deck_arrow(false, cur + 1 < n, cx));
+        .child(deck_arrow(true, cur > 0, m.deck_h, cx))
+        .child(deck_arrow(false, cur + 1 < n, m.deck_h, cx));
 
-    for (i, rec) in desk.registry.servers.iter().enumerate() {
+    let visible = |d: i32| if m.single { d == 0 } else { d.abs() <= 2 };
+    // **远的先画、当前最后**：GPUI 是后者盖前者，按自然下标画会让 02/03 压住当前卡。
+    let mut order: Vec<i32> = (0..n as i32)
+        .filter(|i| visible(*i - cur as i32) || visible(*i - from as i32))
+        .collect();
+    order.sort_by_key(|i| -((*i - cur as i32).abs()));
+    for i in order {
+        let i = i as usize;
+        let rec = &desk.registry.servers[i];
         let d_to = i as i32 - cur as i32;
         let d_from = i as i32 - from as i32;
-        let visible_now = |d: i32| if m.single { d == 0 } else { d.abs() <= 2 };
-        if !visible_now(d_to) && !visible_now(d_from) {
-            continue;
-        }
         let probe = desk.srv_probe(&rec.id);
-        deck = deck.child(render_card(
-            m, n, i, d_to, d_from, rec, &probe, seq, cx,
-        ));
+        deck = deck.child(render_card(m, n, i, d_to, d_from, rec, &probe, seq, cx));
     }
     deck.into_any_element()
 }
 
-fn deck_arrow(left: bool, enabled: bool, cx: &mut Context<Desktop>) -> AnyElement {
+fn deck_arrow(
+    left: bool,
+    enabled: bool,
+    deck_h: f32,
+    cx: &mut Context<Desktop>,
+) -> AnyElement {
     let label = if left { "‹" } else { "›" };
     let id = if left { "srv-prev" } else { "srv-next" };
     let dir = if left { -1 } else { 1 };
     div()
         .id(ElementId::Name(id.into()))
         .absolute()
-        .top(px(0.))
+        .top(px((deck_h - 32.) / 2.))
         .when(left, |el| el.left(t().d(10.)))
         .when(!left, |el| el.right(t().d(10.)))
         .mt(px(0.))
@@ -1335,6 +1449,7 @@ fn render_strip(desk: &Desktop, m: &DeckMetrics, cx: &mut Context<Desktop>) -> A
         .flex()
         .flex_wrap()
         .flex_none()
+        .items_center()
         .gap(t().d(8.))
         .justify_end()
         .max_w(t().d(420.))
