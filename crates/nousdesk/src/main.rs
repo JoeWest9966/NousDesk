@@ -94,6 +94,7 @@ mod resources_probe_tests;
 #[cfg(test)]
 mod resources_tests;
 mod search;
+mod servers;
 mod session_nav;
 mod stop_state;
 mod session_state;
