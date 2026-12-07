@@ -4,11 +4,6 @@
 // GPUI 的 INFO 日志（字体/GPU/D3D feature level）就打在那个黑窗里。
 // debug 构建保留控制台，方便本地看日志。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-// 服务器页那几条单测把 `Result<(Option<Device>, Option<Capabilities>), EngineError>`
-// 喂给 `Probe` 的分类函数，`#[test]` + 泛型的展开顶穿了默认的 128（CI 一直报
-// 「recursion limit reached while expanding `#[test]`」，指到的行还是模块里第一个
-// test —— 按那行查是白费功夫）。这个上限只影响编译期宏展开，不改变任何运行期行为。
-#![recursion_limit = "256"]
 
 mod app;
 // Desk-A3（#82）：审批中心与 signal 投递（纯 reducer，UI 等 demo 定案）。

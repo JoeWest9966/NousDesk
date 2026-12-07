@@ -1627,7 +1627,14 @@ fn render_form(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // **别写 `use super::*`**：这一层会把文件顶部的 `use gpui_kit::*` 一起带进来，
+    // GPUI 自己导出了一个 `test` 属性宏，于是模块里的 `#[test]` 解析到它、
+    // 展开时又落到 `#[test]` —— 编译期无限递归（CI 报「recursion limit reached
+    // while expanding `#[test]`」，指到的永远只是模块里第一个 test）。
+    use super::{
+        classify, deck_metrics_with, Capabilities, EngineError, FailKind, Probe, CARD_H_MIN,
+        CARD_RATIO, CHROME_H,
+    };
 
     const RAIL: f32 = 60.;
     const LIST: f32 = 280.;
