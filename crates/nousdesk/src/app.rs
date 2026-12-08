@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::Disableable as _;
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -2350,30 +2350,24 @@ impl Desktop {
         let rows = self.database_rows();
         let weak = cx.weak_entity();
 
-        let style = match target {
-            DbPickTarget::Board => ButtonCustomVariant::new(cx)
-                .color(rgb(crate::board_art::solid()).into())
-                .foreground(rgb(crate::board_art::bg()).into())
-                .hover(rgb(crate::board_art::solid()).opacity(0.92).into()),
-            DbPickTarget::Template => ButtonCustomVariant::new(cx)
-                .color(rgb(t().p.panel).into())
-                .foreground(rgb(t().p.text_2).into())
-                .hover(rgb(t().p.hover).into()),
-        };
         let button = match target {
             DbPickTarget::Board => Button::new(id)
                 .label(label.clone())
-                .custom(style)
                 .rounded(px(999.))
                 .font_family(crate::board_art::mono())
                 .text_size(px(10.5 * scale))
+                .bg(rgb(crate::board_art::solid()))
+                .text_color(rgb(crate::board_art::bg()))
                 .w_full()
                 .h_full(),
             DbPickTarget::Template => Button::new(id)
                 .label(label.clone())
-                .custom(style)
                 .rounded(t().r(6.))
                 .text_size(t().fs(11.))
+                .bg(rgb(t().p.panel))
+                .text_color(rgb(t().p.text_2))
+                .border_1()
+                .border_color(rgb(t().p.line))
                 .h(t().d(28.))
                 .px(t().d(10.)),
         };
