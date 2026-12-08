@@ -146,6 +146,11 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("GET", "v1/device"),
     // #77：目录页读面 `GET /v1/fs/dirs` 早已落活（Nous#68 的老账误记灰），从死路径账本移回活路由表。
     ("GET", "v1/fs/dirs"),
+    // Desk#102 / Nous#172：执行环境目录与只读探测（`env` 插件自带 handler）。
+    // **来源是 #172 分支的实现，不是现抓产物** —— 夹具里这两条是手加的，
+    // 等 #172 部署后用真 `/v1/_routes` 复核（夹具 `_provenance.patched` 同一条）。
+    ("GET", "v1/environments"),
+    ("POST", "v1/environments/probe"),
     ("GET", "v1/selection"),
     ("POST", "v1/selection"),
     ("GET", "v1/skills"),
@@ -581,12 +586,16 @@ mod tests {
         // 合入之后），191 → 192，新增 `POST /v1/sessions/:id/context/exclusions`
         // （Nous#167 的 entry 级上下文排除 / 恢复）。此前 18 条手加的欠账早在
         // 2026-12-03 那次整份重抓里结清了。
+        // 2026-12-08（Desk#102）：**手加** 194 = 192 + `GET /v1/environments` +
+        // `POST /v1/environments/probe`（Nous#172 的 `env` 插件两条新端点）。
+        // 这不是现抓产物：等 #172 分支部署到真引擎后整份重抓覆盖，届时数字与
+        // `_provenance.patched` 一起改，别只改数字。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            192,
-            "0.1.50（build bb04cfac）现抓整份 192 条：\
-             191（上一版）→ 192，新增 `POST /v1/sessions/:id/context/exclusions`\
-             （Nous#167 entry 级上下文排除 / 恢复，Desk-A6R1 #93）"
+            194,
+            "0.1.50（build bb04cfac）192 条 + Desk#102 手加两条环境端点 = 194：\
+             192 来自 Nous#163 之后现抓（含 `POST /v1/sessions/:id/context/exclusions`），\
+             两条 `v1/environments*` 来自 Nous#172 分支实现、等真产物复核"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }
