@@ -2410,15 +2410,20 @@ fn repo_plaque(r: &ResourceState, cx: &mut Context<Desktop>) -> AnyElement {
         return div().into_any_element();
     };
 
-    // 仓名：取仓根本地路径的末段（`/opt/Nous-skills` → `Nous-skills`），取不到用段标签。
-    let name = status
-        .root
-        .trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| repo.label().to_string());
+    // 仓名：合仓后三个段共用一个仓（`/opt/Nous-Library/Skill`），显示成
+    // 「Nous-Library / Skill」—— 只取末段会看成三个独立仓。
+    let name = {
+        let mut parts = status.root.trim_end_matches('/').rsplit('/');
+        let last = parts.next().filter(|s| !s.is_empty());
+        let parent = parts.next().unwrap_or_default();
+        match last {
+            Some(last) if parent.ends_with("Nous-Library") => {
+                format!("{parent} / {last}")
+            }
+            Some(last) => last.to_string(),
+            None => repo.label().to_string(),
+        }
+    };
 
     let full_branch = status
         .branch

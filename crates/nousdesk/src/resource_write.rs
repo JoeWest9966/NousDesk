@@ -267,8 +267,8 @@ impl Confirm {
 
     pub(crate) fn body(&self) -> String {
         match self.act {
-            ConfirmAct::Archive => "会 git mv 到 .archive/ 并 commit + push —— 别人也看不见了。想回来点「恢复」，内容还在。".into(),
-            ConfirmAct::Restore => "从 .archive/ 搬回仓库并 commit + push —— 回到「已发布」。".into(),
+            ConfirmAct::Archive => "会 git mv 到 .archive/ 并 commit + push —— 别人也看不见了。想回来点「恢复」，会按归档时记下的类别放回原位。".into(),
+            ConfirmAct::Restore => "从 .archive/ 搬回原来的类别目录并 commit + push —— 回到「已发布」。".into(),
             ConfirmAct::Purge => "不可逆。会 git rm -r 掉归档区那份并 commit + push —— 恢复不了。".into(),
             ConfirmAct::DiscardEdit => "这些改动只在编辑器里，关掉就没了。".into(),
             ConfirmAct::PublishVariant => {
@@ -366,13 +366,20 @@ pub(crate) fn cat_write_path(section: Section) -> &'static str {
     }
 }
 
-/// 类别输入框 → 词表。逗号（中英）+ 空白都算分隔，跟引擎 `normalizeCategories` 同口径。
-pub(crate) fn parse_categories(raw: &str) -> Vec<String> {
-    raw.split([',', '，', '\n', '\t', ' '])
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .collect()
+/// 类别输入框 → 词表。**单值**：合仓后类别是目录（`写作/长文` 是一条路径），
+/// 逗号 / 空白都不再拆 —— 拆了就是两个假类别，或者「写作, 效率」静默只剩一个。
+/// 类别输入 → 提交给引擎的数组。
+///
+/// **合仓后类别是目录、单值**（2026-12-08）：`写作/长文` 是一整条路径，不是两个词。
+/// 所以这里不再按逗号 / 空格拆 —— 拆了会让「写作/长文」变成两个假类别，或者让
+/// 「写作, 效率」静默只落第一个。空串 = 未分类（`[]`）。
+pub(crate) fn parse_category(raw: &str) -> Vec<String> {
+    let text = raw.trim();
+    if text.is_empty() {
+        Vec::new()
+    } else {
+        vec![text.to_owned()]
+    }
 }
 
 /// 新建时**马上要落盘的内容**。照引擎 `createSkill` / `createPrompt` / `createExtension`
@@ -391,8 +398,18 @@ pub(crate) fn landing_files(
 ) -> Vec<(String, String)> {
     let name = name.trim();
     let name = if name.is_empty() { "<name>" } else { name };
-    let cats = parse_categories(category);
-    let dir = format!("{}/{}/", root.trim_end_matches('/'), name);
+    let cats = parse_category(category);
+    // 预览里的目录就是真落盘的目录：类别是目录（2026-12-08 合仓），
+    // 未分类才落在 kind 根。预览少这一段就会比引擎多一层错觉。
+    let dir = match cats.first() {
+        Some(category) => format!(
+            "{}/{}/{}/",
+            root.trim_end_matches('/'),
+            category.trim().trim_matches('/'),
+            name
+        ),
+        None => format!("{}/{}/", root.trim_end_matches('/'), name),
+    };
 
     // JSON 手拼而不是 `serde_json::to_string_pretty`：字段顺序要跟引擎一致，
     // 不然预览里的顺序会跟真落盘的对不上（引擎是 `{name, summary, category}`）。
@@ -534,7 +551,7 @@ impl Desktop {
             Kind::Ext => "把一周的提交整理成一张能贴出去的图",
         });
         let body = input("正文（可空；空着就落一个 # 名字 的标题）");
-        let category = input("写作, 效率");
+        let category = input("写作/长文（只写一个；空 = 未分类）");
 
         // 四个框都要在打字时重画右边那块预览 —— 没有订阅就只有一个静止的快照。
         let mut subs = Vec::new();
@@ -1107,7 +1124,7 @@ impl Desktop {
         let name = form.name.read(cx).value().trim().to_string();
         let text = form.text.read(cx).value().trim().to_string();
         let body = form.body.read(cx).value().to_string();
-        let category = parse_categories(form.category.read(cx).value().as_ref());
+        let category = parse_category(form.category.read(cx).value().as_ref());
 
         if let Some(msg) = missing_field(kind, &name, &text) {
             if let Some(f) = self.resources.form.as_mut() {
@@ -2511,9 +2528,9 @@ pub(crate) fn render_new(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElemen
         ));
     }
     left = left.child(field(
-        "类别（逗号分隔，可空）",
+        "类别（只写一个，可空）",
         false,
-        "写进 nous.json 的 category，父类别不存在会自动补进词表。",
+        "类别就是目录：`写作/长文` 会落进 `Skill/写作/长文/<名字>`，空 = 未分类（放在仓根）。",
         div()
             .w_full()
             .h(t().d(31.))

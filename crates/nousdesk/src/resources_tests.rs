@@ -572,35 +572,33 @@ mod write_tests {
     }
 
     #[test]
-    fn 类别输入框按逗号空白切() {
-        assert_eq!(parse_categories("写作, 效率"), vec!["写作", "效率"]);
-        assert_eq!(parse_categories("写作，效率"), vec!["写作", "效率"]);
-        assert_eq!(parse_categories("  写作   效率  "), vec!["写作", "效率"]);
-        assert_eq!(parse_categories(""), Vec::<String>::new());
-        assert_eq!(parse_categories(" , ， "), Vec::<String>::new());
-        // 层级用斜杠，别被切碎（引擎的类别路径就是 a/b）
-        assert_eq!(parse_categories("写作/长文"), vec!["写作/长文"]);
+    fn 类别输入框是单值_不再按逗号切() {
+        // 合仓后类别是目录（`写作/长文` 是一条路径），多值会被静默丢掉。
+        assert_eq!(parse_category("写作/长文"), vec!["写作/长文"]);
+        assert_eq!(parse_category("  工程  "), vec!["工程"]);
+        assert_eq!(parse_category(""), Vec::<String>::new());
+        assert_eq!(parse_category(" , ， "), vec![" , ， "]);
     }
 
     #[test]
     fn 技能落盘时_description_在_frontmatter_而_nous_json_的_summary_是空串() {
-        let f = landing_files(Kind::Skill, "weekly-digest", "整理周报", "写作, 效率", "", "/opt/Nous-skills");
+        let f = landing_files(Kind::Skill, "weekly-digest", "整理周报", "写作", "", "/opt/Nous-Library/Skill");
         assert_eq!(f.len(), 2);
-        assert_eq!(f[0].0, "/opt/Nous-skills/weekly-digest/SKILL.md");
+        assert_eq!(f[0].0, "/opt/Nous-Library/Skill/写作/weekly-digest/SKILL.md");
         let sk = &f[0].1;
         assert!(sk.starts_with("---\nname: weekly-digest\n"));
         assert!(sk.contains(r#"description: "整理周报""#), "description 要在 frontmatter 里：{sk}");
         assert!(sk.trim_end().ends_with("# weekly-digest"));
-        assert_eq!(f[1].0, "/opt/Nous-skills/weekly-digest/nous.json");
+        assert_eq!(f[1].0, "/opt/Nous-Library/Skill/写作/weekly-digest/nous.json");
         let nj = &f[1].1;
         assert!(nj.contains(r#""summary": """#), "技能的 summary 是空串：{nj}");
-        assert!(nj.contains("\"写作\"") && nj.contains("\"效率\""));
+        assert!(nj.contains("\"写作\"") && !nj.contains("\"效率\""));
     }
 
     #[test]
     fn 提示词正文没有_frontmatter_summary_在_nous_json() {
-        let f = landing_files(Kind::Prompt, "strict-review", "两条轴", "工程", "", "/opt/Nous-prompts");
-        assert_eq!(f[0].0, "/opt/Nous-prompts/strict-review/PROMPT.md");
+        let f = landing_files(Kind::Prompt, "strict-review", "两条轴", "工程", "", "/opt/Nous-Library/Prompt");
+        assert_eq!(f[0].0, "/opt/Nous-Library/Prompt/工程/strict-review/PROMPT.md");
         // 正文空着就落一个标题；**绝不能有 frontmatter**（技能才有）
         assert_eq!(f[0].1, "# strict-review\n");
         assert!(!f[0].1.contains("---"), "提示词正文不许有 frontmatter");
@@ -613,13 +611,13 @@ mod write_tests {
 
     #[test]
     fn 扩展落盘清单加空壳入口() {
-        let f = landing_files(Kind::Ext, "weekly-card", "一张图", "工具", "", "/opt/Nous-extend");
-        assert_eq!(f[0].0, "/opt/Nous-extend/weekly-card/nous.json");
+        let f = landing_files(Kind::Ext, "weekly-card", "一张图", "工具", "", "/opt/Nous-Library/Extension");
+        assert_eq!(f[0].0, "/opt/Nous-Library/Extension/工具/weekly-card/nous.json");
         let m = &f[0].1;
         for need in ["\"version\": \"0.1.0\"", "\"entry\": \"default\"", "\"sections\": []", r#""summary": "一张图""#] {
             assert!(m.contains(need), "清单缺 {need}：{m}");
         }
-        assert_eq!(f[1].0, "/opt/Nous-extend/weekly-card/index.js");
+        assert_eq!(f[1].0, "/opt/Nous-Library/Extension/工具/weekly-card/index.js");
         assert!(f[1].1.contains("defineExtension({ name: \"weekly-card\" })"));
     }
 

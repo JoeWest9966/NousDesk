@@ -1182,6 +1182,12 @@ pub struct Skill {
     /// 兜不住 `null` —— 一个 `"tracked":null` 会让整份清单反序列化失败，技能页直接白屏。
     #[serde(default)]
     pub tracked: Option<bool>,
+    /// 条目在 kind 根下的相对目录（`工程/事故/incident-postmortem` 或 `ask-matt`）。
+    ///
+    /// 合仓后（2026-12-08）类别就是目录，`category` 从它推导；老内核不发这个字段
+    /// （那时所有条目都在根下，`None` 与「未分类」同义）。
+    #[serde(default)]
+    pub path: Option<String>,
     pub dir: Option<String>,
     pub file: Option<String>,
     /// `{ state: "ok" | ... }`。不是 `ok` 的技能加载不出来，别让人勾。
