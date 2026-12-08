@@ -4696,3 +4696,52 @@ assistant 那条一帧都不发。旧 reducer 在 `message_update` 上找不到�
 读写门（`path()`）按库分路径，schema 不用再动；② 若 `outbox` 确定「只发当前库」，在
 `next_step` 加一个 `db` 过滤即可，`Item.db` 已经存好了；③ 若未读将来要落盘，`UnreadByDb`
 就是现成的 key 结构，直接沿用它序列化。
+
+## 2026-12-09 · 库清单能力：四个 `Feature` + 能力位门，一个消费形状（Desk#107）
+
+**选了什么**：库清单的**四个动作**各自一个 `Feature`（`DatabasesList` / `DatabasesCreate` /
+`DatabasesRename` / `DatabasesDelete`），与引擎 `capabilities.databases` 的四个 gate
+**一一对应**（票面倾向的这一条），不做「一个 `Databases` + 四个子 gate」。
+
+- 为什么不是单变体：引擎已经按动作分门（「能列库、不能删库」是真实组合）。单变体只有一个
+  `feature_enabled`，UI 拿不到「删库按钮该灰、列库该亮」的差别，最后还得在 UI 层开四个
+  子判定函数 —— 那就是第二处判定。
+- 为什么四门**不进 `Feature::ALL`**：`ALL` 的口径是「一个引擎模块 ↔ 一个桌面面」，
+  `module_feature()` 靠它把模块名解成唯一一个 `Feature`。四门共用**一个**模块
+  `Data_Databases`（引擎 Nous#174 定的 `MODULE`），四个变体都写进 `ALL` 会让
+  `module_feature("Data_Databases")` 只解出第一门，另外三门的 `gate()` 永远 `Unknown`
+  ——正是那种「编译不报、入口永远灰」的坑。所以四门进单独的 `Feature::DATABASES`
+  （与 `AGENT` 十项同一种安排），`module_feature()` 再扫一轮、只解出第一门当**模块代表**。
+- 判定两半门（`databases_gate`）：**模块门先过**（`Data_Databases` 在不在 / 开没开），
+  **再读逐门的 `enabled` / `reason`**。和 agent 面同一个形状：模块装着只说「有这段代码」，
+  不等于这个动作当下能做。
+- **不从 404 猜**：旧引擎整个 `databases` 键都没有 = **能力位缺失** → 四门全灰，
+  理由逐字「引擎版本不支持多库」（`DATABASES_UNSUPPORTED`）。客户端能自己说这句话，
+  是因为引擎**没有回答**这个功能面，不是替它猜状态；拿 `/v1/databases` 的 404 反推才是猜。
+- `Gate` 加了一个 `DisabledText { code, message: String }`：`capabilities.databases.<动作>.reason`
+  是**裸字符串**，不在模块 `reason` 对象里，`Gate::Disabled` 借用的 `&Reason` 拿不到它。
+  三个消费口（`disabled_reason` / `endpoint_disabled_reason` / `dead_path_disabled_reason`）
+  对两个变体说同一句话（`disabled_text(code, …)`），UI 不用分。
+
+**#104 的消费契约（本次已实现的“一处消费模式”）** —— 库入口外观归 #104，落地时照抄：
+
+- **能点吗**：`Desktop::feature_enabled(Feature::Databases*)`（鼠标挂不挂点击、键盘 Action
+  走不走，都是这一句；rail 的 `gated_tab_button` 就是 `disabled_reason(...).is_none()`）。
+- **为什么不能点**：`Desktop::disabled_reason(Feature::Databases*)`；`≡ 更多` 的形状是把理由
+  拼在行标题（`模板 · {reason}`），设置页是每项一行。
+- **四门 + 顺序**：`Feature::DATABASES`（列 / 建 / 改名 / 删，与引擎键序一致）——
+  别在 UI 里另写四行 if。
+- **四行一次拿全**（本票实现的“一处消费模式”）：`capability::database_entries(caps)` →
+  `[DatabaseEntry { feature, label, available, reason }]`（顺序 = 列 / 建 / 改名 / 删）。
+  UI 只遍历它：`available` 决定挂不挂点击（键盘 Action 同一句早退），`reason` 是那行灰字；
+  `available == reason.is_none()` 由构造保证，不会「亮着却给理由」。
+- **纯函数版**（没有 `Desktop` 的诊断 / 测试）：`databases_gate` / `databases_enabled` /
+  `databases_disabled_reason`。
+- **按路径判**（将来若走 `gate_for_path`）：`/v1/databases` 本体按方法分四门；
+  `/v1/databases/<db>/...` 剥前缀后按原路径归属（scoped 会话仍归 `Sessions`）。
+
+**反悔点**：① 若以后引擎把四个动作合成一格（`databases: {enabled, reason}`），把
+`Feature::DATABASES` 收成一个变体、`databases_gate` 改读一格即可，UI 消费口不变；
+② 若 `Gate::DisabledText` 后来有了 `Reason` 对象可借，可以合回 `Disabled` 一个变体；
+③ 若引擎把模块名从 `Data_Databases` 改掉，只需改 `module_name()`（四门同改）并补
+`module_aliases()`，`module_feature` 的第二轮不用动。

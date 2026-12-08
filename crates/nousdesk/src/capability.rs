@@ -50,6 +50,18 @@ pub enum Feature {
     ///
     /// **不在 [`Feature::ALL`] 里**（和另外九项同一个道理）：它没有自己的引擎模块。
     ContextExclusions,
+    /// `#107`（多库 Nous#177）：库清单的**四个动作**，与引擎 `capabilities.databases`
+    /// 的四个 gate **一一对应**（不是一个 `Databases` 再分裂 —— 那样 UI 拿不到
+    /// 「能改名但不能删」这种差别）。
+    ///
+    /// 四门共用**一个**引擎模块 `Data_Databases`（`Feature::DATABASES`），所以
+    /// 它们**不在** [`Feature::ALL`] 里：`ALL` 是「模块 ↔ 面」的一对一表，
+    /// 四个变体写进去会让 `module_feature()` 只认得出第一门，另外三门的 `gate()`
+    /// 永远 `Unknown`。判定走 [`databases_gate`] 一处（模块门 + 能力位门两半）。
+    DatabasesList,
+    DatabasesCreate,
+    DatabasesRename,
+    DatabasesDelete,
     /// 长粘贴的「转附件」（Desk#63）。
     ///
     /// **不在 [`Feature::ALL`] 里**：`ALL` 是「引擎模块 → 桌面页」的那张对照表
@@ -105,6 +117,13 @@ impl Feature {
             // 引擎接线前它在 `dead_paths.rs` 的等票台账里，探针照旧指向它 ——
             // 归属与可用性是两件事：`feature_for_path` 认得这条路径，门仍只看声明。
             Self::ContextExclusions => ("POST", "v1/sessions/{id}/context/exclusions"),
+            // `#107`：库清单的四条**真端点**（不是占位）；各自一门，与引擎 gate 一一对应。
+            // 端点写在 `dead_paths.rs` 的台账里（`DATABASES_*`），探针从那儿取 ——
+            // 路径字面量只留一处，`ENGINE_ROUTES` 与这里的探针不会是两份真相。
+            Self::DatabasesList => crate::dead_paths::DATABASES_LIST,
+            Self::DatabasesCreate => crate::dead_paths::DATABASES_CREATE,
+            Self::DatabasesRename => crate::dead_paths::DATABASES_RENAME,
+            Self::DatabasesDelete => crate::dead_paths::DATABASES_DELETE,
         }
     }
 
@@ -135,6 +154,10 @@ impl Feature {
             Self::NestedTools => "嵌套工具",
             Self::BackgroundTasks => "后台任务",
             Self::ContextExclusions => "上下文排除",
+            Self::DatabasesList => "列库",
+            Self::DatabasesCreate => "建库",
+            Self::DatabasesRename => "改名",
+            Self::DatabasesDelete => "删库",
         }
     }
 
@@ -202,13 +225,16 @@ impl Feature {
             | Self::NestedTools
             | Self::BackgroundTasks
             | Self::ContextExclusions => "Sessions",
+            // `#107`：四门共用引擎模块 `Data_Databases`（Nous#174 定的 `MODULE`）。
+            // 四门同一个名字是**对的** —— 它们是同一张清单的四个动作，不是四个模块。
+            // 只有 [`Feature::DatabasesList`] 是「这一模块的代表」（见 `module_feature`）。
+            Self::DatabasesList
+            | Self::DatabasesCreate
+            | Self::DatabasesRename
+            | Self::DatabasesDelete => "Data_Databases",
         }
     }
 
-    /// 全部**有引擎模块**的功能面（唯一一份）。`module_feature()` 只扫它。
-    ///
-    /// 例外只有一个：[`Feature::Attachments`] 不在表内 —— 它没有自己的引擎模块，
-    /// 门也不是模块门（见那个变体的注释）。新增**页面**时必须同时进来。
     /// `#79` + `#93`：声明在 `capabilities.agent.features` 里的十项。
     ///
     /// **与 [`Feature::ALL`] 分开**：`ALL` 是页面级（模块门），这是能力级（`agent` 块）。
@@ -224,6 +250,27 @@ impl Feature {
         Self::AGENT.contains(&self)
     }
 
+    /// `#107`：库清单的**四个动作**（列 / 建 / 改名 / 删）。顺序 = 引擎 `databases`
+    /// 的键序 = 将来库入口 UI（#104）的行序 —— 别再在 UI 里硬编码四行。
+    ///
+    /// 它们**不在** [`Feature::ALL`] 里：四门共用一个引擎模块（理由见各变体的注释）。
+    /// 新增一门时必须同时进这里 —— 否则 `databases_gate` 的 match 会先红。
+    pub const DATABASES: &'static [Feature] = &[
+        Self::DatabasesList,
+        Self::DatabasesCreate,
+        Self::DatabasesRename,
+        Self::DatabasesDelete,
+    ];
+
+    /// 这一项是不是库清单的四门之一（`capabilities.databases`）。
+    pub fn is_databases(self) -> bool {
+        Self::DATABASES.contains(&self)
+    }
+
+    /// 按「引擎模块 ↔ 桌面面」**一对一**的那张表（`module_feature` 只扫它）。
+    ///
+    /// 例外 [`Feature::Attachments`]（没有模块）与 [`Feature::DATABASES`] 四门
+    /// （**四个动作共用一个** `Data_Databases` 模块）：都不是一模块一面，所以不在表内。
     pub const ALL: &'static [Feature] = &[
         Self::Sessions, Self::Presets, Self::Archive,
         Self::Combos, Self::Triggers, Self::Skills, Self::Prompts,
@@ -236,6 +283,10 @@ impl Feature {
 pub enum Gate<'a> {
     Enabled,
     Disabled { code: ReasonCode, reason: &'a Reason },
+    /// `#107`：能力位（`capabilities.databases.<动作>.reason`）的理由是**裸字符串**，
+    /// 不在模块 `reason` 里 —— 借用不到 `&Reason`，所以单独带一份原文。
+    /// 消费口与 [`Gate::Disabled`] 完全一样（`disabled_text(code, &message)`）。
+    DisabledText { code: ReasonCode, message: String },
     Unknown,
 }
 
@@ -305,8 +356,11 @@ fn flatten(name: &str) -> String {
         .collect()
 }
 
-/// Desk 登记的全部功能面。`module_feature` 只扫这一份；新增变体必须同时进来，
-/// 否则插件页会把它标成「未登记」，能力门也会一律 `Unknown`。
+/// Desk 登记的**页面级**功能面（一模块一面）。`module_feature` 先扫这一份；
+/// 新增页面必须同时进来，否则插件页会把它标成「未登记」，能力门也会一律 `Unknown`。
+///
+/// `#107`：库清单四门（[`Feature::DATABASES`]）不在这里 —— 它们共用一个引擎模块，
+/// 由 `module_feature` 的第二轮单独解析（只解出第一门当模块代表）。
 pub const REGISTERED: &[Feature] = Feature::ALL;
 
 /// 引擎报的模块名与客户端登记的 `Feature` 的**全名**是不是同一个（含别名）。
@@ -348,6 +402,13 @@ pub fn module_feature(name: &str) -> Option<Feature> {
     if let Some(feature) = REGISTERED.iter().copied().find(|f| full_matches(name, *f)) {
         return Some(feature);
     }
+    // `#107`：库清单四个动作共用一个引擎模块 `Data_Databases`。它们不在 `REGISTERED`
+    // （`ALL` 是一模块一面的表），所以这里单独再扫一遍 —— 返回**第一门**
+    // （[`Feature::DatabasesList`]）当这个模块的代表：`module_of` 只需找得到模块，
+    // 逐门的差别由 [`databases_gate`] 从能力位读。
+    if let Some(feature) = Feature::DATABASES.iter().copied().find(|f| full_matches(name, *f)) {
+        return Some(feature);
+    }
     let mut hits = REGISTERED.iter().copied().filter(|f| tail_matches(name, *f));
     let first = hits.next()?;
     hits.next().is_none().then_some(first)
@@ -370,14 +431,22 @@ pub fn split_endpoint(endpoint: &str) -> Option<(&str, &str)> {
 /// 理由只取 `capabilities.reason.message` 原文（模块没给 reason 时按统一文案）。
 /// UI 只消费这一句，不许在 resources/triggers/app 里自编理由或再判一次。
 pub fn endpoint_disabled_reason(caps: &Capabilities, method: &str, path: &str) -> Option<String> {
+    let feature = feature_for_path(method, path);
     match gate_for_path(caps, method, path) {
         Gate::Enabled if endpoint_enabled(caps, method, path) => None,
         Gate::Disabled { code, reason } => Some(disabled_text(code, &reason.message)),
+        // `#107`：库清单四门的能力位理由不在模块 `reason` 里（裸字符串）。
+        Gate::DisabledText { code, message } => Some(disabled_text(code, &message)),
         Gate::Enabled => Some(disabled_text(
             ReasonCode::NotImplemented,
             "服务端没有声明这个端点（旧版本不支持）",
         )),
-        Gate::Unknown => Some(disabled_text(ReasonCode::Unknown, "服务端未声明这个功能")),
+        // `#107`：旧引擎没有 `databases` 位时，库清单四门要说「引擎版本不支持多库」
+        // （逐字），不是含糊的「服务端未声明」—— 能力位缺失是**确定**的结论。
+        Gate::Unknown => match feature {
+            Some(feature) if feature.is_databases() => databases_disabled_reason(Some(caps), feature),
+            _ => Some(disabled_text(ReasonCode::Unknown, "服务端未声明这个功能")),
+        },
     }
 }
 
@@ -393,8 +462,12 @@ pub fn module_of(caps: &Capabilities, feature: Feature) -> Option<&Module> {
         .find(|m| module_feature(&m.name) == Some(feature))
 }
 
-/// 唯一的判定处。UI 里不许再写第二处 `if module_enabled(...)`。
-pub fn gate<'a>(caps: &'a Capabilities, feature: Feature) -> Gate<'a> {
+/// 唯一的模块门判定：**只看模块声明**（`modules[].enabled` / `reason`）。
+///
+/// 这是 [`gate`] 的前一半：能力位（`capabilities.agent` / `capabilities.databases`）
+/// 是后一半，由 `agent_gate` / [`databases_gate`] 叠在上面。UI 里不许再写第二处
+/// `if module_enabled(...)`，也不许绕开 `gate()` / `gate_feature()` 直接调这一层。
+pub fn module_gate<'a>(caps: &'a Capabilities, feature: Feature) -> Gate<'a> {
     match module_of(caps, feature) {
         Some(Module { enabled: true, .. }) => Gate::Enabled,
         Some(Module {
@@ -411,6 +484,18 @@ pub fn gate<'a>(caps: &'a Capabilities, feature: Feature) -> Gate<'a> {
             ..
         }) => Gate::Unknown,
         None => Gate::Unknown,
+    }
+}
+
+/// 唯一的判定处。UI 里不许再写第二处 `if module_enabled(...)`。
+///
+/// 页面级 = 模块门（[`module_gate`]）；库清单四门 = 模块门 + 能力位门
+/// （[`databases_gate`]，`#107`）。agent 面走 `gate_feature` 的 agent 分派。
+pub fn gate<'a>(caps: &'a Capabilities, feature: Feature) -> Gate<'a> {
+    if feature.is_databases() {
+        databases_gate(caps, feature)
+    } else {
+        module_gate(caps, feature)
     }
 }
 
@@ -474,6 +559,135 @@ pub fn agent_gate(caps: &Capabilities, feature: Feature) -> Gate<'_> {
     }
 }
 
+/// `#107`（多库 Nous#177）：库清单四门的判定，**两半**。
+///
+/// 1. **模块门**：引擎有没有 `Data_Databases`、当下开没开 —— 端点全挂在这个模块行上，
+///    模块不在 / 关着时谈「能不能建库」是句空话。这一半与 agent 面同一套（`module_gate`）。
+/// 2. **能力位门**：`capabilities.databases.<lie/create/rename/delete>`（`{"enabled": bool,
+///    "reason": string?}`）。模块开着不等于这个动作能做 —— list 能而 delete 不能是常态。
+///
+/// 四条铁律（`#107` 票面 + AGENTS「能力判定只有一处」）：
+/// - **不从 404 猜**：旧引擎没有 `databases` 键 = 能力位缺失 → `Gate::Unknown`，
+///   四门全灰，理由逐字「引擎版本不支持多库」（`DATABASES_UNSUPPORTED`）；
+/// - 逐门读自己的 `enabled` / `reason`（不拿 list 的结论顶替 delete 的）；
+/// - 缺省即否：块里没写的动作 = 不可用，不猜；
+/// - 灰了 = 不挂点击 + 键盘 Action 也拦：UI 两处都调 `feature_enabled` / `disabled_reason`
+///   （它们是同一个结论的两种消费方式）。
+pub fn databases_gate(caps: &Capabilities, feature: Feature) -> Gate<'_> {
+    debug_assert!(feature.is_databases(), "{feature:?} 不是库清单的四门之一");
+    // 模块门先过。四门共用一个模块名，代表项固定取 `DatabasesList`
+    // （`module_feature` 对 `Data_Databases` 只解得出这一门）。
+    let module = module_gate(caps, Feature::DatabasesList);
+    if !matches!(module, Gate::Enabled) {
+        return module;
+    }
+    let Some(databases) = caps.databases() else {
+        // 旧引擎：整个 `databases` 键都没有 → 能力位缺失。
+        return Gate::Unknown;
+    };
+    let gate = match feature {
+        Feature::DatabasesList => &databases.list,
+        Feature::DatabasesCreate => &databases.create,
+        Feature::DatabasesRename => &databases.rename,
+        Feature::DatabasesDelete => &databases.delete,
+        other => {
+            // 穷尽之外的变体只可能是拼错：编译期看不出来，但别静默当成开着。
+            debug_assert!(false, "{other:?} 不是库清单的四门之一");
+            return Gate::Unknown;
+        }
+    };
+    match (gate.enabled, gate.reason.as_deref()) {
+        (true, _) => Gate::Enabled,
+        // 引擎关着这门并给了一句原因：原文透传，按 `not_implemented` 加前缀。
+        (false, Some(message)) => Gate::DisabledText {
+            code: ReasonCode::NotImplemented,
+            message: message.to_string(),
+        },
+        // 关着却没说为何 → 不编话，走统一通道。
+        (false, None) => Gate::Unknown,
+    }
+}
+
+/// `#107`：库清单四门**能不能用**（鼠标点击挂不挂 / 键盘 Action 走不走）。
+///
+/// 纯函数版：`Desktop::feature_enabled` 也是同一个结论，这个给没有 `Desktop` 的
+/// 调用方（诊断 / 测试）用。判定仍在 [`databases_gate`] 一处。
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "纯函数版判定：生产 UI 走 Desktop::feature_enabled")
+)]
+pub fn databases_enabled(caps: &Capabilities, feature: Feature) -> bool {
+    matches!(databases_gate(caps, feature), Gate::Enabled)
+}
+
+/// `#107`：旧引擎（`capabilities.databases` 整个键都没有）时四门的理由，**逐字**这一句。
+///
+/// 为什么客户端能自己说这句话：引擎根本没声明这个功能面 — 这不是「猜它的状态」，
+/// 而是「它没有回答」的确定结论。拿 `/v1/databases` 的 404 反推才是猜（禁止）。
+pub const DATABASES_UNSUPPORTED: &str = "引擎版本不支持多库";
+
+/// `#107`：库清单四门**灰掉的理由**（一个出口）。
+///
+/// 三档各说各的（跟「转附件」同一个口径）：
+/// - 还没连上（`caps` 没拉回来）—— 不替引擎回答「有没有」；
+/// - 没有 `databases` 键 —— 逐字 `DATABASES_UNSUPPORTED`；
+/// - 有键但这一门关着 — 引擎 `reason` 原文（`disabled_text` 只按 code 加前缀）。
+pub fn databases_disabled_reason(
+    caps: Option<&Capabilities>,
+    feature: Feature,
+) -> Option<String> {
+    debug_assert!(feature.is_databases(), "{feature:?} 不是库清单的四门之一");
+    let Some(caps) = caps else {
+        return Some("多库：还没连上引擎（能力表还没拉回来）".to_string());
+    };
+    match databases_gate(caps, feature) {
+        Gate::Enabled => None,
+        Gate::Disabled { code, reason } => Some(disabled_text(code, &reason.message)),
+        Gate::DisabledText { code, message } => Some(disabled_text(code, &message)),
+        // 分两档：能力位缺失（旧引擎，确定的不支持）vs 其他「引擎没说话」。
+        Gate::Unknown if caps.databases().is_none() => Some(DATABASES_UNSUPPORTED.to_string()),
+        Gate::Unknown => Some(disabled_text(ReasonCode::Unknown, "服务端未声明这个功能")),
+    }
+}
+
+/// `#107` → `#104`：库入口的**一行**（灰态 API 的消费形状）。
+///
+/// UI 只需要这两件东西：`available`（挂不挂点击 / 键盘 Action 早不早退）和
+/// `reason`（那行灰字）。两个值由 [`databases_disabled_reason`] 一次算出 ——
+/// `available == reason.is_none()` 由构造保证，UI 不可能「亮着却给理由」。
+#[cfg_attr(not(test), expect(dead_code, reason = "消费口等 #104 挂库入口 UI；本票只实现形状"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseEntry {
+    pub feature: Feature,
+    pub label: &'static str,
+    pub available: bool,
+    pub reason: Option<String>,
+}
+
+/// `#107` → `#104`：库清单的**四行**（列 / 建 / 改名 / 删），顺序 = 引擎键序 = UI 行序。
+///
+/// 这是「一处消费模式」的实现：库入口（#104）落地时只遍历这一份，逐行用
+/// `available` 决定挂不挂点击、用 `reason` 画那行灰字；**不要**在 UI 里再写四行 if、
+/// 也不要从 `/v1/databases*` 的 404 反推能不能用。
+///
+/// 判定仍然只在 [`databases_gate`] 一处 —— 这里只把它的结论翻成 UI 要的形状。
+#[cfg_attr(not(test), expect(dead_code, reason = "消费口等 #104 挂库入口 UI；本票只实现形状"))]
+pub fn database_entries(caps: Option<&Capabilities>) -> Vec<DatabaseEntry> {
+    Feature::DATABASES
+        .iter()
+        .map(|feature| {
+            // 结论和理由都从这一条通道取（旧引擎 / 未连上 / 某门关着三档各说各的）。
+            let reason = databases_disabled_reason(caps, *feature);
+            DatabaseEntry {
+                feature: *feature,
+                label: feature.label(),
+                available: reason.is_none(),
+                reason,
+            }
+        })
+        .collect()
+}
+
 /// `#82`：agent 面某一项**灰掉的理由**（人话，逐字来自引擎）。
 ///
 /// 和 [`endpoint_disabled_reason`] 同一个形状：判定仍然只在 [`agent_gate`] 一处，
@@ -484,6 +698,7 @@ pub fn agent_gate_reason(caps: &Capabilities, feature: Feature) -> Option<String
     match agent_gate(caps, feature) {
         Gate::Enabled => None,
         Gate::Disabled { code, reason } => Some(disabled_text(code, &reason.message)),
+        Gate::DisabledText { code, message } => Some(disabled_text(code, &message)),
         Gate::Unknown => Some(disabled_text(
             ReasonCode::Unknown,
             "服务端未声明这个功能",
@@ -576,7 +791,7 @@ pub fn compaction_auto_enabled(caps: &Capabilities) -> bool {
 }
 
 /// **判定分派的唯一一处**：agent 面走 [`agent_gate`]（读 `capabilities.agent`），
-/// 页面级走 [`gate`]（读模块 `enabled`）。
+/// 其余走 [`gate`]（模块门；库清单四门再叠能力位门，见 [`databases_gate`]）。
 ///
 /// 为什么必须有这一处：`gate_for_path` / `dead_path_disabled_reason` / `endpoint_enabled`
 /// 都是按**路径**判的，而 `v1/tasks/{id}/signal` 归 `Feature::Signals` —— 那条能力的
@@ -584,6 +799,10 @@ pub fn compaction_auto_enabled(caps: &Capabilities) -> bool {
 /// 名叫 `Signals` 的模块（没有）→ 永远 `Gate::Unknown`，于是「引擎明明声明了 signals，
 /// 入口还是灰的」。（评审 2026-12-03 抓到的：分派写在 `Desktop::feature_gate` 里，
 /// 按路径那条却没有。）
+///
+/// `#107`：库清单四门的库维度路径（`/v1/databases` 本体、`…/{db}`）归到这里后，
+/// `gate()` 自己再分派到 [`databases_gate`]（两半门），所以按路径判的入口与
+/// 直接向 `Feature` 判的入口拿到同一个结论。
 pub fn gate_feature(caps: &Capabilities, feature: Feature) -> Gate<'_> {
     if feature.is_agent() {
         agent_gate(caps, feature)
@@ -601,6 +820,21 @@ pub fn gate_feature(caps: &Capabilities, feature: Feature) -> Gate<'_> {
 /// #17 的端点级灰理由与 #18 的 `Feature::label` 仍走原来的能力通道。
 pub fn feature_for_path(method: &str, path: &str) -> Option<Feature> {
     let path = normalize_path(path);
+    let segments: Vec<&str> = path.split('/').collect();
+    // `#107` / Nous#177：库维度（scoped）路径先摘掉中间那两段，再按**原路径**归属。
+    //
+    // `v1/databases/<db>/sessions` 与 `v1/sessions` 是同一个功能面（Sessions）——
+    // 它不是「库清单」那条面；把整段前缀当成 `Databases*` 会让库名的每个请求
+    // 都去问「能不能建库」。`<db>` 可以是拼好的 id，也可以就是 `{db}` 模板。
+    if segments.first() == Some(&"v1")
+        && segments.get(1) == Some(&"databases")
+        && segments.len() > 3
+    {
+        // `segments[0]`（`v1`）+ `segments[3..]`（原路径）。这样拼接的字符串
+        // 不新造字面量（路径字面量只留在 `dead_paths.rs` 的台账里）。
+        let unscoped = format!("{}/{}", segments[0], segments[3..].join("/"));
+        return feature_for_path(method, &unscoped);
+    }
     let path = path.as_str();
     // 先查唯一真相表：活路由与死路径账本都在其中登记过。
     //
@@ -698,6 +932,20 @@ pub fn feature_for_path(method: &str, path: &str) -> Option<Feature> {
     {
         return Some(Feature::Device);
     }
+    // `#107`：库清单**本体**（2 段 = `v1/databases`：列 / 建）与**单库面**
+    // （3 段 = `v1/databases/<db>`：改名 / 删库）。这里必须按**方法**归属 ——
+    // 同一条路径上 GET 与 POST 是两个能力（四门一一对应引擎 gate）。
+    // 必须放在下面那句「其余归会话面」之前：不加这个分支，`v1/databases` 会被
+    // 静默归到 `Sessions`（更长的 scoped 路径已在函数最上面摘掉 `<db>` 递归掉了）。
+    if segments.first() == Some(&"v1") && segments.get(1) == Some(&"databases") {
+        return match (segments.len(), method) {
+            (2, "GET") => Some(Feature::DatabasesList),
+            (2, "POST") => Some(Feature::DatabasesCreate),
+            (3, "PATCH") => Some(Feature::DatabasesRename),
+            (3, "DELETE") => Some(Feature::DatabasesDelete),
+            _ => None,
+        };
+    }
     // 其余（sessions / unread / read / origins / search / sessions/*）归会话面。
     Some(Feature::Sessions)
 }
@@ -751,7 +999,9 @@ impl crate::app::Desktop {
     /// UI 取判定的**唯一入口**。没有能力表时一律 `Unknown`（= 不可用）。
     ///
     /// `#79`：agent 面十项走 [`agent_gate`]（读 `capabilities.agent`），页面级走
-    /// [`gate`]（读模块 `enabled`）。两条分支都在这一处，UI 里不许再写第三处。
+    /// [`gate`]（读模块 `enabled`）。`#107`：库清单四门在 `gate()` 里再分派到
+    /// [`databases_gate`]（模块门 + `capabilities.databases` 能力位门）。
+    /// 三条分支都在这一处，UI 里不许再写第四处。
     pub(crate) fn feature_gate(&self, feature: Feature) -> Option<Gate<'_>> {
         self.caps.as_ref().map(|caps| gate_feature(caps, feature))
     }
@@ -765,9 +1015,15 @@ impl crate::app::Desktop {
         if matches!(feature, Feature::Attachments) {
             return attachments_disabled_reason(self.caps.as_ref());
         }
+        // `#107`：库清单四门的理由要分「能力位缺失 / 这一门关着」两档，
+        // 所以走自己的那句话函数（判定仍是 `databases_gate` 一处）。
+        if feature.is_databases() {
+            return databases_disabled_reason(self.caps.as_ref(), feature);
+        }
         match self.feature_gate(feature) {
             Some(Gate::Enabled) => None,
             Some(Gate::Disabled { code, reason }) => Some(disabled_text(code, &reason.message)),
+            Some(Gate::DisabledText { code, message }) => Some(disabled_text(code, &message)),
             Some(Gate::Unknown) | None => Some(disabled_text(
                 ReasonCode::Unknown,
                 "服务端未声明这个功能",
@@ -799,7 +1055,8 @@ impl crate::app::Desktop {
         // 是「这个模块在不在、开着没」。两件事不能互相顶替 —— 否则组合页会跟着触发器模块亮 / 灰。
         //
         // `#79`：agent 面走 `agent_gate`（`capabilities.agent`），页面级走模块门。
-        // 两条都从 `feature_gate` 出去 —— 键盘 Action 与鼠标点击拿的是同一个结论。
+        // `#107`：库清单四门走 `databases_gate`（模块门 + 能力位门）。
+        // 三条都从 `feature_gate` 出去 —— 键盘 Action 与鼠标点击拿的是同一个结论。
         matches!(self.feature_gate(feature), Some(Gate::Enabled))
     }
 
@@ -829,9 +1086,15 @@ pub fn dead_path_disabled_reason(caps: Option<&Capabilities>, path: &str) -> Opt
     let feature = ["GET", "POST", "PUT", "PATCH", "DELETE"]
         .into_iter()
         .find_map(|m| feature_for_path(m, path))?;
+    // `#107`：库清单四门的理由要分「能力位缺失 / 这一门关着」两档，
+    // 走它自己那句话函数（判定仍是 `databases_gate` 一处）。
+    if feature.is_databases() {
+        return databases_disabled_reason(Some(caps), feature);
+    }
     match gate_feature(caps, feature) {
         Gate::Enabled => None,
         Gate::Disabled { code, reason } => Some(disabled_text(code, &reason.message)),
+        Gate::DisabledText { code, message } => Some(disabled_text(code, &message)),
         Gate::Unknown => Some(disabled_text(ReasonCode::Unknown, "服务端未声明这个功能")),
     }
 }
@@ -2630,5 +2893,349 @@ mod tests {
         );
         assert!(extensions_reload_declared(&caps));
         assert!(!extensions_probe_declared(&caps));
+    }
+
+    // ── #107：多库四门（`capabilities.databases`）────────────────────
+
+    /// 新引擎的一格：`Data_Databases` 模块开着 + `databases` 整块。
+    fn caps_with_databases(databases: serde_json::Value) -> Capabilities {
+        serde_json::from_value(serde_json::json!({
+            "contract": 2,
+            "server": { "name": "nous", "version": "0.1.60" },
+            "modules": [{
+                "name": "Data_Databases",
+                "enabled": true,
+                "endpoints": [
+                    "GET /v1/databases",
+                    "POST /v1/databases",
+                    "PATCH /v1/databases/:db",
+                    "DELETE /v1/databases/:db",
+                ],
+            }],
+            "runtime": { "provider": { "kind": "real" } },
+            "databases": databases,
+        }))
+        .unwrap()
+    }
+
+    /// 旧引擎的形状：模块在（或不在）+ **没有** `databases` 键。
+    fn caps_without_databases(keep_module: bool) -> Capabilities {
+        let mut body = serde_json::json!({
+            "contract": 1,
+            "server": { "name": "nous", "version": "0.1.45" },
+            "modules": [{ "name": "Sessions", "enabled": true, "endpoints": [] }],
+            "runtime": { "provider": { "kind": "real" } },
+        });
+        if keep_module {
+            body["modules"].as_array_mut().unwrap().push(serde_json::json!({
+                "name": "Data_Databases",
+                "enabled": true,
+                "endpoints": ["GET /v1/databases"],
+            }));
+        }
+        serde_json::from_value(body).unwrap()
+    }
+
+    /// 新引擎：四门各自读自己的 `enabled` / `reason`，谁也不顶替谁。
+    ///
+    /// 这是「列库能、改名不能」这种真实组合的回归 —— 拿 list 的结论当四门的
+    /// truthy（或把整块当 truthy）会让删库按钮亮着、点下去 409/404。
+    #[test]
+    fn databases_four_gates_follow_their_own_declaration() {
+        let all_on = caps_with_databases(serde_json::json!({
+            "list": { "enabled": true },
+            "create": { "enabled": true },
+            "rename": { "enabled": true },
+            "delete": { "enabled": true },
+        }));
+        for feature in Feature::DATABASES {
+            assert_eq!(
+                databases_gate(&all_on, *feature),
+                Gate::Enabled,
+                "{feature:?} 四门全开时必须可用"
+            );
+            // 分派与按路径两条都到同一个结论。
+            assert_eq!(gate_feature(&all_on, *feature), Gate::Enabled);
+            assert_eq!(gate(&all_on, *feature), Gate::Enabled);
+            assert!(databases_enabled(&all_on, *feature));
+            assert_eq!(databases_disabled_reason(Some(&all_on), *feature), None);
+        }
+        // 探针全部是本功能面自己的那条端点。
+        for feature in Feature::DATABASES {
+            let (method, path) = feature.probe_path();
+            assert_eq!(
+                feature_for_path(method, path),
+                Some(*feature),
+                "探针 {method} {path} 没归回 {feature:?}"
+            );
+            assert!(
+                endpoint_enabled(&all_on, method, path),
+                "{method} {path} 引擎声明了，必须算可用"
+            );
+        }
+
+        // 改名关着、其余开着：只有改名灰，理由是引擎那句原文。
+        let rename_off = caps_with_databases(serde_json::json!({
+            "list": { "enabled": true },
+            "create": { "enabled": true },
+            "rename": { "enabled": false, "reason": "库改名要等它静下来" },
+            "delete": { "enabled": true },
+        }));
+        assert_eq!(
+            databases_gate(&rename_off, Feature::DatabasesRename),
+            Gate::DisabledText {
+                code: ReasonCode::NotImplemented,
+                message: "库改名要等它静下来".to_string(),
+            }
+        );
+        assert!(!databases_enabled(&rename_off, Feature::DatabasesRename));
+        assert_eq!(
+            databases_disabled_reason(Some(&rename_off), Feature::DatabasesRename).as_deref(),
+            Some("库改名要等它静下来（服务端未提供）"),
+            "正文逐字是引擎的 reason，只按 code 加前缀"
+        );
+        for feature in [
+            Feature::DatabasesList,
+            Feature::DatabasesCreate,
+            Feature::DatabasesDelete,
+        ] {
+            assert_eq!(
+                databases_gate(&rename_off, feature),
+                Gate::Enabled,
+                "别的门关掉不许连带 {feature:?}"
+            );
+        }
+        // 按路径判也认得这一门：`PATCH /v1/databases/{db}` → 改名门。
+        assert!(matches!(
+            gate_for_path(&rename_off, "PATCH", "/v1/databases/work"),
+            Gate::DisabledText { .. }
+        ));
+        assert_eq!(
+            endpoint_disabled_reason(&rename_off, "PATCH", "v1/databases/{db}").as_deref(),
+            Some("库改名要等它静下来（服务端未提供）")
+        );
+    }
+
+    /// 旧引擎（`capabilities.databases` 整个键都没有）：**四门全灰 + 理由逐字**
+    /// 「引擎版本不支持多库」。不许从 `/v1/databases*` 的 404 反推。
+    ///
+    /// 两半都要拦：`feature_enabled`（鼠标挂不挂点击）与键盘 Action 拿的是**同一个**
+    /// 结论（`feature_gate` → `gate_feature`），所以这里钉的就是两处共用的分派。
+    #[test]
+    fn old_engine_without_databases_greys_four_gates_with_the_verbatim_reason() {
+        // ① 旧引擎真的没有这个模块、也没有这个键。
+        let old = caps_without_databases(false);
+        assert!(old.databases().is_none(), "能力位缺失，不是四门 false");
+        for feature in Feature::DATABASES {
+            assert_eq!(databases_gate(&old, *feature), Gate::Unknown);
+            assert_eq!(gate_feature(&old, *feature), Gate::Unknown);
+            assert!(
+                !matches!(gate_feature(&old, *feature), Gate::Enabled),
+                "灰掉 = `feature_enabled` 为 false（点击不挂、键盘 Action 早退）"
+            );
+            assert_eq!(
+                databases_disabled_reason(Some(&old), *feature).as_deref(),
+                Some(DATABASES_UNSUPPORTED),
+                "理由必须逐字「引擎版本不支持多库」"
+            );
+            // 按路径那两条出口说同一句话（设置页 / `≡ 更多` 各一行都读它）。
+            let (method, path) = feature.probe_path();
+            assert_eq!(
+                endpoint_disabled_reason(&old, method, path).as_deref(),
+                Some(DATABASES_UNSUPPORTED)
+            );
+        }
+        assert_eq!(DATABASES_UNSUPPORTED, "引擎版本不支持多库");
+
+        // ② 模块在、能力位仍然缺：结论一样 —— 位缺失就是「不支持」，不许拿模块
+        //    enabled 替它回答。
+        let module_only = caps_without_databases(true);
+        for feature in Feature::DATABASES {
+            assert_eq!(databases_gate(&module_only, *feature), Gate::Unknown);
+            assert_eq!(
+                databases_disabled_reason(Some(&module_only), *feature).as_deref(),
+                Some(DATABASES_UNSUPPORTED)
+            );
+        }
+
+        // ③ 还没连上引擎（能力表没拉回来）：不替引擎回答「有没有」。
+        assert_eq!(
+            databases_disabled_reason(None, Feature::DatabasesList).as_deref(),
+            Some("多库：还没连上引擎（能力表还没拉回来）")
+        );
+    }
+
+    /// 库清单四门**不是**页面级功能面：`Feature::ALL` 是一模块一面的表。
+    /// 四门共用一个模块（`Data_Databases`），只能靠 `module_feature` 的单独一轮解析。
+    #[test]
+    fn databases_features_share_one_module_and_stay_out_of_all() {
+        assert_eq!(Feature::DATABASES.len(), 4);
+        for feature in Feature::DATABASES {
+            assert!(feature.is_databases(), "{feature:?} 该算库清单四门");
+            assert!(!feature.is_agent(), "{feature:?} 不是 agent 面");
+            assert!(
+                !Feature::ALL.contains(feature),
+                "{feature:?} 不许进 Feature::ALL（四个变体一个模块，会抢 `module_feature`）"
+            );
+            assert_eq!(feature.module_name(), "Data_Databases");
+            assert!(feature.probe_path().1.starts_with("v1/databases"));
+        }
+        // 一个模块只解出一个代表项（第一门），四门各自的差别从能力位读。
+        assert_eq!(
+            module_feature("Data_Databases"),
+            Some(Feature::DatabasesList)
+        );
+        assert_eq!(
+            module_feature("databases"),
+            None,
+            "引擎报的是全名 `Data_Databases`；短名没登记就是没登记（不猜）"
+        );
+        // 其它模块不许被这四门偷走。
+        assert_eq!(module_feature("Sessions"), Some(Feature::Sessions));
+        // 标签是四个动词，不是四个页面名。
+        assert_eq!(Feature::DatabasesList.label(), "列库");
+        assert_eq!(Feature::DatabasesCreate.label(), "建库");
+        assert_eq!(Feature::DatabasesRename.label(), "改名");
+        assert_eq!(Feature::DatabasesDelete.label(), "删库");
+    }
+
+    /// 路径归属：`/v1/databases*` 归库清单四门，**不落进 Sessions**；
+    /// 而库维度（scoped）的 `…/{db}/sessions` 仍归原来的功能面。
+    #[test]
+    fn databases_paths_belong_to_the_four_gates_and_scoped_paths_keep_their_feature() {
+        // 本体：同一条路径按方法分四门。
+        assert_eq!(feature_for_path("GET", "/v1/databases"), Some(Feature::DatabasesList));
+        assert_eq!(feature_for_path("POST", "/v1/databases"), Some(Feature::DatabasesCreate));
+        for method in ["PATCH", "DELETE"] {
+            assert_eq!(
+                feature_for_path(method, "/v1/databases/work"),
+                Some(if method == "PATCH" {
+                    Feature::DatabasesRename
+                } else {
+                    Feature::DatabasesDelete
+                }),
+                "{method} /v1/databases/work 归属跑偏"
+            );
+            assert_eq!(
+                feature_for_path(method, "/v1/databases/{db}"),
+                Some(if method == "PATCH" {
+                    Feature::DatabasesRename
+                } else {
+                    Feature::DatabasesDelete
+                }),
+                "{method} 模板与拼好的路径必须同一个答案"
+            );
+        }
+        // 绝不落进会话面。
+        for (method, path) in [("GET", "/v1/databases"), ("POST", "/v1/databases"), ("PATCH", "/v1/databases/work")] {
+            assert_ne!(
+                feature_for_path(method, path),
+                Some(Feature::Sessions),
+                "{method} {path} 不许被「其余归会话面」吞掉"
+            );
+        }
+        // 库维度（scoped）路径：#177 的 `/v1/databases/<db>/...` 是原路径的另一种写法，
+        // 归属要与原路径一致 —— 它们不是「库清单」那条面。
+        for (method, path, want) in [
+            ("GET", "/v1/databases/work/sessions", Feature::Sessions),
+            ("GET", "/v1/databases/work/sessions/7/entries", Feature::Sessions),
+            ("POST", "/v1/databases/work/sessions/7/messages", Feature::Sessions),
+            ("GET", "/v1/databases/work/stats/usage", Feature::Stats),
+            ("POST", "/v1/databases/work/tasks/9/signal", Feature::Signals),
+            ("POST", "/v1/databases/work/resources", Feature::Attachments),
+            ("GET", "/v1/databases/{db}/sessions", Feature::Sessions),
+        ] {
+            assert_eq!(
+                feature_for_path(method, path),
+                Some(want),
+                "{method} {path} 该归 {want:?}"
+            );
+        }
+        // 不存在的库维度路径仍然 `None`（不许一律归会话面）。
+        assert_eq!(
+            feature_for_path("GET", "/v1/databases/work/nonsense-route"),
+            None
+        );
+    }
+
+    /// `#107` → `#104`：库入口的四行**一次拿全**（能不能点 + 为什么不能点）。
+    ///
+    /// 这是「一处消费模式」的判据：UI 只遍历 `database_entries`，不自己 match gate、
+    /// 不自己编理由；`available` 与 `reason` 必须互补（不可能亮着却给理由）。
+    #[test]
+    fn database_entries_are_the_four_rows_with_one_consumption_shape() {
+        let order: Vec<Feature> = Feature::DATABASES.to_vec();
+        assert_eq!(
+            order,
+            vec![
+                Feature::DatabasesList,
+                Feature::DatabasesCreate,
+                Feature::DatabasesRename,
+                Feature::DatabasesDelete,
+            ],
+            "四行顺序 = 引擎 `databases` 键序 = UI 行序"
+        );
+
+        // ① 新引擎四门全开：四行都能点、都没有理由。
+        let all_on = caps_with_databases(serde_json::json!({
+            "list": { "enabled": true },
+            "create": { "enabled": true },
+            "rename": { "enabled": true },
+            "delete": { "enabled": true },
+        }));
+        let rows = database_entries(Some(&all_on));
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.iter().map(|r| r.feature).collect::<Vec<_>>(), order);
+        for row in &rows {
+            assert!(row.available, "{:?} 该能点", row.feature);
+            assert_eq!(row.reason, None, "{:?} 能用就不给理由", row.feature);
+            assert_eq!(row.label, row.feature.label());
+        }
+
+        // ② 关着一门：只有那一行灰，理由是引擎原文。
+        let rename_off = caps_with_databases(serde_json::json!({
+            "list": { "enabled": true },
+            "create": { "enabled": true },
+            "rename": { "enabled": false, "reason": "库改名要等它静下来" },
+            "delete": { "enabled": true },
+        }));
+        for row in database_entries(Some(&rename_off)) {
+            match row.feature {
+                Feature::DatabasesRename => {
+                    assert!(!row.available);
+                    assert_eq!(
+                        row.reason.as_deref(),
+                        Some("库改名要等它静下来（服务端未提供）")
+                    );
+                }
+                _ => {
+                    assert!(row.available, "{:?} 不该跟着改名一起灰", row.feature);
+                    assert_eq!(row.reason, None);
+                }
+            }
+            assert_eq!(
+                row.available,
+                row.reason.is_none(),
+                "{:?}「能点」与「给理由」必须互补",
+                row.feature
+            );
+        }
+
+        // ③ 旧引擎（没有 `databases` 位）：四行全灰，理由逐字那一句。
+        let old = caps_without_databases(false);
+        let rows = database_entries(Some(&old));
+        assert_eq!(rows.len(), 4);
+        for row in rows {
+            assert!(!row.available, "{:?} 在旧引擎上必须灰", row.feature);
+            assert_eq!(row.reason.as_deref(), Some(DATABASES_UNSUPPORTED));
+        }
+        // ④ 还没连上：四行全灰，理由说「还没连上」，不替引擎回答。
+        for row in database_entries(None) {
+            assert!(!row.available);
+            assert_eq!(
+                row.reason.as_deref(),
+                Some("多库：还没连上引擎（能力表还没拉回来）")
+            );
+        }
     }
 }

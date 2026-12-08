@@ -41,6 +41,30 @@ impl Capabilities {
             .unwrap_or(false)
     }
 
+    /// `#107`（多库 Nous#177）：`capabilities.databases` 的四门。
+    ///
+    /// 内核 `/v1/capabilities` 顶层多一格（加法键，`wire.md`「多库（#177）」）：
+    ///
+    /// ```json
+    /// "databases": {
+    ///   "list":   { "enabled": true },
+    ///   "create": { "enabled": true },
+    ///   "rename": { "enabled": false, "reason": "…" },
+    ///   "delete": { "enabled": true }
+    /// }
+    /// ```
+    ///
+    /// 老引擎**整个键都没有** → `None` = 能力位缺失。调用方（`capability.rs` 的
+    /// `databases_gate`）一律按「不支持」处理，**不许**拿 `/v1/databases*` 的 404 反推。
+    /// 这里只解析形状、不判功能能不能用（AGENTS：判定只有 capability.rs 一处）。
+    pub fn databases(&self) -> Option<DatabasesCapabilities> {
+        let value = self.extra.get("databases")?;
+        if !value.is_object() {
+            return None;
+        }
+        serde_json::from_value(value.clone()).ok()
+    }
+
     /// `#156` 的 `agent` 块：**能力粒度**的声明（`wire.md` §「能力粒度：`agent` 块」）。
     ///
     /// 老引擎没有这一块 → `None`，调用方一律按「没有」处理（`AgentCapabilities::absent`）。
@@ -210,6 +234,38 @@ impl AgentCapabilities {
             .as_ref()
             .and_then(|when_busy| when_busy.aliases.get(value).map(String::as_str))
     }
+}
+
+/// `#107`（多库 Nous#177）：`capabilities.databases` 的整块。
+///
+/// 列库 / 建库 / 改名 / 删库**各自一格**，与引擎的四个 gate 一一对应（不是一格里再套
+/// 子对象）。读法「缺省即否」：块里没有的动作 = 引擎没声明 = 不可用。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct DatabasesCapabilities {
+    #[serde(default)]
+    pub list: DatabaseGate,
+    #[serde(default)]
+    pub create: DatabaseGate,
+    #[serde(default)]
+    pub rename: DatabaseGate,
+    #[serde(default)]
+    pub delete: DatabaseGate,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `databases.<动作>`：一格 `{ "enabled": bool, "reason": string? }`。
+///
+/// `enabled:true` 不带 `reason`；`false` 带一句人话。`reason` 原样透传，
+/// 客户端只把它翻成一句话（`disabled_text`），**不解析、不猜**。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct DatabaseGate {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
 }
 
 /// `agent.snapshot`：切点与内嵌了哪些数据。
@@ -679,5 +735,70 @@ mod tests {
         let caps: Capabilities = serde_json::from_value(body).unwrap();
         assert!(caps.resources_upload());
         assert_eq!(caps.extra["resources"]["future"], "x", "未知字段原样透传");
+    }
+
+    /// `#107`（多库 Nous#177）：`capabilities.databases` 四门的形状。
+    ///
+    /// 三条：
+    /// 1. 老引擎**整个键都没有** → `None`（能力位缺失，不是「四门都 false」）；
+    /// 2. 有键就逐门解析，`enabled:true` 不带 reason、`false` 带一句人话；
+    /// 3. 块里没列的动作 = 缺省即否（不许把「没写」猜成「能用」）。
+    #[test]
+    fn databases_four_gates_parse_per_key_and_absent_key_is_none() {
+        let old: Capabilities = serde_json::from_value(serde_json::json!({
+            "contract": 2,
+            "server": { "name": "nous", "version": "0.1.45" },
+            "modules": [],
+            "runtime": { "provider": { "kind": "real" } }
+        }))
+        .unwrap();
+        assert!(old.databases().is_none(), "旧引擎没有 databases 键 = 能力位缺失");
+
+        let new: Capabilities = serde_json::from_value(serde_json::json!({
+            "contract": 2,
+            "server": { "name": "nous", "version": "0.1.60" },
+            "modules": [],
+            "runtime": { "provider": { "kind": "real" } },
+            "databases": {
+                "list": { "enabled": true },
+                "create": { "enabled": false, "reason": "只读装配" },
+                "rename": { "enabled": true },
+                "delete": { "enabled": true, "future": 7 }
+            }
+        }))
+        .unwrap();
+        let dbs = new.databases().expect("新引擎必须解析出四门");
+        assert!(dbs.list.enabled);
+        assert_eq!(dbs.list.reason, None, "开着不带 reason");
+        assert!(!dbs.create.enabled);
+        assert_eq!(dbs.create.reason.as_deref(), Some("只读装配"));
+        assert!(dbs.rename.enabled && dbs.delete.enabled);
+        assert_eq!(dbs.delete.extra["future"], 7, "门里的未知字段原样透传");
+
+        // 块里只写了一门：其余三门缺省即否。
+        let partial: Capabilities = serde_json::from_value(serde_json::json!({
+            "contract": 2,
+            "server": { "name": "nous", "version": "0.1.60" },
+            "modules": [],
+            "runtime": { "provider": { "kind": "real" } },
+            "databases": { "list": { "enabled": true } }
+        }))
+        .unwrap();
+        let dbs = partial.databases().unwrap();
+        assert!(dbs.list.enabled, "写了的那一门照写");
+        for gate in [&dbs.create, &dbs.rename, &dbs.delete] {
+            assert!(!gate.enabled && gate.reason.is_none(), "没写的动作 = 不可用，不猜");
+        }
+
+        // 键在但不是对象：解不动就 `None`（和 agent 块同一条规矩）。
+        let broken: Capabilities = serde_json::from_value(serde_json::json!({
+            "contract": 2,
+            "server": { "name": "nous", "version": "0.1.60" },
+            "modules": [],
+            "runtime": { "provider": { "kind": "real" } },
+            "databases": true
+        }))
+        .unwrap();
+        assert!(broken.databases().is_none(), "说不清的声明不许当成有");
     }
 }

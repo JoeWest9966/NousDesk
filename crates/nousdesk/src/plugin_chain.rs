@@ -58,7 +58,7 @@ pub fn chain(caps: &Capabilities, feature: Feature) -> Chain {
         },
         gate: match capability::gate_feature(caps, feature) {
             Gate::Enabled => Step::Pass,
-            Gate::Disabled { .. } | Gate::Unknown => Step::Fail,
+            Gate::Disabled { .. } | Gate::DisabledText { .. } | Gate::Unknown => Step::Fail,
         },
     }
 }
@@ -74,6 +74,7 @@ pub fn gate_detail(caps: &Capabilities, feature: Feature) -> String {
     match capability::gate_feature(caps, feature) {
         Gate::Enabled => String::new(),
         Gate::Disabled { code, reason } => capability::disabled_text(code, &reason.message),
+        Gate::DisabledText { code, message } => capability::disabled_text(code, &message),
         Gate::Unknown => "16 行里没有这个模块".to_string(),
     }
 }
