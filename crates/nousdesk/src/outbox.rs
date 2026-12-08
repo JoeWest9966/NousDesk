@@ -1194,6 +1194,28 @@ mod tests {
         assert_eq!(out.len(), 2);
     }
 
+    /// Desk#106：补发**跨库**一条一条来（`decisions.md` 的决定是「发所有库」），
+    /// 每条带**自己入队时的库**。只发当前库会让别的库离线时排下的消息永远卡着。
+    #[test]
+    fn 补发跨库按最老一条_每条带自己的库() {
+        let mut out = Outbox::default();
+        out.enqueue(item_in("work", 7, "工作库", 100));
+        // 同一条会话 id 在另一个库是另一条会话。
+        out.enqueue(item_in("default", 7, "默认库", 200));
+
+        let first = out.next_step(true).expect("在线就有得发");
+        assert_eq!((first.db.as_str(), first.text.as_str()), ("work", "工作库"));
+        out.remove(&first.id);
+
+        let second = out.next_step(true).expect("另一库那条接着发");
+        assert_eq!(
+            (second.db.as_str(), second.text.as_str()),
+            ("default", "默认库")
+        );
+        assert_eq!(second.session, 7, "同 id 不同库两条都要发出去");
+        assert!(out.next_step(true).is_none(), "发完就收摊");
+    }
+
     /// 发失败了留不留：网络 / 5xx / 429 留着等下回，4xx 标坏条目。
     #[test]
     fn 失败判定复用可重试那一套() {

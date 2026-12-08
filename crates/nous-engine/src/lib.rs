@@ -29,6 +29,7 @@ pub mod inbox;
 pub mod link;
 pub mod pins;
 pub mod resource;
+pub mod scope;
 pub mod sse;
 pub mod triggers;
 pub mod types;
@@ -82,7 +83,8 @@ pub struct RouteEntry {
 }
 pub use client::{EngineClient, EngineError};
 pub use link::Link;
-pub use client::{client_paths, CLIENT_PATHS};
+pub use client::{client_paths, scoped_client_paths, CLIENT_PATHS};
+pub use scope::DEFAULT_DB;
 pub use console::{StatsClient, STATS_PATHS};
 pub use conflict::{Conflict, conflict_of};
 pub use context::{

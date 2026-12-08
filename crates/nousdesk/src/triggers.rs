@@ -419,6 +419,9 @@ impl Desktop {
         // token 跟聊天、置顶走同一条注入：少了它，配了 token 的机器上触发器永远回 401
         // （`坑.md` 100 —— 第三个自建 client 又漏了一次）。
         let token = self.conn.resolve_token();
+        // 触发器 / fires / 工程面都是每库一份（Desk#106）：带库后走 scoped 路由，
+        // `default` 仍走旧别名（旧引擎没有 scoped 路由）。
+        let db = self.db.clone();
         cx.spawn(async move |this, cx| {
             let Some(handle) = crate::TOKIO.get().cloned() else {
                 return;
@@ -428,7 +431,10 @@ impl Desktop {
                 Duration::from_secs(30),
                 token.as_deref(),
             ) {
-                Ok(c) => Arc::new(c),
+                Ok(c) => Arc::new(match crate::db_scope::scoped(&db) {
+                    Some(name) => c.with_db(name),
+                    None => c,
+                }),
                 Err(e) => {
                     let _ = this.update(cx, |this, cx| {
                         this.triggers.error = Some(format!("触发器客户端建不起来：{e}"));

@@ -64,6 +64,9 @@ pub struct PinClient {
     http: reqwest::Client,
     /// 引擎地址，保证以 `/` 结尾。来源只有一个：配置里的 `cfg.host`。
     base: Url,
+    /// 库维度（Desk#106）：置顶也在库里（`pinned` 是会话的字段），所以这条客户端
+    /// 跟 `EngineClient` 用**同一个**库 id；`None` = 旧路径（default 别名）。
+    db: Option<String>,
 }
 
 impl PinClient {
@@ -90,10 +93,39 @@ impl PinClient {
             .timeout(timeout)
             .default_headers(headers)
             .build()?;
-        Ok(Self { http, base: url })
+        Ok(Self {
+            http,
+            base: url,
+            db: None,
+        })
+    }
+
+    /// 带库维度的副本（`None` = 旧路径 / default 别名）。置顶的每条端点都按库，
+    /// 所以这里不再像 `EngineClient` 那样分全局件 —— 全域前缀。
+    pub fn with_scope(&self, db: Option<&str>) -> Self {
+        Self {
+            http: self.http.clone(),
+            base: self.base.clone(),
+            db: db.map(str::to_string),
+        }
+    }
+
+    pub fn with_db(&self, db: &str) -> Self {
+        self.with_scope(Some(db))
+    }
+
+    pub fn db_id(&self) -> Option<&str> {
+        self.db.as_deref()
     }
 
     fn url(&self, path: &str) -> Result<Url, PinError> {
+        let path = match self.db.as_deref() {
+            Some(db) => crate::scope::checked(path, db).map_err(|message| PinError::Engine {
+                status: 400,
+                message,
+            })?,
+            None => path.to_string(),
+        };
         Ok(self.base.join(path.trim_start_matches('/'))?)
     }
 
@@ -192,5 +224,29 @@ mod tests {
         let parsed: PinSessions = serde_json::from_str(raw).unwrap();
         assert_eq!(parsed.items.len(), 2);
         assert!(!parsed.items[1].pinned);
+    }
+
+    /// Desk#106：置顶按库。读清单与写置顶两条都要带 `databases/<db>/`，
+    /// 否则界面会把默认库的置顶当成当前库的。
+    #[test]
+    fn 置顶的两条路径都按库() {
+        let client = PinClient::with_token("http://192.0.2.7:4789", Duration::from_secs(1), None)
+            .expect("不发请求");
+        assert_eq!(client.db_id(), None);
+        assert_eq!(
+            client.url("v1/sessions").unwrap().as_str(),
+            "http://192.0.2.7:4789/v1/sessions"
+        );
+        let scoped = client.with_db("work");
+        assert_eq!(scoped.db_id(), Some("work"));
+        assert_eq!(
+            scoped.url("v1/sessions").unwrap().as_str(),
+            "http://192.0.2.7:4789/v1/databases/work/sessions"
+        );
+        assert_eq!(
+            scoped.url("v1/sessions/7/pin").unwrap().as_str(),
+            "http://192.0.2.7:4789/v1/databases/work/sessions/7/pin"
+        );
+        assert_eq!(client.with_scope(None).db_id(), None);
     }
 }

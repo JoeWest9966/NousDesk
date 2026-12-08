@@ -72,6 +72,12 @@ pub struct EngineClient {
     sse: reqwest::Client,
     /// 引擎地址，保证以 `/` 结尾。**就是配置里那一个地址**，不再 resolve。
     base: Url,
+    /// 库维度（Desk#106）：`None` = 旧路径（引擎把它绑 `default`，逐字节等价）；
+    /// `Some(db)` = 会话语义那批端点走 `/v1/databases/:db/*`。
+    ///
+    /// **这是客户端显式状态**，不从响应里猜。全局件（device / capabilities / models /
+    /// elements / presets / repos …）即使带了库也不前缀 —— 它们不按库乘。
+    db: Option<String>,
 }
 
 impl EngineClient {
@@ -113,10 +119,48 @@ impl EngineClient {
             http,
             sse,
             base: url,
+            db: None,
         })
     }
 
+    /// 带库维度的副本：克隆两个 reqwest client 与 base，只换库 id。
+    ///
+    /// `None` = 回到旧路径（`default` 别名）。`Some("default")` 也是显式 scoped ——
+    /// 要不要走 scoped 是**调用方的决定**（Desk 侧见 `db_scope::scoped`）。
+    pub fn with_scope(&self, db: Option<&str>) -> Self {
+        Self {
+            http: self.http.clone(),
+            sse: self.sse.clone(),
+            base: self.base.clone(),
+            db: db.map(str::to_string),
+        }
+    }
+
+    /// 显式库维度的副本（`with_scope(Some(db))` 的短写法）。
+    pub fn with_db(&self, db: &str) -> Self {
+        self.with_scope(Some(db))
+    }
+
+    /// 这个客户端此刻指向哪个库。`None` = 旧路径（default 别名）。
+    ///
+    /// 发件箱按 `(db, requestId)` 隔离时拿它核对目标库（Desk#106）。
+    pub fn db_id(&self) -> Option<&str> {
+        self.db.as_deref()
+    }
+
     fn url(&self, path: &str) -> Result<Url, EngineError> {
+        // **库维度只在这里落地**。模板仍按 canonical 形状写（`CLIENT_PATHS`），
+        // 需要时插一层 `databases/<db>/`；全局件原样不动。
+        let path = match self.db.as_deref() {
+            Some(db) if crate::scope::is_scoped(path) => {
+                crate::scope::checked(path, db).map_err(|message| EngineError::Engine {
+                    status: 400,
+                    message,
+                    body: None,
+                })?
+            }
+            _ => path.to_string(),
+        };
         Ok(self.base.join(path.trim_start_matches('/'))?)
     }
 
@@ -1796,6 +1840,10 @@ fn repo_base(repo: &str) -> Result<&'static str, EngineError> {
 /// `Desk#13` 判据 1 的真相源：这里出现、却不在引擎路由也不在白名单的，
 /// 就是一条偷偷复活、必打 404 的死调用。
 ///
+/// **只写 canonical（default 别名）形状**（Desk#106）：库维度路径
+/// `/v1/databases/:db/*` 由 [`crate::scope::scoped_template`] 从这里派生 ——
+/// 引擎 `_routes` 不含 scoped 路由（Nous#177），所以夹具 / 漂移清单里也不该有它们。
+///
 /// **只有这一张表。** 曾经为 Desk#67 另开过 `EXT_HISTORY_PATHS`（怕扫描器把表里的行
 /// 当成「源码里还有一处没进账的调用点」），结果两张表说同一件事：改一张漏一张，
 /// 而扫描器其实只按**前缀**认账（`v1/repos/extend` 能覆盖 `…/history` / `…/rollback`），
@@ -1945,6 +1993,19 @@ pub fn client_paths() -> &'static [(&'static str, &'static str)] {
     CLIENT_PATHS
 }
 
+/// 客户端路径的**库维度形状**（`v1/databases/{db}/...`），给 Desk#107 的路径登记 /
+/// 能力探针对齐用。
+///
+/// 只由 [`CLIENT_PATHS`] 派生：全局件不在内，`_routes` 里也不该出现 scoped 路由
+/// （引擎 Nous#177 明说它们不进端点集）—— 所以这里不另开一张手写表。
+pub fn scoped_client_paths() -> Vec<(&'static str, String)> {
+    CLIENT_PATHS
+        .iter()
+        .filter(|(_, path)| crate::scope::is_scoped(path))
+        .map(|(method, path)| (*method, crate::scope::scoped_template(path)))
+        .collect()
+}
+
 /// `/validate` / `/resolve` 回包 → `PresetValidation`。`ok` 与老内核的 `valid` 同义。
 pub fn validation_from(v: &serde_json::Value) -> PresetValidation {
     let arr = |key: &str| {
@@ -2078,8 +2139,18 @@ fn entries_query(url: &mut Url, limit: Option<usize>, cursor: Option<&str>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{EngineError, entries_query};
+    use super::{EngineClient, EngineError, entries_query};
+    use std::time::Duration;
     use url::Url;
+
+    fn client() -> EngineClient {
+        EngineClient::with_token("http://192.0.2.7:4789", Duration::from_secs(1), None)
+            .expect("客户端建得起来，不发请求")
+    }
+
+    fn url_of(client: &EngineClient, path: &str) -> String {
+        client.url(path).expect("路径拼得起来").to_string()
+    }
 
     /// 造一条 `Engine{status}`（message/body 对判定没影响）。
     fn engine(status: u16) -> EngineError {
@@ -2131,5 +2202,147 @@ mod tests {
         entries_query(&mut url, None, None);
         assert_eq!(url.query(), None);
         assert_eq!(url.as_str(), "http://192.0.2.7:4789/v1/sessions/7/entries");
+    }
+
+    // ── 库维度（Desk#106）────────────────────────────────────────────
+
+    /// 不带库 = 旧路径（引擎绑 `default`，逐字节等价）—— **不双写**。
+    #[test]
+    fn without_a_database_the_paths_are_the_old_aliases() {
+        let c = client();
+        assert_eq!(c.db_id(), None);
+        assert_eq!(url_of(&c, "v1/sessions"), "http://192.0.2.7:4789/v1/sessions");
+        assert_eq!(
+            url_of(&c, "v1/sessions/7/events"),
+            "http://192.0.2.7:4789/v1/sessions/7/events"
+        );
+    }
+
+    /// 会话面那批端点插一层 `databases/<db>/`：列表 / 历史 / 流 / 发消息 / 附件 /
+    /// 归档 / 统计 / 收件箱 / 触发器全按库。
+    #[test]
+    fn a_database_scopes_every_conversation_endpoint() {
+        let c = client().with_db("work");
+        for (path, want) in [
+            ("v1/sessions", "v1/databases/work/sessions"),
+            ("v1/sessions/7/entries", "v1/databases/work/sessions/7/entries"),
+            ("v1/sessions/7/events", "v1/databases/work/sessions/7/events"),
+            (
+                "v1/sessions/7/messages",
+                "v1/databases/work/sessions/7/messages",
+            ),
+            ("v1/unread", "v1/databases/work/unread"),
+            ("v1/read/7", "v1/databases/work/read/7"),
+            ("v1/resources/abc", "v1/databases/work/resources/abc"),
+            ("v1/archive", "v1/databases/work/archive"),
+            ("v1/stats/usage", "v1/databases/work/stats/usage"),
+            ("v1/tasks/t-1/signal", "v1/databases/work/tasks/t-1/signal"),
+            ("v1/triggers", "v1/databases/work/triggers"),
+            (
+                "v1/trigger-projects/files",
+                "v1/databases/work/trigger-projects/files",
+            ),
+        ] {
+            assert_eq!(
+                url_of(&c, path),
+                format!("http://192.0.2.7:4789/{want}"),
+                "{path}"
+            );
+        }
+    }
+
+    /// 全局件不按库乘：带了库也不前缀（前缀了只会 404）。
+    #[test]
+    fn global_endpoints_stay_global_even_on_a_scoped_client() {
+        let c = client().with_db("work");
+        for path in [
+            "v1/device",
+            "v1/capabilities",
+            "v1/models",
+            "v1/default",
+            "v1/elements",
+            "v1/presets/skills",
+            "v1/repos/skills/status",
+            "v1/extensions",
+            "v1/machines",
+            "v1/fs/dirs",
+            "v1/combos/skills",
+            "v1/plugins/skills/readme",
+            "v1/modules/graph",
+        ] {
+            assert_eq!(
+                url_of(&c, path),
+                format!("http://192.0.2.7:4789/{path}"),
+                "{path} 是全局件"
+            );
+        }
+    }
+
+    /// query 原样留在末尾；`None` 回到别名路径。
+    #[test]
+    fn scoping_keeps_queries_and_none_goes_back_to_the_alias() {
+        let scoped = client().with_db("db-1");
+        assert_eq!(
+            url_of(&scoped, "v1/stats/usage?group_by=day"),
+            "http://192.0.2.7:4789/v1/databases/db-1/stats/usage?group_by=day"
+        );
+        let alias = scoped.with_scope(None);
+        assert_eq!(alias.db_id(), None);
+        assert_eq!(
+            url_of(&alias, "v1/sessions"),
+            "http://192.0.2.7:4789/v1/sessions"
+        );
+    }
+
+    /// 路径清单只有一张：scoped 形状由 canonical 模板派生，全局件不在内。
+    /// Desk#107 的路径登记读这个函数，不再手写第二张表。
+    #[test]
+    fn the_scoped_manifest_is_derived_from_the_canonical_one() {
+        let scoped = super::scoped_client_paths();
+        assert!(scoped
+            .iter()
+            .any(|(_, p)| p == "v1/databases/{db}/sessions"));
+        assert!(scoped
+            .iter()
+            .any(|(_, p)| p == "v1/databases/{db}/sessions/:id/events"));
+        assert!(scoped.iter().any(|(_, p)| p == "v1/databases/{db}/stats/usage"));
+        assert!(
+            scoped.iter().all(|(_, p)| p.contains("/{db}/")),
+            "派生出来的一律带 {{db}}"
+        );
+        assert!(
+            !scoped.iter().any(|(_, p)| p.contains("device")),
+            "全局件不该进 scoped 清单"
+        );
+    }
+
+    /// 每条 canonical 路径都得能分类：要么是会话语义的 scoped 家族，要么是全局件。
+    /// 这条哨兵防「新加一条会话端点却忘了归进 `SCOPED_FAMILIES`」——那会静默落回 default。
+    #[test]
+    fn every_canonical_path_is_classified() {
+        let global_roots = [
+            "device",
+            "capabilities",
+            "plugins",
+            "modules",
+            "models",
+            "default",
+            "skills",
+            "prompts",
+            "extensions",
+            "elements",
+            "repos",
+            "machines",
+            "fs",
+            "combos",
+            "presets",
+        ];
+        for (_, path) in super::CLIENT_PATHS {
+            let root = path.trim_start_matches("v1/").split('/').next().unwrap();
+            assert!(
+                crate::scope::is_scoped(path) || global_roots.contains(&root),
+                "{path} 没归进 scoped 家族，也不是已知的全局件"
+            );
+        }
     }
 }

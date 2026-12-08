@@ -119,6 +119,9 @@ pub fn usage_totals_present(raw: &Value) -> bool {
 pub struct StatsClient {
     http: reqwest::Client,
     base: Url,
+    /// 库维度（Desk#106）：`stats/*` 是**每库一份**（durable / plugins / resources），
+    /// `None` = 旧路径（default 别名）。
+    db: Option<String>,
 }
 
 impl StatsClient {
@@ -140,10 +143,39 @@ impl StatsClient {
             .timeout(timeout)
             .default_headers(headers)
             .build()?;
-        Ok(Self { http, base: url })
+        Ok(Self {
+            http,
+            base: url,
+            db: None,
+        })
+    }
+
+    /// 带库维度的副本（`None` = 旧路径 / default 别名）。`/v1/stats/*` 全域按库。
+    pub fn with_scope(&self, db: Option<&str>) -> Self {
+        Self {
+            http: self.http.clone(),
+            base: self.base.clone(),
+            db: db.map(str::to_string),
+        }
+    }
+
+    pub fn with_db(&self, db: &str) -> Self {
+        self.with_scope(Some(db))
+    }
+
+    pub fn db_id(&self) -> Option<&str> {
+        self.db.as_deref()
     }
 
     fn url(&self, path: &str) -> Result<Url, EngineError> {
+        let path = match self.db.as_deref() {
+            Some(db) => crate::scope::checked(path, db).map_err(|message| EngineError::Engine {
+                status: 400,
+                message,
+                body: None,
+            })?,
+            None => path.to_string(),
+        };
         Ok(self.base.join(path.trim_start_matches('/'))?)
     }
 
@@ -606,8 +638,33 @@ pub type Maintenance = StatsMaintenance;
 
 #[cfg(test)]
 mod tests {
-    use super::usage_totals_present;
+    use super::{usage_totals_present, StatsClient};
     use serde_json::json;
+    use std::time::Duration;
+
+    /// Desk#106：`/v1/stats/*` 按库（每库一套 durable / plugins / resources）。
+    #[test]
+    fn stats_paths_are_scoped_by_database() {
+        let client = StatsClient::with_token(
+            "http://192.0.2.7:4789",
+            Duration::from_secs(1),
+            None,
+        )
+        .expect("不发请求");
+        assert_eq!((client.db_id(), client.url("v1/stats/db").unwrap().as_str()),
+            (None, "http://192.0.2.7:4789/v1/stats/db"));
+        let scoped = client.with_db("work");
+        assert_eq!(scoped.db_id(), Some("work"));
+        assert_eq!(
+            scoped.url("v1/stats/db").unwrap().as_str(),
+            "http://192.0.2.7:4789/v1/databases/work/stats/db"
+        );
+        assert_eq!(
+            scoped.url("v1/stats/usage?group_by=day").unwrap().as_str(),
+            "http://192.0.2.7:4789/v1/databases/work/stats/usage?group_by=day"
+        );
+        assert_eq!(client.with_scope(None).db_id(), None);
+    }
 
     /// #12 判据 4 哨兵：typed 结构全 default，只有原始 JSON 能区分
     ///「服务端没给 totals」和「给了 0」。删 key / 改非数字必须 False。

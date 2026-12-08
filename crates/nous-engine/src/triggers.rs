@@ -550,6 +550,9 @@ pub struct TriggerClient {
     /// 引擎那边每一步有自己的 `BUILD_TIMEOUT`（180s），卡死由它先报 422 + `stage`。
     long: reqwest::Client,
     base: Url,
+    /// 库维度（Desk#106）：触发器与 fires / 工程面都是**每库一份**
+    /// （`nous-plugins.db` 按库）。`None` = 旧路径（default 别名）。
+    db: Option<String>,
 }
 
 impl TriggerClient {
@@ -584,10 +587,41 @@ impl TriggerClient {
             .read_timeout(Duration::from_secs(420))
             .default_headers(headers)
             .build()?;
-        Ok(Self { http, long, base: url })
+        Ok(Self {
+            http,
+            long,
+            base: url,
+            db: None,
+        })
+    }
+
+    /// 带库维度的副本（`None` = 旧路径 / default 别名）。触发器面全域按库。
+    pub fn with_scope(&self, db: Option<&str>) -> Self {
+        Self {
+            http: self.http.clone(),
+            long: self.long.clone(),
+            base: self.base.clone(),
+            db: db.map(str::to_string),
+        }
+    }
+
+    pub fn with_db(&self, db: &str) -> Self {
+        self.with_scope(Some(db))
+    }
+
+    pub fn db_id(&self) -> Option<&str> {
+        self.db.as_deref()
     }
 
     fn url(&self, path: &str) -> Result<Url, EngineError> {
+        let path = match self.db.as_deref() {
+            Some(db) => crate::scope::checked(path, db).map_err(|message| EngineError::Engine {
+                status: 400,
+                message,
+                body: None,
+            })?,
+            None => path.to_string(),
+        };
         Ok(self.base.join(path.trim_start_matches('/'))?)
     }
 
@@ -931,6 +965,37 @@ impl TriggerClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Desk#106：触发器 / 工程面都是每库一份（`nous-plugins.db` 按库）。
+    /// 带库后两条路径都要插 `databases/<db>/`。
+    #[test]
+    fn 触发器路径按库() {
+        let client = TriggerClient::with_token(
+            "http://192.0.2.7:4789",
+            std::time::Duration::from_secs(1),
+            None,
+        )
+        .expect("不发请求");
+        assert_eq!(client.db_id(), None);
+        assert_eq!(
+            client.url("v1/triggers").unwrap().as_str(),
+            "http://192.0.2.7:4789/v1/triggers"
+        );
+        let scoped = client.with_db("work");
+        assert_eq!(scoped.db_id(), Some("work"));
+        assert_eq!(
+            scoped.url("v1/triggers").unwrap().as_str(),
+            "http://192.0.2.7:4789/v1/databases/work/triggers"
+        );
+        assert_eq!(
+            scoped
+                .url("v1/trigger-projects/files?name=nightly")
+                .unwrap()
+                .as_str(),
+            "http://192.0.2.7:4789/v1/databases/work/trigger-projects/files?name=nightly"
+        );
+        assert_eq!(client.with_scope(None).db_id(), None);
+    }
 
     #[test]
     fn 参数名字转义() {

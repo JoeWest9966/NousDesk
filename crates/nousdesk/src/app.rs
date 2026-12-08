@@ -419,10 +419,16 @@ enum SendEnd {
 /// 等下一次重连：一片一片地喂状态机，直到「到点了」或「这条会话不归我们了」。
 ///
 /// 返回 `true` = 可以再去连一次；`false` = 该退场。
-async fn wait_link(this: &gpui::WeakEntity<Desktop>, cx: &mut gpui::AsyncApp, id: i64) -> bool {
+///
+/// `key` 带**库**：切库之后旧库那条流（哪怕会话 id 相同）不能再驱动/写新库的状态。
+async fn wait_link(
+    this: &gpui::WeakEntity<Desktop>,
+    cx: &mut gpui::AsyncApp,
+    key: &crate::db_scope::StreamKey,
+) -> bool {
     loop {
         Timer::after(LINK_SLICE).await;
-        match this.update(cx, |this, cx| this.link_wait_step(id, LINK_SLICE, cx)) {
+        match this.update(cx, |this, cx| this.link_wait_step(key, LINK_SLICE, cx)) {
             Ok(LinkStep::Wait) => {}
             Ok(LinkStep::Connect) => return true,
             // `Leave`，或者实体没了（窗口关了）：都别再去连。
@@ -613,7 +619,10 @@ pub struct Desktop {
     /// 当前库 id（Desk#105）。现在恒为 [`crate::local_store::DEFAULT_DB`]，但所有本地
     /// 状态（recent / drafts / outbox / 未读）都按它分键 —— 等 #104/#106 切库时换这里就行，
     /// 不在存储层写死成隐式全局。
-    db: String,
+    ///
+    /// `pub(crate)`：统计 / 触发器两条自建客户端在兄弟模块里现建，要读同一个库口径
+    /// （`crate::db_scope::scoped`），别让它们各自从 `conn` 猜一次（Desk#106）。
+    pub(crate) db: String,
     /// 输入框草稿 + 清空/大改写前的快照（票 #59 · demo 02-C）。**纯本机**：
     /// 不写引擎、不上报、不进 `desktop.toml`，见 `draft_store.rs` 的模块注释。
     drafts: crate::draft_store::Store,
@@ -805,8 +814,11 @@ pub struct Desktop {
     /// 输入框这一帧有没有键盘焦点。render 每帧刷新一次快照，
     /// 轮询（无 `&Window`）靠它决定「别在编辑时抢焦点」。
     input_focused: bool,
-    /// 当前常连着 SSE 的会话。`None` = 没连。切会话就换一个，不叠加。
-    stream_for: Option<i64>,
+    /// 当前常连着 SSE 的那条流的身份：`(库, 会话)`。`None` = 没连。
+    ///
+    /// **身份必须带库**（Desk#106）：`default` 和 `work` 里同一条会话 id 是两条流，
+    /// 只比 id 会让「切库切回来」被 `stream_for == Some(id)` 挡住、永远不重连。
+    stream_for: Option<crate::db_scope::StreamKey>,
     /// SSE 这条订阅连上没有 / 下次重连还有多久（Desk#62）。
     ///
     /// 状态机在协议层（`nous_engine::link`：纯函数、不碰 IO、不读墙钟），
@@ -902,7 +914,10 @@ pub struct Desktop {
     pins: Vec<i64>,
     /// 每条会话最后一次置顶提交的版本（回包 `version`）。只用来给**下一次切换**
     /// 生成稳定的幂等锚：同一目标态重试用同一个 requestId，切回时带上版本就不撞旧锚。
-    pin_seqs: std::collections::HashMap<i64, u64>,
+    ///
+    /// **按 `(库, id)` 分**（Desk#106）：两个库里的同一条 id 是两次不同的置顶日志，
+    /// 拿错版本会把锚算错。
+    pin_seqs: std::collections::HashMap<(String, i64), u64>,
     /// Template 页的两个段（同一个私仓，两套词表、两套条目）。
     /// 索引 0 = 会话模板（`Session-Template`），1 = 终极模板（`Ultimate-Template`）。
     pub(crate) sections: [crate::templates::Section; 2],
@@ -2255,9 +2270,14 @@ impl Desktop {
         // token 跟聊天走同一条注入（`EngineClient` 那颗）：少了它，配了 token 的机器上
         // 置顶就是 401 → 这里静默降级 → 界面上「置顶等于没有」（#10）。
         let token = self.conn.resolve_token();
+        // 置顶也按库（Desk#106）：否则界面会把默认库的置顶当成当前库的。
+        let db = self.db.clone();
         let client = match PinClient::with_token(&engine_url, Duration::from_secs(8), token.as_deref())
         {
-            Ok(c) => Arc::new(c),
+            Ok(c) => Arc::new(match crate::db_scope::scoped(&db) {
+                Some(db) => c.with_db(db),
+                None => c,
+            }),
             Err(e) => {
                 log::warn!("置顶客户端建不起来：{e}");
                 return;
@@ -2390,10 +2410,19 @@ impl Desktop {
         }
         cx.notify();
 
-        // 幂等锚：**同一个会话、同一个目标态**就同一个 requestId —— 回包丢了再点一次
-        // 也不会落第二条提交。时间戳不行：那会把重试变成新的一次决定。
-        let version = self.pin_seqs.get(&id).copied().unwrap_or(0);
-        let request_id = format!("desk-pin-{id}-{}-{version}", if want { "on" } else { "off" });
+        // 幂等锚：**同一个库、同一个会话、同一个目标态**就同一个 requestId —— 回包丢了
+        // 再点一次也不会落第二条提交。时间戳不行：那会把重试变成新的一次决定。
+        // 锚里带库（Desk#106）：幂等表是**每库一份**，同 id 跨库不能共用一条锚。
+        let db = self.db.clone();
+        let version = self
+            .pin_seqs
+            .get(&(db.clone(), id))
+            .copied()
+            .unwrap_or(0);
+        let request_id = format!(
+            "desk-pin-{db}-{id}-{}-{version}",
+            if want { "on" } else { "off" }
+        );
 
         cx.spawn(async move |this, cx| {
             let Some(handle) = crate::TOKIO.get().cloned() else {
@@ -2407,7 +2436,7 @@ impl Desktop {
                     if receipt.pinned == want {
                         log::info!("置顶写进去了：{id} -> {want}（version {}）", receipt.version);
                         let _ = this.update(cx, |this, _cx| {
-                            this.pin_seqs.insert(id, receipt.version);
+                            this.pin_seqs.insert((db.clone(), id), receipt.version);
                         });
                         false
                     } else {
@@ -2505,7 +2534,13 @@ impl Desktop {
         };
         // 正在流的那条会话不算：它的"完成"由 SSE 那条路（`drained.run_settled`）响，
         // 这里再算一次就是两声。
-        let bumped = bumped_ids(&prev, &next, self.stream_for);
+        // 「正在看的那条」只认**当前库**的流：别的库同 id 不算。
+        let viewing = self
+            .stream_for
+            .as_ref()
+            .filter(|key| key.in_db(&self.db))
+            .map(crate::db_scope::StreamKey::session);
+        let bumped = bumped_ids(&prev, &next, viewing);
         if bumped.is_empty() {
             return;
         }
@@ -4889,14 +4924,19 @@ impl Desktop {
                 let Some(job) = job else {
                     break;
                 };
-                let (session, text, anchor) = (job.session, job.text.clone(), job.anchor.clone());
+                let (session, text, anchor) =
+                    (job.session, job.text.clone(), job.anchor.clone());
+                // 补发按**条目自己的库**路由（Desk#106）：`(db, requestId)` 是一对幂等锚，
+                // 打到别的库就是另一条消息。所以不能拿 `self.engine` 一把梭。
+                let target =
+                    std::sync::Arc::new(crate::retry::outgoing_engine(&engine, &job.db));
                 // 一次 `send_message` = 一次 HTTP，锚原样复用：重放不会落第二条。
                 // Desk-A4：忙时 / abort 策略从**条目**读（入队时存的），不靠 UI 现猜 ——
                 // 重启恢复后同策略补发。
                 // 三分支的收口与 `spawn_send` 共用 `retry::send_once`。
                 let outcome = crate::retry::send_once(
                     handle.clone(),
-                    engine.clone(),
+                    target,
                     session,
                     text,
                     anchor,
@@ -4942,7 +4982,8 @@ impl Desktop {
                 self.outbox.remove(&job.id);
                 let left = self.outbox.len();
                 log::info!(
-                    "发件箱送出一条（会话 {}，锚 {}），还剩 {left} 条",
+                    "发件箱送出一条（库 {}，会话 {}，锚 {}），还剩 {left} 条",
+                    job.db,
                     job.session,
                     job.anchor
                 );
@@ -4950,9 +4991,9 @@ impl Desktop {
                 if left == 0 {
                     self.notify("发件箱已清空", NoticeKind::Info, cx);
                 }
-                // 这一条现在真的在引擎里了：正看着这条会话就把历史重拉一遍
-                // （不然聊天区里看不到刚补发的那一句）。正在生成就不扰动它。
-                if self.selected == Some(job.session) && !self.streaming {
+                // 这一条现在真的在引擎里了：正看着**这个库的**这条会话就把历史重拉一遍
+                // （不然聊天区里看不到刚补发的那一句）。别的库同 id 不是同一条会话。
+                if job.db == self.db && self.selected == Some(job.session) && !self.streaming {
                     self.select_session(job.session, true, cx);
                 }
                 true
@@ -5478,10 +5519,12 @@ impl Desktop {
         let Some(engine) = self.engine.clone() else {
             return;
         };
-        if self.stream_for == Some(id) {
+        // 身份 = `(库, 会话)`。同库同 id 才不重复起流；切库后同一条 id 必须重连。
+        let key = crate::db_scope::StreamKey::new(&self.db, id);
+        if self.stream_for.as_ref() == Some(&key) {
             return;
         }
-        self.stream_for = Some(id);
+        self.stream_for = Some(key.clone());
         self.live_messages.clear();
         self.live_state = Live::new();
         // 这份 Live 属于哪条会话：之后信封 sessionId 对不上的帧整条丢弃
@@ -5504,7 +5547,7 @@ impl Desktop {
             let started = std::time::Instant::now();
             loop {
                 let still = this
-                    .update(cx, |this, _| this.stream_for == Some(id))
+                    .update(cx, |this, _| this.stream_for.as_ref() == Some(&key))
                     .unwrap_or(false);
                 if !still {
                     break;
@@ -5657,7 +5700,7 @@ impl Desktop {
                     log::info!("SSE 连上：会话 {id}（握手 {rtt:?}）");
                     // 连的这一小会儿里会话被换掉：这条不归我们管，别写状态。
                     if !this
-                        .update(cx, |this, cx| this.link_up(id, Some(rtt), started.elapsed(), cx))
+                        .update(cx, |this, cx| this.link_up(&key, Some(rtt), started.elapsed(), cx))
                         .unwrap_or(false)
                     {
                         break;
@@ -5696,12 +5739,12 @@ impl Desktop {
                         live.note_transport(&format!("SSE 任务挂了：{e}"));
                     }
                 }
-                if !this.update(cx, |this, cx| this.link_down(id, cx)).unwrap_or(false) {
+                if !this.update(cx, |this, cx| this.link_down(&key, cx)).unwrap_or(false) {
                     break;
                 }
 
                 // ── ③ 等退避（到点了 / 被掐到 0 才会回来）──
-                if !wait_link(&this, cx, id).await {
+                if !wait_link(&this, cx, &key).await {
                     break;
                 }
             }
@@ -5742,7 +5785,7 @@ impl Desktop {
                 // 这一行才有输入。两件事一起读，不住这个循环里再 update 一次。
                 let Some(streaming) = this
                     .update(cx, |this, _| {
-                        (this.stream_for == Some(id)).then_some(this.streaming)
+                        (this.stream_for.as_ref() == Some(&key)).then_some(this.streaming)
                     })
                     .unwrap_or(None)
                 else {
@@ -6664,6 +6707,55 @@ impl Desktop {
         self.link_flash = None;
         self.streaming = false;
         self.nav.reset();
+        cx.notify();
+    }
+
+    /// 换库的**传输面**（Desk#106；库切换的 UI 与状态重绑是 #104 的事）。
+    ///
+    /// 四步的顺序有意为之：
+    /// 1. 先换 `db`：旧流循环下一拍拿 `(旧库, id)` 对 `(self.db, id)` 就对不上，
+    ///    自己退场（不靠调用方去 abort 那个 tokio 任务）。
+    /// 2. `stream_for = None`，`Live` / `Link` 全部重建 —— `Link` 是**一条流**的状态机，
+    ///    不能把上一个库的倒计时带过来；两份库的流共用一份 `Live` 会把正文灌两遍。
+    /// 3. 按新库重建常驻的 `EngineClient` / `PinClient`；统计 / 触发器 / signal 在各自
+    ///    调用点按 `self.db` 现建（同一个 `db_scope::scoped` 口径）。
+    /// 4. 重新起流（`selected` 先留着：要不要重绑会话 / 草稿 / 未读归 #104）。
+    #[allow(dead_code, reason = "Desk#104 的切库 UI 调它；#106 先把传输面钉住")]
+    pub(crate) fn switch_db(&mut self, db: String, cx: &mut Context<Self>) {
+        if db == self.db {
+            return;
+        }
+        self.db = db;
+        // 旧库的置顶立刻作废（每库一份），别让界面拿默认库的置顶当当前库的。
+        self.pins_client = None;
+        self.pins.clear();
+        self.pin_seqs.clear();
+        // 一条流的状态：身份、正文合帧、重连状态机、倒计时。
+        self.stream_for = None;
+        self.live_messages.clear();
+        self.live_state = Live::new();
+        self.streaming = false;
+        self.link = Link::Offline;
+        self.link_flash = None;
+
+        let token = self.conn.resolve_token();
+        match EngineClient::with_token(&self.conn.host, Duration::from_secs(10), token.as_deref())
+        {
+            Ok(engine) => {
+                let engine = match crate::db_scope::scoped(&self.db) {
+                    Some(name) => engine.with_db(name),
+                    None => engine,
+                };
+                self.engine = Some(std::sync::Arc::new(engine));
+            }
+            Err(e) => {
+                log::warn!("换库后引擎客户端建不起来：{e}");
+                self.engine = None;
+            }
+        }
+        let url = self.conn.host.clone();
+        self.load_pins(cx, url);
+        self.start_stream(cx);
         cx.notify();
     }
 
@@ -8551,14 +8643,17 @@ impl Desktop {
     /// 返回 `false` = 连的这段时间里会话已经换掉 —— 这一圈该退场，别去写别人的状态。
     fn link_up(
         &mut self,
-        id: i64,
+        key: &crate::db_scope::StreamKey,
         rtt: Option<Duration>,
         now: Duration,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.stream_for != Some(id) {
+        // **整把身份**核对（库 + 会话）：切库之后旧库那条流回来一律不算（任务自己退场）。
+        // 只比 `self.db` 不够 —— 切库后同一条 id 的新流已经建立，旧任务会冒充它。
+        if self.stream_for.as_ref() != Some(key) {
             return false;
         }
+        let id = key.session();
         // 是不是「从不在线 → 在线」的那一次跃迁：**发件箱只在这一次补发**（Desk#60）。
         // 包括进程重启后第一次连上（盘上读回来的队列就是靠这一下送出去的）。
         let was_online = self.link.is_online();
@@ -9943,10 +10038,11 @@ impl Desktop {
     ///
     /// **这里不出红条**：传输层断开不是「这一轮生成失败」，红条只留给真的
     /// `task_failed` / `submission.unanswered`（那条通道在 `live.fail`）。
-    fn link_down(&mut self, id: i64, cx: &mut Context<Self>) -> bool {
-        if self.stream_for != Some(id) {
+    fn link_down(&mut self, key: &crate::db_scope::StreamKey, cx: &mut Context<Self>) -> bool {
+        if self.stream_for.as_ref() != Some(key) {
             return false;
         }
+        let id = key.session();
         let wait = self.link.on_disconnected();
         log::info!(
             "SSE 断开：会话 {id}，第 {} 次重连排在 {wait:?} 后",
@@ -9960,8 +10056,13 @@ impl Desktop {
     ///
     /// **倒计时就在这儿走表** —— 不是 `render` 里点火（那是「重画 → 再点火」的死循环），
     /// 也不是一条常驻 1s 定时器（不在等重连的时候白烧 CPU）。
-    fn link_wait_step(&mut self, id: i64, slice: Duration, cx: &mut Context<Self>) -> LinkStep {
-        if self.stream_for != Some(id) {
+    fn link_wait_step(
+        &mut self,
+        key: &crate::db_scope::StreamKey,
+        slice: Duration,
+        cx: &mut Context<Self>,
+    ) -> LinkStep {
+        if self.stream_for.as_ref() != Some(key) {
             return LinkStep::Leave;
         }
         let before = self.link.countdown_secs();
@@ -13595,6 +13696,12 @@ async fn load_engine(
     let token = cfg.resolve_token();
     let engine = EngineClient::with_token(&cfg.host, Duration::from_secs(10), token.as_deref())
         .map_err(|e| e.to_string())?;
+    // 库维度（Desk#106）：`default` 走旧别名（旧引擎没有 scoped 路由，等价性由引擎钉住），
+    // 其它库才显式打 `/v1/databases/<db>/*`。见 `db_scope::scoped`。
+    let engine = match crate::db_scope::scoped(&db) {
+        Some(db) => engine.with_db(db),
+        None => engine,
+    };
     let sessions = active_sessions(engine.sessions().await.map_err(|e| e.to_string())?.items);
     let mut sessions = sessions;
     sort_sessions(&mut sessions, &recent, &db);
