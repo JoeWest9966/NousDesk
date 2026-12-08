@@ -2407,10 +2407,6 @@ impl Desktop {
                     DbPickTarget::Board => this.newchat.db_menu = !this.newchat.db_menu,
                     DbPickTarget::Template => this.tpl_db_menu = !this.tpl_db_menu,
                 }
-                log::info!("库菜单：target={target:?} open={}", match target {
-                    DbPickTarget::Board => this.newchat.db_menu,
-                    DbPickTarget::Template => this.tpl_db_menu,
-                });
                 cx.notify();
             }))
         };
@@ -2478,7 +2474,6 @@ impl Desktop {
                     el.cursor_pointer()
                         .hover(|h| h.bg(rgb(t().p.hover)))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            log::info!("库选择：target={target:?} -> {select_id}");
                             match target {
                                 DbPickTarget::Board => this.newchat.db = select_id.clone(),
                                 DbPickTarget::Template => this.tpl_db = select_id.clone(),
