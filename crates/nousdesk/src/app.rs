@@ -2360,7 +2360,7 @@ impl Desktop {
                 .bg(rgb(crate::board_art::solid()))
                 .text_color(rgb(crate::board_art::bg()))
                 .w_full()
-                .h_full(),
+                .h(px(30. * scale)),
             DbPickTarget::Template => Button::new(id)
                 .label(label.clone())
                 .rounded(t().r(6.))
