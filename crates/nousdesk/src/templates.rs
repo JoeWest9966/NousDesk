@@ -6120,7 +6120,15 @@ fn preset_pick_row(&self, p: &Preset, cx: &mut Context<Self>) -> AnyElement {
         } else {
             px(dw)
         };
-        let shell = |inner: AnyElement| {
+        let db_menu: Option<AnyElement> = self.tpl_db_menu.then(|| {
+            div()
+                .absolute()
+                .right(t().d(160.))
+                .top(t().d(84.))
+                .child(self.database_menu(DbPickTarget::Template, cx))
+                .into_any_element()
+        });
+        let shell = move |inner: AnyElement| {
             div()
                 .flex()
                 .flex_col()
@@ -6134,15 +6142,7 @@ fn preset_pick_row(&self, p: &Preset, cx: &mut Context<Self>) -> AnyElement {
                 .bg(rgb(t().p.panel))
                 .border_l(t().d(1.))
                 .border_color(rgb(t().p.line))
-                .when(self.tpl_db_menu, |el| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .right(t().d(160.))
-                            .top(t().d(84.))
-                            .child(self.database_menu(DbPickTarget::Template, cx)),
-                    )
-                })
+                .children(db_menu)
                 .child(inner)
                 .into_any_element()
         };
