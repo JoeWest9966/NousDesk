@@ -2375,6 +2375,7 @@ mod tests {
             "fs",
             "combos",
             "presets",
+            "databases",
         ];
         for (_, path) in super::CLIENT_PATHS {
             let root = path.trim_start_matches("v1/").split('/').next().unwrap();
