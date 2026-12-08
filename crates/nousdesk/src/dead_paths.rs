@@ -175,6 +175,10 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("DELETE", "v1/elements/{kind}/{id}"),
     ("POST", "v1/elements/{kind}/{id}/lock"),
     ("POST", "v1/elements/push"),
+    // 元素库包素材（`crates/nous-engine/src/media.rs`）：清单 + 两张取图（有 / 无配色）。
+    ("GET", "v1/elements/packages/{package}/media"),
+    ("GET", "v1/elements/packages/{package}/media/{layer}/{name}"),
+    ("GET", "v1/elements/packages/{package}/media/{layer}/{color}/{name}"),
     ("GET", "v1/extensions/files"),
     ("GET", "v1/extensions/file"),
     ("PUT", "v1/extensions/file"),
