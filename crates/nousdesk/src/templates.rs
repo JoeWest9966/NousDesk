@@ -35,7 +35,7 @@ use gpui_kit::*;
 use nous_engine::EngineError;
 use nous_engine::types::{CreateSession, CreatedSession, NewPreset, Preset, Presets};
 
-use crate::app::{Bar, Desktop, Tab};
+use crate::app::{Bar, DbPickTarget, Desktop, NoticeKind, Tab};
 
 /// 两段。`(段的 id, 段标题)` —— id 是 API 的路径段，标题只做人读的按钮字。
 /// 标题引擎也会给（`Presets::title`），但按钮在数据到之前就得有字，所以这里留一份。
@@ -3494,9 +3494,11 @@ impl Desktop {
     }
 
     fn launch_preset(&mut self, preset_name: String, cx: &mut Context<Self>) {
-        let Some(engine) = self.engine.clone() else {
+        let Some(base) = self.engine.clone() else {
             return;
         };
+        let target_db = self.tpl_db.clone();
+        let engine = crate::db_scope::scoped_client((*base).clone(), &target_db);
         // 防连点：开一条的时候别的行先不动。
         if self.creating.is_some() {
             return;
@@ -3542,6 +3544,20 @@ impl Desktop {
                     Some(Ok((created, sessions))) => {
                         let mut sessions = sessions;
                         sessions.sort_by(|a, b| b.id.cmp(&a.id));
+                        // Desk#104：出生在别的库时，视图跟过去（否则新会话在侧栏看不见）。
+                        // 完整的库切换 UI 仍留给下一轮；这里只跟随这一次出生。
+                        if this.db != target_db {
+                            this.leave_empty(cx);
+                            this.switch_db(target_db.clone(), cx);
+                            this.notify(
+                                format!(
+                                    "已创建到「{}」库 · 视图跟随；完整切库下一轮",
+                                    this.database_label(&target_db)
+                                ),
+                                NoticeKind::Info,
+                                cx,
+                            );
+                        }
                         this.sessions = sessions;
                         this.sections[this.section].error = None;
                         this.tab = Tab::Chats;
@@ -6104,10 +6120,24 @@ fn preset_pick_row(&self, p: &Preset, cx: &mut Context<Self>) -> AnyElement {
         } else {
             px(dw)
         };
-        let shell = |inner: AnyElement| {
+        let db_menu: Option<AnyElement> = self.tpl_db_menu.then(|| {
+            div()
+                .absolute()
+                .inset_0()
+                .child(
+                    div()
+                        .absolute()
+                        .right(t().d(160.))
+                        .top(t().d(84.))
+                        .child(self.database_menu(DbPickTarget::Template, cx)),
+                )
+                .into_any_element()
+        });
+        let shell = move |inner: AnyElement| {
             div()
                 .flex()
                 .flex_col()
+                .relative()
                 // 右栏吃掉剩余宽度（`detail_w` 是最小宽）：窗口更宽时图居中留白，
                 // 而不是在右边露出一条没人用的墙。
                 .flex_1()
@@ -6117,6 +6147,7 @@ fn preset_pick_row(&self, p: &Preset, cx: &mut Context<Self>) -> AnyElement {
                 .bg(rgb(t().p.panel))
                 .border_l(t().d(1.))
                 .border_color(rgb(t().p.line))
+                .children(db_menu)
                 .child(inner)
                 .into_any_element()
         };
@@ -6489,6 +6520,15 @@ fn preset_pick_row(&self, p: &Preset, cx: &mut Context<Self>) -> AnyElement {
                                 .child(p.summary.clone()),
                         )
                         // 「编辑」放在开会话左边：改内容比再开一条更常做。
+                        .when(!is_ultimate, |el| {
+                            el.child(self.database_chip(
+                                "detail-db",
+                                &self.tpl_db,
+                                DbPickTarget::Template,
+                                1.0,
+                                cx,
+                            ))
+                        })
                         .child(
                             div()
                                 .id(ElementId::Name("detail-edit".into()))

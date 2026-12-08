@@ -15,6 +15,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable as _, Size};
 // 完整的 lucide 目录在 assets 里（component 的 IconName 只是一小撮兼容子集）。
 use gpui_kit::assets::IconName;
@@ -623,6 +624,13 @@ pub struct Desktop {
     /// `pub(crate)`：统计 / 触发器两条自建客户端在兄弟模块里现建，要读同一个库口径
     /// （`crate::db_scope::scoped`），别让它们各自从 `conn` 猜一次（Desk#106）。
     pub(crate) db: String,
+    /// `GET /v1/databases` 的库清单（Desk#104）。`None` = 旧引擎 / 没拉到；
+    /// 选择器只回落到 `default`，不用 404 猜能力。
+    databases: Option<nous_engine::types::DatabasesList>,
+    /// 模板页下一次「开一条新对话」的目标库。默认跟随当前库；改了只影响**下一次出生**。
+    pub(crate) tpl_db: String,
+    /// 模板页库选择浮层开着没有。
+    pub(crate) tpl_db_menu: bool,
     /// 输入框草稿 + 清空/大改写前的快照（票 #59 · demo 02-C）。**纯本机**：
     /// 不写引擎、不上报、不进 `desktop.toml`，见 `draft_store.rs` 的模块注释。
     drafts: crate::draft_store::Store,
@@ -1019,6 +1027,46 @@ impl std::fmt::Display for ReadOutcome {
             Self::Transport(why) | Self::Parse(why) | Self::Resync(why) => why.fmt(f),
         }
     }
+}
+
+/// 库清单 → 选择器行（Desk#104）。纯函数：旧引擎 / 没拉到只回落 `default`，
+/// 显示名和 busy 都照引擎给的那一份，不在客户端另算。
+pub(crate) fn database_rows_from(
+    list: Option<&nous_engine::types::DatabasesList>,
+) -> Vec<(String, String, bool)> {
+    let mut rows: Vec<(String, String, bool)> = list
+        .map(|list| {
+            list.databases
+                .iter()
+                .map(|row| (row.id.clone(), row.display_name.clone(), row.busy))
+                .collect()
+        })
+        .unwrap_or_default();
+    if rows.is_empty() {
+        rows.push((
+            crate::local_store::DEFAULT_DB.to_string(),
+            "默认".to_string(),
+            false,
+        ));
+    }
+    rows
+}
+
+/// 库 id → 显示名；找不到退回 id 本身（不编名字）。
+pub(crate) fn database_label_from(rows: &[(String, String, bool)], id: &str) -> String {
+    rows.iter()
+        .find(|(row_id, _, _)| row_id == id)
+        .map(|(_, name, _)| name.clone())
+        .unwrap_or_else(|| id.to_string())
+}
+
+/// 库选择器要改哪一处「下一次出生用哪个库」。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum DbPickTarget {
+    /// New Manual 盘面（`NewChat.db`）。
+    Board,
+    /// Template 页（`Desktop.tpl_db`）。
+    Template,
 }
 
 impl Desktop {
@@ -1967,6 +2015,9 @@ impl Desktop {
             search,
             recent: Recent::load(),
             db: crate::local_store::DEFAULT_DB.to_string(),
+            databases: None,
+            tpl_db: crate::local_store::DEFAULT_DB.to_string(),
+            tpl_db_menu: false,
             // 草稿在 `Desktop::new` 末尾启一次恢复（那里有 `&mut Window`）。
             drafts: crate::draft_store::Store::load(),
             draft_for: None,
@@ -2179,8 +2230,21 @@ impl Desktop {
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 match outcome {
-                    Ok((engine, sessions, device, url, caps, route_count, route_drift)) => {
+                    Ok((
+                        engine,
+                        sessions,
+                        device,
+                        url,
+                        caps,
+                        route_count,
+                        route_drift,
+                        databases,
+                    )) => {
                         this.engine = Some(engine);
+                        this.databases = databases;
+                        // 模板页下一次出生默认跟随当前库；用户仍可在页头改。
+                        this.tpl_db = this.db.clone();
+                        this.tpl_db_menu = false;
                         this.sessions = sessions;
                         this.engine_node = device.as_ref().and_then(|d| d.node.clone());
                         this.device = device;
@@ -2265,6 +2329,222 @@ impl Desktop {
             });
         })
         .detach();
+    }
+
+    /// 库清单（Desk#104）：有列表用列表；没拉到 / 旧引擎只回落 `default`。
+    /// 显示名与 busy 都照引擎给的那一份，不在客户端另算。
+    pub(crate) fn database_rows(&self) -> Vec<(String, String, bool)> {
+        database_rows_from(self.databases.as_ref())
+    }
+
+    /// 当前选中库的显示名（找不到就退回 id）。
+    pub(crate) fn database_label(&self, id: &str) -> String {
+        database_label_from(&self.database_rows(), id)
+    }
+
+    /// 「库 · 默认 ▾」这一颗。点击弹库清单；选完只改**下一次出生**的目标库。
+    ///
+    /// 能力门只有一处（`disabled_reason(DatabasesList)`）：旧引擎 / 板门关着时
+    /// 按钮灰掉并带一句人话，不拿 `/v1/databases` 的 404 反推。
+    pub(crate) fn database_chip(
+        &self,
+        id: &'static str,
+        current: &str,
+        target: DbPickTarget,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let reason = self.disabled_reason(crate::capability::Feature::DatabasesList);
+        let label = format!("库 · {}", self.database_label(current));
+        let chip = match target {
+            DbPickTarget::Board => div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .w_full()
+                .h_full()
+                .rounded_full()
+                .bg(rgb(if reason.is_some() {
+                    crate::board_art::surface()
+                } else {
+                    crate::board_art::solid()
+                }))
+                .text_color(rgb(if reason.is_some() {
+                    crate::board_art::muted()
+                } else {
+                    crate::board_art::bg()
+                }))
+                .font_family(crate::board_art::mono())
+                .text_size(px(10.5 * scale))
+                .child(label)
+                .when(reason.is_none(), |el| el.child("⌄")),
+            DbPickTarget::Template => div()
+                .flex()
+                .items_center()
+                .gap(t().d(6.))
+                .h(t().d(28.))
+                .px(t().d(10.))
+                .rounded(t().r(6.))
+                .bg(rgb(t().p.panel))
+                .border_1()
+                .border_color(rgb(t().p.line))
+                .text_size(t().fs(11.))
+                .text_color(rgb(if reason.is_some() {
+                    t().p.faint
+                } else {
+                    t().p.text_2
+                }))
+                .child(label)
+                .when(reason.is_none(), |el| el.child("⌄")),
+        };
+        let chip = chip.id(ElementId::Name(format!("{id}-chip").into()));
+        let chip = if let Some(reason) = reason {
+            chip.tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
+        } else {
+            chip.cursor_pointer().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                match target {
+                    DbPickTarget::Board => this.newchat.db_menu = !this.newchat.db_menu,
+                    DbPickTarget::Template => this.tpl_db_menu = !this.tpl_db_menu,
+                }
+                cx.notify();
+            }))
+        };
+        chip.into_any_element()
+    }
+
+    /// 库选择的浮层（A 方案的下拉）。位置由调用方决定；这里只画内容。
+    pub(crate) fn database_menu(
+        &self,
+        target: DbPickTarget,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let rows = self.database_rows();
+        let current = match target {
+            DbPickTarget::Board => self.newchat.db.clone(),
+            DbPickTarget::Template => self.tpl_db.clone(),
+        };
+        let where_ = match target {
+            DbPickTarget::Board => "board",
+            DbPickTarget::Template => "tpl",
+        };
+        let mut menu = div()
+            .flex()
+            .flex_col()
+            .w(t().d(260.))
+            .rounded(t().r(10.))
+            .bg(rgb(t().p.panel))
+            .border_1()
+            .border_color(rgb(t().p.line))
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(t().d(3.))
+                    .px(t().d(12.))
+                    .py(t().d(10.))
+                    .border_b(t().d(1.))
+                    .border_color(rgb(t().p.line_soft))
+                    .child(
+                        div()
+                            .text_size(t().fs(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("在哪个库里创建？"),
+                    )
+                    .child(
+                        div()
+                            .text_size(t().fs(10.5))
+                            .text_color(rgb(t().p.muted))
+                            .child("出生即定 · 之后不能把这条对话搬到别的库"),
+                    ),
+            );
+        for (row_id, name, busy) in rows {
+            let picked = row_id == current;
+            let select_id = row_id.clone();
+            let row = div()
+                .id(ElementId::Name(format!("{where_}-db-{row_id}").into()))
+                .flex()
+                .items_center()
+                .gap(t().d(9.))
+                .px(t().d(10.))
+                .py(t().d(8.))
+                .when(picked, |el| el.bg(rgb(t().p.accent_soft)))
+                .when(!picked, |el| {
+                    el.cursor_pointer()
+                        .hover(|h| h.bg(rgb(t().p.hover)))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            match target {
+                                DbPickTarget::Board => this.newchat.db = select_id.clone(),
+                                DbPickTarget::Template => this.tpl_db = select_id.clone(),
+                            }
+                            match target {
+                                DbPickTarget::Board => this.newchat.db_menu = false,
+                                DbPickTarget::Template => this.tpl_db_menu = false,
+                            }
+                            cx.notify();
+                        }))
+                })
+                .child(
+                    div()
+                        .flex_none()
+                        .size(t().d(25.))
+                        .rounded(t().r(7.))
+                        .bg(rgb(t().p.surface))
+                        .border_1()
+                        .border_color(rgb(t().p.line))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(t().fs(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name.chars().next().unwrap_or('?').to_string()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(t().d(0.))
+                        .gap(t().d(1.))
+                        .child(
+                            div()
+                                .text_size(t().fs(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .font_family(crate::board_art::mono())
+                                .text_size(t().fs(9.5))
+                                .text_color(rgb(t().p.faint))
+                                .child(row_id.clone()),
+                        ),
+                )
+                .child(if busy {
+                    div()
+                        .flex_none()
+                        .px(t().d(6.))
+                        .py(t().d(1.))
+                        .rounded(t().r(999.))
+                        .bg(rgb(t().p.warn_soft))
+                        .border_1()
+                        .border_color(rgb(t().p.warn))
+                        .text_size(t().fs(9.5))
+                        .text_color(rgb(t().p.warn))
+                        .child("忙")
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_none()
+                        .text_size(t().fs(9.5))
+                        .text_color(rgb(t().p.muted))
+                        .child(if picked { "✓" } else { "可用" })
+                        .into_any_element()
+                });
+            menu = menu.child(row);
+        }
+        menu.into_any_element()
     }
 
     /// 从内核拿置顶。**失败就静默降级**：`pins_client` 留 `None`，
@@ -6738,7 +7018,7 @@ impl Desktop {
     }
 
     /// 没有可退的会话：右栏回空态，并且**真的停掉** SSE（不是只把名单清空）。
-    fn leave_empty(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn leave_empty(&mut self, cx: &mut Context<Self>) {
         self.selected = None;
         self.entries.clear();
         self.entries_loading = false;
@@ -6776,6 +7056,11 @@ impl Desktop {
             return;
         }
         self.db = db;
+        // 视图换库 = 模板页下一次出生默认跟随新库（用户仍可在页头改）。
+        // 两个浮层都收起：它们的目标库就是「当前库」，换库后不能还挂着旧菜单。
+        self.tpl_db = self.db.clone();
+        self.tpl_db_menu = false;
+        self.newchat.db_menu = false;
         // 旧库的置顶立刻作废（每库一份），别让界面拿默认库的置顶当当前库的。
         self.pins_client = None;
         self.pins.clear();
@@ -13738,6 +14023,7 @@ async fn load_engine(
         Option<nous_engine::Capabilities>,
         Option<usize>,
         Vec<String>,
+        Option<nous_engine::types::DatabasesList>,
     ),
     String,
 > {
@@ -13754,6 +14040,8 @@ async fn load_engine(
     let device = engine.device().await.ok();
     // 能力表拿不到就当没有：所有功能面按 Unknown 灰掉，不猜。
     let caps = engine.capabilities().await.ok();
+    // 库清单（Desk#104）：全局件；旧引擎 404 → `None`，选择器据此灰掉。
+    let databases = engine.databases().await.ok();
     // Desk#14：运行时路由对齐只是提示，拿不到 / 解析失败都不拦连接。
     let (route_count, route_drift) = match engine.routes().await {
         Ok(snapshot) => {
@@ -13783,6 +14071,7 @@ async fn load_engine(
         caps,
         route_count,
         route_drift,
+        databases,
     ))
 }
 
@@ -14628,6 +14917,7 @@ mod tests {
     use super::{
         Bar, ListIndex, NAV_COLUMN_MIN_W, NoticeKind, NoticeState, Recent, VerifyHook,
         active_sessions, apply_default_receipt, boundary_notice, brief_of, bumped_sessions,
+        database_label_from, database_rows_from,
         busy_is_fresh, busy_now, delivery_opens,
         entry_at_child, error_notice, nav_child_index, nav_column_shown, nav_expand_shown,
         nearest_visible, next_selection_after_archive, order_ids, short_cwd, short_model,
@@ -14637,6 +14927,41 @@ mod tests {
     use nous_engine::types::{ArchiveTombstone, Entry, Session, Unread, UnreadState};
     use serde_json::json;
     use std::collections::HashMap;
+
+
+    /// Desk#104：库清单 → 选择器的三种输入。
+    /// - 新引擎：逐行照抄（id / 显示名 / 忙），顺序就是引擎给的顺序；
+    /// - 旧引擎 / 没拉到：只回落 `default`，不编造别的库；
+    /// - 名字找不到：退回 id（不拿「未知」糊过去）。
+    #[test]
+    fn database_rows_follow_the_engine_list_and_fall_back_to_default() {
+        let list: nous_engine::types::DatabasesList = serde_json::from_value(json!({
+            "databases": [
+                {"id":"default","displayName":"默认"},
+                {"id":"work","displayName":"研发","busy":true}
+            ]
+        }))
+        .expect("库清单要能解析");
+        let rows = database_rows_from(Some(&list));
+        assert_eq!(
+            rows,
+            vec![
+                ("default".to_string(), "默认".to_string(), false),
+                ("work".to_string(), "研发".to_string(), true)
+            ]
+        );
+        assert_eq!(database_label_from(&rows, "work"), "研发");
+        assert_eq!(database_label_from(&rows, "gone"), "gone");
+
+        let only_default = database_rows_from(None);
+        assert_eq!(
+            only_default,
+            vec![("default".to_string(), "默认".to_string(), false)]
+        );
+        let empty: nous_engine::types::DatabasesList =
+            serde_json::from_value(json!({"databases": []})).unwrap();
+        assert_eq!(database_rows_from(Some(&empty)), only_default);
+    }
 
     /// 五个 `NOUS_DESKTOP_OPEN=triggers-*` 值 → 五个钩子；别的值（含不设）→ `None`。
     /// 收敛成枚举后这一处解析就是唯一的分发入口（以前是五个 `==` 各写一遍）。

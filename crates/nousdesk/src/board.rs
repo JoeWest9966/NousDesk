@@ -37,7 +37,7 @@ use nous_engine::types::{
     Prompt, Prompts, Skill, Skills,
 };
 
-use crate::app::Desktop;
+use crate::app::{DbPickTarget, Desktop};
 use crate::board_art as art;
 
 /// 打开着哪一层的弹层。`None` = 就在盘面上。
@@ -205,6 +205,10 @@ pub(crate) struct NewChat {
     picked_skills: BTreeSet<String>,
     /// `None` = 明确不要模板（会以 `template: null` 发出去）。
     template: Option<String>,
+    /// 这次会话出生在哪个库（Desk#104）。只影响下一次 Create；`board_open` 重置成当前库。
+    pub(crate) db: String,
+    /// 库选择浮层开着没有。关闭 = 保持当前选择。
+    pub(crate) db_menu: bool,
     /// `None` = 本机。
     machine: Option<String>,
     dir: Option<String>,
@@ -292,6 +296,8 @@ impl NewChat {
             level: "off".into(),
             picked_skills: BTreeSet::new(),
             template: None,
+            db: crate::local_store::DEFAULT_DB.to_string(),
+            db_menu: false,
             machine: None,
             dir: None,
             dir_at: None,
@@ -541,6 +547,10 @@ impl Desktop {
                 .placeholder("技能名 · 描述 · 类别")
         });
         self.newchat.skill_cat = None;
+        // 每次开盘面都从**当前库**起（不是上次选过的库）：不把用户上一次的选择
+        // 悄悄带到下一条会话上。用户这次要别的库，再点一次选择器。
+        self.newchat.db = self.db.clone();
+        self.newchat.db_menu = false;
         self.newchat.ext_query = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 1)
@@ -897,11 +907,14 @@ impl Desktop {
         let Some((provider, model_id)) = self.newchat.picked.clone() else {
             return;
         };
-        let Some(engine) = self.engine.clone() else {
+        let Some(base) = self.engine.clone() else {
             self.newchat.flash = Some("还没连上引擎".into());
             cx.notify();
             return;
         };
+        // Desk#104 A：这次出生去哪个库。`default` 走旧别名，别的库走 scoped 路径。
+        let target_db = self.newchat.db.clone();
+        let engine = crate::db_scope::scoped_client((*base).clone(), &target_db);
 
         let name = self.newchat.name_input.read(cx).value().to_string();
         let name = name.trim().to_string();
@@ -952,6 +965,20 @@ impl Desktop {
                     Some(Ok((created, sessions))) => {
                         let mut sessions = sessions;
                         sessions.sort_by_key(|s| std::cmp::Reverse(s.id));
+                        // 出生在别的库时，视图跟过去（否则刚建的会话在侧栏看不见）。
+                        // 完整的库切换 UI 仍留给下一轮；这里只跟随这一次出生。
+                        if this.db != target_db {
+                            this.leave_empty(cx);
+                            this.switch_db(target_db.clone(), cx);
+                            this.notify(
+                                format!(
+                                    "已创建到「{}」库 · 视图跟随；完整切库下一轮",
+                                    this.database_label(&target_db)
+                                ),
+                                NoticeKind::Info,
+                                cx,
+                            );
+                        }
                         this.sessions = sessions;
                         // 服务端夹过的档位才是生效值：认它，不认我们发上去的那份。
                         if let Some(lv) = created.thinking_level.as_ref().and_then(|v| v.as_str())
@@ -1016,6 +1043,13 @@ impl Desktop {
         // ⌘⏎ / Ctrl+⏎：盘面上唯一值得记一个组合键的动作。
         if enter && (mods.platform || mods.control) {
             self.board_create(cx);
+            return true;
+        }
+
+        // 库选择浮层开着：Esc 先收它，别的键继续走（选库不占整屏）。
+        if self.newchat.db_menu && key == "escape" {
+            self.newchat.db_menu = false;
+            cx.notify();
             return true;
         }
 
@@ -2065,6 +2099,37 @@ impl Desktop {
                             .child(Textarea::new(&b.name_input).appearance(false).bordered(false)),
                     ),
             )
+            .child({
+                // Desk#104 A：库挂在环上、Name 左侧 —— 和 Create 同一组出生参数。
+                // 尺寸/字跟盘面一起缩放；位置由 Name 的矩形反推，和 demo 一致。
+                let gap = 12. * m.scale;
+                let w = (130. * m.scale).max(120.);
+                let x = n.x - w - gap;
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top(px(n.y))
+                    .w(px(w))
+                    .h(px(n.h))
+                    .child(self.database_chip(
+                        "board-db",
+                        &b.db,
+                        DbPickTarget::Board,
+                        m.scale,
+                        cx,
+                    ))
+            })
+            .when(b.db_menu, |el| {
+                let w = (260. * m.scale).max(240.);
+                el.child(
+                    div()
+                        .absolute()
+                        .left(px(n.x - w - 12. * m.scale))
+                        .bottom(px(m.h - n.y + 8.))
+                        .w(px(w))
+                        .child(self.database_menu(DbPickTarget::Board, cx)),
+                )
+            })
             .child(chip("foot-machine", art::Foot::Machine, machine, Sheet::Machine, cx))
             .child(chip("foot-dir", art::Foot::Dir, dir, Sheet::Dir, cx))
             .into_any_element()
@@ -2278,6 +2343,38 @@ impl Desktop {
                     .gap(k(12.))
                     .border_t_1()
                     .border_color(rgb(t().p.line_soft))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(k(10.))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .font_family(art::mono())
+                                    .text_size(k(10.5))
+                                    .text_color(rgb(art::muted()))
+                                    .child("DATABASE"),
+                            )
+                            .child(
+                                // 窄档（Stack）没有环：库放到「NAME」上面一行，
+                                // 还是同一组出生参数，不另起一层。
+                                div()
+                                    .flex_none()
+                                    .w(k(150.))
+                                    .h(k(32.))
+                                    .child(self.database_chip(
+                                        "board-db-stack",
+                                        &b.db,
+                                        DbPickTarget::Board,
+                                        m.scale,
+                                        cx,
+                                    )),
+                            ),
+                    )
+                    .when(b.db_menu, |el| {
+                        el.child(self.database_menu(DbPickTarget::Board, cx))
+                    })
                     .child(
                         div()
                             .flex()
