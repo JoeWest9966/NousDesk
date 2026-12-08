@@ -1,0 +1,1461 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NousDesk Desk#104 重做 · 出生点选库 · 三套概念稿 A/B/C</title>
+<style>
+/* ══════════════════════════════════════════════════════════════════════════
+   NousDesk · Desk#104（重做版）· 出生点选库
+   纯静态 HTML + CSS + 一点点切换用 JS，**不写 Rust、不进构建**。
+
+   口径（硬规矩）：
+   · 库只在**出生时**选一次，选好焊死；出生之后没有任何「把这条会话挪到别的库」的入口。
+   · 只画两个出生点：① 新建空白对话  ② 模板页（从模板起会话）。
+   · 每套方案与每个页头都标「概念方案 · 尚未实现」。
+
+   取值全部逐值复刻真值：
+   · 颜色  crates/nousdesk/src/theme.rs · Palette::DEFAULT
+   · 尺寸  Skin::DEFAULT：rail 60 / list 280 / preset_tree 248 / template_list 300 /
+           detail 420(最小宽) / 自绘标题栏 34 / 正文 13px / 行高不施加
+   · 盘面  crates/nousdesk/src/board.rs（竖轴档 board_axis：px k(34) pt k(30)，
+           字号 21 / 19 / 12 / 10.5，创建条 h k(54) r k(10)）
+           crates/nousdesk/src/board_art.rs · M::k = clamp(pane_w/644, .88, 1.35)
+   · 模板页 crates/nousdesk/src/templates.rs（分段按钮 9px，类别行 13px，
+           卡片行 avatar 36 r6，右栏头 17B + 摘要 11 同行）
+   ══════════════════════════════════════════════════════════════════════════ */
+:root{
+  /* Palette::DEFAULT 逐值 */
+  --rail:#2e2e2e; --rail-hover:#3a3a3a; --rail-open:#3f3f3f; --rail-idle:#9a9a9a;
+  --list:#f7f7f7; --chat:#ededed; --panel:#ffffff; --panel-alt:#fafafa; --surface:#f6f6f6;
+  --overlay:#ffffff; --code:#f4f4f4;
+  --text:#1a1a1a; --text2:#333333; --muted:#999999; --faint:#aaaaaa;
+  --line:#e6e6e6; --line-strong:#e2e2e2; --line-soft:#eeeeee;
+  --accent:#07c160; --accent-hover:#06ad56; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
+  --accent-soft-hover:#dcf0e3; --accent-tint:rgba(7,193,96,.13);
+  --danger:#d32f2f; --danger-soft:#fff1f0; --danger-fg:#c0392b;
+  --warn:#c77700; --warn-soft:#fff8ee; --ok:#079c50; --ok-fg:#2e7d32;
+  --link:#0b6bcb; --badge:#fa5151; --avatar:#7ba7d7; --selected:#d9d9d9;
+  --hover:#f2f2f2; --row-hover:#f0f0f0; --disabled:#b2b2b2;
+  --shadow:0 6px 22px rgba(0,0,0,.10), 0 1px 2px rgba(0,0,0,.06);
+  --mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,"Noto Sans Mono CJK SC",monospace;
+  --sans:Inter,"Inter Fallback","PingFang SC","Noto Sans CJK SC","Source Han Sans SC","Hiragino Sans GB",-apple-system,"Segoe UI",Roboto,sans-serif;
+  /* 竖轴档的变量只在盘面里覆盖；这里给模板页两个安全默认值 */
+  --pillf:12px; --v-mt:6px; --pop-w:330px; --sheet-w:466px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{
+  background:#e7e7e7;color:var(--text);font-family:var(--sans);font-size:13px;
+  -webkit-font-smoothing:antialiased;padding-top:46px;padding-bottom:48px;
+}
+.mono{font-family:var(--mono)}
+.flex1{flex:1}
+
+/* ─────────── HUD ─────────── */
+#hud{
+  position:fixed;top:0;left:0;right:0;height:46px;z-index:80;
+  display:flex;align-items:center;gap:10px;padding:0 14px;
+  background:#f2f2f2;border-bottom:1px solid #d8d8d8;
+  box-shadow:0 1px 0 rgba(0,0,0,.02);
+}
+#hud .brand{font-size:12.5px;font-weight:600;color:var(--text2);white-space:nowrap}
+#hud .brand span{font-family:var(--mono);font-size:10.5px;color:var(--faint);font-weight:400;margin-left:6px}
+.hudgrp{display:flex;align-items:center;gap:5px;padding-left:10px;border-left:1px solid #dedede}
+.hudgrp .lbl{font-size:9.5px;font-weight:600;letter-spacing:.09em;color:var(--faint);margin-right:3px;white-space:nowrap}
+.tab{
+  font:inherit;font-size:11.5px;color:var(--text2);background:#fff;border:1px solid var(--line);
+  border-radius:6px;padding:4px 10px;cursor:pointer;white-space:nowrap;transition:background .13s,color .13s,border-color .13s;
+}
+.tab:hover{background:#fafafa;border-color:#d9d9d9}
+.tab.on{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.tab .k{font-family:var(--mono);font-size:9.5px;opacity:.6;margin-right:5px}
+.tab.on .k{opacity:.8}
+#hud .right{margin-left:auto;display:flex;align-items:center;gap:8px}
+#hud .keys{font-family:var(--mono);font-size:10px;color:var(--faint);white-space:nowrap}
+.concept{
+  display:inline-flex;align-items:center;gap:5px;white-space:nowrap;
+  font-size:10px;font-weight:600;letter-spacing:.04em;
+  color:#8a5b00;background:var(--warn-soft);border:1px solid #e8c98a;border-radius:4px;
+  padding:3px 7px;
+}
+.concept::before{content:"";width:5px;height:5px;border-radius:50%;background:#c77700}
+
+/* ─────────── 舞台 ─────────── */
+#stage{max-width:1440px;margin:0 auto;padding:18px 22px 40px;display:flex;flex-direction:column;gap:18px}
+.brief{
+  background:#fff;border:1px solid var(--line);border-radius:10px;padding:16px 18px;
+  display:flex;flex-direction:column;gap:9px;
+}
+.brief-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.brief-top h1{font-size:15px;font-weight:600;letter-spacing:.01em}
+.brief-top .sid{font-family:var(--mono);font-size:10.5px;color:var(--faint)}
+.brief p{font-size:12.5px;line-height:1.62;color:var(--text2);max-width:96ch}
+.brief p b{font-weight:600;color:var(--text)}
+.tags{display:flex;gap:6px;flex-wrap:wrap;margin-top:2px}
+.tag{
+  font-size:10.5px;color:var(--text2);background:var(--surface);border:1px solid var(--line-soft);
+  border-radius:5px;padding:3px 8px;white-space:nowrap;
+}
+.tag b{color:var(--text);font-weight:600}
+.tag.hard{background:var(--accent-soft);border-color:#cfe9db;color:var(--accent-fg)}
+.tag.hard b{color:var(--accent-fg)}
+
+.shot{display:flex;flex-direction:column;gap:8px}
+.shot-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:0 2px}
+.shot-head .idx{
+  font-family:var(--mono);font-size:10px;color:#fff;background:var(--text);
+  border-radius:4px;padding:2px 6px;letter-spacing:.04em;
+}
+.shot-head h2{font-size:13px;font-weight:600}
+.shot-head .cap{font-size:11px;color:var(--muted)}
+.shot-head .cap b{color:var(--text2);font-weight:600}
+.shot-head .cap .mono{color:var(--faint)}
+.shot-note{
+  font-size:11px;line-height:1.6;color:var(--text2);padding:7px 10px;
+  background:var(--panel-alt);border:1px solid var(--line-soft);border-left:2px solid var(--accent);
+  border-radius:0 6px 6px 0;
+}
+.shot-note b{font-weight:600;color:var(--text)}
+.shot-note .mono{color:var(--muted);font-size:10.5px}
+
+.winwrap{overflow:auto;padding:2px 2px 6px}
+/* ─────────── App 窗口 ─────────── */
+.win{
+  display:flex;flex-direction:column;background:var(--chat);border-radius:7px;overflow:hidden;
+  box-shadow:0 12px 40px rgba(0,0,0,.13),0 2px 6px rgba(0,0,0,.07);position:relative;
+}
+.titlebar{
+  height:34px;flex:none;background:var(--list);display:flex;align-items:center;
+  padding:0 10px 0 14px;gap:8px;border-bottom:1px solid var(--line-soft);
+}
+.titlebar .tb-brand{font-size:12.5px;color:var(--text2);padding-left:2px}
+.titlebar .tb-btns{margin-left:auto;display:flex;gap:2px}
+.titlebar .tb-btn{
+  width:26px;height:24px;border-radius:5px;display:flex;align-items:center;justify-content:center;
+  color:var(--text2);
+}
+.titlebar .tb-btn:hover{background:#e9e9e9}
+.titlebar .tb-btn.close:hover{background:#e5534b;color:#fff}
+.tb-demo{
+  font-family:var(--mono);font-size:9px;font-weight:600;letter-spacing:.08em;color:var(--accent-fg);
+  border:1px solid #bfe6cf;border-radius:3px;padding:1px 4px;margin-left:2px;
+}
+.app{display:flex;flex:1;min-height:0;overflow:hidden}
+
+/* 图标条 */
+.rail{width:60px;flex:none;background:var(--rail);display:flex;flex-direction:column;align-items:center;padding:10px 0;gap:6px}
+.rail-btn{
+  width:40px;height:40px;border-radius:8px;display:flex;align-items:center;justify-content:center;
+  color:var(--muted);
+}
+.rail-btn:hover{background:var(--rail-hover)}
+.rail-btn.on{color:var(--accent)}
+.rail-btn.dim{opacity:.4}
+.rail .sp{flex:1}
+
+/* 会话列表 */
+.slist{width:280px;flex:none;background:var(--list);display:flex;flex-direction:column;border-right:1px solid var(--line)}
+.lhead{padding:12px 12px 8px;display:flex;align-items:center;gap:6px;position:relative}
+.plus.mark{outline:1px dashed var(--accent);outline-offset:2px}
+.entry-tag{
+  margin-left:auto;align-self:center;font-family:var(--mono);font-size:9px;line-height:1.5;
+  color:#8a5b00;background:var(--warn-soft);border:1px solid #e8c98a;border-radius:4px;padding:2px 5px;
+  white-space:nowrap;
+}
+.entry-tag::before{content:"标注 · ";opacity:.7}
+/* ＋ 菜单（app.rs::render_new_chat_button 真值：min_w 216、kbd 16h、行只做图标+字+键帽） */
+.menu{
+  position:absolute;right:8px;top:44px;z-index:22;width:216px;padding:4px;
+  background:var(--overlay);border:1px solid var(--line);border-radius:6px;box-shadow:var(--shadow);
+}
+.menu-grp{font-size:10px;color:var(--faint);padding:5px 8px 3px;letter-spacing:.02em}
+.menu-sep{height:1px;background:var(--line-soft);margin:4px 6px}
+.menu-item{display:flex;align-items:center;gap:8px;height:30px;padding:0 8px;border-radius:5px;cursor:pointer;color:var(--text2)}
+.menu-item:hover{background:var(--hover)}
+.menu-item .mi{flex:none;display:flex;color:var(--text2)}
+.menu-item .ml{flex:1;min-width:0;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kbd{
+  flex:none;height:16px;padding:0 5px;display:flex;align-items:center;border-radius:4px;
+  background:var(--hover);border:1px solid var(--line);font-family:var(--mono);font-size:10px;color:var(--muted);
+}
+.spotring{box-shadow:0 0 0 2px rgba(7,193,96,.4);border-radius:8px}
+.arow.spot .arow-body{background:var(--accent-tint);border-radius:8px;box-shadow:inset 0 0 0 1px #bfe6cf}
+.statusline.muted{color:var(--muted)}
+.search{
+  flex:1;height:28px;display:flex;align-items:center;gap:6px;padding:0 8px;
+  background:var(--panel);border:1px solid var(--line);border-radius:6px;color:var(--faint);
+}
+.search .sph{font-size:11.5px;flex:1;color:var(--faint)}
+.search .scount{font-size:11px;color:var(--muted);font-family:var(--mono)}
+.plus{
+  width:28px;height:28px;flex:none;border-radius:6px;display:flex;align-items:center;justify-content:center;
+  color:var(--text2);
+}
+.plus:hover{background:var(--hover)}
+.lacts{display:flex;gap:6px;padding:0 12px 8px}
+.lact{width:30px;height:30px;border-radius:6px;display:flex;align-items:center;justify-content:center;color:var(--text2)}
+.lact:hover{background:var(--hover)}
+.srows{flex:1;min-height:0;overflow:hidden}
+.srow{
+  min-height:56px;padding:6px 10px 6px 8px;display:flex;flex-direction:column;justify-content:center;gap:2px;
+  border-left:2px solid transparent;
+}
+.srow:hover{background:var(--row-hover)}
+.srow.on{background:var(--selected)}
+.srow .r1{display:flex;align-items:center;gap:6px;width:100%}
+.srow .nm{flex:1;min-width:0;font-size:13px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.srow .tm{font-size:11px;color:var(--muted);flex:none;font-family:var(--mono)}
+.srow .mb{font-size:10px;color:var(--muted);border:1px solid var(--line-soft);border-radius:3px;padding:0 3px;flex:none}
+.srow .r2{display:flex;align-items:center;gap:6px;width:100%;min-height:16px}
+.busyline{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--ok-fg)}
+.busyline i{width:6px;height:6px;border-radius:50%;background:var(--ok);display:block}
+.unread{margin-left:auto;min-width:16px;height:16px;border-radius:8px;background:var(--badge);color:#fff;font-size:10px;display:flex;align-items:center;justify-content:center;padding:0 4px}
+.pin{color:var(--ok-fg);display:flex}
+
+/* 主区 */
+.main{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--chat)}
+
+/* ─────────── ① 新会话盘面（竖轴档，board.rs · board_axis 真值） ─────────── */
+.board{flex:1;display:flex;flex-direction:column;min-height:0;position:relative;background:var(--chat)}
+.board-in{flex:1;display:flex;flex-direction:column;min-height:0;padding:0 var(--bp-x) var(--bp-b);padding-top:var(--bp-t)}
+.board-h{display:flex;align-items:baseline;gap:10px;flex:none}
+.board-h .h{font-size:var(--h-font);font-weight:700;letter-spacing:-.005em}
+.board-h .esc{margin-left:auto;font-family:var(--mono);font-size:var(--esc);color:var(--faint)}
+.axis{position:relative;flex:1;min-height:0;margin-top:var(--ax-mt);display:flex;flex-direction:column}
+.axis-line{position:absolute;left:var(--ax-line);top:0;bottom:0;width:1px;background:var(--line-soft)}
+.arow{
+  flex:1;min-height:0;display:flex;align-items:center;gap:var(--ax-gap);
+  padding-right:var(--ax-pr);border-radius:9px;cursor:pointer;position:relative;z-index:1;
+}
+.arow:hover .arow-body{background:rgba(26,26,26,.035);border-radius:8px}
+.arow.static{cursor:default}
+.arow.static:hover .arow-body{background:transparent}
+.arow-dot{
+  flex:none;width:var(--dot);height:var(--dot);border-radius:50%;
+  border:1px solid var(--line);background:var(--chat);
+}
+.arow-dot.on{background:var(--text);border-color:var(--text)}
+.arow-body{flex:1;min-width:0;padding:0 10px;margin:0 -10px}
+.arow-label{font-family:var(--mono);font-size:var(--lab);color:var(--muted);letter-spacing:.02em}
+.arow-value{margin-top:var(--v-mt);font-size:var(--val);font-weight:600;color:var(--text);display:flex;align-items:baseline;gap:7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.arow-id{font-family:var(--mono);font-size:var(--sub);font-weight:400;color:var(--faint)}
+.arow-sub{margin-top:var(--s-mt);font-size:var(--subf);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.arow-sub.warn{color:var(--warn)}
+.arow-sub.err{color:var(--danger-fg)}
+.arow-chev{flex:none;font-size:var(--chev);color:var(--faint);line-height:1}
+.arow.dim .arow-value{color:var(--muted);font-weight:500}
+.arow.dim .arow-body{opacity:.9}
+.feet{flex:none;display:flex;flex-direction:column;gap:var(--ft-gap);margin-top:var(--ft-mt);padding-top:var(--ft-pt);border-top:1px solid var(--line-soft)}
+.namerow{display:flex;align-items:center;gap:10px}
+.namerow .nl{flex:none;font-family:var(--mono);font-size:var(--esc);color:var(--muted)}
+.namerow .ni{flex:1;min-width:0;padding-bottom:4px;border-bottom:1px solid var(--line-soft);font-size:var(--subf);color:var(--faint)}
+.chips{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.chip{
+  font-family:var(--mono);font-size:var(--chipt);padding:3px 10px;border-radius:99px;
+  border:1px solid var(--line-soft);background:var(--panel);color:var(--muted);white-space:nowrap;
+}
+.chip.on{background:var(--text);border-color:var(--text);color:var(--chat)}
+.statusline{font-family:var(--mono);font-size:var(--esc);color:var(--ok-fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.statusline.bad{color:var(--danger)}
+.create{
+  flex:none;width:100%;height:var(--cr-h);border-radius:var(--cr-r);background:var(--text);color:var(--chat);
+  display:flex;align-items:center;justify-content:center;gap:10px;cursor:pointer;
+  font-size:var(--cr-f);font-weight:600;border:none;font-family:inherit;
+}
+.create:hover{opacity:.92}
+.create .q{font-family:var(--mono);font-size:var(--esc);color:rgba(237,237,237,.5);font-weight:400}
+.create.creating{opacity:.72;cursor:default}
+.create.confirm{background:var(--accent);color:#fff}
+.create.confirm .q{color:rgba(255,255,255,.62)}
+
+/* 选中后停留在「创建」上的一圈（真值：border_2 accent） */
+.create:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+
+/* ─────────── A · 下拉 ─────────── */
+.pop{
+  position:absolute;z-index:12;background:var(--overlay);border:1px solid var(--line);
+  border-radius:8px;box-shadow:var(--shadow);padding:4px;width:var(--pop-w);
+}
+.pop-h{font-family:var(--mono);font-size:9.5px;letter-spacing:.08em;color:var(--faint);padding:5px 8px 6px}
+.pop-row{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:6px;cursor:pointer}
+.pop-row:hover{background:var(--hover)}
+.pop-row.on{background:var(--accent-soft)}
+.pop-row .pn{font-size:13px;color:var(--text)}
+.pop-row.on .pn{color:var(--accent-fg);font-weight:600}
+.pop-row .pid{font-family:var(--mono);font-size:10.5px;color:var(--faint)}
+.pop-row .pst{margin-left:auto;display:flex;align-items:center;gap:6px}
+.pop-row .pdesc{font-size:10.5px;color:var(--muted);margin-top:2px}
+.pop-row .col{flex:1;min-width:0}
+.pop-foot{border-top:1px solid var(--line-soft);margin-top:4px;padding:7px 8px 3px;font-family:var(--mono);font-size:9.5px;color:var(--faint);display:flex;gap:6px}
+.pop-foot b{color:var(--muted);font-weight:400}
+.tick{color:var(--accent);font-size:12px}
+
+/* ─────────── B · pills ─────────── */
+.pills{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:var(--v-mt)}
+.pill{
+  display:inline-flex;align-items:center;gap:5px;font-family:inherit;font-size:var(--pillf);
+  padding:4px 11px;border-radius:6px;border:1px solid var(--line);background:var(--panel);
+  color:var(--text2);cursor:pointer;white-space:nowrap;
+}
+.pill:hover{border-color:var(--line-strong);background:var(--panel-alt)}
+.pill.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-fg);font-weight:600}
+.pill .pid{font-family:var(--mono);font-size:9.5px;color:var(--faint);font-weight:400}
+.pill.on .pid{color:#5aa87c}
+.pill-busy{font-family:var(--mono);font-size:8.5px;color:var(--warn);border:1px solid #e8c98a;background:var(--warn-soft);border-radius:3px;padding:0 3px;margin-top:-6px}
+.pill.off{background:var(--surface);border-color:var(--line);color:var(--disabled);cursor:default}
+.pill.off:hover{background:var(--surface);border-color:var(--line)}
+.pill.locked{background:var(--panel-alt);border-color:transparent;color:var(--text2);cursor:default;font-weight:500}
+.pill.locked:hover{background:var(--panel-alt);border-color:transparent}
+
+/* ─────────── C · 卡片 ─────────── */
+.sheet{
+  position:absolute;z-index:12;background:var(--overlay);border:1px solid var(--line);border-radius:10px;
+  box-shadow:var(--shadow);padding:14px;width:var(--sheet-w);
+}
+.sheet-h{display:flex;align-items:baseline;gap:8px;margin-bottom:2px}
+.sheet-h .t{font-size:14px;font-weight:600}
+.sheet-h .s{font-size:10.5px;color:var(--muted)}
+.sheet-h .x{margin-left:auto;color:var(--faint);cursor:pointer;font-size:14px;line-height:1}
+.sheet-sub{font-size:11px;color:var(--muted);margin-bottom:9px}
+.card{
+  display:flex;align-items:center;gap:10px;padding:9px 11px;border-radius:8px;
+  border:1px solid var(--line);background:var(--panel);cursor:pointer;margin-bottom:6px;
+}
+.card:hover{border-color:var(--line-strong);background:var(--panel-alt)}
+.card.on{border:2px solid var(--accent);background:var(--accent-soft);padding:8px 10px}
+.card .cname{font-size:14px;font-weight:600;color:var(--text);display:flex;align-items:center;gap:6px}
+.card.on .cname{color:var(--accent-fg)}
+.card .cid{font-family:var(--mono);font-size:10px;color:var(--faint);margin-top:2px}
+.card .cdesc{font-size:10.5px;color:var(--muted);margin-top:1px}
+.card .cright{margin-left:auto;display:flex;align-items:center;gap:6px;flex:none}
+.radiobox{width:14px;height:14px;border-radius:50%;border:1px solid var(--line-strong);flex:none}
+.card.on .radiobox{border:4px solid var(--accent)}
+.sheet-foot{border-top:1px solid var(--line-soft);margin-top:4px;padding-top:9px;display:flex;gap:7px;align-items:flex-start;font-size:10.5px;color:var(--text2);line-height:1.55}
+.sheet-foot .lock{flex:none;color:var(--text2);margin-top:1px}
+.sheet-foot b{font-weight:600}
+
+/* 状态 pill（描边，templates.rs · status_pill 真值） */
+.stpill{
+  font-size:10px;line-height:1.5;border:1px solid currentColor;border-radius:4px;padding:0 5px;
+  white-space:nowrap;
+}
+.stpill.warn{color:var(--warn)}
+.stpill.ok{color:var(--ok-fg)}
+.stpill.muted{color:var(--muted)}
+
+/* ─────────── 409 / 确认条 ─────────── */
+.err{
+  display:flex;align-items:flex-start;gap:8px;padding:8px 10px;background:var(--danger-soft);
+  border:1px solid #f2d3ce;border-radius:6px;font-size:11px;line-height:1.55;color:var(--danger-fg);
+}
+.err .eh{font-weight:600}
+.err .emono{font-family:var(--mono);font-size:10px;color:#b5514a}
+.err .elink{margin-left:auto;color:var(--link);cursor:pointer;white-space:nowrap;text-decoration:underline;text-underline-offset:2px}
+.confirmbar{
+  display:flex;align-items:flex-start;gap:8px;padding:8px 10px;background:var(--accent-soft);
+  border:1px solid #cfe9db;border-radius:6px;font-size:11px;line-height:1.55;color:var(--accent-fg);
+}
+.confirmbar .lock{flex:none;margin-top:1px}
+
+/* ─────────── 出生后的会话页 ─────────── */
+.chatwrap{flex:1;display:flex;flex-direction:column;min-height:0}
+.chat-head{
+  height:48px;flex:none;display:flex;align-items:center;gap:9px;padding:0 12px;
+  background:var(--list);border-bottom:1px solid var(--line-soft);
+}
+.chat-head .ct{font-size:13px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:180px}
+.bfchip{font-size:11px;color:var(--muted);padding:2px 6px;border-radius:5px;background:transparent;white-space:nowrap}
+.bfchip:hover{background:var(--surface);color:var(--text)}
+.dbchip{
+  display:inline-flex;align-items:center;gap:5px;flex:none;
+  font-size:11px;color:var(--text2);background:var(--surface);border:1px solid var(--line);
+  border-radius:5px;padding:2px 7px;white-space:nowrap;
+}
+.dbchip b{font-weight:600}
+.dbchip .mono{font-family:var(--mono);font-size:10px;color:var(--faint)}
+.dbchip.flat{background:var(--panel-alt);border-color:transparent}
+.dbchip.card{border-color:var(--line);background:var(--panel);box-shadow:0 1px 0 rgba(0,0,0,.02)}
+.dbchip .lock{display:flex;color:var(--text2)}
+.locknote{font-family:var(--mono);font-size:9.5px;color:var(--faint);white-space:nowrap}
+.chat-count{font-size:11px;color:var(--muted);white-space:nowrap;margin-left:auto}
+.chat-body{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px}
+.chat-body .eh{font-size:13px;color:var(--text2)}
+.chat-body .es{font-size:11px;color:var(--muted)}
+.composer{padding:10px 12px 14px;flex:none}
+.comp{
+  background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;
+  display:flex;align-items:flex-end;gap:8px;min-height:66px;
+}
+.comp .ph{flex:1;font-size:13px;color:var(--faint)}
+.send{width:28px;height:28px;border-radius:50%;background:var(--text);color:var(--chat);display:flex;align-items:center;justify-content:center;flex:none;font-size:13px}
+
+/* ─────────── ② 模板页 ─────────── */
+.tree{
+  width:248px;flex:none;background:var(--hover);border-right:1px solid var(--line);
+  display:flex;flex-direction:column;
+}
+.tree-head{display:flex;align-items:center;gap:6px;padding:14px 14px 8px}
+.tree-head .tt{font-size:13px}
+.tree-head .tc{margin-left:auto;font-size:11px;color:var(--faint);font-family:var(--mono)}
+.segs{display:flex;gap:2px;margin:0 8px 10px;padding:3px;border-radius:9px;background:var(--line)}
+.seg{
+  flex:1;min-width:0;display:flex;align-items:center;gap:5px;justify-content:center;
+  padding:4px 2px;border-radius:7px;cursor:pointer;
+}
+.seg.on{background:var(--panel)}
+.seg:not(.on):hover{background:var(--line-soft)}
+.seg .sc{display:flex;flex-direction:column;align-items:flex-start}
+.seg .sn{font-size:9px;color:var(--muted);white-space:nowrap}
+.seg.on .sn{color:var(--text)}
+.seg .sn2{font-size:9px;color:var(--faint);white-space:nowrap;font-family:var(--mono)}
+.seg.on .sn2{color:var(--ok-fg)}
+.treeacts{display:flex;gap:6px;padding:0 14px 8px}
+.tact{height:26px;padding:0 9px;border-radius:6px;display:flex;align-items:center;gap:4px;font-size:11px;color:var(--text2);border:1px solid var(--line)}
+.tact:hover{background:var(--line-soft)}
+.tact.pri{background:var(--accent);border-color:var(--accent);color:#fff}
+.cats{flex:1;min-height:0;overflow:hidden;padding:0 8px}
+.catrow{display:flex;align-items:center;gap:6px;height:29px;padding:0 8px;border-radius:6px;cursor:pointer}
+.catrow:hover{background:#ebebeb}
+.catrow.on{background:var(--accent-soft)}
+.catrow .cn{flex:1;font-size:13px;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.catrow.on .cn{color:var(--accent-fg)}
+.catrow .cc{font-size:11px;color:var(--muted);font-family:var(--mono)}
+.catrow.on .cc{color:var(--accent-fg)}
+.catrow .cg{width:14px;font-size:12px;color:var(--muted);text-align:center}
+.catrow .cv{width:14px;color:var(--faint);font-size:11px;text-align:center}
+.repoline{padding:10px 14px 12px;font-family:var(--mono);font-size:10px;color:var(--warn);border-top:1px solid #e3e3e3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+.tlist{width:300px;flex:none;background:var(--list);display:flex;flex-direction:column;border-right:1px solid var(--line)}
+.tl-head{display:flex;align-items:baseline;gap:6px;padding:14px 14px 4px}
+.tl-head .t{font-size:15px}
+.tl-head .c{font-size:12px;color:var(--muted);font-family:var(--mono)}
+.tl-search{margin:0 14px 6px;height:28px;display:flex;align-items:center;gap:6px;padding:0 8px;background:var(--panel);border:1px solid var(--line);border-radius:6px;color:var(--faint)}
+.tl-search .ph{font-size:11.5px;flex:1}
+.tl-meta{display:flex;align-items:center;gap:6px;padding:0 14px 10px;font-size:11px;color:var(--muted)}
+.tl-meta .dot{color:var(--faint)}
+.tl-note{padding:2px 14px 8px;font-size:12px;color:var(--muted)}
+.tl-note.done{color:var(--ok-fg)}
+.prows{flex:1;min-height:0;overflow:hidden}
+.prow{
+  display:flex;align-items:center;gap:10px;padding:8px 14px;position:relative;cursor:pointer;
+  border-left:2px solid transparent;
+}
+.prow:hover{background:var(--row-hover)}
+.prow.on{background:var(--accent-soft);border-left-color:var(--accent)}
+.pavatar{width:36px;height:36px;flex:none;border-radius:6px;background:var(--avatar);color:#fff;font-size:16px;display:flex;align-items:center;justify-content:center;font-weight:600}
+.pbody{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.pname{font-size:13px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.psum{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pchips{display:flex;gap:4px;flex-wrap:nowrap;overflow:hidden}
+.pchip{font-size:11px;padding:0 5px;border-radius:4px;background:var(--line-soft);color:var(--text2);white-space:nowrap}
+.pchip.dim2{background:var(--warn-soft);color:var(--warn)}
+.openbtn{width:26px;height:26px;flex:none;border-radius:6px;display:flex;align-items:center;justify-content:center;color:var(--muted)}
+.openbtn:hover{background:var(--line);color:var(--link)}
+
+.detail{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--panel);border-left:1px solid var(--line);position:relative}
+.dhead{display:flex;align-items:center;gap:10px;padding:12px 14px 4px}
+.dhead .dn{font-size:17px;font-weight:700;flex:none}
+.dhead .ds{font-size:11px;color:var(--muted);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.btnghost{flex:none;font-size:11px;color:var(--text2);border:1px solid var(--line);border-radius:6px;padding:4px 9px;cursor:pointer;background:transparent;font-family:inherit}
+.btnghost:hover{background:var(--hover)}
+.btnprimary{flex:none;font-size:11px;color:#fff;background:var(--text);border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-family:inherit;white-space:nowrap}
+.btnprimary:hover{opacity:.9}
+.btnprimary.off{background:var(--surface);color:var(--disabled);cursor:default}
+.dbpick{
+  flex:none;display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--text2);
+  background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:4px 8px;cursor:pointer;font-family:inherit;
+  white-space:nowrap;
+}
+.dbpick:hover{border-color:var(--line-strong);background:var(--panel-alt)}
+.dbpick .dl{font-family:var(--mono);font-size:9.5px;color:var(--faint);letter-spacing:.05em}
+.dbpick .dv{font-weight:600;color:var(--text)}
+.dbpick .dv .mono{font-weight:400;color:var(--faint);font-size:9.5px}
+.dbpick .dc{color:var(--faint);font-size:11px}
+.dbpick.off{color:var(--disabled);background:var(--surface);cursor:default;border-color:var(--line)}
+.dbpick.off .dv{color:var(--muted);font-weight:500}
+.dsubrow{display:flex;align-items:center;gap:8px;padding:2px 14px 6px;font-size:10.5px;color:var(--muted)}
+.dsubrow .lock{display:flex;color:var(--faint)}
+.pop-wrap{position:relative}
+.dpop{position:absolute;right:0;top:30px;z-index:20}
+.dbody{flex:1;min-height:0;display:flex;flex-direction:column;padding:4px 14px 0}
+.graphbox{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;position:relative}
+.gwrap{position:relative;width:560px;height:250px}
+.gnode{
+  position:absolute;background:var(--panel);border:1px solid var(--line);border-radius:8px;
+  padding:7px 10px;font-size:11px;color:var(--text2);white-space:nowrap;box-shadow:0 1px 2px rgba(0,0,0,.03);
+}
+.gnode b{display:block;font-family:var(--mono);font-size:9px;letter-spacing:.06em;color:var(--faint);font-weight:400;margin-bottom:2px}
+.gnode.center{border-color:var(--line-strong);background:var(--panel-alt)}
+.gnote{position:absolute;left:0;bottom:-6px;font-family:var(--mono);font-size:9.5px;color:var(--faint)}
+.birthbar{
+  flex:none;display:flex;align-items:center;gap:10px;padding:10px 14px;margin:0 14px 14px;
+  border:1px solid var(--line);border-radius:10px;background:var(--panel-alt);
+}
+.birthbar .bb{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.birthbar .bt{display:flex;align-items:center;gap:6px;font-family:var(--mono);font-size:9.5px;letter-spacing:.06em;color:var(--faint)}
+.birthbar .bv{display:flex;align-items:baseline;gap:7px;font-size:14px;font-weight:600;color:var(--text)}
+.birthbar .bv .mono{font-size:10px;font-weight:400;color:var(--faint)}
+.birthbar .bs{font-size:10.5px;color:var(--muted)}
+.dextwrap{padding:0 14px}
+
+/* 说明区 */
+#notes{display:flex;flex-direction:column;gap:18px}
+.card2{background:#fff;border:1px solid var(--line);border-radius:10px;padding:16px 18px;display:flex;flex-direction:column;gap:10px}
+.card2 h3{font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:8px}
+.card2 h3 .n{font-family:var(--mono);font-size:10px;color:var(--faint)}
+.card2 p,.card2 li{font-size:12px;line-height:1.72;color:var(--text2)}
+.card2 ul{list-style:none;display:flex;flex-direction:column;gap:4px}
+.card2 li::before{content:"·";color:var(--faint);margin-right:7px}
+.card2 b{font-weight:600;color:var(--text)}
+.card2 .mono{font-family:var(--mono);font-size:11px;color:var(--muted)}
+table.tok{border-collapse:collapse;width:100%;font-size:11.5px}
+table.tok th,table.tok td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line-soft);color:var(--text2)}
+table.tok th{font-weight:600;color:var(--muted);font-size:10.5px;letter-spacing:.04em}
+table.tok td.m{font-family:var(--mono);color:var(--text);white-space:nowrap}
+table.tok td.src{font-family:var(--mono);font-size:10.5px;color:var(--faint)}
+footer{font-size:11px;color:var(--muted);text-align:center;padding:6px 0 0}
+</style>
+</head>
+<body>
+
+<div id="hud">
+  <div class="brand">NousDesk · Desk#104 重做<span>出生点选库 · demo/multidb-pick</span></div>
+  <div class="hudgrp">
+    <span class="lbl">方案</span>
+    <button class="tab on" data-act="scheme" data-v="A"><span class="k">1</span>A · 下拉</button>
+    <button class="tab" data-act="scheme" data-v="B"><span class="k">2</span>B · pills</button>
+    <button class="tab" data-act="scheme" data-v="C"><span class="k">3</span>C · 卡片</button>
+  </div>
+  <div class="hudgrp">
+    <span class="lbl">状态</span>
+    <button class="tab on" data-act="state" data-v="ok">正常</button>
+    <button class="tab" data-act="state" data-v="busy">研发库忙</button>
+    <button class="tab" data-act="state" data-v="legacy">旧引擎</button>
+  </div>
+  <div class="right">
+    <span class="concept">概念方案 · 尚未实现</span>
+    <span class="keys">1/2/3 切方案 · S 切状态 · R 重开 · Esc 收浮层</span>
+  </div>
+</div>
+
+<div id="stage">
+  <section class="brief" id="brief"></section>
+
+  <section class="shot">
+    <div class="shot-head" id="head1"></div>
+    <div class="winwrap" id="shot1"></div>
+    <div class="shot-note" id="note1"></div>
+  </section>
+
+  <section class="shot">
+    <div class="shot-head" id="head2"></div>
+    <div class="winwrap" id="shot2"></div>
+    <div class="shot-note" id="note2"></div>
+  </section>
+
+  <section id="notes">
+    <div class="card2">
+      <h3><span class="n">01</span>这三套方案在争什么</h3>
+      <ul>
+        <li><b>共同前提</b>：库是<b>出生属性</b>，不是会话属性。会话一旦建出来，它的库就写死在引擎那侧；客户端连一个「换库」的按钮都不画 —— 所以 demo 里两个出生点之外，任何地方都找不到库控件。</li>
+        <li><b>A / B</b> 走「默认库预选 + 一次点击即建」：出生点在<b>不增加步数</b>的前提下把库摊开给你看，想改才动手。风险是「预选」容易被当成装饰，扫过去没意识到库已经定了。</li>
+        <li><b>C</b> 走「出生仪式」：库是一张卡、一次确认，按钮文案直接写「在 研发 里创建会话」。多一步换一句说死的话 —— 对应 AGENTS.md「不可逆的操作要多走一步」。</li>
+        <li><b>三套都要画同一件事</b>：出生之后，页头只剩一个<b>只读</b>的库名字（没有 ▾、没有右键菜单项），这是「焊死」在界面上的唯一证据。</li>
+      </ul>
+    </div>
+
+    <div class="card2">
+      <h3><span class="n">02</span>状态怎么演</h3>
+      <ul>
+        <li><b>正常</b>：三个库都可用，默认库预选。</li>
+        <li><b>研发库忙</b>：<span class="mono">work</span> 带「忙」标记。选中它再点创建 → 走一次 <span class="mono">POST /v1/sessions</span>，引擎回 <span class="mono">409</span>，面板不关、按钮不灰，只把原因摊在创建条上方，并给一条「改选默认」的短路。</li>
+        <li><b>旧引擎</b>：没有 <span class="mono">/v1/databases</span> 能力。选库入口不消失但压灰、点不动，理由写死为「引擎版本不支持多库」；创建/起会话照常可用，落在默认库。</li>
+        <li>两个出生点都能真点：<b>创建会话 / 开一条新对话</b> → 正在创建… → 出生后的只读态；409 时停在原地给理由。</li>
+      </ul>
+    </div>
+
+    <div class="card2">
+      <h3><span class="n">03</span>复刻了哪些真值</h3>
+      <table class="tok">
+        <tr><th>项</th><th>真值</th><th>来源</th></tr>
+        <tr><td>栏宽</td><td class="m">rail 60 / list 280 / preset_tree 248 / template_list 300 / detail ≥420</td><td class="src">theme.rs · Skin::DEFAULT</td></tr>
+        <tr><td>标题栏</td><td class="m">34px 自绘（品牌 12.5 / #333，底 #f7f7f7）</td><td class="src">chrome.rs · TITLE_BAR_H</td></tr>
+        <tr><td>新会话盘面</td><td class="m">竖轴档 &lt;620：px 34 / pt 30 / 标题 21B / 值 19 Sb / 副行 12 / 标 10.5 mono / 创建条 h54 r10</td><td class="src">board.rs · board_axis</td></tr>
+        <tr><td>盘面缩放</td><td class="m">k = clamp(600/644, .88, 1.35) = 0.932（窗口 940 → 右格 600）</td><td class="src">board_art.rs · M::k</td></tr>
+        <tr><td>模板页</td><td class="m">分段按钮 9px / 类别行 13px / 卡片名 13 + 摘要 12 / 右栏头 17B + 摘要 11 / 按钮 11px</td><td class="src">templates.rs</td></tr>
+        <tr><td>颜色</td><td class="m">accent #07c160 · accent_soft #e8f7ee · warn #c77700 · danger #d32f2f · line #e6e6e6</td><td class="src">theme.rs · Palette::DEFAULT</td></tr>
+        <tr><td>正文</td><td class="m">13px，字体族留空（沿用系统解析），行高不施加</td><td class="src">theme.rs · Skin::DEFAULT</td></tr>
+      </table>
+    </div>
+
+    <div class="card2">
+      <h3><span class="n">04</span>刻意没做的</h3>
+      <ul>
+        <li><b>没有「切库 / 把会话挪到别的库」控件</b> —— 上一版 demo（<span class="mono">demo/multidb-switch/</span>）的方向已被否，这里一行都不复用。</li>
+        <li><b>没有跨库会话列表</b>：列表只显示当前库的会话；库名只出现在出生点和出生后的只读页头。</li>
+        <li><b>没有建库 / 删库</b>：库的生命周期在引擎那侧（<span class="mono">/v1/databases</span> 之外的运维路径），这个面板只消费清单。</li>
+        <li><b>没写任何 Rust</b>：这份文件是 <span class="mono">demo/multidb-pick/preview.html</span>，不进构建、不碰 <span class="mono">Cargo.toml</span>。</li>
+      </ul>
+    </div>
+  </section>
+
+  <footer>概念方案 · 尚未实现 · 数据内嵌（GET /v1/databases 与 GET /v1/presets 的示例回包）· 双击本文件即可打开</footer>
+</div>
+
+<svg style="display:none">
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m20 20-3.6-3.6" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.9" fill="none" stroke-linecap="round"/></symbol>
+  <symbol id="i-msg" viewBox="0 0 24 24"><path d="M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9l-5 4V6z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="13" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="4" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="13" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/></symbol>
+  <symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 3 5 14h6l-1 7 8-11h-6l1-7z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M4 8a2 2 0 0 1 2-2h3l2 2h5a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V6M4 20h16" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round"/><path d="M8 17v-5M12 17v-8M16 17v-4" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V6M6 11l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M8.5 10V7.5a3.5 3.5 0 0 1 7 0V10" fill="none" stroke="currentColor" stroke-width="1.7"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-min" viewBox="0 0 24 24"><path d="M6 12h12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-max" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 4h6l-1 6 4 3v2h-5v5l-1 1-1-1v-5H6v-2l4-3-1-6z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+  <symbol id="i-msgplus" viewBox="0 0 24 24"><path d="M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9l-5 4V6z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M12 8v5M9.5 10.5h5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-chip" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 3v3M14 3v3M10 18v3M14 18v3M3 10h3M3 14h3M18 10h3M18 14h3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 8 4.5-8 4.5-8-4.5L12 3z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="m4 12 8 4.5 8-4.5M4 16.5 12 21l8-4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
+  <symbol id="i-jack" viewBox="0 0 24 24"><path d="M4 16h16M6 16V9l4 3M18 16V9l-4 3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-rack" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7 7.5h2M7 16.5h2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+</svg>
+
+<script>
+"use strict";
+
+/* ══════════════════════════════════════════════════════════════════════════
+   数据（内嵌示例回包）
+   GET /v1/databases → dbs
+   GET /v1/presets   → sections（真名真摘要，抄自 demo/template-page 的样例数据）
+   ══════════════════════════════════════════════════════════════════════════ */
+const DB_LIST = [
+  { id: "default",     name: "默认",     desc: "日常会话都在这儿",   tasks: 0 },
+  { id: "work",        name: "研发",     desc: "动手改代码的会话",   tasks: 3 },
+  { id: "archive-lab", name: "归档实验", desc: "试过就封存的实验",   tasks: 0 },
+];
+
+const SECTIONS = [
+  { id: "Session-Template",   name: "会话模板",     count: 5 },
+  { id: "Ultimate-Template",  name: "终极模板",     count: 3 },
+];
+
+const PRESETS = [
+  { name: "deep-dive",        summary: "一个技术问题挖到底：先列假设，再找反证，最后给结论和代价", cats: ["工程","写作"], avatar: "d", model: "volc-ark/deepseek-v4-flash-260425", level: "medium", skill: "deep-dive", template: "smart-ass", ro: false },
+  { name: "read-only-review", summary: "只读审查：能读能跑，不能写盘 —— 提意见的会话不该顺手改代码", cats: ["工程"], avatar: "r", model: "volc-ark/deepseek-v4-flash-260425", level: "high", skill: "code-review", template: "strict", ro: true },
+  { name: "scratch",          summary: "白板：一条模板都不要、一条技能都不要，从零开始聊", cats: [], avatar: "s", model: "—", level: "off", skill: "—", template: "none", ro: false },
+  { name: "weekly-report",    summary: "把一周的提交、聊天、会议整理成一份能直接发出去的周报", cats: ["写作","写作/周报"], avatar: "w", model: "volc-ark/deepseek-v4-flash-260425", level: "low", skill: "writing", template: "report", ro: false },
+  { name: "test-probe",       summary: "端到端验证用，验完就删", cats: [], avatar: "t", model: "volc-ark/deepseek-v4-flash-260425", level: "minimal", skill: "—", template: "none", ro: false },
+];
+const CHOSEN_PRESET = "deep-dive";
+
+const CATS = [
+  { label: "全部",      count: 5, glyph: "▦", on: true },
+  { label: "工程",      count: 2, glyph: "",  on: false },
+  { label: "写作",      count: 2, glyph: "",  on: false },
+  { label: "写作/周报", count: 1, glyph: "",  on: false, depth: 1 },
+  { label: "Basics",    count: 1, glyph: "",  on: false },
+  { label: "未分类",    count: 1, glyph: "·", on: false },
+];
+
+const SESSIONS = [
+  { name: "审查 release 脚本",          t: "14:02", pin: true,  unread: 2 },
+  { name: "库维度的迁移方案",            t: "13:48", busy: true },
+  { name: "周报 · 第 47 周",             t: "昨天",  unread: 1 },
+  { name: "deep-dive · SSE 为什么会卡",  t: "昨天" },
+  { name: "打包脚本改 deb 依赖",         t: "12-16" },
+  { name: "元素库排序方案",              t: "12-15" },
+];
+
+/* ══════════════════════════════════════════════════════════════════════════
+   状态
+   ══════════════════════════════════════════════════════════════════════════ */
+const ui = {
+  scheme: "A",
+  st: "ok",              // ok | busy | legacy
+  s1: { picked: "default", open: false, phase: "idle", err: "", plus: false, note: "", spot: false },
+  s2: { picked: "default", open: false, phase: "idle", err: "", spot: false },
+  timers: { s1: [], s2: [] },
+};
+
+const SCHEMES = {
+  A: {
+    tag: "A · 下拉",
+    title: "A · 下拉：默认库已经替你选好，想换的人才去点",
+    intent: "选库压成一行字。默认库预选 —— 不碰它也是一次点击建会话；下拉里是完整清单 + 每条的状态，选完就收起来。库这件事在出生点上「存在但不挡路」。",
+    tags: ["控件：单行下拉（行内 value + ▾）", "默认：默认库预选，一次点击即建", "焊死：出生后页头只留「库 默认」，▾ 不画"],
+  },
+  B: {
+    tag: "B · pills",
+    title: "B · pills：库是一排按钮，选中那颗就是答案",
+    intent: "把 2–4 个库平铺出来，不藏。默认库那颗天生选中 —— 一眼能看出还有别的库，也知道现在会建在哪个库上。多了就换行，不做滚动条。",
+    tags: ["控件：一排 pill（选中=accent_soft + accent 边）", "默认：第一颗预选，一次点击即建", "焊死：出生后同样的形状，但变成无边框的只读胶囊"],
+  },
+  C: {
+    tag: "C · 卡片",
+    title: "C · 卡片：出生仪式 —— 一张卡、一次确认、一句说死的话",
+    intent: "库是出生属性里最贵的一项，所以给它一张卡和一次确认。按钮文案直接写「在 研发 里创建会话」，确认条再写一遍「焊死」；这三步换来的是没人会在建完之后问「这算哪个库的」。",
+    tags: ["控件：三张卡（名字 + id + 一句话 + 状态）", "默认：默认卡预选，但创建多一步确认", "焊死：出生后页头是一枚带锁的卡形胶囊"],
+  },
+};
+
+/* ══════════════════════════════════════════════════════════════════════════
+   小工具
+   ══════════════════════════════════════════════════════════════════════════ */
+const K = 0.932;                               // board_art::M::k（窗口 940 → 右格 600）
+const q  = v => (Math.round(v * K * 10) / 10) + "px";   // 竖轴档所有尺寸都乘这个
+const n  = v => (Math.round(v * 10) / 10) + "px";
+const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const dbById = id => DB_LIST.find(d => d.id === id) || DB_LIST[0];
+const isBusy = id => ui.st === "busy" && id === "work";
+const legacy = () => ui.st === "legacy";
+const svg = (id, sz) => `<svg width="${sz}" height="${sz}" aria-hidden="true"><use href="#${id}"/></svg>`;
+
+/* 两屏各自一桶定时器：一块屏上的动作不许把另一块屏挂着的「正在创建…」掐掉 */
+function clearTimers(which) {
+  const buckets = which ? [which] : ["s1", "s2"];
+  buckets.forEach(b => { ui.timers[b].forEach(clearTimeout); ui.timers[b] = []; });
+}
+function later(fn, ms, which) {
+  const b = which || "s1";
+  ui.timers[b].push(setTimeout(fn, ms));
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   公共骨架
+   ══════════════════════════════════════════════════════════════════════════ */
+function titlebar() {
+  return `<div class="titlebar">
+    <div class="tb-brand">NousDesk</div>
+    <div class="tb-demo">DEMO</div>
+    <div class="tb-btns">
+      <div class="tb-btn">${svg("i-min",13)}</div>
+      <div class="tb-btn">${svg("i-max",12)}</div>
+      <div class="tb-btn close">${svg("i-x",13)}</div>
+    </div>
+  </div>`;
+}
+
+function rail(active) {
+  const items = [
+    ["chats","i-msg"], ["templates","i-grid"], ["triggers","i-zap"],
+    ["resources","i-folder"], ["elements","i-layers"], ["data","i-chart"],
+  ];
+  return `<div class="rail">${items.map(([id, ico]) =>
+    `<div class="rail-btn ${id === active ? "on" : ""}">${svg(ico,22)}</div>`).join("")}
+    <div class="sp"></div>
+    <div class="rail-btn">${svg("i-menu",20)}</div>
+  </div>`;
+}
+
+function plusMenu() {
+  return `<div class="menu">
+    <div class="menu-grp">新会话</div>
+    <div class="menu-item" data-act="plus-blank"><span class="mi">${svg("i-jack",15)}</span>
+      <span class="ml">空白</span><span class="kbd">Ctrl+N</span></div>
+    <div class="menu-item" data-act="plus-preset"><span class="mi">${svg("i-layers",15)}</span>
+      <span class="ml">从模板起</span><span class="kbd">Ctrl+Shift+N</span></div>
+    <div class="menu-sep"></div>
+    <div class="menu-grp">从当前这条</div>
+    <div class="menu-item" data-act="plus-copy"><span class="mi">${svg("i-msgplus",15)}</span>
+      <span class="ml">复制设置</span><span class="kbd">Ctrl+D</span></div>
+  </div>`;
+}
+
+function sessionList() {
+  const rows = SESSIONS.map(s => {
+    const on = s.name === "库维度的迁移方案";
+    const r2 = s.busy
+      ? `<div class="busyline"><i></i>正在输入…</div>`
+      : (s.unread ? `<div class="unread">${s.unread}</div>` : "");
+    return `<div class="srow ${on ? "on" : ""}">
+      <div class="r1">
+        ${s.pin ? `<span class="pin">${svg("i-pin",13)}</span>` : ""}
+        <div class="nm">${esc(s.name)}</div>
+        <div class="tm">${esc(s.t)}</div>
+      </div>
+      <div class="r2">${r2}</div>
+    </div>`;
+  }).join("");
+
+  return `<div class="slist">
+    <div class="lhead">
+      <div class="search">${svg("i-search",14)}<div class="sph">搜索</div><div class="scount">6</div></div>
+      <div class="plus mark" data-act="plus">${svg("i-plus",15)}</div>
+      ${ui.s1.plus ? plusMenu() : ""}
+    </div>
+    <div class="lacts">
+      <div class="lact">${svg("i-msgplus",24)}</div>
+      <div class="lact">${svg("i-layers",24)}</div>
+      <div class="lact">${svg("i-jack",24)}</div>
+      <div class="lact">${svg("i-rack",24)}</div>
+      <div class="entry-tag">＋ → 空白</div>
+    </div>
+    <div class="srows">${rows}</div>
+  </div>`;
+}
+
+/* ── 状态 pill（描边，templates.rs::status_pill） ── */
+function stPill(text, tone) { return `<span class="stpill ${tone}">${esc(text)}</span>`; }
+
+/* ══════════════════════════════════════════════════════════════════════════
+   ① 新会话盘面（board.rs · board_axis）
+   ══════════════════════════════════════════════════════════════════════════ */
+function boardVars() {
+  return `--bp-x:${q(34)};--bp-t:${q(30)};--bp-b:${q(26)};--h-font:${q(21)};--esc:${q(10.5)};`
+    + `--ax-mt:${q(10)};--ax-line:${q(5)};--ax-gap:${q(19)};--ax-pr:${q(12)};`
+    + `--dot:${q(11)};--lab:${q(10.5)};--val:${q(19)};--sub:${q(12)};--subf:${q(12)};`
+    + `--v-mt:${q(6)};--s-mt:${q(3)};--chev:${q(16)};--ft-mt:${q(10)};--ft-pt:${q(16)};--ft-gap:${q(12)};`
+    + `--chipt:${q(11.5)};--cr-h:${q(54)};--cr-r:10px;--cr-f:${q(14.5)};--pillf:${q(12.5)};`
+    + `--pop-w:${q(330)};--sheet-w:${q(500)}`;
+}
+
+function axisRow(o) {
+  return `<div class="arow ${o.static ? "static" : ""} ${o.dim ? "dim" : ""} ${o.spot ? "spot" : ""}"
+    ${o.act ? `data-act="${o.act}"` : ""} ${o.labelRef ? `data-label="${o.labelRef}"` : ""}>
+    <div class="arow-dot ${o.filled ? "on" : ""}"></div>
+    <div class="arow-body">
+      <div class="arow-label">${o.label}</div>
+      ${o.value || ""}
+      ${o.sub ? `<div class="arow-sub ${o.subTone || ""}">${o.sub}</div>` : ""}
+    </div>
+    ${o.chev ? `<div class="arow-chev">›</div>` : ""}
+  </div>`;
+}
+
+/* ── 选库控件：三个方案各自一块 ── */
+function pick1A() {
+  const s = ui.s1, db = dbById(s.picked), busy = isBusy(s.picked);
+  if (legacy()) {
+    return axisRow({
+      label: "DATABASE", static: true, dim: true, filled: true,
+      value: `<div class="arow-value">默认 <span class="arow-id">default</span></div>`,
+      sub: "引擎版本不支持多库 · 一律建在默认库",
+    });
+  }
+  return axisRow({
+    label: "DATABASE", act: "s1-db", filled: true, spot: ui.s1.spot,
+    value: `<div class="arow-value">${esc(db.name)} <span class="arow-id">${esc(db.id)}</span></div>`,
+    sub: busy ? "研发 正忙 · 现在建会被 409 挡住" : "3 个库可用 · GET /v1/databases",
+    subTone: busy ? "warn" : "",
+    chev: true,
+  });
+}
+
+function pop1A() {
+  if (!ui.s1.open) return "";
+  const rows = DB_LIST.map(d => {
+    const on = d.id === ui.s1.picked, b = isBusy(d.id);
+    return `<div class="pop-row ${on ? "on" : ""}" data-act="s1-pick" data-db="${d.id}">
+      <div class="col">
+        <div class="pn">${esc(d.name)} <span class="pid">${esc(d.id)}</span></div>
+        <div class="pdesc">${esc(d.desc)}</div>
+      </div>
+      <div class="pst">${b ? stPill("忙", "warn") : ""}${on ? `<span class="tick">✓</span>` : ""}</div>
+    </div>`;
+  }).join("");
+  return `<div class="pop" style="left:${q(30)};top:${q(84)}">
+    <div class="pop-h">建在哪个库</div>
+    ${rows}
+    <div class="pop-foot"><b>选好即焊死</b>· 出生后没有换库入口</div>
+  </div>`;
+}
+
+function pick1B() {
+  const busy = isBusy(ui.s1.picked);
+  if (legacy()) {
+    return axisRow({
+      label: "DATABASE", static: true, dim: true, filled: true,
+      value: `<div class="pills"><span class="pill off">默认 <span class="pid">default</span></span></div>
+              <div class="arow-sub">引擎版本不支持多库 · 一律建在默认库</div>`,
+    });
+  }
+  const pills = DB_LIST.map(d => {
+    const on = d.id === ui.s1.picked, b = isBusy(d.id);
+    return `<button class="pill ${on ? "on" : ""}" data-act="s1-pick" data-db="${d.id}">
+      ${esc(d.name)}<span class="pid">${esc(d.id)}</span>${b ? `<span class="pill-busy">忙</span>` : ""}
+    </button>`;
+  }).join("");
+  return axisRow({
+    label: "DATABASE", static: true, filled: true, spot: ui.s1.spot,
+    value: `<div class="pills">${pills}</div>`,
+    sub: busy ? "研发 正忙 · 现在建会被 409 挡住" : "出生即定 —— 建完就没有这一排了",
+    subTone: busy ? "warn" : "",
+  });
+}
+
+function pick1C() {
+  const s = ui.s1, db = dbById(s.picked), busy = isBusy(s.picked);
+  if (legacy()) {
+    return axisRow({
+      label: "DATABASE", static: true, dim: true, filled: true,
+      value: `<div class="arow-value">默认 <span class="arow-id">default</span></div>`,
+      sub: "引擎版本不支持多库 · 一律建在默认库",
+    });
+  }
+  return axisRow({
+    label: "DATABASE", act: "s1-db", filled: true, spot: ui.s1.spot,
+    value: `<div class="arow-value">${esc(db.name)} <span class="arow-id">${esc(db.id)}</span>
+      ${busy ? stPill("忙", "warn") : ""}</div>`,
+    sub: `出生时选定 · ${esc(db.desc)}`,
+    subTone: busy ? "warn" : "",
+    chev: true,
+  });
+}
+
+function sheet1C() {
+  if (!ui.s1.open) return "";
+  const cards = DB_LIST.map(d => {
+    const on = d.id === ui.s1.picked, b = isBusy(d.id);
+    return `<div class="card ${on ? "on" : ""}" data-act="s1-pick" data-db="${d.id}">
+      <div class="radiobox"></div>
+      <div style="min-width:0">
+        <div class="cname">${esc(d.name)} ${b ? stPill("忙 · " + d.tasks + " 个任务", "warn") : ""}</div>
+        <div class="cid">${esc(d.id)}</div>
+        <div class="cdesc">${esc(d.desc)}</div>
+      </div>
+      <div class="cright">${on ? `<span class="tick" style="font-size:13px">✓</span>` : ""}</div>
+    </div>`;
+  }).join("");
+  return `<div class="sheet" style="left:${q(30)};top:${q(4)}">
+    <div class="sheet-h"><div class="t">这条会话生在哪个库</div><div class="s">GET /v1/databases</div>
+      <div class="x" data-act="s1-close">✕</div></div>
+    <div class="sheet-sub">库决定的是数据落在哪儿 —— 不是这条会话的设置，建完就不能改。</div>
+    ${cards}
+    <div class="sheet-foot"><span class="lock">${svg("i-lock",13)}</span>
+      <div><b>选好即焊死。</b>建出来的会话只属于这一个库：页头只显示名字，没有开关、没有右键菜单项。</div>
+    </div>
+  </div>`;
+}
+
+function board1() {
+  const s = ui.s1, busy = isBusy(s.picked), db = dbById(s.picked), lg = legacy();
+  const err = s.err;
+  const createLabel =
+    s.phase === "creating" ? "正在创建…"
+    : s.phase === "confirm" ? `确认创建 · 焊死在 ${esc(db.name)}`
+    : ui.scheme === "C" ? `在 ${esc(db.name)} 里创建会话`
+    : "创建会话";
+  const createCls = "create" + (s.phase === "creating" ? " creating" : "") + (s.phase === "confirm" ? " confirm" : "");
+  const disabledCreate = s.phase === "creating";
+
+  const confirmBar = s.phase === "confirm"
+    ? `<div class="confirmbar"><span class="lock">${svg("i-lock",13)}</span>
+        <div><b>这是不可逆的一步。</b>会话建出来就写死在「${esc(db.name)}」里 —— 没有「挪库」这种东西。改主意就回去换一张卡。</div>
+      </div>` : "";
+
+  const errBar = err
+    ? `<div class="err"><div>
+        <div class="eh">${esc(err.split("|")[0])}</div>
+        <div>${esc(err.split("|")[1] || "")}</div>
+        <div class="emono">POST /v1/sessions → 409 database_busy</div>
+      </div><div class="elink" data-act="s1-fallback">改选默认</div></div>` : "";
+
+  const status = err
+    ? `409 · ${esc(db.name)} 正忙，没建出来`
+    : lg ? "就绪 · 旧引擎 · 只有默认库"
+    : `就绪 · 库 ${esc(db.name)} · 3 个扩展可用`;
+  const statusLine = s.note
+    ? `<div class="statusline muted">${esc(s.note)}</div>`
+    : `<div class="statusline ${err ? "bad" : ""}">${status}</div>`;
+
+  return `<div class="board" style="${boardVars()}">
+    <div class="board-in">
+      <div class="board-h"><div class="h">新会话</div><div class="esc">ESC 取消</div></div>
+      <div class="axis">
+        <div class="axis-line"></div>
+        ${ui.scheme === "A" ? pick1A() : ui.scheme === "B" ? pick1B() : pick1C()}
+        ${axisRow({ label:"MODEL", act:"s1-other", labelRef:"MODEL", filled:true,
+          value:`<div class="arow-value">deepseek-v4-flash <span class="arow-id">volc-ark</span></div>`,
+          sub:"思考档位 medium", chev:true })}
+        ${axisRow({ label:"EXTENSIONS", act:"s1-other", labelRef:"EXTENSIONS", filled:true,
+          value:`<div class="arow-value">7 / 9 个扩展</div>`,
+          sub:"核心自带 4 个 · 其余在这里勾", chev:true })}
+        ${axisRow({ label:"CONTEXT", act:"s1-other", labelRef:"CONTEXT", filled:false,
+          value:`<div class="arow-value">none</div>`,
+          sub:"0 个技能 · 模板与知识", chev:true })}
+        ${axisRow({ label:"PERMISSIONS", act:"s1-other", labelRef:"PERMISSIONS", filled:true,
+          value:`<div class="arow-value">可写 · 文件 + 命令</div>`,
+          sub:"能改文件、能跑 shell" })}
+        ${ui.scheme === "A" ? pop1A() : ""}
+        ${ui.scheme === "C" ? sheet1C() : ""}
+      </div>
+      <div class="feet">
+        <div class="namerow"><div class="nl">NAME</div><div class="ni">给这条起个名字（可空）</div></div>
+        <div class="chips">
+          <span class="chip on">本机</span>
+          <span class="chip">~/content/new1/map</span>
+          ${lg ? "" : `<span class="chip">库 ${esc(db.name)}</span>`}
+        </div>
+        ${statusLine}
+        ${errBar}
+        ${confirmBar}
+        <button class="${createCls}" data-act="s1-create" ${disabledCreate ? "disabled" : ""}>
+          ${createLabel}${s.phase === "creating" ? "" : `<span class="q">⏎</span>`}
+        </button>
+      </div>
+    </div>
+  </div>`;
+}
+
+/* ── 出生之后：页头只读 ── */
+function lockChip(db) {
+  if (ui.scheme === "A")
+    return `<div class="dbchip">库 <b>${esc(db.name)}</b><span class="mono">${esc(db.id)}</span></div>
+            <span class="locknote">出生即定</span>`;
+  if (ui.scheme === "B")
+    return `<span class="pill locked">${svg("i-lock",11)} ${esc(db.name)}</span>
+            <span class="locknote">没有这一排了</span>`;
+  return `<div class="dbchip card"><span class="lock">${svg("i-lock",11)}</span>
+            库 <b>${esc(db.name)}</b><span class="mono">${esc(db.id)} · 出生时选定</span></div>`;
+}
+
+function chat1() {
+  const db = dbById(ui.s1.picked);
+  return `<div class="chatwrap">
+    <div class="chat-head">
+      <div class="ct">新会话</div>
+      <div class="bfchip">deepseek-v4 · medium</div>
+      ${lockChip(db)}
+      <div class="chat-count">最近 0 条</div>
+    </div>
+    <div class="chat-body">
+      <div class="eh">还没消息</div>
+      <div class="es">发第一条，或者从模板再开一条。</div>
+    </div>
+    <div class="composer"><div class="comp">
+      <div class="ph">发消息…</div>
+      <div class="send">${svg("i-send",14)}</div>
+    </div></div>
+  </div>`;
+}
+
+function render1() {
+  const s = ui.s1;
+  return `<div class="win" style="width:940px;height:760px">
+    ${titlebar()}
+    <div class="app">
+      ${rail("chats")}
+      ${sessionList()}
+      <div class="main">${s.phase === "created" ? chat1() : board1()}</div>
+    </div>
+  </div>`;
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   ② 模板页（templates.rs：tree 248 / list 300 / detail 自适应）
+   ══════════════════════════════════════════════════════════════════════════ */
+function tree() {
+  const cats = CATS.map(c =>
+    `<div class="catrow ${c.on ? "on" : ""}">
+      <div class="cg">${esc(c.glyph)}</div>
+      <div class="cn" style="${c.depth ? "padding-left:12px" : ""}">${esc(c.label)}</div>
+      ${c.depth ? `<div class="cv">└</div>` : ""}
+      <div class="cc">${c.count}</div>
+    </div>`).join("");
+
+  return `<div class="tree">
+    <div class="tree-head"><div class="tt">Template</div><div class="tc">4 类</div></div>
+    <div class="segs">
+      <div class="seg on">${svg("i-chip",24)}<div class="sc"><div class="sn">Session-Template</div><div class="sn2">5 条</div></div></div>
+      <div class="seg">${svg("i-layers",24)}<div class="sc"><div class="sn">Ultimate-Template</div><div class="sn2">3 条</div></div></div>
+    </div>
+    <div class="treeacts">
+      <div class="tact pri">${svg("i-plus",12)} 新建</div>
+      <div class="tact">导入</div>
+      <div class="tact">${svg("i-chart",12)}</div>
+    </div>
+    <div class="cats">${cats}</div>
+    <div class="repoline">● 仓里有没提交的改动 · 9e4ccd1</div>
+  </div>`;
+}
+
+function tlist(s2) {
+  const rows = PRESETS.map(p => {
+    const on = p.name === CHOSEN_PRESET;
+    const chips = p.cats.map(c => `<span class="pchip">${esc(c)}</span>`).join("")
+      + (p.ro ? `<span class="pchip dim2">只读</span>` : "");
+    return `<div class="prow ${on ? "on" : ""}">
+      <div class="pavatar">${esc(p.avatar)}</div>
+      <div class="pbody">
+        <div class="pname">${esc(p.name)}</div>
+        <div class="psum">${esc(p.summary)}</div>
+        <div class="pchips">${chips || `<span class="pchip">未分类</span>`}</div>
+      </div>
+      <div class="openbtn" title="开一条新对话（沿用出生点选的库）">${svg("i-msgplus",15)}</div>
+    </div>`;
+  }).join("");
+
+  const note = s2.phase === "creating"
+    ? `<div class="tl-note">正在开「${CHOSEN_PRESET}」…</div>`
+    : s2.phase === "done"
+      ? `<div class="tl-note done">已开一条「${CHOSEN_PRESET}」· 库 ${esc(dbById(s2.picked).name)}（出生即定）</div>`
+      : "";
+
+  return `<div class="tlist">
+    <div class="tl-head"><div class="t">全部</div><div class="c">5 条</div></div>
+    <div class="tl-search">${svg("i-search",13)}<div class="ph">搜模板…</div></div>
+    <div class="tl-meta"><span>会话模板</span></div>
+    ${note}
+    <div class="prows">${rows}</div>
+  </div>`;
+}
+
+/* ── 模板页上的选库控件 ── */
+function dbPick2A() {
+  if (legacy()) return `<button class="dbpick off" title="引擎版本不支持多库">
+      <span class="dl">库</span><span class="dv">默认</span></button>`;
+  const db = dbById(ui.s2.picked), busy = isBusy(ui.s2.picked);
+  const pop = ui.s2.open ? `<div class="pop dpop" style="width:${n(300)}">
+      <div class="pop-h">这条会话生在哪个库</div>
+      ${DB_LIST.map(d => {
+        const on = d.id === ui.s2.picked, b = isBusy(d.id);
+        return `<div class="pop-row ${on ? "on" : ""}" data-act="s2-pick" data-db="${d.id}">
+          <div class="col"><div class="pn">${esc(d.name)} <span class="pid">${esc(d.id)}</span></div>
+          <div class="pdesc">${esc(d.desc)}</div></div>
+          <div class="pst">${b ? stPill("忙","warn") : ""}${on ? `<span class="tick">✓</span>` : ""}</div>
+        </div>`;
+      }).join("")}
+      <div class="pop-foot"><b>选好即焊死</b>· 开出来之后没有换库入口</div>
+    </div>` : "";
+  return `<div class="pop-wrap ${ui.s2.spot ? "spotring" : ""}">
+      <button class="dbpick" data-act="s2-db">
+        <span class="dl">库</span>
+        <span class="dv">${esc(db.name)} <span class="mono">${esc(db.id)}</span></span>
+        ${busy ? stPill("忙","warn") : ""}
+        <span class="dc">▾</span>
+      </button>
+      ${pop}
+    </div>`;
+}
+
+function dbPick2B() {
+  if (legacy()) return `<span class="pill off">默认 <span class="pid">default</span></span>
+    <span class="locknote">引擎版本不支持多库</span>`;
+  return DB_LIST.map(d => {
+    const on = d.id === ui.s2.picked, b = isBusy(d.id);
+    return `<button class="pill ${on ? "on" : ""}" data-act="s2-pick" data-db="${d.id}">
+      ${esc(d.name)}<span class="pid">${esc(d.id)}</span>${b ? `<span class="pill-busy">忙</span>` : ""}</button>`;
+  }).join("");
+}
+
+function detail2(s2) {
+  const p = PRESETS[0];
+  const db = dbById(s2.picked);
+  const lg = legacy();
+  const busy = isBusy(s2.picked);
+  const offReason = s2.err;
+
+  const errBar = offReason
+    ? `<div class="err" style="margin:0 14px 8px"><div>
+        <div class="eh">409 · 没开出来</div>
+        <div>${esc(offReason)}</div>
+        <div class="emono">POST /v1/sessions { preset: "${CHOSEN_PRESET}" } → 409 database_busy</div>
+      </div><div class="elink" data-act="s2-fallback">改选默认</div></div>` : "";
+
+  const doneLine = s2.phase === "done"
+    ? `<div class="dsubrow" style="color:var(--ok-fg)"><span class="lock">${svg("i-lock",12)}</span>
+        已出生：库 <b style="font-weight:600">${esc(db.name)}</b> · 它自己没有换库入口 ——
+        上面那个控件只服务下一条</div>`
+    : "";
+
+  /* 页头：三个方案的差异只在这条头上「库」摆在哪儿 / 长什么样 */
+  const headA = `<div class="dhead">
+      <div class="dn">${esc(p.name)}</div>
+      <div class="ds">${esc(p.summary)}</div>
+      ${dbPick2A()}${legacy() ? `<span class="locknote">引擎版本不支持多库</span>` : ""}
+      <button class="btnghost">编辑</button>
+      <button class="btnprimary ${s2.phase === "creating" ? "off" : ""}" data-act="s2-open">
+        ${s2.phase === "creating" ? "正在开…" : "开一条新对话"}</button>
+    </div>`;
+
+  const headB = `<div class="dhead">
+      <div class="dn">${esc(p.name)}</div>
+      <div class="ds">${esc(p.summary)}</div>
+      <button class="btnghost">编辑</button>
+      <button class="btnprimary ${s2.phase === "creating" ? "off" : ""}" data-act="s2-open">
+        ${s2.phase === "creating" ? "正在开…" : "开一条新对话"}</button>
+    </div>
+    <div class="dsubrow" style="gap:7px">
+      <span class="mono" style="font-size:9.5px;letter-spacing:.06em;color:var(--faint)">出生库</span>
+      <div class="pills ${ui.s2.spot ? "spotring" : ""}" style="margin-top:0">${dbPick2B()}</div>
+    </div>
+    ${busy && !lg ? `<div class="dsubrow" style="color:var(--warn)">研发 正忙 —— 点「开一条新对话」会回 409</div>` : ""}`;
+
+  const headC = `<div class="dhead">
+      <div class="dn">${esc(p.name)}</div>
+      <div class="ds">${esc(p.summary)}</div>
+      <button class="btnghost">编辑</button>
+      ${lg ? `<button class="dbpick off"><span class="dl">库</span><span class="dv">默认</span></button>` : ""}
+    </div>`;
+
+  const graph = `<div class="dbody">
+      <div class="graphbox"><div class="gwrap">
+        <svg width="560" height="250" style="position:absolute;left:0;top:0">
+          <path d="M280 44 V 110" stroke="#e6e6e6" stroke-width="1" stroke-dasharray="3 5" fill="none"/>
+          <path d="M280 150 V 200" stroke="#e6e6e6" stroke-width="1" stroke-dasharray="3 5" fill="none"/>
+          <path d="M150 125 H 230" stroke="#e6e6e6" stroke-width="1" stroke-dasharray="3 5" fill="none"/>
+          <path d="M330 125 H 410" stroke="#e6e6e6" stroke-width="1" stroke-dasharray="3 5" fill="none"/>
+        </svg>
+        <div class="gnode center" style="left:212px;top:110px;min-width:136px;text-align:center">
+          <b>TEMPLATE</b>${esc(p.name)}</div>
+        <div class="gnode" style="left:212px;top:14px"><b>MODEL · 钉死</b>${esc(p.model)} · ${p.level}</div>
+        <div class="gnode" style="left:196px;top:200px"><b>TEMPLATE</b>${esc(p.template)}</div>
+        <div class="gnode" style="left:8px;top:108px"><b>SKILLS</b>${esc(p.skill)}</div>
+        <div class="gnode" style="left:418px;top:108px"><b>READONLY</b>${p.ro ? "只读" : "可写 · 走默认"}</div>
+        <div class="gnote">关系图 · 静态示意（真页是 canvas 绘制）</div>
+      </div></div>
+    </div>`;
+
+  const birthbar = `<div class="birthbar ${ui.s2.spot ? "spotring" : ""}">
+      <div class="bb">
+        <div class="bt">出生库 · DATABASE</div>
+        ${ui.s2.open
+          ? `<div class="bv">正在选…</div>`
+          : `<div class="bv">${esc(db.name)} <span class="mono">${esc(db.id)}</span>
+               ${busy ? stPill("忙","warn") : ""}</div>
+             <div class="bs">${lg ? "引擎版本不支持多库 · 一律用默认库" : "出生时选定 · 建完不能改"}</div>`}
+      </div>
+      ${lg ? "" : `<button class="dbpick" data-act="s2-db"><span class="dl">换</span><span class="dc">›</span></button>`}
+      <button class="btnprimary" data-act="s2-open">
+        ${s2.phase === "creating" ? "正在开…" : lg ? "开一条新对话" : `在 ${esc(db.name)} 里开一条新对话`}</button>
+    </div>
+    ${ui.s2.open ? sheet2C() : ""}`;
+
+  return `<div class="detail">
+    ${ui.scheme === "A" || ui.scheme === "B" ? (ui.scheme === "A" ? headA : headB) : headC}
+    ${errBar}
+    ${doneLine}
+    ${graph}
+    ${ui.scheme === "C" ? birthbar : ""}
+  </div>`;
+}
+
+function sheet2C() {
+  const cards = DB_LIST.map(d => {
+    const on = d.id === ui.s2.picked, b = isBusy(d.id);
+    return `<div class="card ${on ? "on" : ""}" data-act="s2-pick" data-db="${d.id}">
+      <div class="radiobox"></div>
+      <div style="min-width:0">
+        <div class="cname">${esc(d.name)} ${b ? stPill("忙 · " + d.tasks + " 个任务","warn") : ""}</div>
+        <div class="cid">${esc(d.id)}</div>
+        <div class="cdesc">${esc(d.desc)}</div>
+      </div>
+      <div class="cright">${on ? `<span class="tick" style="font-size:13px">✓</span>` : ""}</div>
+    </div>`;
+  }).join("");
+  return `<div class="sheet" style="right:14px;bottom:96px;width:420px">
+    <div class="sheet-h"><div class="t">这条会话生在哪个库</div><div class="s">GET /v1/databases</div>
+      <div class="x" data-act="s2-close">✕</div></div>
+    <div class="sheet-sub">选完点「在 … 里开一条新对话」，之后就没有这个入口了。</div>
+    ${cards}
+    <div class="sheet-foot"><span class="lock">${svg("i-lock",13)}</span>
+      <div><b>选好即焊死。</b>开出来的会话写死在这个库；列表里也不会出现别的库的会话。</div>
+    </div>
+  </div>`;
+}
+
+function render2() {
+  const s2 = ui.s2;
+  return `<div class="win" style="width:1280px;height:800px">
+    ${titlebar()}
+    <div class="app">
+      ${rail("templates")}
+      ${tree()}
+      ${tlist(s2)}
+      ${detail2(s2)}
+    </div>
+  </div>`;
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   抬头 / 说明
+   ══════════════════════════════════════════════════════════════════════════ */
+function heads() {
+  const S = SCHEMES[ui.scheme];
+  document.getElementById("brief").innerHTML = `
+    <div class="brief-top">
+      <h1>${esc(S.title)}</h1>
+      <span class="sid">Desk#104 · 重做（旧 demo 方向已否）</span>
+      <span class="concept">概念方案 · 尚未实现</span>
+    </div>
+    <p>${esc(S.intent)}</p>
+    <div class="tags">
+      ${S.tags.map(t => `<span class="tag">${t.replace(/^([^：]+)：/, "<b>$1：</b>")}</span>`).join("")}
+    </div>`;
+
+  document.getElementById("head1").innerHTML = `
+    <span class="idx">出生点 ①</span>
+    <h2>新建空白对话</h2>
+    <span class="concept">概念方案 · 尚未实现</span>
+    <span class="cap">窗口 <b>940 × 760</b> · 图标条 60 / 列表 280 / 主区 600 → 盘面竖轴档（<span class="mono">&lt;620</span>）· 缩放 k = 0.932</span>`;
+
+  document.getElementById("head2").innerHTML = `
+    <span class="idx">出生点 ②</span>
+    <h2>模板页 · 从模板起会话</h2>
+    <span class="concept">概念方案 · 尚未实现</span>
+    <span class="cap">窗口 <b>1280 × 800</b> · 图标条 60 / 类别树 248 / 列表 300 / 右栏 ≥420</span>`;
+
+  const s1 = ui.s1, s2 = ui.s2;
+  const db1 = dbById(s1.picked), db2 = dbById(s2.picked);
+  const lockedNote = ui.scheme === "A"
+    ? "出生后页头是 <b>「库 默认」+ 一个不带 ▾ 的字块</b>，旁边一行 mono「出生即定」；同一个小构件在选库前是同一个位置、同一个尺寸，只是把 ▾ 换成只读。"
+    : ui.scheme === "B"
+      ? "出生前那一排 pill 在家的时候是按钮（有 hover、有 accent 边）；出生后同一个形状变成 <b>无边框的只读胶囊 + 锁</b> —— 看得见它是同一件事，点不动它。"
+      : `出生后页头是一枚 <b>带锁的卡形胶囊</b>：「库 ${esc(db1.name)} · 出生时选定」。卡片里的「选」没了，只剩结论和一句 mono 的来源说明。`;
+
+  document.getElementById("note1").innerHTML = `
+    <b>动线：</b><span class="mono">＋ 菜单 → 空白 → ${ui.scheme === "A" ? "点 DATABASE 那一行换库（默认已选）" : ui.scheme === "B" ? "点 pills 里任何一颗（第一颗已选）" : "点 DATABASE 开卡片 → 选卡 → 确认"}</span>
+    → 创建会话 → 页头只读。<br>
+    <b>焊死怎么说：</b>${lockedNote}
+    ${ui.st === "legacy" ? `<br><b>当前状态 · 旧引擎：</b>选库那一行<u>还在</u>但压灰、点不动，理由写死「引擎版本不支持多库」——入口不凭空消失，不然用户会以为客户端坏了。` : ""}
+    ${s1.phase === "created" ? `<br><b>当前：</b>已建成，库 = <span class="mono">${esc(db1.id)}</span>（这时候整个界面里已经没有第二个能改它的地方了）。` : ""}`;
+
+  document.getElementById("note2").innerHTML = `
+    <b>动线：</b><span class="mono">${ui.scheme === "A" ? "右栏头「库 默认 ▾」" : ui.scheme === "B" ? "名字下面那一排「出生库」" : "右栏底「出生库」条"}</span>
+    → 开一条新对话 → 回到会话页，页头只读。<br>
+    <b>同一个值，两处入口：</b>列表每行那颗圆按钮（<span class="mono">MessageCirclePlus</span>）沿用同一个库，不另选一次 —— 一次出生只问一遍。
+    ${ui.st === "busy" ? `<br><b>当前状态 · 研发库忙：</b>点「开一条新对话」→ <span class="mono">409</span>；原因摊在右栏头下面，并给一条「改选默认」。` : ""}
+    ${s2.phase === "done" ? `<br><b>当前：</b>已开一条，库 = <span class="mono">${esc(db2.id)}</span>。选库控件还留在这一栏，但它只服务<b>下一条</b>出生 —— 刚开出来的那条改不了（每一条只问一次）。` : ""}`;
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   行为
+   ══════════════════════════════════════════════════════════════════════════ */
+function paint() {
+  heads();
+  document.getElementById("shot1").innerHTML = render1();
+  document.getElementById("shot2").innerHTML = render2();
+  document.querySelectorAll('[data-act="scheme"]').forEach(b =>
+    b.classList.toggle("on", b.dataset.v === ui.scheme));
+  document.querySelectorAll('[data-act="state"]').forEach(b =>
+    b.classList.toggle("on", b.dataset.v === ui.st));
+}
+
+function resetAll(keepScheme = true) {
+  clearTimers();
+  ui.s1 = { picked: ui.st === "busy" ? "work" : "default", open: false, phase: "idle", err: "", plus: false, note: "", spot: false };
+  ui.s2 = { picked: ui.st === "busy" ? "work" : "default", open: false, phase: "idle", err: "", spot: false };
+  if (ui.st === "busy") {
+    ui.s1.err = "研发 正忙|这个库上有 3 个任务在跑，引擎不接受新建；等它停了再建，或者换一个库。";
+    ui.s2.err = "「研发」正忙（3 个任务在跑），引擎不给新会话发号。换「默认」再试。";
+  }
+  paint();
+}
+
+function create1() {
+  const s = ui.s1;
+  if (s.phase === "creating") return;
+  clearTimers("s1");
+  s.err = "";
+  s.open = false;
+  /* C：不可逆 → 先确认；A/B：一次点击 */
+  if (ui.scheme === "C" && s.phase !== "confirm" && !legacy()) {
+    s.phase = "confirm";
+    paint();
+    return;
+  }
+  s.phase = "creating";
+  paint();
+  const busy = isBusy(s.picked) && !legacy();
+  later(() => {
+    if (busy) {
+      s.phase = "idle";
+      s.err = "409 · 库正忙|「研发」上有 3 个任务在跑，引擎拒绝新建。会话没建出来 —— 库选对了，只是它现在腾不出手。";
+    } else {
+      s.phase = "created";
+      s.open = false;
+    }
+    paint();
+  }, busy ? 620 : 760, "s1");
+}
+
+function open2() {
+  const s = ui.s2;
+  if (s.phase === "creating") return;
+  clearTimers("s2");
+  s.err = "";
+  s.open = false;
+  s.phase = "creating";
+  paint();
+  const busy = isBusy(s.picked) && !legacy();
+  later(() => {
+    if (busy) {
+      s.phase = "idle";
+      s.err = "「研发」正忙（3 个任务在跑），引擎不给新会话发号。换「默认」再试。";
+    } else {
+      s.phase = "done";
+    }
+    paint();
+  }, busy ? 620 : 820, "s2");
+}
+
+document.addEventListener("click", ev => {
+  const el = ev.target.closest("[data-act]");
+  if (!el) {
+    // 点进浮层内部不该关掉它（浮层里的行自己带 data-act）。
+    if (ev.target.closest(".pop,.sheet,.pop-wrap,.dbpick,.menu")) return;
+    if (ui.s1.open || ui.s2.open || ui.s1.plus) {
+      ui.s1.open = false; ui.s2.open = false; ui.s1.plus = false; paint();
+    }
+    return;
+  }
+  const act = el.dataset.act;
+  switch (act) {
+    case "scheme": ui.scheme = el.dataset.v; resetAll(); return;
+    case "state":  ui.st = el.dataset.v; resetAll(); return;
+    case "s1-db":   ui.s1.open = !ui.s1.open; ui.s2.open = false; paint(); return;
+    case "s1-close": ui.s1.open = false; paint(); return;
+    case "s2-db":   ui.s2.open = !ui.s2.open; ui.s1.open = false; paint(); return;
+    case "s2-close": ui.s2.open = false; paint(); return;
+    case "s1-pick":
+      ui.s1.picked = el.dataset.db; ui.s1.open = false; ui.s1.err = ""; ui.s1.note = ""; ui.s1.phase = "idle"; paint(); return;
+    case "s2-pick":
+      ui.s2.picked = el.dataset.db; ui.s2.open = false; ui.s2.err = ""; ui.s2.phase = "idle"; paint(); return;
+    case "s1-fallback":
+    case "s2-fallback":
+      ui.s1.picked = "default"; ui.s1.err = ""; ui.s1.phase = "idle";
+      ui.s2.picked = "default"; ui.s2.err = ""; ui.s2.phase = "idle"; paint(); return;
+    case "plus":      ui.s1.plus = !ui.s1.plus; paint(); return;
+    case "plus-blank":
+      ui.s1.plus = false; ui.s1.spot = true; ui.s1.note = ""; paint();
+      later(() => { ui.s1.spot = false; paint(); }, 1300, "s1"); return;
+    case "plus-preset":
+      ui.s1.plus = false; ui.s1.note = ""; ui.s2.spot = true; paint();
+      document.getElementById("shot2").scrollIntoView({ behavior: "smooth", block: "center" });
+      later(() => { ui.s2.spot = false; paint(); }, 1500, "s2"); return;
+    case "plus-copy":
+      ui.s1.plus = false; ui.s1.note = "「复制设置」沿用被抄的那条会话的设置；库不在可抄之列 —— 复制出来的那条仍要在出生点上选库（那是它自己的出生）";
+      paint(); return;
+    case "s1-other":
+      ui.s1.note = `「${el.dataset.label}」的选法不在这一版 demo 里 —— 这一页只画出生点的库`;
+      paint(); return;
+    case "s1-create": create1(); return;
+    case "s2-open":   open2(); return;
+    case "reset": resetAll(); return;
+    case "noop": return;
+  }
+});
+
+document.addEventListener("keydown", ev => {
+  if (ev.target.tagName === "INPUT" || ev.target.tagName === "TEXTAREA") return;
+  const k = ev.key.toLowerCase();
+  if (k === "1") { ui.scheme = "A"; resetAll(); }
+  else if (k === "2") { ui.scheme = "B"; resetAll(); }
+  else if (k === "3") { ui.scheme = "C"; resetAll(); }
+  else if (k === "s") {
+    ui.st = ui.st === "ok" ? "busy" : ui.st === "busy" ? "legacy" : "ok"; resetAll();
+  }
+  else if (k === "r") resetAll();
+  else if (k === "escape") { ui.s1.open = false; ui.s2.open = false; paint(); }
+});
+
+paint();
+</script>
+</body>
+</html>
