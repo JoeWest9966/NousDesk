@@ -1,0 +1,61 @@
+name: verify
+
+# 分支上的「只验不出包」这条线。`linux.yml` 只在推 main / 打 tag / 手动派发时跑，
+# 分支迭代要等 11–15 分钟的打包；这一条只做编译 + 测试 + clippy，用来在推分支时
+# 拿到编译结果（开发机不跑 cargo，见 `AGENTS.md` 的「编译机」一节）。
+#
+# 打包仍然只有 `linux.yml` 一条真相（`scripts/package-linux.sh`），这里不碰 dist/。
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# 同分支连推：取消还在跑的旧一轮，别两轮同时烧同一份缓存。
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # 与 `linux.yml` 同一套系统依赖：gpui-pre 的 X11/Wayland 后端在**编译期**
+      # 要这些 headers。
+      - name: 装系统依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev wayland-protocols \
+            libxcb1-dev libxcb-xkb-dev libx11-xcb-dev \
+            libfontconfig1-dev libfreetype-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libvulkan-dev \
+            libasound2-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: 缓存 cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+
+      - name: 单测（协议层 + 应用层）
+        # 应用层的测试要两个 md example 先编出来（见 坑.md）。
+        run: |
+          cargo build --examples -p nousdesk
+          cargo test -p nous-engine
+          cargo test -p nousdesk
+
+      - name: clippy（只报告，不挡）
+        # 老文件上有一批历史告警，新的 clippy 版本还会再加；这里只把条数摆出来，
+        # 与 main 基线比条数的规矩在 AGENTS.md（别新增）。
+        continue-on-error: true
+        run: cargo clippy -p nousdesk --all-targets

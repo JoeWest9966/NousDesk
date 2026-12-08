@@ -99,6 +99,26 @@ pub struct CompactionFailureView {
     pub error: Option<String>,
 }
 
+/// 一条**落地过**的压缩（`pi.compaction` entry 的观察记录）。
+///
+/// 引擎没有「压缩历史」查询端点，但摘要 entry 自己带着 `data.reason`、`model[].timestamp`
+/// 与 `head` —— 这三样就是一条历史。Desk 只把**真的落地过**的 entry 记下来（不造演示数据），
+/// 快照窗口滑走之后仍留在内存里（重启就没了，真相在盘上）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionRecord {
+    /// 摘要 entry id。
+    pub entry_id: i64,
+    /// `data.reason`（`manual` / `threshold` / `overflow`）。
+    pub trigger: Trigger,
+    /// 摘要 entry 的 `model[0].timestamp`（epoch ms），引擎没给就是 `None`。
+    pub at: Option<i64>,
+    /// `head`：第一条原样保留的 entry。
+    pub first_kept: Option<i64>,
+}
+
+/// 内存里留几条历史（够看清「最近压过几次」，不是账本）。
+pub const HISTORY_KEEP: usize = 8;
+
 /// 压缩观察的**当前视图**：进行中 + 失败 + 边界。UI 只读这一份。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CompactionView {
@@ -111,6 +131,11 @@ pub struct CompactionView {
     pub last_summary_entry: Option<i64>,
     /// 当前上下文起点与 reset / compaction 边界（引擎已排好，Desk 不重排）。
     pub boundary: Option<ContextBoundary>,
+    /// 当前活动上下文的占用与**生效**阈值（`live.contextUsage`，Nous#186）。
+    /// 缺席 = 窗口未知 / 这一轮还没起过 —— 卡上就不画进度条，不拿 0 冒充。
+    pub usage: Option<nous_engine::ContextUsage>,
+    /// 落地过的压缩（新的在前，最多 [`HISTORY_KEEP`] 条）。只从**真 entry** 记，不造数据。
+    pub history: Vec<CompactionRecord>,
 }
 
 impl CompactionView {
@@ -170,6 +195,7 @@ impl CompactionState {
         live_compactions: &[Compaction],
         failure: Option<&CompactionFailure>,
         boundary: Option<&ContextBoundary>,
+        usage: Option<&nous_engine::ContextUsage>,
         snapshot_entries: &[nous_engine::sse::SnapshotEntry],
     ) {
         // 快照 entries 窗口里的摘要 entry id（新的在前，取最大的）。
@@ -214,7 +240,46 @@ impl CompactionState {
             });
         }
 
+        // 历史：快照 entries 窗口里的每条 `pi.compaction` 都记一条（按 entry id 去重，
+        // 新的在前，最多 HISTORY_KEEP 条）。窗口滑走之后已记下的仍留着。
+        for entry in snapshot_entries
+            .iter()
+            .filter(|entry| entry.kind == "pi.compaction")
+        {
+            let Some(entry_id) = entry.id.as_i64() else {
+                continue;
+            };
+            if self
+                .view
+                .history
+                .iter()
+                .any(|seen| seen.entry_id == entry_id)
+            {
+                continue;
+            }
+            let reason = entry
+                .extra
+                .get("data")
+                .and_then(|data| data.get("reason"))
+                .and_then(|reason| reason.as_str())
+                .unwrap_or_default();
+            let head = entry
+                .extra
+                .get("head")
+                .and_then(|head| head.as_i64().or_else(|| head.as_str()?.parse().ok()));
+            self.view.history.push(CompactionRecord {
+                entry_id,
+                trigger: Trigger::parse(reason),
+                at: entry.timestamp(),
+                first_kept: head,
+            });
+        }
+        self.view.history.sort_by(|a, b| b.entry_id.cmp(&a.entry_id));
+        self.view.history.truncate(HISTORY_KEEP);
+
         self.view.boundary = boundary.cloned();
+        // 占用跟着快照整份换：压完引擎会把它刷小（同一次提交），Desk 不做插值、不做预测。
+        self.view.usage = usage.cloned();
     }
 
     /// 历史加载（`GET /v1/entries` 分页到更老的页）里出现摘要 entry：
@@ -248,6 +313,52 @@ mod tests {
         }
     }
 
+    /// 一条真形状的 `pi.compaction` entry：`data.reason` + `head` + `model[0].timestamp`。
+    fn summary_entry(id: i64, reason: &str, head: i64, at: i64) -> SnapshotEntry {
+        let mut extra = HashMap::new();
+        extra.insert("data".to_string(), serde_json::json!({ "reason": reason }));
+        extra.insert("head".to_string(), serde_json::json!(head));
+        SnapshotEntry {
+            id: serde_json::json!(id),
+            kind: "pi.compaction".into(),
+            model: vec![serde_json::json!({ "role": "user", "timestamp": at })],
+            extra,
+        }
+    }
+
+    #[test]
+    fn 压缩历史从真_entry_归账_快照滑走也留着() {
+        let mut state = CompactionState::new();
+        state.apply_snapshot(
+            &[],
+            None,
+            None,
+            None,
+            &[summary_entry(20, "threshold", 10, 1_700_000_000_000), summary_entry(12, "manual", 5, 1_699_000_000_000)],
+        );
+        let history = state.view().history.clone();
+        assert_eq!(history.len(), 2, "两条真 entry = 两条历史");
+        assert_eq!(history[0].entry_id, 20, "新的在前");
+        assert_eq!(history[0].trigger, Trigger::Threshold);
+        assert_eq!(history[0].first_kept, Some(10));
+        assert_eq!(history[0].at, Some(1_700_000_000_000));
+        assert_eq!(history[1].trigger, Trigger::Manual);
+
+        // 同一份快照重放：不重复记。
+        state.apply_snapshot(
+            &[],
+            None,
+            None,
+            None,
+            &[summary_entry(20, "threshold", 10, 1_700_000_000_000)],
+        );
+        assert_eq!(state.view().history.len(), 2, "按 entry id 去重");
+
+        // 快照窗口滑走（entries 为空）：已记下的仍留着。
+        state.apply_snapshot(&[], None, None, None, &[]);
+        assert_eq!(state.view().history.len(), 2, "历史不跟着快照窗口缩");
+    }
+
     fn compaction(
         task_id: i64,
         trigger: &str,
@@ -276,7 +387,7 @@ mod tests {
     fn 进行中的压缩带触发器与退避() {
         let mut state = CompactionState::new();
         let compactions = vec![compaction(80, "threshold", Some(1))];
-        state.apply_snapshot(&compactions, None, None, &[]);
+        state.apply_snapshot(&compactions, None, None, None, &[]);
         let view = state.view();
         assert!(view.is_running());
         assert_eq!(view.runs.len(), 1);
@@ -299,7 +410,7 @@ mod tests {
             ..Default::default()
         }];
         let mut state = CompactionState::new();
-        state.apply_snapshot(&compactions, None, None, &[]);
+        state.apply_snapshot(&compactions, None, None, None, &[]);
         let run = state.view().blocking_run().expect("阻塞压缩");
         assert!(run.blocking);
         assert_eq!(run.retry.as_ref().unwrap().at, Some(1700000010000));
@@ -315,11 +426,11 @@ mod tests {
         };
         let mut state = CompactionState::new();
         // 没有摘要 entry：失败在。
-        state.apply_snapshot(&[], Some(&failure), None, &[]);
+        state.apply_snapshot(&[], Some(&failure), None, None, &[]);
         assert!(state.view().failure.is_some(), "失败保留");
 
         // 摘要 entry 落地（快照窗口里有 pi.compaction）：失败清掉。
-        state.apply_snapshot(&[], Some(&failure), None, &[entry(20, "pi.compaction")]);
+        state.apply_snapshot(&[], Some(&failure), None, None, &[entry(20, "pi.compaction")]);
         assert!(state.view().failure.is_none(), "摘要产生 → 失败清掉");
         assert_eq!(state.view().last_summary_entry, Some(20));
     }
@@ -334,12 +445,12 @@ mod tests {
         };
         let mut state = CompactionState::new();
         // 摘要落地。
-        state.apply_snapshot(&[], Some(&failure), None, &[entry(20, "pi.compaction")]);
+        state.apply_snapshot(&[], Some(&failure), None, None, &[entry(20, "pi.compaction")]);
         assert!(state.view().failure.is_none());
 
         // 重放 / 迟到的旧快照还带着 failure：不许翻回来（判据：旧结果
         // 不覆盖新切点）。
-        state.apply_snapshot(&[], Some(&failure), None, &[]);
+        state.apply_snapshot(&[], Some(&failure), None, None, &[]);
         assert!(
             state.view().failure.is_none(),
             "见过摘要之后，failure 只能缺席"
@@ -355,7 +466,7 @@ mod tests {
             ..Default::default()
         };
         let mut state = CompactionState::new();
-        state.apply_snapshot(&[], Some(&failure), None, &[]);
+        state.apply_snapshot(&[], Some(&failure), None, None, &[]);
         assert!(state.view().failure.is_some());
 
         // 摘要在快照窗口之外（更老的页）：历史加载递进来。
@@ -374,13 +485,13 @@ mod tests {
             compaction(81, "overflow", Some(2)),
         ];
         let mut state = CompactionState::new();
-        state.apply_snapshot(&compactions, None, None, &[]);
+        state.apply_snapshot(&compactions, None, None, None, &[]);
         assert_eq!(state.view().runs.len(), 2);
         assert_eq!(state.view().runs[0].trigger, Trigger::Threshold);
         assert_eq!(state.view().runs[1].trigger, Trigger::Overflow);
 
         // 其中一个收场（快照整份替换）：只剩另一个。
-        state.apply_snapshot(&[compaction(81, "overflow", Some(2))], None, None, &[]);
+        state.apply_snapshot(&[compaction(81, "overflow", Some(2))], None, None, None, &[]);
         assert_eq!(state.view().runs.len(), 1);
         assert_eq!(state.view().runs[0].task_id, Some(81));
     }
@@ -399,6 +510,7 @@ mod tests {
             &[compaction(80, "threshold", Some(1))],
             Some(&failure),
             Some(&ContextBoundary::default()),
+            None,
             &[],
         );
         // 模拟重连：新 Live / 新 CompactionState 从这份快照重建。
@@ -407,6 +519,7 @@ mod tests {
             &[compaction(80, "threshold", Some(1))],
             Some(&failure),
             Some(&ContextBoundary::default()),
+            None,
             &[],
         );
         assert!(rebuilt.view().is_running());
@@ -430,7 +543,7 @@ mod tests {
             ..Default::default()
         };
         let mut state = CompactionState::new();
-        state.apply_snapshot(&compactions, Some(&failure), None, &[]);
+        state.apply_snapshot(&compactions, Some(&failure), None, None, &[]);
         assert_eq!(
             state.view().blocking_failure_text().as_deref(),
             Some("阈值压缩失败：context too long")
@@ -444,14 +557,14 @@ mod tests {
             ..Default::default()
         };
         let mut state = CompactionState::new();
-        state.apply_snapshot(&compactions, Some(&failure), None, &[]);
+        state.apply_snapshot(&compactions, Some(&failure), None, None, &[]);
         assert!(state.view().blocking_failure_text().is_none());
     }
 
     #[test]
     fn 没配过就是没有() {
         let mut state = CompactionState::new();
-        state.apply_snapshot(&[], None, None, &[]);
+        state.apply_snapshot(&[], None, None, None, &[]);
         let view = state.view();
         assert!(!view.is_running());
         assert!(view.failure.is_none());

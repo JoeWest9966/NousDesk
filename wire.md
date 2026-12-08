@@ -491,6 +491,21 @@ Desk 对压缩**只观察、不发起、不结算**。三样事实全在快照�
   entry 不可变、压缩**不删 entry**；按 entry id 界的读取在压缩前后不变。
   Desk 把它当**上下文事件**呈现（不是普通 assistant 回答）。
 
+- **`live.contextUsage`**（对象，缺席 = 窗口未知 / 这一轮还没起过；Nous#186 加法键）：
+  **当前活动上下文**的规模与生效阈值 ——
+  `{ usedTokens, windowTokens, reserveTokens, keepRecentTokens, thresholdTokens,
+  backgroundTokens, backgroundThresholdTokens, remainingTokens, enabled, model, at }`。
+
+  - Desk 的用量条 / 「还差 Xk」/ 浮层里的「当前占用」**只读这一份**，不按 entry 的 `usage`
+    自己估：`usedTokens` 与引擎的阈值判定是同一个 `estimate_context`，两边算就会分家
+    （判据 10）。**也不是 `pi.usage`**：那份是只增不减的累计花费账本，压完不回落。
+  - `thresholdTokens = windowTokens - reserveTokens`（阻塞阈值），
+    `backgroundThresholdTokens = thresholdTokens - backgroundTokens`（后台阈值，`backgroundTokens == 0`
+    时等于关闭），`remainingTokens = thresholdTokens - usedTokens`（**可以为负**）。
+  - 写入点只有两处：每轮生成进 `prepare`、压缩摘要落地的那次提交（与「删状态 / 清失败」
+    同一条 delta）。长工具轮中途不刷新；`at` 是最后一次观测时刻。
+  - 缺席时不画条、不编百分比；窗口 0 当作没给。
+
 四条 Desk 侧纪律（判据）：
 
 1. **快照整份替换**：进行中的运行与失败记录跟着快照换；`last_summary_entry`

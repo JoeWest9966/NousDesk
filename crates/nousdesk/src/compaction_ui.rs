@@ -88,19 +88,67 @@ pub fn k(tokens: i64) -> String {
 }
 
 /// 卡上三段字：标题 / 副行 / 右格 / 备注。纯数据，单测钉住。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Lines {
     pub icon: &'static str,
     pub title: String,
     pub sub: String,
     pub right: String,
     pub note: String,
+    /// 用量条 + 「还差多少」（`live.contextUsage`）。`None` = 引擎没给窗口 → 整条不画。
+    pub usage: Option<UsageLine>,
+}
+
+/// 卡上那条用量（demo 方案 20 的 `.ub` + `.num`）。
+///
+/// **数全来自引擎**（`pi.live.contextUsage`）：Desk 不按 entry 的 `usage` 自己估 ——
+/// 那会变成第二套算法，条上的进度和引擎的阈值判定立刻分家（判据 10）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsageLine {
+    /// `96.4k / 183.6k`（已用 / 阻塞阈值）。
+    pub text: String,
+    /// 已用 / 阈值，夹到 `0..=1`（画条用）。
+    pub ratio: f32,
+    /// 已到 / 过了触发点（条用 danger 色）。
+    pub past: bool,
+    /// `还差 87.2k` / `已到点 · 还超 1.2k`。
+    pub note: String,
+}
+
+/// 把引擎的 `live.contextUsage` 折成卡上那三样。
+///
+/// 窗口 <= 0 或整项缺席 → `None`：没有分母就不画条、不写百分比（跟引擎「窗口未知时
+/// 不写 contextUsage」是同一条规矩的两端）。
+pub fn usage_line(usage: Option<&nous_engine::ContextUsage>) -> Option<UsageLine> {
+    let usage = usage?;
+    if usage.window_tokens <= 0 {
+        return None;
+    }
+    let note = if usage.past_threshold() {
+        format!(
+            "已到点 · 还超 {}",
+            k((usage.used_tokens - usage.threshold_tokens).max(0))
+        )
+    } else {
+        format!("还差 {}", k(usage.remaining_tokens.max(0)))
+    };
+    Some(UsageLine {
+        text: format!(
+            "{} / {}",
+            k(usage.used_tokens),
+            k(usage.threshold_tokens)
+        ),
+        ratio: usage.ratio(),
+        past: usage.past_threshold(),
+        note,
+    })
 }
 
 /// 卡怎么说话。只读观察到的状态 + 用户设过的值，不看能力声明
 /// （「引擎没声明自动触发」这句话归设置浮层说 —— 卡上少一句就少一层噪音）。
 pub fn lines(view: &CompactionView, settings: &Option<CompactionSettings>) -> Lines {
     let auto = auto_on(settings);
+    let usage = usage_line(view.usage.as_ref());
     if let Some(run) = view.runs.first() {
         let retry = run.retry.as_ref();
         let note = if let Some(at) = retry.and_then(|r| r.at) {
@@ -129,6 +177,7 @@ pub fn lines(view: &CompactionView, settings: &Option<CompactionSettings>) -> Li
             sub,
             right: run.task_id.map(|id| format!("#{id}")).unwrap_or_default(),
             note,
+            usage,
         };
     }
     if let Some(failure) = &view.failure {
@@ -146,6 +195,7 @@ pub fn lines(view: &CompactionView, settings: &Option<CompactionSettings>) -> Li
             } else {
                 "保留到下一次成功摘要 · 自动已关".to_string()
             },
+            usage,
         };
     }
     if let Some(summary) = view.last_summary_entry {
@@ -163,10 +213,20 @@ pub fn lines(view: &CompactionView, settings: &Option<CompactionSettings>) -> Li
             },
             right: format!("#{summary}"),
             note: "上下文事件，不是回答".to_string(),
+            usage,
         };
     }
-    // 待触发：副行只写**用户设过的值**（引擎默认就不编数字）。
+    // 待触发：副行只写**用户设过的值**（没设过就说「引擎默认」，不编数字）。
+    // 备注优先写「还差多少」—— 引擎给了窗口就有这一句，没给就退回原来那句。
     let sub = knobs_summary(settings);
+    let note = if !auto {
+        "自动已关 · /compact 手动".to_string()
+    } else {
+        usage
+            .as_ref()
+            .map(|usage| usage.note.clone())
+            .unwrap_or_else(|| "引擎判定，Desk 只观察".to_string())
+    };
     Lines {
         icon: if auto { "⟳" } else { "—" },
         title: if auto {
@@ -176,11 +236,8 @@ pub fn lines(view: &CompactionView, settings: &Option<CompactionSettings>) -> Li
         },
         sub,
         right: String::new(),
-        note: if auto {
-            "引擎判定，Desk 只观察".to_string()
-        } else {
-            "自动已关 · /compact 手动".to_string()
-        },
+        note,
+        usage,
     }
 }
 
@@ -313,6 +370,22 @@ pub fn set(settings: &Option<CompactionSettings>, knob: Knob, value: Option<i64>
     next
 }
 
+/// 某一档阈值的**引擎生效值**（`live.contextUsage` 带出来的那份）。
+///
+/// 只用来把「没设过」的那一栏写成「引擎 20k」而不是「引擎默认」：引擎既然已经给了
+/// 生效值，就不该让用户以为「默认」是个没读到的猜数。整项缺席 = `None`（不编）。
+pub fn effective(
+    knob: Knob,
+    usage: Option<&nous_engine::ContextUsage>,
+) -> Option<i64> {
+    let usage = usage?;
+    match knob {
+        Knob::Reserve => Some(usage.reserve_tokens),
+        Knob::KeepRecent => Some(usage.keep_recent_tokens),
+        Knob::Background => Some(usage.background_tokens),
+    }
+}
+
 /// 自动压缩开关：`Some(true/false)` 写死，`None` = 清掉、跟引擎默认。
 pub fn set_enabled(settings: &Option<CompactionSettings>, value: Option<bool>) -> CompactionSettings {
     let mut next = settings.clone().unwrap_or_default();
@@ -355,6 +428,24 @@ pub fn recent(view: &CompactionView) -> Vec<(String, String)> {
     }
     if let Some(start) = view.boundary.as_ref().and_then(|b| b.start_entry_id) {
         out.push(("上下文起点".to_string(), format!("#{start}")));
+    }
+    // 落地过的压缩：只列**真 entry**（引擎没有压缩历史查询，摘要 entry 自带 reason /
+    // timestamp / head，这三样就是一条历史）。最新那条已经由上面「最近摘要」那一行代表，
+    // 这里从第二条起，别念两遍。
+    for record in view.history.iter().filter(|record| {
+        view.last_summary_entry != Some(record.entry_id)
+    }) {
+        out.push((
+            format!("摘要 #{} · {}", record.entry_id, record.trigger.label()),
+            match (record.at, record.first_kept) {
+                (Some(at), Some(head)) => {
+                    format!("{} · 第 {head} 条起原样保留", clock(at))
+                }
+                (Some(at), None) => clock(at),
+                (None, Some(head)) => format!("第 {head} 条起原样保留"),
+                (None, None) => "—".to_string(),
+            },
+        ));
     }
     out
 }
@@ -486,6 +577,39 @@ pub fn card(
                         tone_fg(tone)
                     }))
                     .child(l.sub),
+            )
+        })
+        // 用量条（demo 方案 20 的 `.ub`）：已用 / 阻塞阈值，条宽按引擎给的数夹到 0..1。
+        .when_some(l.usage.clone(), |el, usage| {
+            let fill = (78. * usage.ratio).max(2.);
+            let bar_color = if usage.past {
+                t().p.danger_fg
+            } else if matches!(tone, Tone::Warn) {
+                t().p.warn
+            } else {
+                t().p.accent
+            };
+            el.child(
+                div()
+                    .flex_none()
+                    .w(t().d(78.))
+                    .h(t().d(3.))
+                    .rounded(t().r(999.))
+                    .bg(rgb(t().p.line_soft))
+                    .overflow_hidden()
+                    .child(div().w(t().d(fill)).h_full().bg(rgb(bar_color))),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(typeset(9.))
+                    .font_family("Consolas")
+                    .text_color(rgb(if usage.past {
+                        t().p.danger_fg
+                    } else {
+                        t().p.muted
+                    }))
+                    .child(usage.text),
             )
         })
         .child(div().flex_1())
@@ -622,13 +746,74 @@ pub fn popover(
         ),
     );
 
+    // ①b 引擎算好的占用与阈值（`live.contextUsage`）：一行读数，不画条（条在卡上）。
+    // 没这一项 = 引擎没给窗口（编目没写 contextWindow / 这一轮还没起过），直说。
+    body.push(
+        div()
+            .flex()
+            .flex_col()
+            .gap(t().d(2.))
+            .pt(t().d(6.))
+            .border_t(t().d(1.))
+            .border_color(rgb(t().p.line_soft))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t().d(6.))
+                    .text_size(t().fs(9.))
+                    .text_color(rgb(t().p.faint))
+                    .child("当前占用")
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(t().d(0.))
+                            .child(if auto_declared {
+                                "引擎算的（与阈值判定同一个口径）"
+                            } else {
+                                "引擎算的；自动触发未声明"
+                            }),
+                    ),
+            )
+            .child(match view.usage.as_ref() {
+                Some(usage) if usage.window_tokens > 0 => div()
+                    .text_size(t().fs(9.5))
+                    .font_family("Consolas")
+                    .text_color(rgb(if usage.past_threshold() {
+                        t().p.danger_fg
+                    } else {
+                        t().p.text_2
+                    }))
+                    .child(format!(
+                        "{} / {} · 触发点 {} · {}",
+                        k(usage.used_tokens),
+                        k(usage.window_tokens),
+                        k(usage.threshold_tokens),
+                        usage_line(Some(usage))
+                            .map(|line| line.note)
+                            .unwrap_or_default()
+                    )),
+                _ => div()
+                    .text_size(t().fs(9.5))
+                    .text_color(rgb(t().p.faint))
+                    .child("引擎还没给窗口（编目没写 contextWindow，或这一轮还没起过）——没有分母就不画进度"),
+            })
+            .into_any_element(),
+    );
+
     // ② 三个阈值：−/+ 与预置档。
     for knob in [Knob::Reserve, Knob::KeepRecent, Knob::Background] {
         let value = knob.get(settings);
         let shown = match value {
             Some(0) if knob == Knob::Background => "关".to_string(),
             Some(v) => k(v),
-            None => "引擎默认".to_string(),
+            // 没设过：引擎给了生效值就写它（`live.contextUsage` 是唯一的读面），
+            // 没给才退回「引擎默认」——不把「没读到」说成「真的是默认」。
+            None => match effective(knob, view.usage.as_ref()) {
+                Some(v) if knob == Knob::Background && v == 0 => "引擎 关".to_string(),
+                Some(v) => format!("引擎 {}", k(v)),
+                None => "引擎默认".to_string(),
+            },
         };
         let minus = Rc::clone(&hooks.on_step);
         let plus = Rc::clone(&hooks.on_step);
@@ -772,14 +957,14 @@ pub fn popover(
         }
     }
     body.push(div().flex().flex_col().gap(t().d(3.)).children(hist).into_any_element());
-    // 把「这些数字是从哪儿来的」说清楚：引擎没有读设置的口子（只有 POST :id/config），
-    // 所以这里显示的是 Desk 读到的回包；重启后没读过的会话值只能是「引擎默认」。
-    // 宁可写一行小字，也不让「引擎默认」被当成「引擎里真的是默认」。
+    // 把「这些数字是从哪儿来的」说清楚：设置本身仍只有写端点（`POST :id/config`），
+    // 但**生效值**由 `live.contextUsage` 带出来 —— 所以没设过的项写「引擎 x」是读到的，
+    // 不是猜的；只有连 contextUsage 都没有时才退回「引擎默认」。
     body.push(
         div()
             .text_size(t().fs(9.))
             .text_color(rgb(t().p.faint))
-            .child("会话值没有读端点：这里只显示 Desk 读到的回包；重启后没读过的项写「引擎默认」")
+            .child("会话设置只有写端点：这里显示的是 Desk 读到的回包 + 引擎生效值（live.contextUsage）")
             .into_any_element(),
     );
 
@@ -1063,8 +1248,8 @@ mod tests {
     // 同名 `#[test]` 属性宏带进来，遮蔽 Rust 内置的 `#[test]`（症状是
     // 「recursion limit reached while expanding #[test]」，跟 `slash.rs` 那条同因）。
     use super::{
-        KEEP_STEP, Knob, RESERVE_BASE, RESERVE_STEP, Tone, auto_on, k, knobs_summary, lines, recent,
-        set, set_enabled, status_line, step, tone,
+        KEEP_STEP, Knob, RESERVE_BASE, RESERVE_STEP, Tone, auto_on, effective, k, knobs_summary,
+        lines, recent, set, set_enabled, status_line, step, tone,
     };
     use crate::compaction_state::{
         CompactionFailureView, CompactionRetry, CompactionRun, CompactionView, Trigger,
@@ -1245,6 +1430,34 @@ mod tests {
     }
 
     #[test]
+    fn 压缩历史只列落地过的_entry() {
+        use crate::compaction_state::CompactionRecord;
+        let mut v = view();
+        // 一条更早的、真的落地过的摘要：带触发器与时刻。
+        v.history = vec![
+            CompactionRecord {
+                entry_id: 20,
+                trigger: Trigger::Threshold,
+                at: Some(1_700_000_000_000),
+                first_kept: Some(10),
+            },
+            CompactionRecord {
+                entry_id: 12,
+                trigger: Trigger::Manual,
+                at: None,
+                first_kept: None,
+            },
+        ];
+        v.last_summary_entry = Some(20);
+        let rows = recent(&v);
+        // 最新那条由「最近摘要」代表，历史从第二条起 —— 不念两遍。
+        assert_eq!(rows.len(), 2, "最近摘要 + 一条历史：{rows:?}");
+        assert!(rows[0].0.contains("#20"));
+        assert!(rows[1].0.contains("#12") && rows[1].0.contains("手动"), "{rows:?}");
+        assert_eq!(rows[1].1, "—", "引擎没给时刻就不编一个");
+    }
+
+    #[test]
     fn 状态行是一行_不换行() {
         let mut v = view();
         v.runs = vec![run(Trigger::Threshold, true)];
@@ -1254,6 +1467,63 @@ mod tests {
         assert!(line.contains("阈值 #80 attempt 1 blocking"));
         assert!(line.contains("失败 无"));
         assert!(!line.contains("引擎默认 · 引擎默认"), "别把默认值念两遍");
+    }
+
+    fn usage(used: i64) -> nous_engine::ContextUsage {
+        let threshold = 200_000 - 16_384;
+        nous_engine::ContextUsage {
+            used_tokens: used,
+            window_tokens: 200_000,
+            reserve_tokens: 16_384,
+            keep_recent_tokens: 20_000,
+            threshold_tokens: threshold,
+            background_tokens: 32_768,
+            background_threshold_tokens: threshold - 32_768,
+            remaining_tokens: threshold - used,
+            enabled: true,
+            model: "fake/m".into(),
+            at: 1,
+        }
+    }
+
+    #[test]
+    fn 用量条只读引擎给的数() {
+        // 引擎没给窗口（`live.contextUsage` 缺席）：整条不画，也不编 0%。
+        let mut v = view();
+        assert!(lines(&v, &None).usage.is_none(), "没窗口就不画条");
+        assert!(!lines(&v, &None).note.contains("还差"), "没分母就不写「还差」");
+
+        v.usage = Some(usage(96_400));
+        let l = lines(&v, &None);
+        let line = l.usage.clone().expect("有窗口就有条");
+        assert_eq!(line.text, "96.4k / 183.6k", "已用 / 阻塞阈值");
+        assert_eq!(line.note, "还差 87.2k");
+        assert!(!line.past);
+        assert!((line.ratio - 96_400. / 183_616.).abs() < 1e-6);
+        assert_eq!(l.note, "还差 87.2k", "待触发时备注就写还差多少");
+
+        // 越线：remaining 为负，说「还超」而不是负数。
+        v.usage = Some(usage(190_000));
+        let line = lines(&v, &None).usage.unwrap();
+        assert!(line.past, "过阈值就是过阈值");
+        assert_eq!(line.note, "已到点 · 还超 6.4k");
+        assert_eq!(line.ratio, 1.0, "条夹到满格，不画到框外");
+
+        // 生效值：没设过的项也读得到（不再一律「引擎默认」）。
+        let u = v.usage.as_ref();
+        assert_eq!(effective(Knob::Reserve, u), Some(16_384));
+        assert_eq!(effective(Knob::KeepRecent, u), Some(20_000));
+        assert_eq!(effective(Knob::Background, u), Some(32_768));
+        assert_eq!(effective(Knob::Reserve, None), None);
+    }
+
+    #[test]
+    fn 窗口为0等同于没给() {
+        let mut v = view();
+        let mut zero = usage(1_000);
+        zero.window_tokens = 0;
+        v.usage = Some(zero);
+        assert!(lines(&v, &None).usage.is_none(), "窗口 0 不是窗口");
     }
 
     #[test]
