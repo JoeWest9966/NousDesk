@@ -1029,6 +1029,37 @@ impl std::fmt::Display for ReadOutcome {
     }
 }
 
+/// 库清单 → 选择器行（Desk#104）。纯函数：旧引擎 / 没拉到只回落 `default`，
+/// 显示名和 busy 都照引擎给的那一份，不在客户端另算。
+pub(crate) fn database_rows_from(
+    list: Option<&nous_engine::types::DatabasesList>,
+) -> Vec<(String, String, bool)> {
+    let mut rows: Vec<(String, String, bool)> = list
+        .map(|list| {
+            list.databases
+                .iter()
+                .map(|row| (row.id.clone(), row.display_name.clone(), row.busy))
+                .collect()
+        })
+        .unwrap_or_default();
+    if rows.is_empty() {
+        rows.push((
+            crate::local_store::DEFAULT_DB.to_string(),
+            "默认".to_string(),
+            false,
+        ));
+    }
+    rows
+}
+
+/// 库 id → 显示名；找不到退回 id 本身（不编名字）。
+pub(crate) fn database_label_from(rows: &[(String, String, bool)], id: &str) -> String {
+    rows.iter()
+        .find(|(row_id, _, _)| row_id == id)
+        .map(|(_, name, _)| name.clone())
+        .unwrap_or_else(|| id.to_string())
+}
+
 /// 库选择器要改哪一处「下一次出生用哪个库」。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DbPickTarget {
@@ -2303,33 +2334,12 @@ impl Desktop {
     /// 库清单（Desk#104）：有列表用列表；没拉到 / 旧引擎只回落 `default`。
     /// 显示名与 busy 都照引擎给的那一份，不在客户端另算。
     pub(crate) fn database_rows(&self) -> Vec<(String, String, bool)> {
-        let mut rows: Vec<(String, String, bool)> = self
-            .databases
-            .as_ref()
-            .map(|list| {
-                list.databases
-                    .iter()
-                    .map(|row| (row.id.clone(), row.display_name.clone(), row.busy))
-                    .collect()
-            })
-            .unwrap_or_default();
-        if rows.is_empty() {
-            rows.push((
-                crate::local_store::DEFAULT_DB.to_string(),
-                "默认".to_string(),
-                false,
-            ));
-        }
-        rows
+        database_rows_from(self.databases.as_ref())
     }
 
     /// 当前选中库的显示名（找不到就退回 id）。
     pub(crate) fn database_label(&self, id: &str) -> String {
-        self.database_rows()
-            .into_iter()
-            .find(|(row_id, _, _)| row_id == id)
-            .map(|(_, name, _)| name)
-            .unwrap_or_else(|| id.to_string())
+        database_label_from(&self.database_rows(), id)
     }
 
     /// 「库 · 默认 ▾」这一颗。点击弹库清单；选完只改**下一次出生**的目标库。
@@ -14027,10 +14037,6 @@ async fn load_engine(
     let caps = engine.capabilities().await.ok();
     // 库清单（Desk#104）：全局件；旧引擎 404 → `None`，选择器据此灰掉。
     let databases = engine.databases().await.ok();
-    log::info!(
-        "库清单：{}",
-        databases.as_ref().map(|d| d.databases.len()).unwrap_or(0)
-    );
     // Desk#14：运行时路由对齐只是提示，拿不到 / 解析失败都不拦连接。
     let (route_count, route_drift) = match engine.routes().await {
         Ok(snapshot) => {
@@ -14906,6 +14912,7 @@ mod tests {
     use super::{
         Bar, ListIndex, NAV_COLUMN_MIN_W, NoticeKind, NoticeState, Recent, VerifyHook,
         active_sessions, apply_default_receipt, boundary_notice, brief_of, bumped_sessions,
+        database_label_from, database_rows_from,
         busy_is_fresh, busy_now, delivery_opens,
         entry_at_child, error_notice, nav_child_index, nav_column_shown, nav_expand_shown,
         nearest_visible, next_selection_after_archive, order_ids, short_cwd, short_model,
@@ -14915,6 +14922,41 @@ mod tests {
     use nous_engine::types::{ArchiveTombstone, Entry, Session, Unread, UnreadState};
     use serde_json::json;
     use std::collections::HashMap;
+
+
+    /// Desk#104：库清单 → 选择器的三种输入。
+    /// - 新引擎：逐行照抄（id / 显示名 / 忙），顺序就是引擎给的顺序；
+    /// - 旧引擎 / 没拉到：只回落 `default`，不编造别的库；
+    /// - 名字找不到：退回 id（不拿「未知」糊过去）。
+    #[test]
+    fn database_rows_follow_the_engine_list_and_fall_back_to_default() {
+        let list: nous_engine::types::DatabasesList = serde_json::from_value(json!({
+            "databases": [
+                {"id":"default","displayName":"默认"},
+                {"id":"work","displayName":"研发","busy":true}
+            ]
+        }))
+        .expect("库清单要能解析");
+        let rows = database_rows_from(Some(&list));
+        assert_eq!(
+            rows,
+            vec![
+                ("default".to_string(), "默认".to_string(), false),
+                ("work".to_string(), "研发".to_string(), true)
+            ]
+        );
+        assert_eq!(database_label_from(&rows, "work"), "研发");
+        assert_eq!(database_label_from(&rows, "gone"), "gone");
+
+        let only_default = database_rows_from(None);
+        assert_eq!(
+            only_default,
+            vec![("default".to_string(), "默认".to_string(), false)]
+        );
+        let empty: nous_engine::types::DatabasesList =
+            serde_json::from_value(json!({"databases": []})).unwrap();
+        assert_eq!(database_rows_from(Some(&empty)), only_default);
+    }
 
     /// 五个 `NOUS_DESKTOP_OPEN=triggers-*` 值 → 五个钩子；别的值（含不设）→ `None`。
     /// 收敛成枚举后这一处解析就是唯一的分发入口（以前是五个 `==` 各写一遍）。
