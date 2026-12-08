@@ -2403,13 +2403,17 @@ impl Desktop {
                 .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
                 .into_any_element()
         } else {
+            let (ow, oh) = match target {
+                DbPickTarget::Board => (px((130. * scale).max(120.)), px(30. * scale)),
+                DbPickTarget::Template => (t().d(150.), t().d(28.)),
+            };
             let overlay = Button::new(id)
                 .label("")
                 .absolute()
                 .left(px(0.))
                 .top(px(0.))
-                .w_full()
-                .h_full()
+                .w(ow)
+                .h(oh)
                 .bg(rgb(t().p.transparent))
                 .text_color(rgb(t().p.transparent))
                 .border_0()
