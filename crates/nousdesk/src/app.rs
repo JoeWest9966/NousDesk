@@ -1061,7 +1061,7 @@ pub(crate) fn database_label_from(rows: &[(String, String, bool)], id: &str) -> 
 }
 
 /// 库选择器要改哪一处「下一次出生用哪个库」。
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum DbPickTarget {
     /// New Manual 盘面（`NewChat.db`）。
     Board,
