@@ -100,11 +100,25 @@ pub const DEAD_PATHS: &[DeadPath] = &[
     DeadPath::removed("GET", "api/health"),
 ];
 
+/// Desk#107 / Nous#177：库清单四门的**端点**（列 / 建 / 改名 / 删）。
+///
+/// 只写一次：`ENGINE_ROUTES` 与 `capability.rs` 的 `Feature::probe_path()` 都从这里取。
+/// 引擎报的模块是 `Data_Databases`。库维度（`/v1/databases/{db}/<原路径>`）**不**列
+/// 在这里 —— 那是原路径的另一种写法，由 `feature_for_path` 摘掉 `<db>` 后归回原功能面。
+pub const DATABASES_LIST: (&str, &str) = ("GET", "v1/databases");
+pub const DATABASES_CREATE: (&str, &str) = ("POST", "v1/databases");
+pub const DATABASES_RENAME: (&str, &str) = ("PATCH", "v1/databases/{db}");
+pub const DATABASES_DELETE: (&str, &str) = ("DELETE", "v1/databases/{db}");
+
 /// 引擎 `meta::ROUTES` 里已被客户端认识的路由（含 #12 的 3 条 stats、
 /// `presets` 新契约模板）。Desk#14 后这张表与 `DEAD_PATHS` 一起是
 /// `capability.rs` 的唯一路径来源；与夹具逐条核对。
 /// 路由模板统一写 `{id}` / `{section}` 形态，与 capabilities 的 endpoints 一致。
 pub const ENGINE_ROUTES: &[(&str, &str)] = &[
+    DATABASES_LIST,
+    DATABASES_CREATE,
+    DATABASES_RENAME,
+    DATABASES_DELETE,
     ("GET", "v1/plugins/{name}/readme"),
     // 内核 `About_Modules`（旧名 `AboutME_ModuleRelationshipNetwork`，Nous#99 改名）：
     // 模块级依赖图（Desk 插件页「关系」）。

@@ -406,6 +406,9 @@ impl Desktop {
             Some(Gate::Disabled { code, reason }) => {
                 Some(crate::capability::disabled_text(code, &reason.message))
             }
+            Some(Gate::DisabledText { code, message }) => {
+                Some(crate::capability::disabled_text(code, &message))
+            }
             Some(Gate::Unknown) | None => Some(crate::capability::disabled_text(
                 nous_engine::ReasonCode::Unknown,
                 "服务端未声明 triggers",

@@ -1459,7 +1459,8 @@ impl Desktop {
                     c.gate,
                     match crate::capability::gate_feature(caps, feature) {
                         crate::capability::Gate::Enabled => "③ Enabled".to_string(),
-                        crate::capability::Gate::Disabled { .. } => "③ Disabled".to_string(),
+                        crate::capability::Gate::Disabled { .. }
+                        | crate::capability::Gate::DisabledText { .. } => "③ Disabled".to_string(),
                         crate::capability::Gate::Unknown => "③ Unknown（16 行里没有）".to_string(),
                     },
                 ));
@@ -2120,6 +2121,9 @@ impl Desktop {
                 crate::capability::Gate::Enabled => None,
                 crate::capability::Gate::Disabled { code, reason } => {
                     Some(crate::capability::disabled_text(code, &reason.message))
+                }
+                crate::capability::Gate::DisabledText { code, message } => {
+                    Some(crate::capability::disabled_text(code, &message))
                 }
                 crate::capability::Gate::Unknown => Some(crate::capability::disabled_text(
                     nous_engine::ReasonCode::Unknown,

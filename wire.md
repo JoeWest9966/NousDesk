@@ -1142,6 +1142,40 @@ GET  …/upstream/diff?name=&from=&to=  两个版本之间的文件级增删改�
 
 ---
 
+## 多库（`capabilities.databases`，Nous#177 / Desk#107）
+
+顶层多一格 `databases`（**加法键**，老客户端忽略它）。列库 / 建库 / 改名 / 删库
+**各自一个 gate**，形状 `{"enabled": bool, "reason": string?}`：开着不带 `reason`，
+关着带一句人话。
+
+```json
+"databases": {
+  "list":   { "enabled": true },
+  "create": { "enabled": true },
+  "rename": { "enabled": false, "reason": "库改名要等它静下来" },
+  "delete": { "enabled": true }
+}
+```
+
+Desk 侧的消费（`crates/nousdesk/src/capability.rs`）：
+
+| Feature | 读的键 | 探针路径 |
+|---|---|---|
+| `DatabasesList` | `databases.list` | `GET /v1/databases` |
+| `DatabasesCreate` | `databases.create` | `POST /v1/databases` |
+| `DatabasesRename` | `databases.rename` | `PATCH /v1/databases/{db}` |
+| `DatabasesDelete` | `databases.delete` | `DELETE /v1/databases/{db}` |
+
+- 四门**共用一个引擎模块** `Data_Databases`，所以不在 `Feature::ALL` 里（那是一模块一面的表）；
+  模块门先过，再读逐门的 `enabled`。判定只有 `databases_gate` 一处。
+- **不从 404 猜**：老引擎**整块 `databases` 都没有** → 四门全灰，理由逐字
+  「引擎版本不支持多库」（`DATABASES_UNSUPPORTED`）。
+- 库维度（scoped）路径 `/v1/databases/<db>/...` 是原路径的另一种写法：
+  `feature_for_path` 剥掉 `<db>` 后按原路径归属（`…/work/sessions` → `Sessions`），
+  不归库清单四门。
+- 负向（引擎侧，`wire.md` 的 Nous 那份）：库不存在 → `404`；库在清单里但还没打开 → `503`，
+  绝不用空会话 / 空统计冒充。
+
 ## 能力粒度：`capabilities.agent`（Nous#156，Desk#79 承接）
 
 `Sessions` 模块的 `enabled` 只说「装没装」，说不了「能不能 steer」「审批门在哪」

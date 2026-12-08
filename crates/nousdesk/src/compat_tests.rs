@@ -17,8 +17,9 @@
 use nous_engine::Capabilities;
 
 use crate::capability::{
-    CLIENT_CONTRACT, Feature, Gate, agent_gate, agent_gate_reason, attachments_disabled_reason,
-    contract_mismatch, endpoint_disabled_reason, endpoint_enabled, gate, gate_feature,
+    CLIENT_CONTRACT, DATABASES_UNSUPPORTED, Feature, Gate, agent_gate, agent_gate_reason,
+    attachments_disabled_reason, contract_mismatch, databases_disabled_reason, databases_enabled,
+    endpoint_disabled_reason, endpoint_enabled, gate, gate_feature,
 };
 use crate::history;
 use crate::live::Live;
@@ -105,6 +106,9 @@ fn 旧引擎真产物_页面门表就是引擎声明() {
             Gate::Disabled { code, reason } => {
                 panic!("0.1.45 没有关掉的模块，{feature:?} 却是 {code:?}：{}", reason.message)
             }
+            Gate::DisabledText { code, message } => {
+                panic!("0.1.45 没有关掉的模块，{feature:?} 却是 {code:?}：{message}")
+            }
         }
     }
     assert_eq!(
@@ -125,6 +129,42 @@ fn 旧引擎真产物_页面门表就是引擎声明() {
         "0.1.45 声明了的十一页必须亮"
     );
     assert_eq!(grey, vec![Feature::Selection], "0.1.45 没有 selection 模块");
+}
+
+/// `#107`：旧引擎真产物（0.1.45）**没有** `capabilities.databases` 键 —— 库清单四门
+/// 全灰 + 理由**逐字**「引擎版本不支持多库」。**不许从 `/v1/databases` 的 404 猜**：
+/// 这份夹具里连那条路由都没有，猜出来的「能用」就是按钮亮着、点下去 404。
+#[test]
+fn 旧引擎真产物_多库四门全灰且理由逐字() {
+    let caps = old_caps();
+    assert!(
+        caps.databases().is_none(),
+        "0.1.45 的 capabilities 里没有 databases 键（能力位缺失）"
+    );
+    for feature in Feature::DATABASES {
+        assert_eq!(
+            gate_feature(&caps, *feature),
+            Gate::Unknown,
+            "{feature:?} 在旧引擎上必须灰"
+        );
+        assert!(
+            !databases_enabled(&caps, *feature),
+            "{feature:?} 的可用性必须与分派同一个结论"
+        );
+        assert_eq!(
+            databases_disabled_reason(Some(&caps), *feature).as_deref(),
+            Some(DATABASES_UNSUPPORTED),
+            "{feature:?} 的理由必须逐字是那一句"
+        );
+        // 按路径判的出口（端点 / 死路径）说同一句话。
+        let (method, path) = feature.probe_path();
+        assert_eq!(
+            endpoint_disabled_reason(&caps, method, path).as_deref(),
+            Some(DATABASES_UNSUPPORTED),
+            "{method} {path} 的灰理由不该换个说法"
+        );
+    }
+    assert_eq!(DATABASES_UNSUPPORTED, "引擎版本不支持多库");
 }
 
 /// 端点级：引擎声明了的照常可用；**没声明的必须给理由，不靠 404 猜**。
