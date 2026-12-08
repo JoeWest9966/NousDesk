@@ -578,7 +578,7 @@ mod write_tests {
         assert_eq!(parse_category("写作/长文"), vec!["写作/长文"]);
         assert_eq!(parse_category("  工程  "), vec!["工程"]);
         assert_eq!(parse_category(""), Vec::<String>::new());
-        assert_eq!(parse_category(" , ， "), vec![" , ， "]);
+        assert_eq!(parse_category(" , ， "), vec![", ，"], "整串是一个类别（trim 掉首尾空白）");
     }
 
     #[test]
