@@ -11,6 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::ContextMenuExt as _;
@@ -2347,13 +2348,13 @@ impl Desktop {
 
         let style = match target {
             DbPickTarget::Board => ButtonCustomVariant::new(cx)
-                .color(rgb(crate::board_art::solid()))
-                .foreground(rgb(crate::board_art::bg()))
-                .hover(rgb(crate::board_art::solid()).opacity(0.92)),
+                .color(rgb(crate::board_art::solid()).into())
+                .foreground(rgb(crate::board_art::bg()).into())
+                .hover(rgb(crate::board_art::solid()).opacity(0.92).into()),
             DbPickTarget::Template => ButtonCustomVariant::new(cx)
-                .color(rgb(t().p.panel))
-                .foreground(rgb(t().p.text_2))
-                .hover(rgb(t().p.hover)),
+                .color(rgb(t().p.panel).into())
+                .foreground(rgb(t().p.text_2).into())
+                .hover(rgb(t().p.hover).into()),
         };
         let button = match target {
             DbPickTarget::Board => Button::new(id)
