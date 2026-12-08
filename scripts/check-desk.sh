@@ -58,28 +58,28 @@ printf '%s\n' '{"v":1,"categories":["研究","写作","写作/周报","写作/�
 # 扩展页的三份数据要有东西可断言：临时源码根里放两条 —— 一条合法原生清单、
 # 一条 TS 时代（`index.js` + 字符串 sections）的老清单。没有种子，`kind` 一栏
 # 永远空着，`ext.items.kind.*` 两条断言就会变成「空也能过」。
-mkdir -p "$WORK/extend/native-one" "$WORK/extend/old-js"
+mkdir -p "$WORK/library/Extension/native-one" "$WORK/library/Extension/old-js"
 printf '%s\n' '{"name":"native-one","version":"0.1.0","protocol":1,"file":"native-one","entry":"native-one","sections":[{"key":"a","tag":"a"}],"summary":"探针种的原生扩展","category":"工具"}' \
-  > "$WORK/extend/native-one/nous.json"
+  > "$WORK/library/Extension/native-one/nous.json"
 printf '%s\n' '{"name":"old-js","version":"0.1.0","file":"index.js","entry":"default","sections":["preamble"]}' \
-  > "$WORK/extend/old-js/nous.json"
+  > "$WORK/library/Extension/old-js/nous.json"
 
 # 底部仓片（Desk#23）的三条判据要有真数据：把 extend 做成一个 git 仓 ——
 # 分支 `feat/probe`（非 main）、**不加 remote**、脏。再放 2 处内容改动
 # （dirty-a / dirty-b）+ 2 个仓级文件（artifacts/、deleted-extensions.json），
 # 后两个必须被 `pending_unit_count` 排除，所以「处」= 2。
-git -C "$WORK/extend" init -q
-git -C "$WORK/extend" config user.email probe@nous.local
-git -C "$WORK/extend" config user.name probe
-git -C "$WORK/extend" config commit.gpgsign false
-git -C "$WORK/extend" add -A
-git -C "$WORK/extend" commit -qm seed
-git -C "$WORK/extend" checkout -q -b feat/probe
-mkdir -p "$WORK/extend/dirty-a" "$WORK/extend/dirty-b" "$WORK/extend/artifacts"
-printf 'x\n' > "$WORK/extend/dirty-a/index.js"
-printf 'x\n' > "$WORK/extend/dirty-b/index.js"
-printf 'x\n' > "$WORK/extend/artifacts/keep.txt"
-printf '%s\n' '[]' > "$WORK/extend/deleted-extensions.json"
+git -C "$WORK/library/Extension" init -q
+git -C "$WORK/library/Extension" config user.email probe@nous.local
+git -C "$WORK/library/Extension" config user.name probe
+git -C "$WORK/library/Extension" config commit.gpgsign false
+git -C "$WORK/library/Extension" add -A
+git -C "$WORK/library/Extension" commit -qm seed
+git -C "$WORK/library/Extension" checkout -q -b feat/probe
+mkdir -p "$WORK/library/Extension/dirty-a" "$WORK/library/Extension/dirty-b" "$WORK/library/Extension/artifacts"
+printf 'x\n' > "$WORK/library/Extension/dirty-a/index.js"
+printf 'x\n' > "$WORK/library/Extension/dirty-b/index.js"
+printf 'x\n' > "$WORK/library/Extension/artifacts/keep.txt"
+printf '%s\n' '[]' > "$WORK/library/Extension/deleted-extensions.json"
 
 # 元素库判据：删除必须**真的从私库盘上消失**。种子是一个临时 git 私库 ——
 # 引擎写一次提交一次，仓不在或没配 user 就会 500，所以这里把 user 也配好。
@@ -100,7 +100,7 @@ git -C "$WORK/elements" commit -qm seed
 # 端口 0 由内核选；绑定行是 stdout 唯一一行，脚本靠它拿真实地址。
 HOME="$WORK/home" NOUS_PROVIDER=faux NOUS_LISTEN=127.0.0.1:0 \
   NOUS_PRESETS="$WORK/presets" NOUS_DB="$WORK/nous.db" NOUS_PLUGINS_DB="$WORK/nous-plugins.db" \
-  NOUS_EXTEND="$WORK/extend" NOUS_ELEMENTS="$WORK/elements" NOUS_DOCS_DIR="$DOCS_DIR" \
+  NOUS_LIBRARY="$WORK/library" NOUS_ELEMENTS="$WORK/elements" NOUS_DOCS_DIR="$DOCS_DIR" \
   "$NOUS_BIN" > "$WORK/server.out" 2> "$WORK/server.err" &
 SERVER_PID=$!
 
@@ -286,7 +286,7 @@ printf '%s\n' "$TOKEN" > "$RESET_WORK/home/.config/nous/token"
 chmod 600 "$RESET_WORK/home/.config/nous/token"
 HOME="$RESET_WORK/home" NOUS_PROVIDER=faux NOUS_FAUX_SCENARIO=reset-handoff NOUS_LISTEN=127.0.0.1:0 \
   NOUS_PRESETS="$WORK/presets" NOUS_DB="$RESET_WORK/nous.db" NOUS_PLUGINS_DB="$RESET_WORK/nous-plugins.db" \
-  NOUS_EXTEND="$WORK/extend" NOUS_ELEMENTS="$WORK/elements" \
+  NOUS_LIBRARY="$WORK/library" NOUS_ELEMENTS="$WORK/elements" \
   "$NOUS_BIN" > "$RESET_WORK/server.out" 2> "$RESET_WORK/server.err" &
 RESET_SERVER_PID=$!
 RESET_ADDR=""
@@ -333,7 +333,7 @@ printf '%s\n' "$TOKEN" > "$RESYNC_WORK/home/.config/nous/token"
 chmod 600 "$RESYNC_WORK/home/.config/nous/token"
 HOME="$RESYNC_WORK/home" NOUS_PROVIDER=faux NOUS_FAUX_SCENARIO=slow-stream NOUS_LISTEN=127.0.0.1:0 \
   NOUS_PRESETS="$WORK/presets" NOUS_DB="$RESYNC_WORK/nous.db" NOUS_PLUGINS_DB="$RESYNC_WORK/nous-plugins.db" \
-  NOUS_EXTEND="$WORK/extend" NOUS_ELEMENTS="$WORK/elements" \
+  NOUS_LIBRARY="$WORK/library" NOUS_ELEMENTS="$WORK/elements" \
   "$NOUS_BIN" > "$RESYNC_WORK/server.out" 2> "$RESYNC_WORK/server.err" &
 RESYNC_SERVER_PID=$!
 RESYNC_ADDR=""
@@ -377,7 +377,7 @@ printf '%s\n' "$TOKEN" > "$TOOLS_WORK/home/.config/nous/token"
 chmod 600 "$TOOLS_WORK/home/.config/nous/token"
 HOME="$TOOLS_WORK/home" NOUS_PROVIDER=faux NOUS_FAUX_SCENARIO=nested NOUS_LISTEN=127.0.0.1:0 \
   NOUS_PRESETS="$WORK/presets" NOUS_DB="$TOOLS_WORK/nous.db" NOUS_PLUGINS_DB="$TOOLS_WORK/nous-plugins.db" \
-  NOUS_EXTEND="$WORK/extend" NOUS_ELEMENTS="$WORK/elements" \
+  NOUS_LIBRARY="$WORK/library" NOUS_ELEMENTS="$WORK/elements" \
   "$NOUS_BIN" > "$TOOLS_WORK/server.out" 2> "$TOOLS_WORK/server.err" &
 TOOLS_SERVER_PID=$!
 TOOLS_ADDR=""
@@ -421,7 +421,7 @@ printf '%s\n' "$TOKEN" > "$APPROVAL_WORK/home/.config/nous/token"
 chmod 600 "$APPROVAL_WORK/home/.config/nous/token"
 HOME="$APPROVAL_WORK/home" NOUS_PROVIDER=faux NOUS_FAUX_SCENARIO=approval NOUS_LISTEN=127.0.0.1:0 \
   NOUS_PRESETS="$WORK/presets" NOUS_DB="$APPROVAL_WORK/nous.db" NOUS_PLUGINS_DB="$APPROVAL_WORK/nous-plugins.db" \
-  NOUS_EXTEND="$WORK/extend" NOUS_ELEMENTS="$WORK/elements" \
+  NOUS_LIBRARY="$WORK/library" NOUS_ELEMENTS="$WORK/elements" \
   "$NOUS_BIN" > "$APPROVAL_WORK/server.out" 2> "$APPROVAL_WORK/server.err" &
 APPROVAL_SERVER_PID=$!
 APPROVAL_ADDR=""
@@ -466,7 +466,7 @@ printf '%s\n' "$TOKEN" > "$HISTORY_WORK/home/.config/nous/token"
 chmod 600 "$HISTORY_WORK/home/.config/nous/token"
 HOME="$HISTORY_WORK/home" NOUS_PROVIDER=faux NOUS_FAUX_SCENARIO=compaction NOUS_LISTEN=127.0.0.1:0 \
   NOUS_PRESETS="$WORK/presets" NOUS_DB="$HISTORY_WORK/nous.db" NOUS_PLUGINS_DB="$HISTORY_WORK/nous-plugins.db" \
-  NOUS_EXTEND="$WORK/extend" NOUS_ELEMENTS="$WORK/elements" \
+  NOUS_LIBRARY="$WORK/library" NOUS_ELEMENTS="$WORK/elements" \
   "$NOUS_BIN" > "$HISTORY_WORK/server.out" 2> "$HISTORY_WORK/server.err" &
 HISTORY_SERVER_PID=$!
 HISTORY_ADDR=""
@@ -525,7 +525,7 @@ chmod 600 "$CHAOS_WORK/home/.config/nous/token"
 start_chaos_engine() {
   HOME="$CHAOS_WORK/home" NOUS_PROVIDER=faux NOUS_LISTEN=127.0.0.1:0 \
     NOUS_PRESETS="$WORK/presets" NOUS_DB="$CHAOS_WORK/nous.db" NOUS_PLUGINS_DB="$CHAOS_WORK/nous-plugins.db" \
-    NOUS_EXTEND="$WORK/extend" NOUS_ELEMENTS="$WORK/elements" \
+    NOUS_LIBRARY="$WORK/library" NOUS_ELEMENTS="$WORK/elements" \
     "$NOUS_BIN" > "$CHAOS_WORK/server.out" 2> "$CHAOS_WORK/server.err" &
   CHAOS_SERVER_PID=$!
   CHAOS_ADDR=""
