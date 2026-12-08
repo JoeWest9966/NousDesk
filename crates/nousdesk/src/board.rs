@@ -1046,6 +1046,13 @@ impl Desktop {
             return true;
         }
 
+        // 库选择浮层开着：Esc 先收它，别的键继续走（选库不占整屏）。
+        if self.newchat.db_menu && key == "escape" {
+            self.newchat.db_menu = false;
+            cx.notify();
+            return true;
+        }
+
         // 弹层开着的时候，盘面的键位全让路（Esc 例外，它归弹层）。
         if self.newchat.sheet.is_some() {
             if key == "escape" {
@@ -2113,7 +2120,6 @@ impl Desktop {
                     ))
             })
             .when(b.db_menu, |el| {
-                let gap = 8.;
                 let w = (260. * m.scale).max(240.);
                 el.child(
                     div()

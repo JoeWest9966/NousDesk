@@ -6123,9 +6123,14 @@ fn preset_pick_row(&self, p: &Preset, cx: &mut Context<Self>) -> AnyElement {
         let db_menu: Option<AnyElement> = self.tpl_db_menu.then(|| {
             div()
                 .absolute()
-                .right(t().d(160.))
-                .top(t().d(84.))
-                .child(self.database_menu(DbPickTarget::Template, cx))
+                .inset_0()
+                .child(
+                    div()
+                        .absolute()
+                        .right(t().d(160.))
+                        .top(t().d(84.))
+                        .child(self.database_menu(DbPickTarget::Template, cx)),
+                )
                 .into_any_element()
         });
         let shell = move |inner: AnyElement| {
