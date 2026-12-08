@@ -129,15 +129,25 @@
     box-shadow:inset 0 0 0 1px rgba(0,0,0,.08);
   }
   .swatch.on{border-color:var(--accent); box-shadow:0 0 0 2px var(--accent-soft)}
-  .layer-row{display:flex; align-items:center; gap:10px}
-  .layer-name{width:64px; flex:none; font-size:11.5px; color:var(--muted); text-align:right}
-  .layer-opts{display:flex; gap:6px; overflow-x:auto; padding:2px}
+  .layer-row{display:flex; align-items:flex-start; gap:12px; padding:6px 0}
+  .layer-name{width:56px; flex:none; font-size:11.5px; color:var(--muted); text-align:right; padding-top:6px}
+  .layer-body{flex:1; min-width:0; display:flex; flex-direction:column; gap:6px}
+  .color-dots{display:flex; gap:6px; align-items:center}
+  .dot{
+    width:16px; height:16px; border-radius:50%; cursor:pointer; border:2px solid transparent;
+    box-shadow:inset 0 0 0 1px rgba(0,0,0,.10); flex:none;
+  }
+  .dot.on{border-color:var(--accent)}
+  .layer-opts{display:flex; gap:5px; overflow-x:auto; padding:1px 1px 3px}
+  .layer-opts::-webkit-scrollbar{height:6px}
+  .layer-opts::-webkit-scrollbar-thumb{background:var(--line); border-radius:3px}
   .opt{
-    width:48px; height:48px; flex:none; border-radius:6px; cursor:pointer; padding:0;
+    width:38px; height:38px; flex:none; border-radius:5px; cursor:pointer; padding:0;
     background:var(--surface); border:1px solid var(--line-soft); position:relative; overflow:hidden;
   }
   .opt img{width:100%; height:100%; display:block}
   .opt.on{border-color:var(--accent); box-shadow:0 0 0 2px var(--accent-soft)}
+  .count{font-size:10.5px; color:var(--faint); font-family:var(--mono); margin-left:2px}
   /* ── 会话行预览 ── */
   .inbox{margin-top:18px}
   .inbox-card{
@@ -175,7 +185,7 @@
     <nav class="rail" id="rail"></nav>
     <main class="pane">
       <h1>头像</h1>
-      <p class="sub">对话、模板、触发器、扩展共用同一套图像集；挑图只写「种子」，不存图片文件。</p>
+      <p class="sub">对话、模板、触发器、扩展共用同一套图像集；挑图只写「种子」，不存图片文件。每一层可以各自一个颜色。</p>
 
       <div class="status" id="status"></div>
 
@@ -199,7 +209,7 @@
             </div>
             <button class="btn" id="copy">复制设计串</button>
           </div>
-          <div class="set-sub">同一个种子 + 同一套 → 永远同一张脸；换套/换色会得到另一张。</div>
+          <div class="set-sub">同一个种子 + 同一套 → 永远同一张脸；换套 / 换某层的颜色会得到另一张。</div>
 
           <div class="inbox">
             <div class="block-label">会话行预览（头像落到列表里的样子）</div>
@@ -226,7 +236,7 @@
 <script>
 const DATA = __DATA__;
 
-/* ───── 皮 ───── */
+/* ───── 左轨：两版顺序 ───── */
 const TAB_LABELS = { connection:"连接", theme:"主题", sound:"声音", avatar:"头像", about:"关于" };
 function renderRail(order){
   const names = order === 'last'
@@ -236,20 +246,22 @@ function renderRail(order){
     `<div class="tab${n==='avatar'?' on':''}">${TAB_LABELS[n]}</div>`).join('');
 }
 
-/* ───── 状态：套/颜色/逐层索引 ───── */
-const state = { mode:'random', set:'set1', color:'blue', picks:{}, seed:'sess-1', round:0 };
+/* ───── 状态 ─────
+   picks 是**逐层**的：
+     colored 套（set1）：{ c: <颜色 id>, i: <该颜色下的形状序号> }
+     其他套：            { i: <该层形状序号> }
+   颜色是层属性，不是整张一个颜色 —— 上游 `set1/<color>/<part>/` 是同一形状换色。 */
+const state = { mode:'random', set:'set1', seed:'sess-1', round:0, picks:[] };
 
 const setOf = id => DATA.sets.find(s => s.id === id);
-const layersOf = () => {
-  const s = setOf(state.set);
-  if (s.colors) {
-    const c = s.colors.find(c => c.id === state.color) || s.colors[0];
-    return c.layers;
-  }
-  return s.layers;
-};
+const layersOf = () => setOf(state.set).layers;
+const isColored = () => !!setOf(state.set).colored;
 
-/* FNV-1a + mulberry32：同一 seed 每次同样的组合（确定性，不进网络） */
+const CSS_COLOR = { blue:'#5a8fd6', brown:'#8a6244', green:'#5aa86a', grey:'#9aa0a6',
+  orange:'#e2913c', pink:'#e78bb0', purple:'#8b7ad0', red:'#d4594f', white:'#e9e9e9', yellow:'#e6c84f' };
+const colorLabel = id => (setOf('set1').colors.find(c => c.id === id) || {label:id}).label;
+
+/* FNV-1a + mulberry32：同一 seed 每次同样组合（确定性，不进网络） */
 function hash32(str){
   let h = 0x811c9dc5;
   for (let i=0;i<str.length;i++){ h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
@@ -265,33 +277,54 @@ function mulberry32(a){
 }
 
 function randomize(){
-  const rng = mulberry32(hash32(`${state.seed}|${state.set}|${state.color}|${state.round}`));
-  const layers = layersOf();
-  state.picks = {};
-  layers.forEach((l, i) => { state.picks[i] = Math.floor(rng() * l.imgs.length); });
+  const rng = mulberry32(hash32(`${state.seed}|${state.set}|${state.round}`));
+  // 随机组合对齐上游 robohash.org：set1 整张同一个配色（上游就是一个 color 目录）；
+  // 逐层自由配色留给「人工挑选」——那才是设计场景。
+  const whole = isColored()
+    ? Object.keys(layersOf()[0].byColor)[Math.floor(rng() * Object.keys(layersOf()[0].byColor).length)]
+    : null;
+  state.picks = layersOf().map(l => {
+    if (l.byColor){
+      const n = l.byColor[whole].length;
+      return { c: whole, i: Math.floor(rng() * n) };
+    }
+    return { i: Math.floor(rng() * l.imgs.length) };
+  });
 }
 
-/* ───── 渲染头像（逐层叠，顺序 = 层数组顺序） ───── */
+/* 某一层当前选中的图片 key */
+function layerKey(layer, pick){
+  if (layer.byColor){
+    const arr = layer.byColor[pick.c] || [];
+    return arr[pick.i % (arr.length || 1)] || (arr[0] ?? '');
+  }
+  return layer.imgs[pick.i % (layer.imgs.length || 1)] || (layer.imgs[0] ?? '');
+}
+
+/* ───── 合成（逐层叠，顺序 = layers 数组顺序 = 上游 `#` 后排序） ───── */
 function paint(target){
   const layers = layersOf();
   target.innerHTML = layers.map((l, i) => {
-    const idx = state.picks[i] ?? 0;
-    return `<img class="layer" src="${DATA.imgs[l.imgs[idx]]}" alt="">`;
+    const key = layerKey(l, state.picks[i] || {});
+    return `<img class="layer" src="${DATA.imgs[key]}" alt="">`;
   }).join('');
 }
 
 function designString(){
   const layers = layersOf();
-  const head = state.set === 'set1' ? `set1/${state.color}` : state.set;
-  const picks = layers.map((l, i) => `${l.label}:${state.picks[i] ?? 0}`).join(' ');
-  return `${head} ${picks}`;
+  const head = state.set;
+  const parts = layers.map((l, i) => {
+    const p = state.picks[i] || {};
+    return l.byColor ? `${l.label}:${p.c}#${p.i}` : `${l.label}:${p.i}`;
+  });
+  return `${head} ${parts.join(' ')}`;
 }
 
 function renderMeta(){
   const s = setOf(state.set);
-  document.getElementById('setTitle').textContent =
-    s.title + (s.colors ? ` · ${s.colors.find(c=>c.id===state.color)?.label || ''}` : '');
-  document.getElementById('setSub').textContent = `${s.author} · ${s.license} · 每层 6 张样例（正式版为完整图层）`;
+  document.getElementById('setTitle').textContent = s.title;
+  const colorDesc = s.colored ? ` · ${Object.keys(s.layers[0].byColor).length} 个配色逐层可选` : '';
+  document.getElementById('setSub').textContent = `${s.author} · ${s.license}${colorDesc} · 图层全量（与上游一致）`;
   document.getElementById('design').textContent = designString();
 }
 
@@ -305,43 +338,48 @@ function renderPicker(){
     DATA.sets.map(x => `<button class="pill${x.id===state.set?' on':''}" data-set="${x.id}">${x.title}</button>`).join('') +
     `</div></div>`);
 
-  if (s.colors){
-    const swatches = s.colors.map(c =>
-      `<button class="swatch${c.id===state.color?' on':''}" data-color="${c.id}" title="${c.label}"
-        style="background:${CSS_COLOR[c.id]||'#ccc'}"></button>`).join('');
-    parts.push(`<div><div class="block-label">颜色（只有 set1 分颜色）</div><div class="colors">${swatches}</div></div>`);
-  }
-
   if (state.mode === 'pick'){
     const rows = layers.map((l, i) => {
+      const p = state.picks[i] || {};
+      if (l.byColor){
+        const ids = Object.keys(l.byColor);
+        const dots = ids.map(c =>
+          `<button class="dot${p.c===c?' on':''}" data-layer="${i}" data-color="${c}" title="${colorLabel(c)}"
+             style="background:${CSS_COLOR[c]||'#ccc'}"></button>`).join('');
+        const arr = l.byColor[p.c] || [];
+        const opts = arr.map((key, j) =>
+          `<button class="opt${p.i===j?' on':''}" data-layer="${i}" data-idx="${j}"><img src="${DATA.imgs[key]}" alt=""></button>`).join('');
+        return `<div class="layer-row"><div class="layer-name">${l.label}</div>
+          <div class="layer-body"><div class="color-dots">${dots}<span class="count">${arr.length} 个形状</span></div>
+          <div class="layer-opts">${opts}</div></div></div>`;
+      }
       const opts = l.imgs.map((key, j) =>
-        `<button class="opt${ (state.picks[i]??0)===j ?' on':''}" data-layer="${i}" data-idx="${j}"><img src="${DATA.imgs[key]}" alt=""></button>`).join('');
-      return `<div class="layer-row"><div class="layer-name">${l.label}</div><div class="layer-opts">${opts}</div></div>`;
+        `<button class="opt${p.i===j?' on':''}" data-layer="${i}" data-idx="${j}"><img src="${DATA.imgs[key]}" alt=""></button>`).join('');
+      return `<div class="layer-row"><div class="layer-name">${l.label}</div>
+        <div class="layer-body"><div class="layer-opts">${opts}<span class="count">共 ${l.imgs.length} 张</span></div></div></div>`;
     }).join('');
-    parts.push(`<div><div class="block-label">逐层挑选（贴图顺序 = 数组顺序，上层压下层）</div>${rows}</div>`);
+    parts.push(`<div><div class="block-label">逐层挑选（贴图顺序 = 数组顺序，上层压下层；每层可各选颜色）</div>${rows}</div>`);
   } else {
-    parts.push(`<div class="block-label">随机组合：按种子挑；点「换一张」换一批。</div>`);
+    parts.push(`<div class="block-label">随机组合：每层各自随机颜色与形状；点「换一张」换一批。</div>`);
   }
 
   const picker = document.getElementById('picker');
   picker.innerHTML = parts.join('');
 
   picker.querySelectorAll('[data-set]').forEach(b => b.onclick = () => {
-    state.set = b.dataset.set;
-    if (setOf(state.set).colors) state.color = setOf(state.set).colors[0].id;
-    randomize(); renderAll();
+    state.set = b.dataset.set; randomize(); renderAll();
   });
   picker.querySelectorAll('[data-color]').forEach(b => b.onclick = () => {
-    state.color = b.dataset.color; randomize(); renderAll();
+    const i = +b.dataset.layer;
+    state.picks[i] = { c: b.dataset.color, i: 0 };
+    paint(document.getElementById('bigAvatar')); renderPicker(); renderInbox(); renderMeta();
   });
-  picker.querySelectorAll('[data-layer]').forEach(b => b.onclick = () => {
-    state.picks[+b.dataset.layer] = +b.dataset.idx;
+  picker.querySelectorAll('[data-idx]').forEach(b => b.onclick = () => {
+    const i = +b.dataset.layer;
+    state.picks[i] = { ...state.picks[i], i: +b.dataset.idx };
     paint(document.getElementById('bigAvatar')); renderPicker(); renderInbox(); renderMeta();
   });
 }
-
-const CSS_COLOR = { blue:'#5a8fd6', brown:'#8a6244', green:'#5aa86a', grey:'#9aa0a6',
-  orange:'#e2913c', pink:'#e78bb0', purple:'#8b7ad0', red:'#d4594f', white:'#e9e9e9', yellow:'#e6c84f' };
 
 /* ───── 会话行预览 ───── */
 const CONV = [
@@ -349,23 +387,33 @@ const CONV = [
   ['模板编辑器 · 收尾', '终极模板里那个「来源」字段还要一行说明。', '11:47'],
   ['触发器测试回来 3 条', 'sandbox 里 /tmp 构建又撞了，先记坑，不着急修。', '昨天'],
 ];
-function labelIndex(l, idx){ return l.imgs[idx % l.imgs.length]; }
-
 function renderInbox(){
   const layers = layersOf();
-  document.getElementById('inbox').innerHTML = CONV.map(([n,p,t], k) => {
-    // 每条会话在每一层上错开一格：同一套图集里的三张不同脸
-    const avaLayers = layers.map((l, i) => {
-      const idx = ((state.picks[i] ?? 0) + k) % l.imgs.length;
-      return `<img class="layer" src="${DATA.imgs[labelIndex(l, idx)]}" alt="">`;
+  const rows = CONV.map(([n,p,t], k) => {
+    // 每条会话在每一层上错开一个形状：同套图集里的三张不同脸
+    const ava = layers.map((l, i) => {
+      const base = state.picks[i] || {};
+      const pick = l.byColor
+        ? { c: base.c, i: (base.i ?? 0) + k }
+        : { i: (base.i ?? 0) + k };
+      return `<img class="layer" src="${DATA.imgs[layerKeyOrWrapped(l, pick)]}" alt="">`;
     }).join('');
-    return `<div class="conv"><div class="ava">${avaLayers}</div>
+    return `<div class="conv"><div class="ava">${ava}</div>
       <div class="t"><div class="n">${n}</div><div class="p">${p}</div></div>
       <div class="time">${t}</div></div>`;
   }).join('');
+  document.getElementById('inbox').innerHTML = rows;
+}
+function layerKeyOrWrapped(layer, pick){
+  if (layer.byColor){
+    const arr = layer.byColor[pick.c] || [];
+    return arr[((pick.i % arr.length) + arr.length) % arr.length] || arr[0] || '';
+  }
+  const n = layer.imgs.length;
+  return layer.imgs[((pick.i % n) + n) % n] || layer.imgs[0] || '';
 }
 
-/* ───── 状态条：公式 v1 金矢量自检（sha256 手写，file:// 下也能跑） ───── */
+/* ───── 状态条：公式 v1 金矢量自检 ───── */
 function sha256(bytes){
   const K = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
     0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
@@ -425,6 +473,14 @@ const GOLDEN = [
   ['robohash-robots','sess-1',999,995],
 ];
 
+const LAYER_STATS = (() => {
+  const sets = DATA.sets.map(s => {
+    const n = s.layers.reduce((a, l) => a + (l.byColor ? Object.values(l.byColor).reduce((x,arr)=>x+arr.length,0) : l.imgs.length), 0);
+    return `${s.title} ${s.layers.length} 层/${n} 张`;
+  });
+  return `${DATA.sets.length} 套 · ${sets.join(' · ')}`;
+})();
+
 function renderStatus(){
   const bad = GOLDEN.filter(([p,s,n,want]) => pickIndex(p,s,n) !== want);
   const sample = pickIndex('robohash-robots','sess-1',120);
@@ -433,8 +489,9 @@ function renderStatus(){
     <span><b>公式</b> v1</span>
     <span class="${bad.length ? 'chip-bad' : 'chip-ok'}">
       金矢量自检 ${GOLDEN.length - bad.length}/${GOLDEN.length}
-      ${bad.length ? '（不一致：' + bad.map(b=>b[0]+'/'+b[1]).join(', ') + '）' : '· 与 wire.md 一致'}
+      ${bad.length ? '（不一致）' : '· 与 wire.md 一致'}
     </span>
+    <span><b>图层</b> ${LAYER_STATS}</span>
     <span><b>示例</b> robohash-robots / sess-1 → ${String(sample).padStart(4,'0')}.png</span>`;
 }
 
@@ -448,17 +505,17 @@ function renderAll(){
 
 function applyHash(){
   const h = new URLSearchParams(location.hash.replace(/^#/, ''));
-  if (h.get('order') === 'last') {
+  if (h.get('order') === 'last'){
     document.querySelectorAll('.order-toggle button').forEach(x => x.classList.toggle('on', x.dataset.order === 'last'));
     renderRail('last');
   }
-  if (h.get('mode') === 'pick') {
+  if (h.get('mode') === 'pick'){
     document.querySelectorAll('#modes button').forEach(x => x.classList.toggle('on', x.dataset.mode === 'pick'));
     state.mode = 'pick';
   }
   const set = h.get('set'); if (set && setOf(set)) state.set = set;
-  const color = h.get('color'); if (color) state.color = color;
-  const seed = h.get('seed'); if (seed) { state.seed = seed; document.getElementById('seed').value = seed; }
+  const seed = h.get('seed');
+  if (seed){ state.seed = seed; document.getElementById('seed').value = seed; }
 }
 
 function boot(){
@@ -486,8 +543,7 @@ function boot(){
   document.getElementById('reshuffle').onclick = () => { state.round++; randomize(); renderAll(); };
   document.getElementById('seed').oninput = e => { state.seed = e.target.value; state.round = 0; randomize(); renderAll(); };
   document.getElementById('copy').onclick = () => {
-    const text = designString();
-    navigator.clipboard?.writeText(text);
+    navigator.clipboard?.writeText(designString());
     const btn = document.getElementById('copy'); btn.textContent = '已复制';
     setTimeout(() => btn.textContent = '复制设计串', 1200);
   };
