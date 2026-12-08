@@ -15,6 +15,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable as _, Size};
 // 完整的 lucide 目录在 assets 里（component 的 IconName 只是一小撮兼容子集）。
 use gpui_kit::assets::IconName;
@@ -2396,8 +2397,11 @@ impl Desktop {
             DbPickTarget::Board => div().relative().w_full().h_full(),
             DbPickTarget::Template => div().relative(),
         };
-        let root = if let Some(reason) = reason {
-            root.child(chip).id(ElementId::Name(format!("{id}-disabled").into())).tooltip(reason)
+        let root: AnyElement = if let Some(reason) = reason {
+            root.child(chip)
+                .id(ElementId::Name(format!("{id}-disabled").into()))
+                .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
+                .into_any_element()
         } else {
             let overlay = Button::new(id)
                 .label("")
@@ -2436,9 +2440,9 @@ impl Desktop {
                     }
                     menu
                 });
-            root.child(chip).child(overlay)
+            root.child(chip).child(overlay).into_any_element()
         };
-        root.into_any_element()
+        root
     }
 
     /// 从内核拿置顶。**失败就静默降级**：`pins_client` 留 `None`，
