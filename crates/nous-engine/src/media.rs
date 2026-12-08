@@ -184,6 +184,13 @@ pub fn media_path(package: &str, layer: &str, color: Option<&str>, name: &str) -
     }
 }
 
+/// 客户端路径表：三条媒体路由（与 `CLIENT_PATHS` 合流，供路由自检）。
+pub const MEDIA_PATHS: &[(&str, &str)] = &[
+    ("GET", "v1/elements/packages/{package}/media"),
+    ("GET", "v1/elements/packages/{package}/media/{layer}/{name}"),
+    ("GET", "v1/elements/packages/{package}/media/{layer}/{color}/{name}"),
+];
+
 /// 清单路径：`v1/elements/packages/{id}/media`。
 pub fn listing_path(package: &str) -> String {
     format!("v1/elements/packages/{package}/media")
