@@ -1104,6 +1104,71 @@ GET  …/upstream/diff?name=&from=&to=  两个版本之间的文件级增删改�
   `extensions` 这个键 = 引擎给默认（全开），跟原来那条可能不一样。要补上得先让会话对象带上它。
 
 
+## 多库 / 库维度路由（Desk#106，引擎 Nous#177·#175）
+
+一个引擎进程里开着多份物理库，库 id（`default`、`work`…）是路由 / SSE / 客户端状态的
+唯一身份。Desk 的库 id 是**显式客户端状态**（`Desktop.db`），不从响应猜。
+
+### scoped 路由：`/v1/databases/:db/*`
+
+会话语义那批端点各有一份库维度落点；旧路径是 `default` 的**薄别名**，引擎钉住
+**逐字节等价**（同一请求打 `/v1/sessions` 与 `/v1/databases/default/sessions`，响应相等）。
+Desk **不做双写**：一个请求只打一条路径。**`default` 走旧别名**（老引擎没有 scoped 路由；
+等价性由引擎保证），非 `default` 才显式 scoped。
+
+我们用到的家族（`crates/nous-engine/src/scope.rs` 的 `SCOPED_FAMILIES`，照引擎
+`plugins::per_db_routing_routes()` 抄）：
+
+```
+sessions（含 :id/entries|events|messages|abort|fork|rename|pin|config|purge|archive|context/exclusions）
+tasks/:id/signal · unread · origins · read/:id · selection · search
+resources* · stats/* · archive、archive/:id/restore · triggers* · trigger-projects*
+```
+
+- **全局件不按库乘**：`device` / `capabilities` / `models` / `default` / `elements` /
+  `presets` / `repos` / `combos` / `extensions` / `modules` / `plugins` / `machines` / `fs`。
+  带库打它们只会 404，客户端即使挂着 scoped 客户端也**不前缀**。
+- **`_routes` 里没有 scoped 路由**：引擎明说它们「不进端点集」（`plugins.rs`）。
+  所以 `routes.json` 夹具、`dead_paths` 账本、`capability` 漂移清单都不该出现它们；
+  Desk 的 scoped 形状由 canonical 模板派生（`scope::scoped_template`），不手写第二张表。
+- **幂等锚按库**：`requestId` 的幂等表在**每库的 durable** 里。所以一条锚只在它
+  入队的那一库有意义 —— `(db, requestId)` 才是一对。发件箱条目存 `db`（#105），
+  补发按条目自己的库路由（#106）。
+
+### `:db` 负向形状
+
+- 库**不在清单**（或 id 不合法）→ `404 {"error": …}`（与现有 404 同形）；
+- 库在清单里、但**还没打开 / 不可用**（刚建完要重启、迁移中）→ `503 {"error": …}`，
+  绝不用空会话 / 空统计冒充。
+
+客户端**只透传 status**，不把 503 折叠成 404：404 是「问错了」（`retryable()==false`），
+503 是「等会儿再来」（`retryable()==true`，退避预算用完才进发件箱）。库 id 不合法
+（引擎只允许小写字母 / 数字 / `-` / `_`、不得以 `.` 开头）在发请求**之前**就回 400：
+`Url::join` 会把 `..` 折段，不能靠 encode 兜底。
+
+### SSE 按库
+
+`Hub` 每库一份：`/v1/databases/:db/sessions/:id/events` 只订阅该库的通道，库 A 的
+订阅者收不到库 B 的帧。`Lagged` 语义不变（服务端关流 → 客户端重连拿新 `snapshot`，
+**替换基线，绝不 continue**）。Desk 的流身份是 `(库, 会话)`：切库 = 断旧流 + 连新流，
+`Live` / `Link` 也换新的一份。
+
+### `GET /v1/capabilities` 的 `databases` 位（Desk#107 消费，本票只读不判）
+
+加法键，老客户端忽略：
+
+```json
+"databases": {
+  "list":   { "enabled": true },
+  "create": { "enabled": true },
+  "rename": { "enabled": true },
+  "delete": { "enabled": true }
+}
+```
+
+`enabled:false` 时带 `"reason"`（本进程没装配库清单引擎）；`true` 不带。四门各管一件事。
+Desk **只消费这一块**，不从 `/v1/databases*` 的 404 反推能不能建库（#107 的边界）。
+
 ## 引擎改了会怎么坏（按我们依赖的字段）
 
 | 引擎改动 | 我们会怎样 |

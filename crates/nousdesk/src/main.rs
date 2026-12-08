@@ -26,6 +26,8 @@ mod config;
 mod config_panel;
 mod data_console;
 mod dead_paths;
+// Desk#106：库维度的传输面（当前库要不要 scoped / 一条流的身份）。
+mod db_scope;
 mod delivery;
 #[cfg(test)]
 mod data_console_tests;

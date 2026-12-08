@@ -810,6 +810,8 @@ impl Desktop {
         };
         let host = self.conn.host.clone();
         let token = self.conn.resolve_token();
+        // 统计按库（Desk#106）：每库一套 durable / plugins / resources。
+        let db = self.db.clone();
         let stats_enabled = stats_reason.is_none();
 
         // 归档库：`GET /v1/archive`（Nous#67 落地）。有数据就留着 —— 刷新时把整屏清空
@@ -838,7 +840,7 @@ impl Desktop {
         // 每屏一个请求、各一个槽：谁的请求挂了只影响谁。
         if stats_enabled {
             // 解剖：`/v1/stats/overview`（dbstat 真页数 + pragma + entriesByKind + integrity）。
-            if let Some(stats) = Self::new_stats_client(&host, token.as_deref()) {
+            if let Some(stats) = Self::new_stats_client(&host, token.as_deref(), &db) {
                 let handle2 = handle.clone();
                 cx.spawn(async move |this, cx| {
                     let got = handle2.spawn(async move { stats.overview().await }).await;
@@ -854,7 +856,7 @@ impl Desktop {
                 .detach();
             }
             // 会话树：`/v1/stats/conversations`（每会话 entries/tokens/toolCalls + totals）。
-            if let Some(stats) = Self::new_stats_client(&host, token.as_deref()) {
+            if let Some(stats) = Self::new_stats_client(&host, token.as_deref(), &db) {
                 let handle2 = handle.clone();
                 cx.spawn(async move |this, cx| {
                     let got = handle2.spawn(async move { stats.conversations().await }).await;
@@ -870,7 +872,7 @@ impl Desktop {
                 .detach();
             }
             // 账单：`/v1/stats/cost`（四组桶 + usage 分项 + byHour）。
-            if let Some(stats) = Self::new_stats_client(&host, token.as_deref()) {
+            if let Some(stats) = Self::new_stats_client(&host, token.as_deref(), &db) {
                 let handle2 = handle.clone();
                 cx.spawn(async move |this, cx| {
                     let got = handle2.spawn(async move { stats.cost().await }).await;
@@ -886,7 +888,7 @@ impl Desktop {
                 .detach();
             }
             // 维修：`/v1/stats/health`（卡住任务 / 提交 / revisions / WAL / 工单）。
-            if let Some(stats) = Self::new_stats_client(&host, token.as_deref()) {
+            if let Some(stats) = Self::new_stats_client(&host, token.as_deref(), &db) {
                 let handle2 = handle.clone();
                 cx.spawn(async move |this, cx| {
                     let got = handle2.spawn(async move { stats.health().await }).await;
@@ -906,13 +908,22 @@ impl Desktop {
     }
 
     /// stats 客户端必须带 token（`坑.md` 100）：env → desktop.toml → token 文件。
-    fn new_stats_client(host: &str, token: Option<&str>) -> Option<nous_engine::StatsClient> {
+    fn new_stats_client(
+        host: &str,
+        token: Option<&str>,
+        db: &str,
+    ) -> Option<nous_engine::StatsClient> {
         match nous_engine::StatsClient::with_token(
             host,
             std::time::Duration::from_secs(10),
             token,
         ) {
-            Ok(c) => Some(c),
+            // 库维度（Desk#106）：`default` 走旧别名（旧引擎没有 scoped 路由），
+            // 其它库才显式 scoped。口径唯一：`db_scope::scoped`。
+            Ok(c) => Some(match crate::db_scope::scoped(db) {
+                Some(name) => c.with_db(name),
+                None => c,
+            }),
             Err(e) => {
                 log::warn!("stats 客户端建不起来：{e}");
                 None
@@ -933,7 +944,8 @@ impl Desktop {
         }
         let host = self.conn.host.clone();
         let token = self.conn.resolve_token();
-        let Some(stats) = Self::new_stats_client(&host, token.as_deref()) else {
+        let db = self.db.clone();
+        let Some(stats) = Self::new_stats_client(&host, token.as_deref(), &db) else {
             self.console.replay_error = Some("还没连上引擎 —— 去「≡ 更多」里重新连接".to_string());
             cx.notify();
             return;

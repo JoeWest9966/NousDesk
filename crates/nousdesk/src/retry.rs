@@ -76,6 +76,21 @@ pub(crate) enum Outcome {
     Unknown(String),
 }
 
+/// 一条补发该打到**哪个库**（Desk#106）。
+///
+/// 发件箱的决定是「发**所有**库」（`decisions.md`），所以每一条按自己入队时记下的
+/// `db` 造一份客户端：`default` 走旧别名，其它库走 `/v1/databases/<db>/*`。
+/// 幂等锚是 `(db, requestId)`：换库就是另一条消息，不能拿当前库的 client 一把梭。
+pub(crate) fn outgoing_engine(
+    base: &nous_engine::EngineClient,
+    db: &str,
+) -> nous_engine::EngineClient {
+    match crate::db_scope::scoped(db) {
+        Some(db) => base.with_db(db),
+        None => base.with_scope(None),
+    }
+}
+
 /// 发一次：`handle.spawn(engine.send_message(..)).await` + 三分支。
 ///
 /// `spawn_send`（单条发送 + 重试）与 `outbox_pump`（发件箱按序补发）**共用这一份**：
@@ -185,6 +200,31 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Desk#106：每条补发按**条目自己的库**路由。`default` 回到旧别名，
+    /// 别的库拿 scoped 客户端；`(db, requestId)` 才是一对完整的幂等锚。
+    #[test]
+    fn outbox_items_are_routed_to_the_database_they_were_queued_in() {
+        let base = nous_engine::EngineClient::with_token(
+            "http://192.0.2.7:4789",
+            std::time::Duration::from_secs(1),
+            None,
+        )
+        .expect("不发请求");
+        assert_eq!(base.db_id(), None);
+        let default_item = outgoing_engine(&base, crate::local_store::DEFAULT_DB);
+        assert_eq!(default_item.db_id(), None, "默认库走旧别名，不显式 scoped");
+        let work_item = outgoing_engine(&base, "work");
+        assert_eq!(work_item.db_id(), Some("work"));
+        // 从当前库的客户端出发也一样：目标库由条目决定，不由眼前这个客户端决定。
+        let from_work = base.with_db("work");
+        assert_eq!(
+            outgoing_engine(&from_work, "default").db_id(),
+            None,
+            "别的库里的条目不能跟着当前库发出去"
+        );
+        assert_eq!(outgoing_engine(&from_work, "db-2").db_id(), Some("db-2"));
+    }
 
     fn engine(status: u16) -> EngineError {
         EngineError::Engine {

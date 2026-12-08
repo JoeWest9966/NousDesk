@@ -122,6 +122,9 @@ impl SignalReceipt {
 pub struct SignalClient {
     http: reqwest::Client,
     base: Url,
+    /// 库维度（Desk#106）：信号投给**该库的**任务（每个库一份 Session / driver）。
+    /// `None` = 旧路径（default 别名）。
+    db: Option<String>,
 }
 
 impl SignalClient {
@@ -143,7 +146,40 @@ impl SignalClient {
             .timeout(timeout)
             .default_headers(headers)
             .build()?;
-        Ok(Self { http, base: url })
+        Ok(Self {
+            http,
+            base: url,
+            db: None,
+        })
+    }
+
+    /// 带库维度的副本（`None` = 旧路径 / default 别名）。`/v1/tasks/:id/signal` 按库。
+    pub fn with_scope(&self, db: Option<&str>) -> Self {
+        Self {
+            http: self.http.clone(),
+            base: self.base.clone(),
+            db: db.map(str::to_string),
+        }
+    }
+
+    pub fn with_db(&self, db: &str) -> Self {
+        self.with_scope(Some(db))
+    }
+
+    pub fn db_id(&self) -> Option<&str> {
+        self.db.as_deref()
+    }
+
+    fn url(&self, path: &str) -> Result<Url, SignalError> {
+        let path = match self.db.as_deref() {
+            Some(db) => crate::scope::checked(path, db).map_err(|message| SignalError::Engine {
+                status: 400,
+                message,
+                result: None,
+            })?,
+            None => path.to_string(),
+        };
+        Ok(self.base.join(path.trim_start_matches('/'))?)
     }
 
     /// 投一个 signal 给一条活任务。
@@ -169,9 +205,7 @@ impl SignalClient {
             #[serde(skip_serializing_if = "Option::is_none")]
             schema: Option<serde_json::Value>,
         }
-        let url = self
-            .base
-            .join(&format!("v1/tasks/{}/signal", urlencoding(task_id)))?;
+        let url = self.url(&format!("v1/tasks/{}/signal", urlencoding(task_id)))?;
         let resp = self
             .http
             .post(url)
@@ -207,7 +241,10 @@ impl SignalClient {
         }
         serde_json::from_str(&text).map_err(|e| SignalError::Engine {
             status,
-            message: format!("回包解不动：{e}：{}", text.chars().take(200).collect::<String>()),
+            message: format!(
+                "回包解不动：{e}：{}",
+                text.chars().take(200).collect::<String>()
+            ),
             result: None,
         })
     }
@@ -255,18 +292,22 @@ mod tests {
     /// 只有 5xx / 429 / 网络错值得重发；`closed` / `not_found` 再发拿同一个答案。
     #[test]
     fn 重试判定只认服务端故障() {
-        assert!(SignalError::Engine {
-            status: 503,
-            message: String::new(),
-            result: None
-        }
-        .retryable());
-        assert!(SignalError::Engine {
-            status: 429,
-            message: String::new(),
-            result: None
-        }
-        .retryable());
+        assert!(
+            SignalError::Engine {
+                status: 503,
+                message: String::new(),
+                result: None
+            }
+            .retryable()
+        );
+        assert!(
+            SignalError::Engine {
+                status: 429,
+                message: String::new(),
+                result: None
+            }
+            .retryable()
+        );
         for status in [400, 401, 404, 409] {
             assert!(
                 !SignalError::Engine {
@@ -295,5 +336,28 @@ mod tests {
     #[test]
     fn 路径模板只这一条() {
         assert_eq!(signal_paths(), &[("POST", "v1/tasks/:id/signal")]);
+    }
+
+    /// Desk#106：signal 投给**该库的**任务。带库后路径插一层 `databases/<db>/`，
+    /// 否则审批会点进默认库那条同名任务。
+    #[test]
+    fn signal_paths_are_scoped_by_database() {
+        let client =
+            SignalClient::with_token("http://192.0.2.7:4789", Duration::from_secs(1), None)
+                .expect("不发请求");
+        assert_eq!(client.db_id(), None);
+        // 路径用 `{}` 拼（源码账本只认匿名模板；写死一个 task id 会被判漏账）。
+        let path = format!("v1/tasks/{}/signal", "t-1");
+        assert_eq!(
+            client.url(&path).unwrap().as_str(),
+            "http://192.0.2.7:4789/v1/tasks/t-1/signal"
+        );
+        let scoped = client.with_db("work");
+        assert_eq!(scoped.db_id(), Some("work"));
+        assert_eq!(
+            scoped.url(&path).unwrap().as_str(),
+            "http://192.0.2.7:4789/v1/databases/work/tasks/t-1/signal"
+        );
+        assert_eq!(client.with_scope(None).db_id(), None);
     }
 }
