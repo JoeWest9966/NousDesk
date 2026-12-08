@@ -5542,12 +5542,14 @@ impl Desktop {
             std::sync::Arc::new(std::sync::Mutex::new(crate::resync::ResyncGate::new()));
 
         // 读流：断了就退避重连，直到这个会话不再被选中。
+        // 两份任务各拿一份身份：读流循环自己用，16ms 的界面循环用外面那份。
+        let loop_key = key.clone();
         cx.spawn(async move |this, cx| {
             // 逻辑时钟：`Link::Online.since` 要一个「连上的时刻」，但不许读墙钟。
             let started = std::time::Instant::now();
             loop {
                 let still = this
-                    .update(cx, |this, _| this.stream_for.as_ref() == Some(&key))
+                    .update(cx, |this, _| this.stream_for.as_ref() == Some(&loop_key))
                     .unwrap_or(false);
                 if !still {
                     break;
@@ -5700,7 +5702,7 @@ impl Desktop {
                     log::info!("SSE 连上：会话 {id}（握手 {rtt:?}）");
                     // 连的这一小会儿里会话被换掉：这条不归我们管，别写状态。
                     if !this
-                        .update(cx, |this, cx| this.link_up(&key, Some(rtt), started.elapsed(), cx))
+                        .update(cx, |this, cx| this.link_up(&loop_key, Some(rtt), started.elapsed(), cx))
                         .unwrap_or(false)
                     {
                         break;
@@ -5739,12 +5741,15 @@ impl Desktop {
                         live.note_transport(&format!("SSE 任务挂了：{e}"));
                     }
                 }
-                if !this.update(cx, |this, cx| this.link_down(&key, cx)).unwrap_or(false) {
+                if !this
+                    .update(cx, |this, cx| this.link_down(&loop_key, cx))
+                    .unwrap_or(false)
+                {
                     break;
                 }
 
                 // ── ③ 等退避（到点了 / 被掐到 0 才会回来）──
-                if !wait_link(&this, cx, &key).await {
+                if !wait_link(&this, cx, &loop_key).await {
                     break;
                 }
             }
