@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -623,6 +623,11 @@ pub struct Desktop {
     /// `pub(crate)`：统计 / 触发器两条自建客户端在兄弟模块里现建，要读同一个库口径
     /// （`crate::db_scope::scoped`），别让它们各自从 `conn` 猜一次（Desk#106）。
     pub(crate) db: String,
+    /// `GET /v1/databases` 的库清单（Desk#104）。`None` = 旧引擎 / 没拉到；
+    /// 选择器只回落到 `default`，不用 404 猜能力。
+    databases: Option<nous_engine::types::DatabasesList>,
+    /// 模板页下一次「开一条新对话」的目标库。默认跟随当前库；改了只影响**下一次出生**。
+    pub(crate) tpl_db: String,
     /// 输入框草稿 + 清空/大改写前的快照（票 #59 · demo 02-C）。**纯本机**：
     /// 不写引擎、不上报、不进 `desktop.toml`，见 `draft_store.rs` 的模块注释。
     drafts: crate::draft_store::Store,
@@ -1019,6 +1024,15 @@ impl std::fmt::Display for ReadOutcome {
             Self::Transport(why) | Self::Parse(why) | Self::Resync(why) => why.fmt(f),
         }
     }
+}
+
+/// 库选择器要改哪一处「下一次出生用哪个库」。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DbPickTarget {
+    /// New Manual 盘面（`NewChat.db`）。
+    Board,
+    /// Template 页（`Desktop.tpl_db`）。
+    Template,
 }
 
 impl Desktop {
@@ -1967,6 +1981,8 @@ impl Desktop {
             search,
             recent: Recent::load(),
             db: crate::local_store::DEFAULT_DB.to_string(),
+            databases: None,
+            tpl_db: crate::local_store::DEFAULT_DB.to_string(),
             // 草稿在 `Desktop::new` 末尾启一次恢复（那里有 `&mut Window`）。
             drafts: crate::draft_store::Store::load(),
             draft_for: None,
@@ -2179,8 +2195,20 @@ impl Desktop {
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 match outcome {
-                    Ok((engine, sessions, device, url, caps, route_count, route_drift)) => {
+                    Ok((
+                        engine,
+                        sessions,
+                        device,
+                        url,
+                        caps,
+                        route_count,
+                        route_drift,
+                        databases,
+                    )) => {
                         this.engine = Some(engine);
+                        this.databases = databases;
+                        // 模板页下一次出生默认跟随当前库；用户仍可在页头改。
+                        this.tpl_db = this.db.clone();
                         this.sessions = sessions;
                         this.engine_node = device.as_ref().and_then(|d| d.node.clone());
                         this.device = device;
@@ -2265,6 +2293,123 @@ impl Desktop {
             });
         })
         .detach();
+    }
+
+    /// 库清单（Desk#104）：有列表用列表；没拉到 / 旧引擎只回落 `default`。
+    /// 显示名与 busy 都照引擎给的那一份，不在客户端另算。
+    pub(crate) fn database_rows(&self) -> Vec<(String, String, bool)> {
+        let mut rows: Vec<(String, String, bool)> = self
+            .databases
+            .as_ref()
+            .map(|list| {
+                list.databases
+                    .iter()
+                    .map(|row| (row.id.clone(), row.display_name.clone(), row.busy))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if rows.is_empty() {
+            rows.push((
+                crate::local_store::DEFAULT_DB.to_string(),
+                "默认".to_string(),
+                false,
+            ));
+        }
+        rows
+    }
+
+    /// 当前选中库的显示名（找不到就退回 id）。
+    pub(crate) fn database_label(&self, id: &str) -> String {
+        self.database_rows()
+            .into_iter()
+            .find(|(row_id, _, _)| row_id == id)
+            .map(|(_, name, _)| name)
+            .unwrap_or_else(|| id.to_string())
+    }
+
+    /// 「库 · 默认 ▾」这一颗。点击弹库清单；选完只改**下一次出生**的目标库。
+    ///
+    /// 能力门只有一处（`disabled_reason(DatabasesList)`）：旧引擎 / 板门关着时
+    /// 按钮灰掉并带一句人话，不拿 `/v1/databases` 的 404 反推。
+    pub(crate) fn database_button(
+        &self,
+        id: &'static str,
+        current: &str,
+        target: DbPickTarget,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let reason = self.disabled_reason(crate::capability::Feature::DatabasesList);
+        let label = format!("库 · {}", self.database_label(current));
+        let current = current.to_string();
+        let rows = self.database_rows();
+        let weak = cx.weak_entity();
+
+        let style = match target {
+            DbPickTarget::Board => ButtonCustomVariant::new(cx)
+                .color(rgb(crate::board_art::solid()))
+                .foreground(rgb(crate::board_art::bg()))
+                .hover(rgb(crate::board_art::solid()).opacity(0.92)),
+            DbPickTarget::Template => ButtonCustomVariant::new(cx)
+                .color(rgb(t().p.panel))
+                .foreground(rgb(t().p.text_2))
+                .hover(rgb(t().p.hover)),
+        };
+        let button = match target {
+            DbPickTarget::Board => Button::new(id)
+                .label(label.clone())
+                .custom(style)
+                .rounded(px(999.))
+                .font_family(crate::board_art::mono())
+                .text_size(px(10.5 * scale))
+                .w_full()
+                .h_full(),
+            DbPickTarget::Template => Button::new(id)
+                .label(label.clone())
+                .custom(style)
+                .rounded(t().r(6.))
+                .text_size(t().fs(11.))
+                .h(t().d(28.))
+                .px(t().d(10.)),
+        };
+
+        if let Some(reason) = reason {
+            return button
+                .disabled(true)
+                .tooltip(reason)
+                .into_any_element();
+        }
+
+        button
+            .dropdown_caret(true)
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
+                let mut menu = menu.min_w(t().d(220.));
+                for (row_id, name, busy) in &rows {
+                    let picked = row_id == &current;
+                    let row_id = row_id.clone();
+                    let weak = weak.clone();
+                    let mut item = PopupMenuItem::new(format!(
+                        "{name} · {row_id}{}",
+                        if *busy { "（忙）" } else { "" }
+                    ))
+                    .checked(picked);
+                    if !picked {
+                        item = item.on_click(move |_, _, cx| {
+                            let row_id = row_id.clone();
+                            let _ = weak.update(cx, |this, cx| {
+                                match target {
+                                    DbPickTarget::Board => this.newchat.db = row_id,
+                                    DbPickTarget::Template => this.tpl_db = row_id,
+                                }
+                                cx.notify();
+                            });
+                        });
+                    }
+                    menu = menu.item(item);
+                }
+                menu
+            })
+            .into_any_element()
     }
 
     /// 从内核拿置顶。**失败就静默降级**：`pins_client` 留 `None`，
@@ -6738,7 +6883,7 @@ impl Desktop {
     }
 
     /// 没有可退的会话：右栏回空态，并且**真的停掉** SSE（不是只把名单清空）。
-    fn leave_empty(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn leave_empty(&mut self, cx: &mut Context<Self>) {
         self.selected = None;
         self.entries.clear();
         self.entries_loading = false;
@@ -13738,6 +13883,7 @@ async fn load_engine(
         Option<nous_engine::Capabilities>,
         Option<usize>,
         Vec<String>,
+        Option<nous_engine::types::DatabasesList>,
     ),
     String,
 > {
@@ -13754,6 +13900,8 @@ async fn load_engine(
     let device = engine.device().await.ok();
     // 能力表拿不到就当没有：所有功能面按 Unknown 灰掉，不猜。
     let caps = engine.capabilities().await.ok();
+    // 库清单（Desk#104）：全局件；旧引擎 404 → `None`，选择器据此灰掉。
+    let databases = engine.databases().await.ok();
     // Desk#14：运行时路由对齐只是提示，拿不到 / 解析失败都不拦连接。
     let (route_count, route_drift) = match engine.routes().await {
         Ok(snapshot) => {
@@ -13783,6 +13931,7 @@ async fn load_engine(
         caps,
         route_count,
         route_drift,
+        databases,
     ))
 }
 

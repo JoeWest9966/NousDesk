@@ -9,6 +9,41 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+/// `GET /v1/databases` 的整块。库清单是**全局件**（不按库前缀）。
+#[derive(Debug, Clone, Deserialize)]
+pub struct DatabasesList {
+    pub databases: Vec<DatabaseRow>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// 库清单一行。只取 UI 要用的（id / 显示名 / 忙 / 大小），别的原样收着。
+/// 字段名照引擎 `row_value`：`displayName` / `liveSessions` / `liveTasks` …
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseRow {
+    pub id: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub version: i64,
+    #[serde(default)]
+    pub sessions: i64,
+    #[serde(default)]
+    pub tasks: i64,
+    #[serde(default)]
+    pub live_sessions: i64,
+    #[serde(default)]
+    pub live_tasks: i64,
+    #[serde(default)]
+    pub busy: bool,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
 /// `GET /v1/sessions` 返回的整棵树。
 #[derive(Debug, Clone, Deserialize)]
 pub struct Sessions {

@@ -196,6 +196,14 @@ impl EngineClient {
         })
     }
 
+    /// `GET /v1/databases`：库清单（全局件，`with_db` 不改这条路径）。
+    ///
+    /// 旧引擎没有这条端点 → 404；调用方据此把库选择入口灰掉，不从 404 猜语义。
+    pub async fn databases(&self) -> Result<crate::types::DatabasesList, EngineError> {
+        let resp = self.http.get(self.url("v1/databases")?).send().await?;
+        self.json(resp).await
+    }
+
     pub async fn device(&self) -> Result<Device, EngineError> {
         let resp = self.http.get(self.url("v1/device")?).send().await?;
         self.json(resp).await
@@ -1849,6 +1857,7 @@ fn repo_base(repo: &str) -> Result<&'static str, EngineError> {
 /// 而扫描器其实只按**前缀**认账（`v1/repos/extend` 能覆盖 `…/history` / `…/rollback`），
 /// 所以那两条本来就该在这里（Desk#67/#68/#70 评审 A）。
 pub const CLIENT_PATHS: &[(&str, &str)] = &[
+    ("GET", "v1/databases"),
     ("GET", "v1/device"),
     ("GET", "v1/capabilities"),
     ("GET", "v1/plugins/:name/readme"),
@@ -2163,6 +2172,32 @@ mod tests {
             message: String::new(),
             body: None,
         }
+    }
+
+    /// Desk#104：库清单是**全局件**，即使客户端带库也不加 `/databases/<db>`；
+    /// 回包按 `DatabaseRow` 收，未知字段原样留下。
+    #[test]
+    fn databases_list_is_global_and_parses_rows() {
+        let global = client().with_db("work");
+        assert_eq!(
+            url_of(&global, "v1/databases"),
+            "http://192.0.2.7:4789/v1/databases"
+        );
+        let list: crate::types::DatabasesList = serde_json::from_str(
+            r#"{"databases":[{"id":"default","displayName":"默认","sessions":3,
+                "tasks":0,"liveSessions":0,"liveTasks":0,"busy":false,"size":4096,
+                "createdAt":1,"version":2,"newField":"kept"}]}"#,
+        )
+        .expect("库清单要能解析");
+        assert_eq!(list.databases.len(), 1);
+        assert_eq!(list.databases[0].id, "default");
+        assert_eq!(list.databases[0].display_name, "默认");
+        assert!(!list.databases[0].busy);
+        assert_eq!(
+            list.databases[0].extra["newField"],
+            serde_json::json!("kept"),
+            "未知字段原样留着"
+        );
     }
 
     /// Desk#61：5xx 与 429 该重试；其余 4xx / 2xx-解不动 不重试。
