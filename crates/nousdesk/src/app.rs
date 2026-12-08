@@ -14256,7 +14256,13 @@ impl Render for Desktop {
                         .h_full()
                         .min_w(t().d(0.))
                         .children(tree_layer.then(|| self.render_preset_tree(narrow_tree, cx)))
-                        .children((!tree_layer).then(|| self.render_templates(narrow_tree, cx)))
+                        // 宽窗：三栏常驻（树 + 列表 + 详情）。只有**窄窗**才在「树 / 列表」
+                        // 之间二选一往下钻 —— 以前的 `!tree_layer` 在宽窗恒 false，
+                        // 列表整列不渲染（模板页只剩树和详情），这里按「宽窗恒出列表」修。
+                        .children(
+                            (!narrow_tree || self.narrow_col != NarrowCol::Tree)
+                                .then(|| self.render_templates(narrow_tree, cx)),
+                        )
                         .child(if self.new_preset.is_some() {
                             self.render_new_preset(window, cx)
                         } else {
