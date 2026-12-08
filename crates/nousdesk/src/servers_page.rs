@@ -28,11 +28,11 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::StatefulInteractiveElement as _;
 use gpui_kit::*;
-use nous_engine::types::Device;
+use nous_engine::types::{Device, Machine};
 use nous_engine::{Capabilities, EngineClient, EngineError};
 
 use crate::app::{Desktop, NoticeKind};
-use crate::servers::{self, Record, Registry, ServerId};
+use crate::servers::{self, Record, ServerId};
 
 fn t() -> crate::theme::Skin {
     crate::theme::cur()
@@ -186,8 +186,8 @@ pub(crate) enum Probe {
         contract: u32,
         caps: usize,
         faux: bool,
-        /// `/v1/machines` 里的机器台数（拿不到就是 0）。
-        machines: usize,
+        /// `/v1/machines` 里的执行机器（字面量名字相同；拿不到就是空）。
+        machines: Vec<Machine>,
     },
     Failed {
         kind: FailKind,
@@ -226,7 +226,7 @@ pub(crate) fn classify(
                 contract: caps.contract,
                 caps: caps.modules.len(),
                 faux: dev.as_ref().and_then(|d| d.faux).unwrap_or(false),
-                machines: 0,
+                machines: Vec::new(),
             }
         }
         Err(EngineError::Engine { status, message, .. }) => Probe::Failed {
@@ -278,7 +278,11 @@ pub(crate) async fn probe(host: &str, token: Option<&str>, expected: u32) -> Pro
     let caps = client.capabilities().await.ok();
     let mut got = classify(Ok((device, caps)), expected);
     if let Probe::Ok { machines, .. } = &mut got {
-        *machines = client.machines().await.map(|m| m.machines.len()).unwrap_or(0);
+        *machines = client
+            .machines()
+            .await
+            .map(|catalog| catalog.machines)
+            .unwrap_or_default();
     }
     got
 }
@@ -319,6 +323,8 @@ pub(crate) struct State {
     pub error: Option<String>,
     /// 删除确认弹层。
     pub confirm_delete: Option<ServerId>,
+    /// 执行机器只读清单（#172：不是服务器，不在本页建 CRUD）。
+    pub machines_open: bool,
     /// 上一次的选中下标（动画起点）。
     pub anim_from: Option<usize>,
     /// 动画代号：切一次 +1，进 id → 换 id 才会重播。
@@ -346,6 +352,7 @@ impl State {
             form_busy: false,
             error: None,
             confirm_delete: None,
+            machines_open: false,
             anim_from: None,
             anim_seq: 0,
             fresh: std::cell::Cell::new(false),
@@ -791,6 +798,9 @@ pub(crate) fn render(desk: &Desktop, window: &mut Window, cx: &mut Context<Deskt
     if desk.srv.form.is_some() {
         root = root.child(render_form(desk, cx));
     }
+    if desk.srv.machines_open {
+        root = root.child(render_machines(desk, cx));
+    }
     root.into_any_element()
 }
 
@@ -910,7 +920,7 @@ fn render_head(desk: &Desktop, m: &DeckMetrics, cx: &mut Context<Desktop>) -> An
                 .truncate()
                 .text_size(t().fs(11.))
                 .text_color(rgb(t().p.muted))
-                .child("Desk 管 Nous 服务器 · SSH 机器是元素 · Gondolin 是扩展接入的 microVM"),
+                .child("Desk 管 Nous 连接 · 执行机器在元素库 element-ssh（不是服务器）"),
         );
     }
 
@@ -1352,10 +1362,10 @@ fn render_strip(desk: &Desktop, m: &DeckMetrics, cx: &mut Context<Desktop>) -> A
         Probe::Ok { contract, caps, faux, machines } => format!(
             "GET /v1/capabilities 已返回 · contract {contract} · {caps} 项{}{}",
             if *faux { " · DEMO" } else { "" },
-            if *machines > 0 {
-                format!(" · /v1/machines {machines} 台")
-            } else {
+            if machines.is_empty() {
                 String::new()
+            } else {
+                format!(" · /v1/machines {} 台", machines.len())
             }
         ),
         Probe::Failed { kind, detail } => format!("{}：{detail}", kind.label()),
@@ -1363,10 +1373,16 @@ fn render_strip(desk: &Desktop, m: &DeckMetrics, cx: &mut Context<Desktop>) -> A
         Probe::Unknown => "未探测 —— 停用中，不发请求".to_string(),
     };
     let machines_line = match &probe {
-        Probe::Ok { machines, .. } if *machines > 0 => {
-            format!("{machines} 台（元素库 element-ssh 组）")
-        }
-        Probe::Ok { .. } => "未设置执行机器 —— 引擎没给机器清单".to_string(),
+        Probe::Ok { machines, .. } if !machines.is_empty() => format!(
+            "{} 台：{}",
+            machines.len(),
+            machines
+                .iter()
+                .map(|machine| machine.name.clone())
+                .collect::<Vec<_>>()
+                .join(" · ")
+        ),
+        Probe::Ok { .. } => "未配置远端执行机器（元素库 element-ssh 组）".to_string(),
         _ => "未探测".to_string(),
     };
 
@@ -1476,13 +1492,25 @@ fn render_strip(desk: &Desktop, m: &DeckMetrics, cx: &mut Context<Desktop>) -> A
         }))
         .child(button_pill(
             "srv-ssh",
-            "SSH 元素",
+            "执行机器",
             false,
-            // SSH 机器是元素库的事：切到元素页，别在这里再长一份 CRUD。
-            cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.tab = crate::app::Tab::Elements;
-                this.load_elements(false, cx);
-            }),
+            // #172：SSH 机器是**所选 Nous 的执行环境**，不是另一台服务器。
+            // 这里给一份只读清单 + 元素库入口，不在服务器页再长一份 CRUD。
+            // 没探过就先探一次：空清单不能冒充「没有机器」。
+            {
+                let id = id.clone();
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.srv.machines_open = true;
+                    if !matches!(
+                        this.srv_probe(&id),
+                        Probe::Ok { .. } | Probe::Testing
+                    ) {
+                        this.srv_probe_one(id.clone(), cx);
+                    } else {
+                        cx.notify();
+                    }
+                })
+            },
         ))
         .child(button_pill("srv-delete", "删除", false, {
             let id = id.clone();
@@ -1504,6 +1532,171 @@ fn render_strip(desk: &Desktop, m: &DeckMetrics, cx: &mut Context<Desktop>) -> A
         .when(!m.list, |el| el.flex_wrap())
         .child(info)
         .child(actions)
+        .into_any_element()
+}
+
+/// 执行机器只读清单（#172）：列出所选 Nous 的 `GET /v1/machines` 投影。
+///
+/// **不在这里新建/编辑机器**：SSH 机器是元素库 `element-ssh` 组的 `machine` 包，
+/// 私钥只存 `credential://` 引用。服务器页只回答「这台 Nous 有哪些执行机器」。
+fn render_machines(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let machines = desk
+        .registry
+        .active_record()
+        .map(|rec| match desk.srv_probe(&rec.id) {
+            Probe::Ok { machines, .. } => machines,
+            _ => Vec::new(),
+        })
+        .unwrap_or_default();
+
+    let mut rows = div().flex().flex_col().gap(t().d(6.)).w_full();
+    if machines.is_empty() {
+        rows = rows.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(t().d(6.))
+                .py(t().d(8.))
+                .text_size(t().fs(11.5))
+                .text_color(rgb(t().p.muted))
+                .child("这台 Nous 还没给执行机器。")
+                .child(
+                    "SSH 机器属于元素库的 element-ssh 组（machine 包）：user / host / port / \
+                     defaultCwd / privateKeyRef。它不是另一台 Nous 服务器。",
+                ),
+        );
+    }
+    for machine in machines {
+        let endpoint = match (machine.user.as_deref(), machine.addr.as_deref()) {
+            (Some(user), Some(addr)) => format!(
+                "{user}@{addr}{}",
+                machine.port.map(|port| format!(":{port}")).unwrap_or_default()
+            ),
+            (None, Some(addr)) => addr.to_string(),
+            _ => "连接参数不全".to_string(),
+        };
+        let cwd = machine
+            .extra
+            .get("defaultCwd")
+            .or_else(|| machine.extra.get("cwd"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("未设 cwd")
+            .to_string();
+        rows = rows.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(t().d(10.))
+                .px(t().d(10.))
+                .py(t().d(8.))
+                .rounded(t().r(8.))
+                .bg(rgb(t().p.surface))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w(t().d(0.))
+                        .child(
+                            div()
+                                .text_size(t().fs(12.5))
+                                .text_color(rgb(t().p.text))
+                                .child(machine.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(t().fs(10.5))
+                                .text_color(rgb(t().p.muted))
+                                .child(format!("{endpoint} · cwd {cwd}")),
+                        ),
+                )
+                .child(div().flex_1())
+                .child(button_pill(
+                    "srv-machine-elements",
+                    "去元素库",
+                    false,
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.srv.machines_open = false;
+                        this.tab = crate::app::Tab::Elements;
+                        this.elements_state.focus_group = Some("element-ssh".into());
+                        this.load_elements(false, cx);
+                        cx.notify();
+                    }),
+                )),
+        );
+    }
+
+    let card = div()
+        .id(ElementId::Name("srv-machines-card".into()))
+        .on_click(|_, _, cx: &mut App| cx.stop_propagation())
+        .flex()
+        .flex_col()
+        .gap(t().d(12.))
+        .w(t().d(520.))
+        .max_h(t().d(520.))
+        .p(t().d(18.))
+        .rounded(t().r(12.))
+        .bg(rgb(t().p.overlay))
+        .shadow_lg()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(t().d(8.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(t().fs(14.))
+                                .text_color(rgb(t().p.text))
+                                .child("执行机器"),
+                        )
+                        .child(
+                            div()
+                                .text_size(t().fs(10.5))
+                                .text_color(rgb(t().p.muted))
+                                .child("Agent / 模型 / 凭证留在 Nous 宿主；命令在所选机器上跑"),
+                        ),
+                )
+                .child(div().flex_1())
+                .child(button_pill(
+                    "srv-machines-close",
+                    "关闭",
+                    false,
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.srv.machines_open = false;
+                        cx.notify();
+                    }),
+                )),
+        )
+        .child(
+            div()
+                .id(ElementId::Name("srv-machines-scroll".into()))
+                .flex_1()
+                .min_h(t().d(0.))
+                .overflow_y_scroll()
+                .child(rows),
+        );
+
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .id(ElementId::Name("srv-machines-scrim".into()))
+                .absolute()
+                .inset_0()
+                .bg(rgba(t().p.scrim))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.srv.machines_open = false;
+                    cx.notify();
+                })),
+        )
+        .child(card)
         .into_any_element()
 }
 
@@ -1859,11 +2052,12 @@ mod tests {
             Probe::Failed { kind: FailKind::Contract, .. }
         ));
 
-        // 对上了 → 记 contract / 模块数 / DEMO。
+        // 对上了 → 记 contract / 模块数 / DEMO；机器清单还没拉，是空表。
         let ok: Probe = classify(Ok((None, caps_json(2))), expected);
         match ok {
             Probe::Ok { contract, caps, faux, machines } => {
-                assert_eq!((contract, caps, faux, machines), (2, 0, false, 0));
+                assert_eq!((contract, caps, faux), (2, 0, false));
+                assert!(machines.is_empty());
             }
             other => panic!("contract 对上了该判 Ok，实际 {other:?}"),
         }

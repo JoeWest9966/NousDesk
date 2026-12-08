@@ -8,9 +8,9 @@
     "commit": "0.1.50 build bb04cfac（Nous integration/pi-durable-align @ #163 全部合入之后）",
     "host": "远程开发机 cnb.space（/workspace/fixtures-capture，临时库）",
     "environment": "faux 引擎（NOUS_PROVIDER=faux）+ 空库，非 j1900 真数据",
-    "route_count": 192,
+    "route_count": 194,
     "module_count": 16,
-    "patched": "2026-12-09：整份按真产物重抓（Nous #163 全五票合入之后）：191 → 192，新增 `POST /v1/sessions/:id/context/exclusions`（Nous#167 entry 级上下文排除/恢复）。此后不再手加。"
+    "patched": "2026-12-09：整份按真产物重抓（Nous #163 全五票合入之后）：191 → 192，新增 `POST /v1/sessions/:id/context/exclusions`（Nous#167 entry 级上下文排除/恢复）。2026-12-08（Desk #102）：手加 `GET /v1/environments` / `POST /v1/environments/probe`（Nous #172 `env` 插件的两个新端点），192 → 194；等 #172 真产物 `/v1/_routes` 复核。"
   },
   "routes": [
     {
@@ -372,6 +372,16 @@
       "module": "env",
       "method": "GET",
       "path": "/v1/fs/dirs"
+    },
+    {
+      "module": "env",
+      "method": "GET",
+      "path": "/v1/environments"
+    },
+    {
+      "module": "env",
+      "method": "POST",
+      "path": "/v1/environments/probe"
     },
     {
       "module": "Combos",

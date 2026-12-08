@@ -235,6 +235,27 @@ pub(crate) fn load_from(path: &Path) -> Result<Registry, String> {
         ));
     }
     reg.version = VERSION;
+    // Desk#102 评审：这两个 id 不是 `ServerId::fresh` 造的（月秒时间戳 / 手写的字形），
+    // 是演示卡组时手工塞进 `servers.json` 的占位。它们会让人把「假服务器」当成真连接，
+    // 也可能和真记录同 host。**只删这两个已知占位**，不动任何用户真记录；删完原子写回。
+    const DEMO_IDS: [&str; 2] = ["srv-0000aaaa1111bbbb", "srv-0000cccc2222dddd"];
+    let before = reg.servers.len();
+    reg.servers
+        .retain(|record| !DEMO_IDS.contains(&record.id.as_str()));
+    if reg.servers.len() != before {
+        if reg
+            .active
+            .as_ref()
+            .is_some_and(|id| DEMO_IDS.contains(&id.as_str()))
+        {
+            reg.active = reg.servers.first().map(|record| record.id.clone());
+        }
+        log::info!(
+            "注册表清理：移除 {} 条演示服务器（Desk#102 评审）",
+            before - reg.servers.len()
+        );
+        save_to(&reg, path)?;
+    }
     // 手改出来的重复 id：只留第一条，其余在界面里按「坏记录」摆着（不静默删文件）。
     let mut seen = std::collections::HashSet::new();
     reg.servers.retain(|r| seen.insert(r.id.clone()));
@@ -725,5 +746,30 @@ mod tests {
         let reg = load_from(&dir.join("nope.json")).unwrap();
         assert!(reg.servers.is_empty());
         assert_eq!(reg.version, VERSION);
+    }
+    /// Desk#102 评审：演示卡组的两个手写 id 在加载时清掉，真记录与 active 不被误伤。
+    #[test]
+    fn 演示服务器在加载时被清掉_真记录保留() {
+        let dir = tmpdir("demo-clean");
+        let path = dir.join("servers.json");
+        std::fs::write(
+            &path,
+            r#"{"version":1,"active":"srv-0000aaaa1111bbbb","servers":[
+                {"id":"srv-0000aaaa1111bbbb","name":"j1900","host":"http://a.test:1","enabled":true,"createdAt":1,"updatedAt":1},
+                {"id":"srv-real0000000001","name":"真机器","host":"http://b.test:2","enabled":true,"createdAt":2,"updatedAt":2},
+                {"id":"srv-0000cccc2222dddd","name":"备份 NAS","host":"http://nas.local:3","enabled":false,"createdAt":3,"updatedAt":3}
+            ]}"#,
+        )
+        .unwrap();
+        let reg = load_from(&path).unwrap();
+        assert_eq!(reg.servers.len(), 1, "两条演示记录都清掉，真记录留着");
+        assert_eq!(reg.servers[0].name, "真机器");
+        assert_eq!(
+            reg.active.as_ref().map(ServerId::as_str),
+            Some("srv-real0000000001"),
+            "active 指向被删的演示项时要落到第一条真记录"
+        );
+        let back = load_from(&path).unwrap();
+        assert_eq!(back, reg, "清理要原子写回，第二次读不再变");
     }
 }

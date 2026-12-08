@@ -1059,10 +1059,26 @@ GET  …/upstream/diff?name=&from=&to=  两个版本之间的文件级增删改�
 `{ at, machines: [{ name, user, port, ips: [{addr,label}], addr, note, tags }] }`。
 
 - 没有 `machine` 字段 = **本机**。名字要和创建请求里的 `machine` 对得上。
-- **Desk 怎么用**（Desk#102）：服务器页只拿它**数台数**（详情条「执行机器」那行），
-  以及等 Nous#172 §3 的投影落地后显示 `source` / `defaultCwd` / `privateKeyRef`。
-  机器 CRUD 一律走元素库 `element-ssh` 组，**Desk 不另建一份**。
+- **Desk 怎么用**（Desk#102）：服务器页只拿它列**执行机器清单**（名字 /
+  `user@host:port` / `defaultCwd`），点「执行机器」开只读弹层；机器 CRUD 一律走元素库
+  `element-ssh` 组，**Desk 不另建一份**。新建会话的机器选择也从这里来。
 - 这条拿不到（404 / 老引擎）不是错：详情条就是「未设置执行机器」，不猜。
+- Nous#172 起，会话里选的 `machine` / `cwd` 真的落库并驱动工具执行；
+  `GET /v1/sessions` 的每一条会带这两个字段（`null` = 本机 / 装配根）。
+
+### GET /v1/environments · POST /v1/environments/probe（Nous#172）
+
+`GET` → `{ items: [{ id, kind, machine, label, status, reasons: [{code,message}] }], diagnostics }`。
+
+- `kind ∈ local | ssh | gondolin`；`id` 稳定（`local` / `ssh:<machine>` / `gondolin:<machine>`）。
+- `status ∈ available | unavailable | unknown`；`unknown` = 还没 probe，**不能画成可用**。
+- 每台引擎各自一份 —— Desk **不跨服务器汇总**，也不做集中控制面。
+- Gondolin 的执行桥在 #172 第二刀才接线；在那之前 reasons 里一定有
+  `gondolin_bridge_unwired`，Desk 必须把这条原样显示，不能把「前置条件满足」当「能跑」。
+
+`POST` body `{kind, machine?}`，只读：`ssh` 真连一次（5s），`gondolin` 只查 Node / QEMU /
+`/dev/kvm` / 宿主脚本。回 `{kind, machine, status, checks: [{name,ok,detail}], reasons, probedAt}`。
+机器不在编目 404、配置解不出 409；**失败探测是 200 + unavailable + 原因**，不是 404。
 
 ### GET /v1/fs/dirs?path=
 

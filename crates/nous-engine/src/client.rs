@@ -16,7 +16,7 @@ use crate::elements::{
 };
 use crate::types::{
     Updates, ArchiveGens, CategoriesResult, ComboChanged, Combos, ConfigPatch, CreateSession, CreatedSession, Device,
-    DefaultSet, Dirs, Entries, ExtCategories, ExtRefs, Extensions, Forked, Machines, Models, ModelRef,
+    DefaultSet, Dirs, Entries, EnvironmentProbe, Environments, ExtCategories, ExtRefs, Extensions, Forked, Machines, Models, ModelRef,
     ModuleEnabled, NewPreset, PluginReadme, PresetFile, PresetValidation, Presets, Prompts, ReadReceipt, Renamed, ReorderedPreset,
     ProbeOut, RepoArchive, RepoVariants,
     ResetOutcome, SessionConfig, Sessions, Skills, Submission, Triggers, Unread,
@@ -759,6 +759,33 @@ impl EngineClient {
 
     pub async fn machines(&self) -> Result<Machines, EngineError> {
         let resp = self.http.get(self.url("v1/machines")?).send().await?;
+        self.json(resp).await
+    }
+
+    /// `GET /v1/environments`：这台引擎能提供的执行环境（本机 / SSH / Gondolin）。
+    ///
+    /// #172：Desk **不**跨服务器汇总；每个 `EngineClient` 只问它自己的引擎。
+    pub async fn environments(&self) -> Result<Environments, EngineError> {
+        let resp = self.http.get(self.url("v1/environments")?).send().await?;
+        self.json(resp).await
+    }
+
+    /// `POST /v1/environments/probe`：**只读**探测一个环境。
+    pub async fn probe_environment(
+        &self,
+        kind: &str,
+        machine: Option<&str>,
+    ) -> Result<EnvironmentProbe, EngineError> {
+        let mut body = serde_json::json!({ "kind": kind });
+        if let Some(machine) = machine.filter(|machine| !machine.is_empty()) {
+            body["machine"] = serde_json::Value::String(machine.to_string());
+        }
+        let resp = self
+            .http
+            .post(self.url("v1/environments/probe")?)
+            .json(&body)
+            .send()
+            .await?;
         self.json(resp).await
     }
 
@@ -1870,6 +1897,8 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("POST", "v1/repos/extend/variants/publish"),
     ("POST", "v1/repos/extend/variants/prune"),
     ("GET", "v1/machines"),
+    ("GET", "v1/environments"),
+    ("POST", "v1/environments/probe"),
     ("GET", "v1/fs/dirs"),
     ("GET", "v1/sessions"),
     ("POST", "v1/sessions"),

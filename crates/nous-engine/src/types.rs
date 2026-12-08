@@ -1444,7 +1444,7 @@ pub struct ResetOutcome {
 }
 
 /// `GET /v1/machines`。会话跑在哪台机器上，`null` = 本机。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Machines {
     pub at: Option<i64>,
     #[serde(default)]
@@ -1453,7 +1453,7 @@ pub struct Machines {
     pub extra: HashMap<String, serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Machine {
     pub name: String,
@@ -1469,10 +1469,74 @@ pub struct Machine {
     pub extra: HashMap<String, serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct MachineIp {
     pub addr: String,
     pub label: Option<String>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `GET /v1/environments`（#172）：**这一台** Nous 能提供的执行环境。
+///
+/// Desk 不跨服务器汇总 —— 每台引擎各自一份；`id` 是这台引擎内的稳定键。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Environments {
+    #[serde(default)]
+    pub items: Vec<EnvironmentItem>,
+    #[serde(default)]
+    pub diagnostics: Vec<serde_json::Value>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentItem {
+    /// 稳定 id（`local` / `ssh:<machine>` / `gondolin:<machine>`）。
+    pub id: String,
+    /// `local` / `ssh` / `gondolin`。
+    pub kind: String,
+    /// Gondolin / SSH 依附的机器名；`local` 为 `null`。
+    pub machine: Option<String>,
+    pub label: Option<String>,
+    /// `available` / `unavailable` / `unknown`。
+    pub status: String,
+    #[serde(default)]
+    pub reasons: Vec<EnvironmentReason>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct EnvironmentReason {
+    pub code: String,
+    pub message: String,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `POST /v1/environments/probe`：只读探测结果。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentProbe {
+    pub kind: String,
+    pub machine: Option<String>,
+    pub status: String,
+    #[serde(default)]
+    pub checks: Vec<EnvironmentCheck>,
+    #[serde(default)]
+    pub reasons: Vec<EnvironmentReason>,
+    pub probed_at: Option<serde_json::Value>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct EnvironmentCheck {
+    pub name: String,
+    pub ok: bool,
+    pub detail: Option<String>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
