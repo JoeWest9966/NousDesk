@@ -87,11 +87,6 @@ pub const DEAD_PATHS: &[DeadPath] = &[
     // 引擎侧只有库面（`features.reset = false`，没有 /v1 入口）—— 等上游接线
     // （#137 收口时未含 HTTP 面）。接线翻 true 后从等票台账移进 ENGINE_ROUTES。
     DeadPath::wait("POST", "v1/sessions/{id}/reset", "Nous#137"),
-    // 元素库包素材（`crates/nous-engine/src/media.rs`）：清单 + 两张取图（有 / 无配色）。
-    // 灰：引擎端点已落，Desk 侧还没有调用点 —— 等头像设置页接上再挪进 ENGINE_ROUTES。
-    DeadPath::gray("GET", "v1/elements/packages/{package}/media"),
-    DeadPath::gray("GET", "v1/elements/packages/{package}/media/{layer}/{name}"),
-    DeadPath::gray("GET", "v1/elements/packages/{package}/media/{layer}/{color}/{name}"),
     // 「转附件」Desk#73 已随 Nous#123 落活（三条移进 `ENGINE_ROUTES`，客户端这半也接上）；
     // `GET v1/fs/dirs` 也已在 #77 从灰账移进 `ENGINE_ROUTES`（Nous#68 时期的老账）。
     // 两条都不留。
