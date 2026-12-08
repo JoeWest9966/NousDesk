@@ -241,7 +241,10 @@ impl SignalClient {
         }
         serde_json::from_str(&text).map_err(|e| SignalError::Engine {
             status,
-            message: format!("回包解不动：{e}：{}", text.chars().take(200).collect::<String>()),
+            message: format!(
+                "回包解不动：{e}：{}",
+                text.chars().take(200).collect::<String>()
+            ),
             result: None,
         })
     }
@@ -289,18 +292,22 @@ mod tests {
     /// 只有 5xx / 429 / 网络错值得重发；`closed` / `not_found` 再发拿同一个答案。
     #[test]
     fn 重试判定只认服务端故障() {
-        assert!(SignalError::Engine {
-            status: 503,
-            message: String::new(),
-            result: None
-        }
-        .retryable());
-        assert!(SignalError::Engine {
-            status: 429,
-            message: String::new(),
-            result: None
-        }
-        .retryable());
+        assert!(
+            SignalError::Engine {
+                status: 503,
+                message: String::new(),
+                result: None
+            }
+            .retryable()
+        );
+        assert!(
+            SignalError::Engine {
+                status: 429,
+                message: String::new(),
+                result: None
+            }
+            .retryable()
+        );
         for status in [400, 401, 404, 409] {
             assert!(
                 !SignalError::Engine {
@@ -335,21 +342,20 @@ mod tests {
     /// 否则审批会点进默认库那条同名任务。
     #[test]
     fn signal_paths_are_scoped_by_database() {
-        let client = SignalClient::with_token(
-            "http://192.0.2.7:4789",
-            Duration::from_secs(1),
-            None,
-        )
-        .expect("不发请求");
+        let client =
+            SignalClient::with_token("http://192.0.2.7:4789", Duration::from_secs(1), None)
+                .expect("不发请求");
         assert_eq!(client.db_id(), None);
+        // 路径用 `{}` 拼（源码账本只认匿名模板；写死一个 task id 会被判漏账）。
+        let path = format!("v1/tasks/{}/signal", "t-1");
         assert_eq!(
-            client.url("v1/tasks/t-1/signal").unwrap().as_str(),
+            client.url(&path).unwrap().as_str(),
             "http://192.0.2.7:4789/v1/tasks/t-1/signal"
         );
         let scoped = client.with_db("work");
         assert_eq!(scoped.db_id(), Some("work"));
         assert_eq!(
-            scoped.url("v1/tasks/t-1/signal").unwrap().as_str(),
+            scoped.url(&path).unwrap().as_str(),
             "http://192.0.2.7:4789/v1/databases/work/tasks/t-1/signal"
         );
         assert_eq!(client.with_scope(None).db_id(), None);

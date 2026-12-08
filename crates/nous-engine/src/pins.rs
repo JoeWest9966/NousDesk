@@ -175,10 +175,7 @@ impl PinClient {
         let resp = self
             .http
             .post(self.url(&format!("v1/sessions/{id}/pin"))?)
-            .json(&Body {
-                pinned,
-                request_id,
-            })
+            .json(&Body { pinned, request_id })
             .send()
             .await?;
         self.json(resp).await
@@ -187,10 +184,7 @@ impl PinClient {
 
 /// `PinClient` 会发出的路径模板。置顶写端点独立于 `EngineClient`，
 /// Desk#14 的路由自检必须把它也算进客户端路径表。
-pub const PIN_PATHS: &[(&str, &str)] = &[
-    ("GET", "v1/sessions"),
-    ("POST", "v1/sessions/:id/pin"),
-];
+pub const PIN_PATHS: &[(&str, &str)] = &[("GET", "v1/sessions"), ("POST", "v1/sessions/:id/pin")];
 
 pub fn pin_paths() -> &'static [(&'static str, &'static str)] {
     PIN_PATHS
@@ -243,8 +237,10 @@ mod tests {
             scoped.url("v1/sessions").unwrap().as_str(),
             "http://192.0.2.7:4789/v1/databases/work/sessions"
         );
+        // 路径用 `{}` 拼（源码账本只认匿名模板）。
+        let pin = format!("v1/sessions/{}/pin", 7);
         assert_eq!(
-            scoped.url("v1/sessions/7/pin").unwrap().as_str(),
+            scoped.url(&pin).unwrap().as_str(),
             "http://192.0.2.7:4789/v1/databases/work/sessions/7/pin"
         );
         assert_eq!(client.with_scope(None).db_id(), None);

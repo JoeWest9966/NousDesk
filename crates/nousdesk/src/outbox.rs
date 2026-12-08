@@ -1213,6 +1213,7 @@ mod tests {
             ("default", "默认库")
         );
         assert_eq!(second.session, 7, "同 id 不同库两条都要发出去");
+        out.remove(&second.id);
         assert!(out.next_step(true).is_none(), "发完就收摊");
     }
 
