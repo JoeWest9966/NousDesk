@@ -9,6 +9,9 @@
 //!
 //! 这两块都不碰 IO、不认业务字段 —— 目的就是能在 CI 里单测（本机不跑 Rust 编译）。
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 /// 当前库要不要显式打 `/v1/databases/<db>/...`。
 ///
 /// `None` = 旧别名（引擎绑 `default`）。这是**客户端显式状态**：`db` 来自
@@ -42,6 +45,77 @@ impl StreamKey {
     }
 }
 
+/// 一条读流任务的**取消令牌**（Desk#106）。
+///
+/// 切库 / 换会话时，光把 `stream_for` 置空不够：旧读流任务正阻塞在 `stream.next()` 上，
+/// 要等静默上限（60s / 900s）才醒，这期间旧库的帧还在被消费、旧连接一直占着。
+/// 拿一个令牌在 `tokio::select!` 里和读一起等，`cancel()` 一置就把旧任务立刻唤醒退场。
+#[derive(Clone, Default)]
+pub(crate) struct StreamCancel(Arc<AtomicBool>);
+
+impl StreamCancel {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// 取消：幂等，可多次调。
+    pub(crate) fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// 给 `tokio::select!` 用：取消即返回。只在读流任务里等，20ms 的轮询代价可忽略。
+    pub(crate) async fn cancelled(&self) {
+        while !self.is_cancelled() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+}
+
+// ── scoped 客户端：把「六处同形的 `match db_scope::scoped(..)`」收成一处 ──
+//
+// `EngineClient` / `PinClient` / `StatsClient` / `TriggerClient` 的 `with_db` / `with_scope`
+// 形状一致：`default` 走旧别名（不显式 scoped），别的库才显式打 `/v1/databases/<db>/*`。
+// 用一个薄 trait 把这层分派收成一个函数，调用点只剩一行 `scoped_client(base, db)`。
+
+/// 能按库派生的客户端。
+pub(crate) trait ScopedClient: Sized {
+    fn scoped_to(&self, db: &str) -> Self;
+    fn unscoped(&self) -> Self;
+}
+
+macro_rules! impl_scoped_client {
+    ($($ty:ty),* $(,)?) => {$(
+        impl ScopedClient for $ty {
+            fn scoped_to(&self, db: &str) -> Self {
+                self.with_db(db)
+            }
+            fn unscoped(&self) -> Self {
+                self.with_scope(None)
+            }
+        }
+    )*};
+}
+
+impl_scoped_client!(
+    nous_engine::EngineClient,
+    nous_engine::PinClient,
+    nous_engine::StatsClient,
+    nous_engine::TriggerClient,
+);
+
+/// 按库把客户端切到 `db`：`default` 回旧别名（`unscoped`），别的库显式 scoped。
+/// 口径唯一，所有调用点共用这一句。
+pub(crate) fn scoped_client<C: ScopedClient>(base: C, db: &str) -> C {
+    match scoped(db) {
+        Some(name) => base.scoped_to(name),
+        None => base.unscoped(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,5 +145,44 @@ mod tests {
     fn the_same_database_and_session_is_the_same_stream() {
         assert_eq!(StreamKey::new("work", 7), StreamKey::new("work", 7));
         assert_ne!(StreamKey::new("work", 7), StreamKey::new("work", 8));
+    }
+
+    /// 切库 / 换会话要**立刻**停旧读流，不等它静默超时（60s / 900s）。
+    ///
+    /// 负向哨兵：把 `cancel.cancelled()` 从读循环的 `select!` 里拿掉，这条就会挂到 2s 超时
+    /// （那个 sleep 是 1 小时，取消不叫醒它永远不返回）。
+    #[tokio::test]
+    async fn a_cancelled_stream_wakes_and_exits_immediately() {
+        let cancel = StreamCancel::new();
+        let c2 = cancel.clone();
+        // 模拟读循环：没有取消就一直挂在一次「很久的读」上。
+        let task = tokio::spawn(async move {
+            tokio::select! {
+                _ = c2.cancelled() => {
+                    // 取消：立刻退场。
+                }
+                _ = tokio::time::sleep(std::time::Duration::from_secs(3600)) => {
+                    // 没有取消的话会挂在这里。
+                }
+            }
+        });
+        assert!(!cancel.is_cancelled());
+        cancel.cancel();
+        let joined = tokio::time::timeout(std::time::Duration::from_secs(2), task).await;
+        assert!(joined.is_ok(), "取消后读循环必须尽快退场，别等静默超时");
+        assert!(joined.unwrap().is_ok(), "任务正常结束，不是 panic");
+    }
+
+    /// 取消是幂等的，且一份令牌被取消不会误伤另一份（别的库 / 会话的流）。
+    #[test]
+    fn cancelling_one_stream_does_not_cancel_another() {
+        let a = StreamCancel::new();
+        let b = StreamCancel::new();
+        a.cancel();
+        a.cancel();
+        assert!(a.is_cancelled());
+        assert!(!b.is_cancelled(), "另一个库 / 会话的流不受牵连");
+        b.cancel();
+        assert!(b.is_cancelled());
     }
 }

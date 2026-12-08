@@ -100,7 +100,7 @@ impl Recent {
     // ── 可测的两步（不碰真实路径 / 时钟）────────────────────────────
 
     /// 读文件。旧形状（v1 裸 map）会被**领养进 default 并原子写回 v2**，所以这个函数
-    /// 对旧文件有副作用（一次性迁移）；对新文件 / 坏文件无副作用。
+    /// 对旧文件有副作用（一次性迁移）；对新文件 / 坏文件 / 未来版本（`v > VERSION`）无副作用。
     pub(crate) fn load_from(path: &Path) -> Self {
         let Ok(text) = std::fs::read_to_string(path) else {
             return Recent::default();
@@ -108,48 +108,42 @@ impl Recent {
         let Ok(root) = serde_json::from_str::<serde_json::Value>(&text) else {
             return Recent::default();
         };
-        // 新形状：{"v":2,"dbs":{db:{id:ts}}}。
+        // 版本位：旧裸 map 没有 `v`（按 0 算）；`v > VERSION` 是将来格式 —— **只读不写回**，
+        // 免得把不认识的字段抹掉（口径同 `outbox.rs`）。
+        let v = root.get("v").and_then(|v| v.as_u64()).unwrap_or(0);
+        if v != VERSION {
+            log::warn!("recent.json 版本位是 {v}（认得的是 {VERSION}），按认得的字段尽量读");
+        }
+        // 新形状：{"v":2,"dbs":{db:{id:ts}}}。带了 `dbs` 就按它读，**不写回**（已是最新形状）。
         if let Some(dbs) = root.get("dbs").and_then(|d| d.as_object()) {
             let mut recent = Recent::default();
             for (db, ids) in dbs {
                 let Some(ids) = ids.as_object() else {
                     continue;
                 };
-                let mut per: HashMap<i64, u64> = HashMap::new();
-                for (key, value) in ids {
-                    // 值也可能是浮点 / 字符串（手改过 / 别的工具写的），收不下的键值
-                    // 单个丢掉，别让一行坏数据废掉整份排序。
-                    let (Ok(id), Some(ts)) = (key.parse::<i64>(), value.as_u64()) else {
-                        continue;
-                    };
-                    per.insert(id, ts);
-                }
+                let per = parse_id_times(ids);
                 if !per.is_empty() {
                     recent.dbs.insert(db.clone(), per);
                 }
             }
             return recent;
         }
-        // 旧形状（v1）：顶层就是 `{id: ts}`，无库维度 → 按 default 领养。
+        // 旧形状（v1 裸 map）：顶层就是 `{id: ts}`，无库维度 → 按 default 领养。
         let mut recent = Recent::default();
         if let Some(map) = root.as_object() {
-            let mut per: HashMap<i64, u64> = HashMap::new();
-            for (key, value) in map {
-                let (Ok(id), Some(ts)) = (key.parse::<i64>(), value.as_u64()) else {
-                    continue;
-                };
-                per.insert(id, ts);
-            }
+            let per = parse_id_times(map);
             if !per.is_empty() {
                 recent
                     .dbs
                     .insert(crate::local_store::DEFAULT_DB.to_string(), per);
             }
         }
-        // **读旧 → 写新（原子 rename）**。写失败只 warn：迁移没成也不拦启动，
-        // 下次进来会再试一次（还是幂等的）。读到的是 `{v:2,dbs}` 时不会再走到这里。
-        if let Err(e) = recent.save_to(path) {
-            log::warn!("recent.json 迁移写回失败（不影响排序，下次再试）：{e}");
+        // **读旧 → 写新（原子 rename）**。只对**更旧**的版本写回：`v >= VERSION` 只读不写。
+        // 幂等：写回后 v == VERSION，下次不再进来。
+        if v < VERSION {
+            if let Err(e) = recent.save_to(path) {
+                log::warn!("recent.json 迁移写回失败（不影响排序，下次再试）：{e}");
+            }
         }
         recent
     }
@@ -172,6 +166,19 @@ impl Recent {
         // tmp + rename：写一半崩了，盘上还是上一份完整的（迁移也靠它保证原子）。
         crate::local_store::write_atomic(path, &text)
     }
+}
+
+/// 把一个 `{id: ts}` 对象解成 `id → ts`：值可能是浮点 / 字符串（手改过 / 别的工具写的），
+/// 收不下的键值单个丢掉，别让一行坏数据废整份排序。两个形状（v2 的每库 / v1 裸 map）共用这一段。
+fn parse_id_times(ids: &serde_json::Map<String, serde_json::Value>) -> HashMap<i64, u64> {
+    let mut per = HashMap::new();
+    for (key, value) in ids {
+        let (Ok(id), Some(ts)) = (key.parse::<i64>(), value.as_u64()) else {
+            continue;
+        };
+        per.insert(id, ts);
+    }
+    per
 }
 
 #[cfg(test)]
@@ -316,5 +323,24 @@ mod tests {
         // 第三次也不变。
         let third = Recent::load_from(&path);
         assert_eq!(third.dbs.get("default").map(|m| m.len()), Some(2));
+    }
+
+    /// **未来版本（`v > VERSION`）只读不写回**：把认得的字段尽量读出来，但盘上字节一个
+    /// 都不许变 —— 否则 v3+ 多出来的字段会被当成 v1 领养、覆写成 v2 抹掉（丢字段）。
+    #[test]
+    fn 未来版本只读不写回_盘上字节不变() {
+        let path = tmp("future");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // v99 + 裸 map：不认版本的话会被当 v1 领养并写回 v2，`future` 字段就没了。
+        let original = r#"{"v":99,"7":123,"future":"别抹掉"}"#;
+        std::fs::write(&path, original).unwrap();
+
+        let back = Recent::load_from(&path);
+        assert_eq!(back.ts("default", 7), Some(123), "认得的老字段尽量读");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            original,
+            "v > VERSION 只读，盘上字节不变"
+        );
     }
 }

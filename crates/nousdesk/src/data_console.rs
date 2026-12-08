@@ -920,10 +920,7 @@ impl Desktop {
         ) {
             // 库维度（Desk#106）：`default` 走旧别名（旧引擎没有 scoped 路由），
             // 其它库才显式 scoped。口径唯一：`db_scope::scoped`。
-            Ok(c) => Some(match crate::db_scope::scoped(db) {
-                Some(name) => c.with_db(name),
-                None => c,
-            }),
+            Ok(c) => Some(crate::db_scope::scoped_client(c, db)),
             Err(e) => {
                 log::warn!("stats 客户端建不起来：{e}");
                 None

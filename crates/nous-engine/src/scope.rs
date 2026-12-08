@@ -10,15 +10,12 @@
 //! 2. **路径模板仍以别名（canonical）形式登记在 `CLIENT_PATHS`**。引擎明说 scoped 路由是
 //!    运行期多挂的一份、**不进 `/v1/_routes`**（Nous#177），所以 `routes.json` 夹具与漂移
 //!    清单里不该出现它们；scoped 形状只由这里从 canonical 模板派生（[`scoped_template`]）。
-//! 3. `default` 库走旧别名（[`DEFAULT_DB`]）：能力门（Desk#107）落地前，老引擎没有
+//! 3. `default` 库走旧别名（`"default"` 这个引擎钉住的 id）：能力门（Desk#107）落地前，老引擎没有
 //!    scoped 路由，显式打 `/v1/databases/default/*` 会 404，而 404 长得像「库不存在」。
 //!    等价性由引擎侧钉住，所以别名不是降级。
 //!
 //! `:db` 的两种负向由引擎原样回：库不在清单 → **404**；库在清单里但没打开 → **503**。
 //! 协议层只透传 status，不把 503 折叠成 404（`wire.md`「多库」）。
-
-/// 引擎侧固定的默认库 id（`wire.md`「多库」）。显示名随便改，它不参与路径。
-pub const DEFAULT_DB: &str = "default";
 
 /// scoped 前缀里那一段（`/v1/<这里>/<db>/...`）。
 const SCOPED_SEGMENT: &str = "databases";
@@ -213,7 +210,7 @@ mod tests {
                 "{bad:?} 该在拼路径前拒掉"
             );
         }
-        for good in ["work", "db-1", "a_b", DEFAULT_DB] {
+        for good in ["work", "db-1", "a_b", "default"] {
             assert!(valid_db(good), "{good:?} 是合法库 id");
             assert_eq!(
                 checked("v1/sessions", good).unwrap(),
@@ -222,11 +219,5 @@ mod tests {
         }
         let templ = scoped_template("v1/sessions");
         assert_eq!(templ, "v1/databases/{db}/sessions");
-    }
-
-    /// 默认库 id 就是引擎钉住的那一个，别在调用点再写字面量。
-    #[test]
-    fn the_default_database_id_is_the_one_the_engine_pins() {
-        assert_eq!(DEFAULT_DB, "default");
     }
 }

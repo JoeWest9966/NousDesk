@@ -260,34 +260,22 @@ impl Store {
             log::warn!("草稿文件不是 json，这次当没有：{}", path.display());
             return Store::default();
         };
-        // 新形状：{"v":2,"dbs":{db:{id:Entry}}}。
+        // 版本位：旧形状未必有 `v`（按 0 算）；`v > VERSION` 是将来格式 —— **只读不写回**，
+        // 免得把不认识的字段抹掉（口径同 `outbox.rs`）。
+        let v = root.get("v").and_then(|v| v.as_u64()).unwrap_or(0);
+        if v != VERSION {
+            log::warn!("drafts.json 版本位是 {v}（认得的是 {VERSION}），按认得的字段尽量读");
+        }
+        // 新形状：{"v":2,"dbs":{db:{id:Entry}}}。带了 `dbs` 就按它读，**不写回**。
         if let Some(dbs) = root.get("dbs").and_then(|d| d.as_object()) {
             let mut store = Store::default();
             for (db, ids) in dbs {
                 let Some(ids) = ids.as_object() else {
                     continue;
                 };
-                for (key, value) in ids {
-                    let Ok(id) = key.parse::<i64>() else {
-                        log::warn!("草稿里有个不认识的会话键「{key}」，跳过");
-                        continue;
-                    };
-                    // **逐条解析**：某一条坏了只丢那一条，不废整份。
-                    let entry = match serde_json::from_value::<EntryJson>(value.clone()) {
-                        Ok(entry) => entry,
-                        Err(e) => {
-                            log::warn!("库 {db} 会话 {id} 的草稿读不动，只丢这一条：{e}");
-                            continue;
-                        }
-                    };
-                    if entry.draft.is_empty() && entry.snaps.is_empty() {
-                        continue;
-                    }
-                    store
-                        .db
-                        .entry(db.clone())
-                        .or_default()
-                        .insert(id, entry.into_entry());
+                let per = insert_entries(ids, db);
+                if !per.is_empty() {
+                    store.db.insert(db.clone(), per);
                 }
             }
             let dbs: Vec<String> = store.db.keys().cloned().collect();
@@ -301,32 +289,18 @@ impl Store {
         let mut store = Store::default();
         let db = crate::local_store::DEFAULT_DB;
         if let Some(map) = raw.as_object() {
-            for (key, value) in map {
-                let Ok(id) = key.parse::<i64>() else {
-                    log::warn!("草稿里有个不认识的会话键「{key}」，跳过");
-                    continue;
-                };
-                let entry = match serde_json::from_value::<EntryJson>(value.clone()) {
-                    Ok(entry) => entry,
-                    Err(e) => {
-                        log::warn!("会话 {id} 的草稿读不动，只丢这一条：{e}");
-                        continue;
-                    }
-                };
-                if entry.draft.is_empty() && entry.snaps.is_empty() {
-                    continue;
-                }
-                store
-                    .db
-                    .entry(db.to_string())
-                    .or_default()
-                    .insert(id, entry.into_entry());
+            let per = insert_entries(map, db);
+            if !per.is_empty() {
+                store.db.insert(db.to_string(), per);
             }
         }
         store.trim_sessions(db);
-        // **读旧 → 写新（原子 rename）**。写失败只 warn，下次再试（幂等）。
-        if let Err(e) = store.save_to(path) {
-            log::warn!("drafts.json 迁移写回失败（不影响草稿，下次再试）：{e}");
+        // **读旧 → 写新（原子 rename）**。只对**更旧**的版本写回：`v >= VERSION` 只读不写。
+        // 幂等：写回后 v == VERSION，下次不再进来。
+        if v < VERSION {
+            if let Err(e) = store.save_to(path) {
+                log::warn!("drafts.json 迁移写回失败（不影响草稿，下次再试）：{e}");
+            }
         }
         store
     }
@@ -368,6 +342,33 @@ impl Store {
         // 共用 `local_store::write_atomic`（评审 2026-12-05：同一段代码不许写两遍）。
         crate::local_store::write_atomic(path, &text)
     }
+}
+
+/// 把一个 `{id: EntryJson}` 对象解成 `id → Entry`；某一条坏了只丢那一条，不废整份。
+/// 两个形状（v2 的每库 / v1 裸 map）共用这一段，只差外面套不套一层库。
+fn insert_entries(
+    ids: &serde_json::Map<String, serde_json::Value>,
+    db: &str,
+) -> std::collections::HashMap<i64, Entry> {
+    let mut per: std::collections::HashMap<i64, Entry> = std::collections::HashMap::new();
+    for (key, value) in ids {
+        let Ok(id) = key.parse::<i64>() else {
+            log::warn!("草稿里有个不认识的会话键「{key}」，跳过");
+            continue;
+        };
+        let entry = match serde_json::from_value::<EntryJson>(value.clone()) {
+            Ok(entry) => entry,
+            Err(e) => {
+                log::warn!("库 {db} 会话 {id} 的草稿读不动，只丢这一条：{e}");
+                continue;
+            }
+        };
+        if entry.draft.is_empty() && entry.snaps.is_empty() {
+            continue;
+        }
+        per.insert(id, entry.into_entry());
+    }
+    per
 }
 
 // ── 纯函数：判定 / 采样 / 切会话 / 面板文案 ─────────────────────────
@@ -785,6 +786,21 @@ mod tests {
         std::fs::write(&path, r#"{"7":{"at":5,"draft":"裸形状","snaps":[]}}"#).unwrap();
         let back = Store::load_from(&path);
         assert_eq!(back.draft("default", 7), "裸形状");
+    }
+
+    /// **未来版本（`v > VERSION`）只读不写回**：认得的字段尽量读，但盘上字节一个都不许变
+    /// —— 否则 v3+ 多出来的字段会被当成 v1 领养、覆写成 v2 抹掉（丢字段）。
+    #[test]
+    fn 未来版本只读不写回_盘上字节不变() {
+        let path = tmp("future");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // v99 + 裸 map：不认版本的话会被当 v1 领养并写回 v2，`future` 字段就没了。
+        let original = r#"{"v":99,"7":{"at":5,"draft":"未来格式","snaps":[]},"future":"别抹掉"}"#;
+        std::fs::write(&path, original).unwrap();
+
+        let back = Store::load_from(&path);
+        assert_eq!(back.draft("default", 7), "未来格式", "认得的老字段尽量读");
+        assert_eq!(read(&path), original, "v > VERSION 只读，盘上字节不变");
     }
 
     // ── 面板文案 ──────────────────────────────────────────────

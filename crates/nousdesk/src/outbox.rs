@@ -367,16 +367,18 @@ impl Outbox {
 
     /// **flush 的下一步该干什么**（纯函数，IO 循环在 `app.rs`）。
     ///
-    /// `None` = 现在不该发（离线 / 队列空了 / 剩下的都坏了）。`Some` = 发这一条，
-    /// 而且一定是 `created_at` 最小的那条（Vec 一直排着序）。
-    pub(crate) fn next_step(&self, online: bool) -> Option<Item> {
-        // 离线一条都不发：这条判据只认 `Link`（Desk#62），不看「上一次 HTTP 成没成」。
-        if !online {
-            return None;
-        }
+    /// `current_db` / `current_online` = **当前库**的身份与那条 `Link` 的状态。
+    /// - 当前库的条目：只有当前库在线才发（离线一条都不发，判据只认 `Link`）；
+    /// - 别的库的条目：**不看当前库的 `Link`** —— 当前库离线不能饿死别的库。别的库没有
+    ///   自己的 `Link`，就先试着发，打不通（503 / 网络）由 `verdict` 判 `Later` 留在队里
+    ///   等下一次跃迁，不会丢。
+    ///
+    /// `None` = 现在不该发（队列空了 / 剩下的都坏了 / 只剩当前库离线的那几条）。
+    /// `Some` = 发这一条，且一定是 `created_at` 最小的**可发**那条。
+    pub(crate) fn next_step(&self, current_db: &str, current_online: bool) -> Option<Item> {
         self.items
             .iter()
-            .find(|i| !self.bad.contains(&i.id))
+            .find(|i| !self.bad.contains(&i.id) && (i.db != current_db || current_online))
             .cloned()
     }
 
@@ -1013,7 +1015,7 @@ mod tests {
         assert_eq!(back.items()[0].busy, BusyPolicy::FollowUp);
         assert_eq!(back.items()[0].abort, AbortPolicy::Keep);
         // 策略要能跟着条目走（pump 从条目读，而不是从 UI 现猜）。
-        let job = back.next_step(true).unwrap();
+        let job = back.next_step("default", true).unwrap();
         assert_eq!(job.busy, BusyPolicy::FollowUp);
         assert_eq!(job.on_abort(), Some("keep"));
     }
@@ -1179,19 +1181,39 @@ mod tests {
         out.enqueue(a);
         out.enqueue(b);
 
-        assert!(out.next_step(false).is_none(), "离线一条都不许发");
-        assert_eq!(out.next_step(true).map(|i| i.text), Some("早".into()));
+        assert!(out.next_step("default", false).is_none(), "离线一条都不许发");
+        assert_eq!(out.next_step("default", true).map(|i| i.text), Some("早".into()));
 
         // 早的那条成了坏条目（4xx）：跳过它发下一条，而不是把整队堵死。
         out.mark_bad(&ida);
-        assert_eq!(out.next_step(true).map(|i| i.text), Some("晚".into()));
-        assert!(out.next_step(true).is_some_and(|i| i.anchor == "desk-200-1"));
+        assert_eq!(out.next_step("default", true).map(|i| i.text), Some("晚".into()));
+        assert!(out.next_step("default", true).is_some_and(|i| i.anchor == "desk-200-1"));
 
         // 全坏了 = 没得发，但也别把队列清了（用户还能编辑 / 撤回）。
         let second = out.items()[1].id.clone();
         out.mark_bad(&second);
-        assert!(out.next_step(true).is_none());
+        assert!(out.next_step("default", true).is_none());
         assert_eq!(out.len(), 2);
+    }
+
+    /// 当前库离线**不能饿死别的库**：默认库 `Link=Offline` 时，别的库的条目仍要能取出来发。
+    /// 负向哨兵：回退成「`next_step(online)` 一个全局闸」，这条就会红。
+    #[test]
+    fn 当前库离线时别的库的条目照样发() {
+        let mut out = Outbox::default();
+        out.enqueue(item_in("work", 7, "工作库", 100));
+        let job = out
+            .next_step("default", false)
+            .expect("别的库的条目不能被当前库离线饿死");
+        assert_eq!((job.db.as_str(), job.text.as_str()), ("work", "工作库"));
+        out.remove(&job.id);
+        // 当前库自己的条目在离线时确实不发，回到在线才发。
+        out.enqueue(item_in("default", 8, "默认库", 200));
+        assert!(out.next_step("default", false).is_none(), "当前库离线，自己那条不发");
+        assert_eq!(
+            out.next_step("default", true).map(|i| i.text),
+            Some("默认库".into())
+        );
     }
 
     /// Desk#106：补发**跨库**一条一条来（`decisions.md` 的决定是「发所有库」），
@@ -1203,18 +1225,18 @@ mod tests {
         // 同一条会话 id 在另一个库是另一条会话。
         out.enqueue(item_in("default", 7, "默认库", 200));
 
-        let first = out.next_step(true).expect("在线就有得发");
+        let first = out.next_step("default", true).expect("在线就有得发");
         assert_eq!((first.db.as_str(), first.text.as_str()), ("work", "工作库"));
         out.remove(&first.id);
 
-        let second = out.next_step(true).expect("另一库那条接着发");
+        let second = out.next_step("default", true).expect("另一库那条接着发");
         assert_eq!(
             (second.db.as_str(), second.text.as_str()),
             ("default", "默认库")
         );
         assert_eq!(second.session, 7, "同 id 不同库两条都要发出去");
         out.remove(&second.id);
-        assert!(out.next_step(true).is_none(), "发完就收摊");
+        assert!(out.next_step("default", true).is_none(), "发完就收摊");
     }
 
     /// 发失败了留不留：网络 / 5xx / 429 留着等下回，4xx 标坏条目。

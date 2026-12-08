@@ -459,9 +459,95 @@ async fn fs_dirs_checks(client: &EngineClient) {
 
 fn usage() -> ! {
     eprintln!(
-        "用法: desk_probe <host> <token> [--negative] [--reset] [--resync] [--tools] [--approval] [--history] [--context] [--chaos-seed] [--chaos-check <会话> <最少条数>] [--elements <私库根>] [--docs]"
+        "用法: desk_probe <host> <token> [--negative] [--reset] [--resync] [--tools] [--approval] [--history] [--context] [--multidb] [--chaos-seed] [--chaos-check <会话> <最少条数>] [--elements <私库根>] [--docs]"
     );
     std::process::exit(2);
+}
+
+/// Desk#106（多库 Nous#180）：faux 多库场景的**客户端侧**断言（`--multidb` 模式）。
+///
+/// 场景引擎由 `check-desk.sh` 用 `NOUS_FAUX_SCENARIO=multi-db` 起：场景声明两个库
+/// （`default` / `work`），default 的会话是 1、work 的会话是 2（每库自己的号）。
+/// 引擎侧的判据（建库即开即用 / kill-9 矩阵 / 清单崩溃安全）在 Nous 仓的
+/// `check-desk.sh` 里；这里只钉 **Desk 消费面**：五个客户端的 scoped 路由、别名等价、
+/// 隔离负向、SSE 按库订阅。
+async fn multidb_scenario_checks(client: &EngineClient) {
+    // 能力门：`capabilities.databases` 四门全开（`databases_gate` 的唯一输入）。
+    // 没有这一块，Desk 的四门一律 Unknown → 灰 +「引擎版本不支持多库」，别拿 404 猜。
+    let caps = client.capabilities().await.expect("capabilities 可读");
+    let gates = caps.databases();
+    let all_on = gates.as_ref().is_some_and(|d| {
+        d.list.enabled && d.create.enabled && d.rename.enabled && d.delete.enabled
+    });
+    assert_line(all_on, "multidb.capability.gates", format!("{gates:?}"));
+
+    // scoped 路由送到**那个库**：work 的会话是 2（每库自己的号），不是 default 的 1。
+    let work = client.with_db("work");
+    let work_sessions = work.sessions().await.expect("work 库会话可读");
+    let work_ids: Vec<i64> = work_sessions.items.iter().map(|s| s.id).collect();
+    assert_line(
+        work_ids == vec![2],
+        "multidb.scoped.sessions",
+        format!("work 的会话 id：{work_ids:?}（要的是 [2]）"),
+    );
+
+    // 别名等价：旧 `/v1/sessions`（不带库）与显式 `/v1/databases/default/sessions`
+    // 给同一份数据（引擎侧钉的是逐字节等价；客户端消费面钉到会话 id 一层）。
+    let legacy_ids: Vec<i64> = client
+        .sessions()
+        .await
+        .expect("旧别名可读")
+        .items
+        .iter()
+        .map(|s| s.id)
+        .collect();
+    let scoped_default_ids: Vec<i64> = client
+        .with_scope(Some("default"))
+        .sessions()
+        .await
+        .expect("scoped default 可读")
+        .items
+        .iter()
+        .map(|s| s.id)
+        .collect();
+    assert_line(
+        legacy_ids == scoped_default_ids,
+        "multidb.alias.equal",
+        format!("旧别名 {legacy_ids:?} vs scoped default {scoped_default_ids:?}"),
+    );
+
+    // 隔离负向：default 的会话 1 在 work 的路由下必须 404（串数据比报错严重得多）。
+    let foreign = work.entries(1).await;
+    let status = match foreign {
+        Err(EngineError::Engine { status, .. }) => status,
+        other => {
+            assert_line(false, "multidb.isolation.404", format!("拿到了 {other:?}"));
+            unreachable!()
+        }
+    };
+    assert_line(
+        status == 404,
+        "multidb.isolation.404",
+        format!("HTTP {status}"),
+    );
+
+    // scoped SSE：work 库自己的流，首帧是 snapshot（切库重连的基线从这一帧起）。
+    let mut stream = work.events(2).await.expect("work 库 SSE 200").boxed_local();
+    let first: Frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("SSE 首帧及时")
+        .expect("SSE 有首帧")
+        .expect("首帧可解析");
+    // 首帧是 snapshot，且信封认的是 **work 库的会话 2**（不是 default 的任何会话）。
+    assert_line(
+        matches!(first.event, SseEvent::Snapshot(_)) && first.envelope.session_id == Some(2),
+        "multidb.scoped.sse.snapshot",
+        format!(
+            "sessionId={:?}（要 Some(2)），事件是 {}",
+            first.envelope.session_id,
+            if matches!(first.event, SseEvent::Snapshot(_)) { "snapshot" } else { "别的" }
+        ),
+    );
 }
 
 /// 元素库的删除判据：**盘上那份文件必须真的不见了**。
@@ -1569,6 +1655,10 @@ async fn main() {
     // Desk-A6R1（#93）：`--context` 只跑上下文排除那两条对表（声明 / 路由 / 等票台账）。
     // 单独成一个模式是为了能对着**任何版本**的引擎单跑：两条断言与版本无关。
     let mut context_mode = false;
+    // Desk#106（多库）：`--multidb` 打的是另一个引擎实例（check-desk.sh 用
+    // NOUS_FAUX_SCENARIO=multi-db 起的），验五个客户端的 scoped 路由 / 别名等价 /
+    // 隔离负向 / scoped SSE。
+    let mut multidb_mode = false;
     // Desk-A12（#91）：chaos 的两半 —— 种一条会话 / kill -9 之后核同一份状态。
     let mut chaos_seed_mode = false;
     let mut chaos_check_args: Option<(i64, usize)> = None;
@@ -1581,6 +1671,7 @@ async fn main() {
             "--approval" => approval_mode = true,
             "--history" => history_mode = true,
             "--context" => context_mode = true,
+            "--multidb" => multidb_mode = true,
             "--chaos-seed" => chaos_seed_mode = true,
             "--chaos-check" => {
                 let session: i64 = args
@@ -1698,6 +1789,13 @@ async fn main() {
     // ── Desk-A6R1（#93）：上下文排除的声明 / 路由 / 等票台账对表（`--context`） ──
     if context_mode {
         context_exclusions_checks(&good).await;
+        println!("DONE");
+        return;
+    }
+
+    // ── Desk#106（多库）：faux 多库场景的客户端侧断言（`--multidb`） ──
+    if multidb_mode {
+        multidb_scenario_checks(&good).await;
         println!("DONE");
         return;
     }
