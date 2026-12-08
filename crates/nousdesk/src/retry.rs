@@ -85,10 +85,7 @@ pub(crate) fn outgoing_engine(
     base: &nous_engine::EngineClient,
     db: &str,
 ) -> nous_engine::EngineClient {
-    match crate::db_scope::scoped(db) {
-        Some(db) => base.with_db(db),
-        None => base.with_scope(None),
-    }
+    crate::db_scope::scoped_client(base.clone(), db)
 }
 
 /// 发一次：`handle.spawn(engine.send_message(..)).await` + 三分支。

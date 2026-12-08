@@ -502,6 +502,58 @@ for assert_name in history.context.start history.context.boundary-entry history.
     || { echo "FAIL: 历史一致性场景少了一条断言：$assert_name"; exit 1; }
 done
 
+# ── Desk#106（多库，Nous#180）：faux 多库场景 —— 独立引擎实例（NOUS_FAUX_SCENARIO=
+# multi-db），验证 Desk 消费面：capabilities 四门 / scoped 路由 / 别名等价 /
+# 隔离负向 / scoped SSE。库清单本身（GET /v1/databases）也在脚本层 curl 一次。
+MULTIDB_WORK="$(mktemp -d /tmp/desk-multidb.XXXXXX)"
+MULTIDB_SERVER_PID=""
+cleanup_multidb() {
+  if [[ -n "$MULTIDB_SERVER_PID" ]]; then kill "$MULTIDB_SERVER_PID" 2>/dev/null || true; wait "$MULTIDB_SERVER_PID" 2>/dev/null || true; fi
+  rm -rf "$MULTIDB_WORK"
+}
+trap 'cleanup; cleanup_reset; cleanup_resync; cleanup_multidb; cleanup_chaos' EXIT
+mkdir -p "$MULTIDB_WORK/home/.config/nous"
+printf '%s\n' "$TOKEN" > "$MULTIDB_WORK/home/.config/nous/token"
+chmod 600 "$MULTIDB_WORK/home/.config/nous/token"
+HOME="$MULTIDB_WORK/home" NOUS_PROVIDER=faux NOUS_FAUX_SCENARIO=multi-db NOUS_LISTEN=127.0.0.1:0 \
+  NOUS_PRESETS="$WORK/presets" NOUS_DB="$MULTIDB_WORK/nous.db" NOUS_PLUGINS_DB="$MULTIDB_WORK/nous-plugins.db" \
+  NOUS_EXTEND="$WORK/extend" NOUS_ELEMENTS="$WORK/elements" \
+  "$NOUS_BIN" > "$MULTIDB_WORK/server.out" 2> "$MULTIDB_WORK/server.err" &
+MULTIDB_SERVER_PID=$!
+MULTIDB_ADDR=""
+for _ in $(seq 1 200); do
+  MULTIDB_ADDR="$(sed -n 's/^listening on //p' "$MULTIDB_WORK/server.out" | head -1)"
+  [[ -n "$MULTIDB_ADDR" ]] && break
+  if ! kill -0 "$MULTIDB_SERVER_PID" 2>/dev/null; then
+    echo "FAIL: 多库场景的 nous-app 没起来"; cat "$MULTIDB_WORK/server.err"; exit 1
+  fi
+  sleep 0.05
+done
+if [[ -z "$MULTIDB_ADDR" ]]; then echo "FAIL: 没等到多库场景的 listening on"; cat "$MULTIDB_WORK/server.err"; exit 1; fi
+cat > "$MULTIDB_WORK/desktop.toml" <<EOF
+host = "http://$MULTIDB_ADDR"
+token = "$TOKEN"
+EOF
+# 库清单（脚本层判据）：GET /v1/databases 200，且 default / work 两个库都在。
+MULTIDB_LIST_CODE=$(curl -sS --max-time 5 -o "$MULTIDB_WORK/databases.json" -w '%{http_code}' \
+  -H "authorization: Bearer $TOKEN" "http://$MULTIDB_ADDR/v1/databases")
+if [ "$MULTIDB_LIST_CODE" = '404' ] || [ "$MULTIDB_LIST_CODE" = '503' ]; then
+  echo "SKIP: /v1/databases 还没挂载（引擎侧 #175/#177 装配缺失）：HTTP $MULTIDB_LIST_CODE" >&2
+else
+  [ "$MULTIDB_LIST_CODE" = '200' ] || { echo "FAIL: GET /v1/databases 回 $MULTIDB_LIST_CODE"; cat "$MULTIDB_WORK/databases.json"; exit 1; }
+  MULTIDB_IDS=$(python3 -c 'import json,sys; print(sorted(d["id"] for d in json.load(open(sys.argv[1])).get("databases", [])))' "$MULTIDB_WORK/databases.json")
+  [ "$MULTIDB_IDS" = "['default', 'work']" ] || { echo "FAIL: 库清单是 $MULTIDB_IDS（要 default + work）"; exit 1; }
+  NOUS_DESKTOP_CONFIG="$MULTIDB_WORK/desktop.toml" HOME="$MULTIDB_WORK/home" \
+    RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+    cargo run --quiet --manifest-path "$ROOT/Cargo.toml" -p nous-engine --example desk_probe -- \
+    "http://$MULTIDB_ADDR" "$TOKEN" --multidb 2>&1 | tee "$WORK/multidb.log"
+  for assert_name in multidb.capability.gates multidb.scoped.sessions multidb.alias.equal \
+                      multidb.isolation.404 multidb.scoped.sse.snapshot; do
+    grep -q "^ASSERT OK $assert_name" "$WORK/multidb.log" \
+      || { echo "FAIL: 多库场景少了一条断言：$assert_name"; exit 1; }
+  done
+fi
+
 # ── Desk-A12（#91）：chaos 段 —— 真 `kill -9`，不模拟 ────────────────────────
 #
 # 票面第 1/4 条：「generation 各相位 kill -9 引擎再恢复」+「杀 Desk / 杀整个引擎；
@@ -517,7 +569,7 @@ cleanup_chaos() {
   if [[ -n "$CHAOS_SERVER_PID" ]]; then kill -9 "$CHAOS_SERVER_PID" 2>/dev/null || true; wait "$CHAOS_SERVER_PID" 2>/dev/null || true; fi
   rm -rf "$CHAOS_WORK"
 }
-trap 'cleanup; cleanup_reset; cleanup_resync; cleanup_chaos' EXIT
+trap 'cleanup; cleanup_reset; cleanup_resync; cleanup_multidb; cleanup_chaos' EXIT
 mkdir -p "$CHAOS_WORK/home/.config/nous"
 printf '%s\n' "$TOKEN" > "$CHAOS_WORK/home/.config/nous/token"
 chmod 600 "$CHAOS_WORK/home/.config/nous/token"

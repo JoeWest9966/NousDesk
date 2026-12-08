@@ -819,6 +819,9 @@ pub struct Desktop {
     /// **身份必须带库**（Desk#106）：`default` 和 `work` 里同一条会话 id 是两条流，
     /// 只比 id 会让「切库切回来」被 `stream_for == Some(id)` 挡住、永远不重连。
     stream_for: Option<crate::db_scope::StreamKey>,
+    /// 当前读流任务的取消令牌。切库 / 换会话时 `cancel()` 旧的，让阻塞在读上的旧任务
+    /// **立刻**退场（不等 60s/900s 静默超时），旧库的帧也不再被消费。
+    stream_cancel: Option<crate::db_scope::StreamCancel>,
     /// SSE 这条订阅连上没有 / 下次重连还有多久（Desk#62）。
     ///
     /// 状态机在协议层（`nous_engine::link`：纯函数、不碰 IO、不读墙钟），
@@ -2019,6 +2022,7 @@ impl Desktop {
             focused: true,
             input_focused: false,
             stream_for: None,
+            stream_cancel: None,
             link: Link::Offline,
             link_flash: None,
             // 队列从盘上读回来：进程重启前没送出去的那几条，等 `Link` 变 Online 就补发。
@@ -2274,10 +2278,7 @@ impl Desktop {
         let db = self.db.clone();
         let client = match PinClient::with_token(&engine_url, Duration::from_secs(8), token.as_deref())
         {
-            Ok(c) => Arc::new(match crate::db_scope::scoped(&db) {
-                Some(db) => c.with_db(db),
-                None => c,
-            }),
+            Ok(c) => Arc::new(crate::db_scope::scoped_client(c, &db)),
             Err(e) => {
                 log::warn!("置顶客户端建不起来：{e}");
                 return;
@@ -4902,9 +4903,21 @@ impl Desktop {
     /// `only = Some(id)` = 「立即发送」点的那一条（离线也试）；`None` = 正常 flush
     /// （离线一条都不发，判据在 `outbox::next_step`）。
     fn outbox_pump(&mut self, only: Option<String>, cx: &mut Context<Self>) {
-        let Some(engine) = self.engine.clone() else {
-            self.outbox_busy = false;
-            return;
+        // 基础客户端按**连接配置**现建（不带库），每条 job 再 `outgoing_engine` 派生目标库。
+        // 不再依赖 `self.engine` —— 那是「当前库」的客户端；当前库离线时别的库还得能发
+        // （否则「发所有库」就变成了「只发当前库」）。
+        let token = self.conn.resolve_token();
+        let base = match EngineClient::with_token(
+            &self.conn.host,
+            Duration::from_secs(10),
+            token.as_deref(),
+        ) {
+            Ok(base) => std::sync::Arc::new(base),
+            Err(e) => {
+                log::warn!("发件箱：基础客户端建不起来，这次不补发：{e}");
+                self.outbox_busy = false;
+                return;
+            }
         };
         cx.spawn(async move |this, cx| {
             let Some(handle) = crate::TOKIO.get().cloned() else {
@@ -4927,9 +4940,9 @@ impl Desktop {
                 let (session, text, anchor) =
                     (job.session, job.text.clone(), job.anchor.clone());
                 // 补发按**条目自己的库**路由（Desk#106）：`(db, requestId)` 是一对幂等锚，
-                // 打到别的库就是另一条消息。所以不能拿 `self.engine` 一把梭。
+                // 打到别的库就是另一条消息。所以不能拿「当前库」一把梭。
                 let target =
-                    std::sync::Arc::new(crate::retry::outgoing_engine(&engine, &job.db));
+                    std::sync::Arc::new(crate::retry::outgoing_engine(&base, &job.db));
                 // 一次 `send_message` = 一次 HTTP，锚原样复用：重放不会落第二条。
                 // Desk-A4：忙时 / abort 策略从**条目**读（入队时存的），不靠 UI 现猜 ——
                 // 重启恢复后同策略补发。
@@ -4966,7 +4979,7 @@ impl Desktop {
         match only {
             // 用户点名要发这一条：不看在线、再看坏标记（他就是要试）。
             Some(id) => self.outbox.get(id).cloned(),
-            None => self.outbox.next_step(self.link.is_online()),
+            None => self.outbox.next_step(&self.db, self.link.is_online()),
         }
     }
 
@@ -5524,7 +5537,13 @@ impl Desktop {
         if self.stream_for.as_ref() == Some(&key) {
             return;
         }
+        // 换流：先换身份（旧循环下一拍就认不出自己），再取消旧令牌 ——
+        // 旧 tokio 任务在 `stream.next()` 上阻塞着，光置 `stream_for` 要等静默上限（60s/900s）才退。
+        let cancel = crate::db_scope::StreamCancel::new();
         self.stream_for = Some(key.clone());
+        if let Some(old) = self.stream_cancel.replace(cancel.clone()) {
+            old.cancel();
+        }
         self.live_messages.clear();
         self.live_state = Live::new();
         // 这份 Live 属于哪条会话：之后信封 sessionId 对不上的帧整条丢弃
@@ -5551,7 +5570,7 @@ impl Desktop {
                 let still = this
                     .update(cx, |this, _| this.stream_for.as_ref() == Some(&loop_key))
                     .unwrap_or(false);
-                if !still {
+                if !still || cancel.is_cancelled() {
                     break;
                 }
                 let Some(h) = crate::TOKIO.get().cloned() else {
@@ -5569,10 +5588,20 @@ impl Desktop {
                     let engine = engine.clone();
                     let live = live.clone();
                     let resync_gate = resync_gate.clone();
+                    let cancel = cancel.clone();
                     h.spawn(async move {
                         use futures_util::StreamExt as _;
                         let t0 = std::time::Instant::now();
-                        let mut stream = match engine.events(id).await {
+                        // 连接这一步也要能被取消：切库时别在这里干等 10s 连接超时。
+                        let mut stream = match tokio::select! {
+                            _ = cancel.cancelled() => {
+                                let _ = up_tx.send(None);
+                                return Some(ReadOutcome::Transport(
+                                    "切库/换会话：取消旧读流".to_string(),
+                                ));
+                            }
+                            r = engine.events(id) => r,
+                        } {
                             Ok(stream) => {
                                 let _ = up_tx.send(Some(t0.elapsed()));
                                 stream
@@ -5605,12 +5634,19 @@ impl Desktop {
                             //     引擎补帧），刀不撤 → 没事也断一次，日志里全是假的「一帧没有」。
                             let mut silence = Duration::ZERO;
                             let item = loop {
-                                match tokio::time::timeout(
-                                    crate::stream_watch::SILENCE_TICK,
-                                    stream.next(),
-                                )
-                                .await
-                                {
+                                let tick = tokio::select! {
+                                    // 切库 / 换会话：立刻醒，别等静默上限（60s/900s）。
+                                    _ = cancel.cancelled() => {
+                                        return Some(ReadOutcome::Transport(
+                                            "切库/换会话：取消旧读流".to_string(),
+                                        ));
+                                    }
+                                    tick = tokio::time::timeout(
+                                        crate::stream_watch::SILENCE_TICK,
+                                        stream.next(),
+                                    ) => tick,
+                                };
+                                match tick {
                                     Ok(item) => break item,
                                     Err(_) => {
                                         silence += crate::stream_watch::SILENCE_TICK;
@@ -6694,6 +6730,13 @@ impl Desktop {
         .detach();
     }
 
+    /// 取消并清掉当前读流任务的令牌（切库 / 离开会话时调，别等旧任务静默超时）。
+    fn cancel_stream(&mut self) {
+        if let Some(c) = self.stream_cancel.take() {
+            c.cancel();
+        }
+    }
+
     /// 没有可退的会话：右栏回空态，并且**真的停掉** SSE（不是只把名单清空）。
     fn leave_empty(&mut self, cx: &mut Context<Self>) {
         self.selected = None;
@@ -6707,6 +6750,7 @@ impl Desktop {
         self.live_messages.clear();
         self.live_state = Live::new();
         self.stream_for = None;
+        self.cancel_stream();
         // 主动断开：不是「断了」，状态条不该跳出来。
         self.link = Link::Offline;
         self.link_flash = None;
@@ -6718,8 +6762,9 @@ impl Desktop {
     /// 换库的**传输面**（Desk#106；库切换的 UI 与状态重绑是 #104 的事）。
     ///
     /// 四步的顺序有意为之：
-    /// 1. 先换 `db`：旧流循环下一拍拿 `(旧库, id)` 对 `(self.db, id)` 就对不上，
-    ///    自己退场（不靠调用方去 abort 那个 tokio 任务）。
+    /// 1. 先换 `db`，再 `cancel_stream()` 把旧读流任务的令牌取消掉：光置 `stream_for`
+    ///    要等旧任务在 `stream.next()` 上静默超时（60s / 900s）才退，这期间旧库的帧还在被消费；
+    ///    取消令牌让它在 `tokio::select!` 里立刻醒、退场。
     /// 2. `stream_for = None`，`Live` / `Link` 全部重建 —— `Link` 是**一条流**的状态机，
     ///    不能把上一个库的倒计时带过来；两份库的流共用一份 `Live` 会把正文灌两遍。
     /// 3. 按新库重建常驻的 `EngineClient` / `PinClient`；统计 / 触发器 / signal 在各自
@@ -6737,6 +6782,7 @@ impl Desktop {
         self.pin_seqs.clear();
         // 一条流的状态：身份、正文合帧、重连状态机、倒计时。
         self.stream_for = None;
+        self.cancel_stream();
         self.live_messages.clear();
         self.live_state = Live::new();
         self.streaming = false;
@@ -6747,10 +6793,7 @@ impl Desktop {
         match EngineClient::with_token(&self.conn.host, Duration::from_secs(10), token.as_deref())
         {
             Ok(engine) => {
-                let engine = match crate::db_scope::scoped(&self.db) {
-                    Some(name) => engine.with_db(name),
-                    None => engine,
-                };
+                let engine = crate::db_scope::scoped_client(engine, &self.db);
                 self.engine = Some(std::sync::Arc::new(engine));
             }
             Err(e) => {
@@ -13703,10 +13746,7 @@ async fn load_engine(
         .map_err(|e| e.to_string())?;
     // 库维度（Desk#106）：`default` 走旧别名（旧引擎没有 scoped 路由，等价性由引擎钉住），
     // 其它库才显式打 `/v1/databases/<db>/*`。见 `db_scope::scoped`。
-    let engine = match crate::db_scope::scoped(&db) {
-        Some(db) => engine.with_db(db),
-        None => engine,
-    };
+    let engine = crate::db_scope::scoped_client(engine, &db);
     let sessions = active_sessions(engine.sessions().await.map_err(|e| e.to_string())?.items);
     let mut sessions = sessions;
     sort_sessions(&mut sessions, &recent, &db);

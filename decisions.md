@@ -4697,7 +4697,6 @@ assistant 那条一帧都不发。旧 reducer 在 `message_update` 上找不到�
 `next_step` 加一个 `db` 过滤即可，`Item.db` 已经存好了；③ 若未读将来要落盘，`UnreadByDb`
 就是现成的 key 结构，直接沿用它序列化。
 
-<<<<<<< HEAD
 ## 2026-12-09 · 库清单能力：四个 `Feature` + 能力位门，一个消费形状（Desk#107）
 
 **选了什么**：库清单的**四个动作**各自一个 `Feature`（`DatabasesList` / `DatabasesCreate` /
@@ -4746,7 +4745,7 @@ assistant 那条一帧都不发。旧 reducer 在 `message_update` 上找不到�
 ② 若 `Gate::DisabledText` 后来有了 `Reason` 对象可借，可以合回 `Disabled` 一个变体；
 ③ 若引擎把模块名从 `Data_Databases` 改掉，只需改 `module_name()`（四门同改）并补
 `module_aliases()`，`module_feature` 的第二轮不用动。
-=======
+
 ## 2026-12-15 · 客户端库维度：`default` 走旧别名，scoped 路径由 canonical 模板派生（Desk#106）
 
 **选了什么**：`nous-engine` 的五个客户端（`EngineClient` / `PinClient` / `StatsClient` /
@@ -4800,4 +4799,20 @@ assistant 那条一帧都不发。旧 reducer 在 `message_update` 上找不到�
 scoped（能力位说支持后），把 `db_scope::scoped` 改成恒 `Some`，并在客户端加一条
 「不支持 → 灰」的门；③ 若产品改主意「只发当前库」，在 `outbox::next_step` 加一个
 `db` 过滤 + `flush_outbox` 传当前库，`Item.db` 已经存好，协议层不动。
->>>>>>> feat/multidb-106
+
+## 2026-12-15 · 库维度：接受五个客户端各存一份 scoped 前缀（反悔点 = 第六个客户端出现时抽）
+
+**选了什么**：`nous-engine` 的五个客户端（`EngineClient` / `PinClient` / `StatsClient` /
+`SignalClient` / `TriggerClient`）各自持一个 `db` 字段 + `with_scope`/`with_db` + `url()` 前缀。
+**这一层重复先接受**，不在本票抽共享 trait/宏。
+
+- **为什么这次抽了调用点那层**：六处同形的 `match db_scope::scoped(..)` 已经收成
+  `db_scope::scoped_client`（一个薄 trait + 四行宏实现）。那是「同一段分派抄六遍」，抽掉只是
+  把一处分派挪到一个函数里，不改变各客户端内部结构 —— 成本低、收益立竿见影。
+- **为什么客户端内部这层先不抽**：`db` 字段、`with_scope`/`with_db`、`url()` 前缀各自贴在
+  每个客户端的私有构造 / `url()` 里，且各家族前缀规则不同（`EngineClient` 只前缀会话家族，
+  自建客户端全域前缀）。抽一个共享 `Scoped` 小件，要把「库 id 存哪、前缀在 `url()` 哪一步插」
+  从五个类型里拔出来，改动面横跨 `nous-engine` 五个模块 —— **成本 > 收益**。
+- **反悔点**：**第六个客户端出现时就抽**。到那时重复从五份变六份，改一处要改六处的痛感会盖过
+  抽取成本；届时提一个 `Scoped` 小件（`db: Option<String>` + `with_scope`/`with_db` + 一个
+  `url_prefix(path) -> path` 钩子），五个旧客户端一起迁。

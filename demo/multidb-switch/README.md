@@ -2,7 +2,7 @@
 
 **概念方案 · 尚未实现。** 本目录只有静态 HTML + CSS，不进构建、不碰 `Cargo.toml`、不含任何 Rust。
 
-- 打开：`/opt/NousDesk-multidb-104/demo/multidb-switch/preview.html`（单文件，字体走系统栈，双击就开）
+- 打开：`demo/multidb-switch/preview.html`（仓内相对路径；单文件，字体走系统栈，双击就开）
 - 键位：`1/2/3` 切方案 · `Esc` 关浮层 · `R` 重新开局 · HUD 右侧「库忙 409 / 删库确认 / 新建会话」回放状态
 - 窗口 1280×800（rail 60 / 列表 280 / 主区 940，窗口宽度随视口收敛），默认皮 token 逐值复刻 `theme.rs`
 - 数据本地预置，3 个库：**默认库** `default`（当前）· **研发库** `work`（忙，引擎 409）· **归档实验** `archive-lab`

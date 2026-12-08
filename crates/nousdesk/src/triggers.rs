@@ -434,10 +434,7 @@ impl Desktop {
                 Duration::from_secs(30),
                 token.as_deref(),
             ) {
-                Ok(c) => Arc::new(match crate::db_scope::scoped(&db) {
-                    Some(name) => c.with_db(name),
-                    None => c,
-                }),
+                Ok(c) => Arc::new(crate::db_scope::scoped_client(c, &db)),
                 Err(e) => {
                     let _ = this.update(cx, |this, cx| {
                         this.triggers.error = Some(format!("触发器客户端建不起来：{e}"));

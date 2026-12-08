@@ -84,7 +84,6 @@ pub struct RouteEntry {
 pub use client::{EngineClient, EngineError};
 pub use link::Link;
 pub use client::{client_paths, scoped_client_paths, CLIENT_PATHS};
-pub use scope::DEFAULT_DB;
 pub use console::{StatsClient, STATS_PATHS};
 pub use conflict::{Conflict, conflict_of};
 pub use context::{
