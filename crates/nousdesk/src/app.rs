@@ -2341,6 +2341,10 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let reason = self.disabled_reason(crate::capability::Feature::DatabasesList);
+        log::info!(
+            "库控件：reason={reason:?}, rows={:?}, current={current}",
+            self.database_rows()
+        );
         let label = format!("库 · {}", self.database_label(current));
         let current = current.to_string();
         let rows = self.database_rows();
@@ -13903,6 +13907,10 @@ async fn load_engine(
     let caps = engine.capabilities().await.ok();
     // 库清单（Desk#104）：全局件；旧引擎 404 → `None`，选择器据此灰掉。
     let databases = engine.databases().await.ok();
+    log::info!(
+        "库清单：{}",
+        databases.as_ref().map(|d| d.databases.len()).unwrap_or(0)
+    );
     // Desk#14：运行时路由对齐只是提示，拿不到 / 解析失败都不拦连接。
     let (route_count, route_drift) = match engine.routes().await {
         Ok(snapshot) => {
