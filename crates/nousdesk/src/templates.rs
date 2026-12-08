@@ -6126,18 +6126,30 @@ fn preset_pick_row(&self, p: &Preset, cx: &mut Context<Self>) -> AnyElement {
                 .inset_0()
                 .child(
                     div()
+                        .id(ElementId::Name("tpl-db-menu".into()))
                         .absolute()
                         .right(t().d(160.))
                         .top(t().d(84.))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            |_, _, _, cx| cx.stop_propagation(),
+                        )
                         .child(self.database_menu(DbPickTarget::Template, cx)),
                 )
                 .into_any_element()
         });
         let shell = move |inner: AnyElement| {
             div()
+                .id(ElementId::Name("tpl-detail-shell".into()))
                 .flex()
                 .flex_col()
                 .relative()
+                .on_mouse_down(MouseButton::Left, |this, _, _, cx| {
+                    if this.tpl_db_menu {
+                        this.tpl_db_menu = false;
+                        cx.notify();
+                    }
+                })
                 // 右栏吃掉剩余宽度（`detail_w` 是最小宽）：窗口更宽时图居中留白，
                 // 而不是在右边露出一条没人用的墙。
                 .flex_1()

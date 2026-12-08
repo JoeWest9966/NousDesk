@@ -2058,10 +2058,18 @@ impl Desktop {
 
         let n = art::foot_rect(&m, art::Foot::Name);
         div()
+            .id(ElementId::Name("board-feet".into()))
             .absolute()
             .top_0()
             .left_0()
             .size_full()
+            // 点盘面空白处 = 收起库菜单（菜单自己 stop_propagation，不会误伤）。
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                if this.newchat.db_menu {
+                    this.newchat.db_menu = false;
+                    cx.notify();
+                }
+            }))
             .child(
                 div()
                     .absolute()
@@ -2123,10 +2131,16 @@ impl Desktop {
                 let w = (260. * m.scale).max(240.);
                 el.child(
                     div()
+                        .id(ElementId::Name("board-db-menu".into()))
                         .absolute()
                         .left(px(n.x - w - 12. * m.scale))
                         .bottom(px(m.h - n.y + 8.))
                         .w(px(w))
+                        // 菜单里的按下不算「点外面」：不拦的话祖先会把菜单先收掉。
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            |_, _, _, cx| cx.stop_propagation(),
+                        )
                         .child(self.database_menu(DbPickTarget::Board, cx)),
                 )
             })
@@ -2373,7 +2387,15 @@ impl Desktop {
                             ),
                     )
                     .when(b.db_menu, |el| {
-                        el.child(self.database_menu(DbPickTarget::Board, cx))
+                        el.child(
+                            div()
+                                .id(ElementId::Name("board-db-menu-stack".into()))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    |_, _, _, cx| cx.stop_propagation(),
+                                )
+                                .child(self.database_menu(DbPickTarget::Board, cx)),
+                        )
                     })
                     .child(
                         div()
