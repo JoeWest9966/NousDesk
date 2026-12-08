@@ -1540,31 +1540,72 @@ fn render_strip(desk: &Desktop, m: &DeckMetrics, cx: &mut Context<Desktop>) -> A
 /// **不在这里新建/编辑机器**：SSH 机器是元素库 `element-ssh` 组的 `machine` 包，
 /// 私钥只存 `credential://` 引用。服务器页只回答「这台 Nous 有哪些执行机器」。
 fn render_machines(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
-    let machines = desk
+    let probe = desk
         .registry
         .active_record()
-        .map(|rec| match desk.srv_probe(&rec.id) {
-            Probe::Ok { machines, .. } => machines,
-            _ => Vec::new(),
-        })
-        .unwrap_or_default();
+        .map(|rec| desk.srv_probe(&rec.id))
+        .unwrap_or(Probe::Unknown);
+    let machines = match &probe {
+        Probe::Ok { machines, .. } => machines.clone(),
+        _ => Vec::new(),
+    };
 
     let mut rows = div().flex().flex_col().gap(t().d(6.)).w_full();
-    if machines.is_empty() {
-        rows = rows.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(t().d(6.))
-                .py(t().d(8.))
-                .text_size(t().fs(11.5))
-                .text_color(rgb(t().p.muted))
-                .child("这台 Nous 还没给执行机器。")
-                .child(
-                    "SSH 机器属于元素库的 element-ssh 组（machine 包）：user / host / port / \
-                     defaultCwd / privateKeyRef。它不是另一台 Nous 服务器。",
-                ),
-        );
+    // 只有「真的探过且成功、且清单为空」才能说「没有机器」。离线 / 探测中 / 没探过
+    // 一律照实说 —— 把「连不上」说成「没有执行机器」是同一类误导（Desk#102 评审）。
+    match &probe {
+        Probe::Unknown => {
+            rows = rows.child(
+                div()
+                    .py(t().d(8.))
+                    .text_size(t().fs(11.5))
+                    .text_color(rgb(t().p.muted))
+                    .child("还没探测这台服务器 —— 先「测试连接」。"),
+            );
+        }
+        Probe::Testing => {
+            rows = rows.child(
+                div()
+                    .py(t().d(8.))
+                    .text_size(t().fs(11.5))
+                    .text_color(rgb(t().p.muted))
+                    .child("探测中…"),
+            );
+        }
+        Probe::Failed { kind, detail } => {
+            rows = rows.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(t().d(4.))
+                    .py(t().d(8.))
+                    .text_size(t().fs(11.5))
+                    .text_color(rgb(t().p.danger_fg))
+                    .child(format!("探测失败（{}）：{detail}", kind.label()))
+                    .child(
+                        div()
+                            .text_color(rgb(t().p.muted))
+                            .child("连不上时不能断言这台 Nous 没有机器 —— 先修连接再试。"),
+                    ),
+            );
+        }
+        Probe::Ok { machines, .. } if machines.is_empty() => {
+            rows = rows.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(t().d(6.))
+                    .py(t().d(8.))
+                    .text_size(t().fs(11.5))
+                    .text_color(rgb(t().p.muted))
+                    .child("这台 Nous 还没给执行机器。")
+                    .child(
+                        "SSH 机器属于元素库的 element-ssh 组（machine 包）：user / host / port / \
+                         defaultCwd / privateKeyRef。它不是另一台 Nous 服务器。",
+                    ),
+            );
+        }
+        Probe::Ok { .. } => {}
     }
     for machine in machines {
         let endpoint = match (machine.user.as_deref(), machine.addr.as_deref()) {
