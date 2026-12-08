@@ -39,6 +39,13 @@ pub enum Action {
     /// Desk-A6R3（#95）：进入目录勾选模式（条目级排除 / 恢复的键盘入口）。
     /// 引擎没声明 `contextExclusions` 就整条灰掉，理由照抄能力表。
     Context,
+    /// 重置上下文（`POST /v1/sessions/:id/reset`，内核 Nous#137 的 HTTP 面）。
+    ///
+    /// **不是**「排除」的批量版：排除是「这几条模型不看了」（可 restore），
+    /// reset 是「从这一刻重新开始」（旧对话一条不删、仍可见，但只能 fork 才能接着用）。
+    /// 不可逆是它比 `/context` 重的地方，所以只有键盘入口，没有常驻按钮。
+    /// 引擎没声明 `reset` 就整条灰掉，理由照抄能力表。
+    Reset,
     /// 立即压缩当前上下文（手动触发器）。端点在插件：引擎没声明 `manual`
     /// 就整条灰掉，理由照抄能力表。
     Compact,
@@ -62,12 +69,18 @@ pub struct Spec {
 }
 
 /// 内置命令表。顺序 = 面板里的顺序（`/compact` 在最上：这是本票的主入口）。
-pub const COMMANDS: [Spec; 6] = [
+pub const COMMANDS: [Spec; 7] = [
     Spec {
         name: "/context",
         desc: "进入目录勾选模式：单删 / 勾选批量排除或恢复",
         args: "键盘 · 排除走引擎",
         action: Action::Context,
+    },
+    Spec {
+        name: "/reset",
+        desc: "重置上下文：从现在起模型不看之前的任何内容（旧对话一条不删）",
+        args: "不可逆 · 先确认",
+        action: Action::Reset,
     },
     Spec {
         name: "/compact",
@@ -538,7 +551,7 @@ mod tests {
         let names = |q: &str| -> Vec<&'static str> {
             matches(q).into_iter().map(|s| s.name).collect()
         };
-        assert_eq!(names("").len(), 6, "空查询列全部");
+        assert_eq!(names("").len(), 7, "空查询列全部");
         assert_eq!(names("context"), vec!["/context"]);
         assert_eq!(names("compact"), vec![
             "/compact",
@@ -564,10 +577,10 @@ mod tests {
     fn 行序_命令在前技能在后() {
         let skills = vec![skill("deep-dive"), skill("weekly")];
         let r = rows("", skills.clone());
-        assert_eq!(r.rows.len(), 6 + 2);
+        assert_eq!(r.rows.len(), 7 + 2);
         assert_eq!(r.skills, 2);
         assert!(matches!(r.rows[0], Row::Command(_)));
-        assert!(matches!(r.rows[6], Row::Skill(_)));
+        assert!(matches!(r.rows[7], Row::Skill(_)));
         // `/compact` 精确命中后只剩命令。
         let r = rows("compact", skills);
         assert_eq!(r.rows.len(), 5);
@@ -594,7 +607,7 @@ mod tests {
         assert!(matches!(enter(&r.rows, 0, &open), Enter::Run(Action::Compact)));
 
         let r = rows("", vec![skill("deep-dive")]);
-        assert!(matches!(enter(&r.rows, 6, &open), Enter::Skill(6)));
+        assert!(matches!(enter(&r.rows, 7, &open), Enter::Skill(7)));
     }
 
     #[test]
@@ -613,7 +626,7 @@ mod tests {
         let r = rows("", vec![skill("deep-dive")]);
         p.cursor = 0;
         assert_eq!(p.complete(&r.rows).as_deref(), Some("/context"));
-        p.cursor = 6;
+        p.cursor = 7;
         assert_eq!(p.complete(&r.rows).as_deref(), Some("/deep-dive"));
         p.cursor = 99;
         assert!(p.complete(&r.rows).is_none());
@@ -625,7 +638,7 @@ mod tests {
         names.sort();
         names.dedup();
         assert_eq!(names.len(), COMMANDS.len());
-        assert_eq!(COMMANDS.len(), 6);
+        assert_eq!(COMMANDS.len(), 7);
     }
 
     /// Desk-A6R3（#95）：`/context` 也吃能力门 —— 关了就 Blocked，与 Compact 同一条口径。
@@ -637,6 +650,23 @@ mod tests {
         assert_eq!(r.rows.len(), 1);
         assert!(matches!(enter(&r.rows, 0, &gate), Enter::Blocked(_)));
         assert!(matches!(enter(&r.rows, 0, &open), Enter::Run(Action::Context)));
+    }
+
+    /// Desk-A6（#85）：`/reset` 也吃能力门 —— `features.reset = false` 就 Blocked，
+    /// 与 `/context` / `/compact` 同一条口径（键盘与鼠标共用这条判定）。
+    #[test]
+    fn reset_命令吃能力门且不能是常驻按钮() {
+        let gate = |action: Action| {
+            (action == Action::Reset).then(|| "引擎未声明重置上下文".to_string())
+        };
+        let r = rows("reset", vec![]);
+        assert_eq!(r.rows.len(), 1, "`/reset` 精确命中只剩自己");
+        assert!(matches!(enter(&r.rows, 0, &gate), Enter::Blocked(_)));
+        assert!(matches!(enter(&r.rows, 0, &open), Enter::Run(Action::Reset)));
+        // 面板里的说明必须把「旧对话不删」说出来：这句话是用户判断代价的唯一依据。
+        let spec = matches("reset").into_iter().next().unwrap();
+        assert!(spec.desc.contains("不看之前"), "描述说清语义：{}", spec.desc);
+        assert!(spec.args.contains("不可逆"), "右下角那格说清代价：{}", spec.args);
     }
 
     fn skill(name: &str) -> nous_engine::types::Skill {

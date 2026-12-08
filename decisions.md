@@ -1,3 +1,37 @@
+## 2026-12-18 · Desk-A6 补完：`/reset` 的键盘入口（引擎接线后点亮）
+
+- **背景**：A6R 合并时「边界前」灰带押在代码+单测上（见 2026-12-07 七更的反悔点），理由是
+  引擎没接 `reset` / `compaction`，真机造不出边界。现在 `reset` 的 HTTP 面在引擎侧接上了
+  （Nous 分支 `feat/session-reset` @ `f906cb7e`，`POST /v1/sessions/:id/reset`，实测
+  `202 {submissionId, entryId, status:"done"}` + `context.startEntryId` 跟到那条 `pi.reset`）。
+- **选了什么**：
+  1. **入口是 `/reset`，不是常驻按钮**。放在 composer 的 `/` 命令面板（`commands::COMMANDS`
+     多一行、`Action::Reset`），与 `/context` / `/compact` 同一张表、同一条 `command_gate`
+     Blocked 通道。理由与 `/compact` 同款：重量级、低频、不需要占界面位置。
+  2. **没有二次确认层**。它**不动数据**（旧对话一条不删、目录照旧、点得开），回不来的只是
+     「当前这段上下文」；回执那句话把这个代价说清就够了。再叠一个弹窗是把「不可撤销」用滥
+     —— 归档撕原件那种真删才值得手输名字。
+  3. **回执照引擎的 submission 四态说，不自己说「已重置」**：`done` + `entryId` → 「上下文已
+     重置（审计 #N）：之前的对话不再进模型，旧对话一条没删」；`queued` + `entryId:null` →
+     「已排进队列（queued）：这一轮跑完在边界上落地」。忙时**不弹 409**，排队是 reset 的正常
+     语义（引擎 `admit` 决定的）。
+  4. **界面上不许自己画边界**：灰带 / 「看边界」消费的是快照的 `context.startEntryId`，
+     由引擎的 `pi.reset` 决定；`/reset` 只发请求 + 说一句话。
+  5. **`features.reset` 翻 true 后，`dead_paths` 那条从「等票」移进 `ENGINE_ROUTES`**，
+     并把 `Feature::Reset | Handoff` 的探针从「发消息」改成真的 `v1/sessions/{id}/reset`。
+- **为什么不等 compaction 一起做**：`reset` 是「边界前」灰带唯一的最小前置（compaction
+  reading face 早就有，写面还在引擎侧）；先点亮 reset 就能把 A6R 最后一条 `未验` 结掉。
+- **反悔点**：
+  - 用户真机上觉得「一句话回执」不够、要看见一个「重置后从哪开始」的确认屏 → 加确认层，
+    但那是**新外观**，按规矩先出 demo 再动 Rust。
+  - 若产品要求 reset 前能「保留一段交接说明」（handoff）→ 引擎请求体已经支持 `handoff`
+    字段、`EngineClient::reset_session` 也收 `Option<&str>`，Desk 只需在 `/reset` 后面
+    接一段输入（届时是一行内联提示，不是新浮层）。
+  - compaction 写面接上后，「边界前」有两种成因（`pi.reset` / `pi.compaction`）都会出现，
+    `gray_cause` 已经分开判，届时补一眼真机即可。
+
+---
+
 ## 2026-12-07（七更）· A6R 合并口径：「边界前」不押真机，以代码+单测为准
 
 - **拍板（用户）**：A6R 现在就合 main。已真机验过的是**排除 / 灰带渲染 / 恢复整段 / 底栏摘要 /

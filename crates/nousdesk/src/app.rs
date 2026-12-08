@@ -981,6 +981,8 @@ pub struct Desktop {
     /// Desk-A6R3（#95）：上下文条目级管理的本地态（勾选 / 幂等锚 / 上一次回执）。
     /// **不存灰态** —— 那是 #94 的投影，这里只存「我眼下勾了谁」。
     pub(crate) ctxedit: crate::context_edit::ContextEdit,
+    /// `/reset` 在飞（一次只发一个；连着敲两次不该铸两条边界）。
+    pub(crate) reset_inflight: bool,
     /// 触发器工作台（清单 / 详情 / 代码 / 向导）。数据来自 n8qkkj，不是 qrd3wh。
     pub(crate) triggers: crate::triggers::State,
 }
@@ -2110,6 +2112,7 @@ impl Desktop {
             nav: SessionNav::new(),
             nav_folded: false,
             ctxedit: crate::context_edit::ContextEdit::default(),
+            reset_inflight: false,
             _subs: subs,
         };
         // 02-C：重开之后把「最近编辑过的那条草稿」放回输入框。验收就是
@@ -3069,6 +3072,9 @@ impl Desktop {
                 Action::Compact | Action::Retry => {
                     crate::capability::compaction_manual_reason(caps)
                 }
+                // 重置上下文：`agent.features.reset`（内核 #137 的 HTTP 面）。
+                // 声明 false / 缺 → 整条灰，理由照能力表（不靠 404 猜）。
+                Action::Reset => self.disabled_reason(crate::capability::Feature::Reset),
                 // 只读 / 打开浮层：不需要声明（本地就能回答已经观察到的状态）。
                 Action::Status | Action::Config | Action::Help => None,
             }
@@ -3506,7 +3512,7 @@ impl Desktop {
                 self.cfg.open = false;
             }
             Action::Help => self.notify(
-                "命令：/context · /compact · /compact status · /compact config · /compact retry · /compact help",
+                "命令：/context · /reset · /compact · /compact status · /compact config · /compact retry · /compact help",
                 NoticeKind::Info,
                 cx,
             ),
@@ -3521,6 +3527,16 @@ impl Desktop {
                         cx,
                     );
                 }
+            }
+            // 重置上下文（`POST /v1/sessions/:id/reset`）。没有二次确认层：它不动数据
+            // （旧对话一条不删），回不到的只是「当前这段上下文」—— 回执那句话把这个
+            // 代价说清就够了，再叠一个弹窗是把「不可撤销」这个词用滥。
+            Action::Reset => {
+                if let Some(why) = self.disabled_reason(crate::capability::Feature::Reset) {
+                    self.notify(why, NoticeKind::Error, cx);
+                    return;
+                }
+                self.reset_session_start(cx);
             }
         }
         // 命令执行完：面板收掉、输入框清空（`/compact` 不是一条要发出去的消息）。
@@ -10274,6 +10290,93 @@ impl Desktop {
         }
         self.ctxedit.picking.toggle_all(ids);
         cx.notify();
+    }
+
+    /// 真发一次 `POST /v1/sessions/:id/reset`（`/reset` 的落地）。
+    ///
+    /// **语义不是「排除一批」**：reset 让模型从这一刻起不看之前的任何内容，旧对话
+    /// 一条不删（目录里照旧、点得开），只是不再进模型取材面；边界由引擎写进
+    /// `pi.reset`，Desk 只转发、只把回执那句话摆出来。
+    ///
+    /// 回执照引擎的 submission 四态说，**不自己说成「已重置」**：
+    /// - `done` + `entryId` 非空：边界已落，下一轮就是新上下文；
+    /// - `queued` + `entryId:null`：忙时排进 `pi.inbox`，当前 run 在边界上结算，
+    ///   落地由 `pi.generation` 做 —— 等 `pi.reset` 帧，别自己画边界。
+    fn reset_session_start(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else {
+            self.notify("先选一条会话", NoticeKind::Info, cx);
+            return;
+        };
+        let Some(engine) = self.engine.clone() else {
+            self.notify(
+                "还没连上引擎 —— 去「≡ 更多」里重新连接",
+                NoticeKind::Error,
+                cx,
+            );
+            return;
+        };
+        if crate::TOKIO.get().is_none() {
+            return;
+        }
+        // 一次只发一个：连着敲两次 `/reset` 不该铸两条边界。
+        if self.reset_inflight {
+            self.notify("上一次重置还在路上 —— 一次只发一个", NoticeKind::Info, cx);
+            return;
+        }
+        let request_id = new_context_anchor().replace("desk-ctx-", "desk-reset-");
+        self.reset_inflight = true;
+        log::info!("/reset：会话 {id} · requestId={request_id}（幂等锚）");
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else {
+                return;
+            };
+            let got = handle
+                .spawn(async move { engine.reset_session(id, None, &request_id).await })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.reset_inflight = false;
+                let got = match got {
+                    Ok(inner) => inner,
+                    Err(e) => {
+                        log::warn!("/reset 任务挂了：{e}");
+                        this.notify(format!("任务挂了：{e}"), NoticeKind::Error, cx);
+                        cx.notify();
+                        return;
+                    }
+                };
+                let (text, kind) = match got {
+                    Ok(outcome) => {
+                        let landed = outcome.entry_id.is_some();
+                        let line = if landed {
+                            format!(
+                                "上下文已重置（审计 #{}）：之前的对话不再进模型，旧对话一条没删",
+                                outcome
+                                    .entry_id
+                                    .as_ref()
+                                    .and_then(|v| v.as_i64())
+                                    .map(|id| id.to_string())
+                                    .unwrap_or_else(|| "—".into())
+                            )
+                        } else {
+                            format!(
+                                "已排进队列（{}）：这一轮跑完在边界上落地 —— 旧对话一条没删",
+                                outcome.status
+                            )
+                        };
+                        (line, NoticeKind::Info)
+                    }
+                    Err(error) => {
+                        log::warn!("/reset 失败：{error}");
+                        (format!("重置没发出去：{error}"), NoticeKind::Error)
+                    }
+                };
+                log::info!("/reset 回执：{text}");
+                this.notify(text, kind, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// 真发一次 `POST /v1/sessions/:id/context/exclusions`。

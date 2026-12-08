@@ -90,11 +90,10 @@ impl Feature {
             // steer / followUp 都是「忙的时候发一句」，端点就是发消息那一条。
             Self::Steer => ("POST", "v1/sessions/{id}/messages"),
             Self::FollowUp => ("POST", "v1/sessions/{id}/messages"),
-            // reset / handoff 现在**没有** `/v1` 入口（`agent.features.reset = false`）。
-            // 探针指向会承载它的那条写端点（发消息），门仍只看声明 —— 声明翻 `true`
-            // 之后这条探针就是真会打的地址。
-            Self::Reset => ("POST", "v1/sessions/{id}/messages"),
-            Self::Handoff => ("POST", "v1/sessions/{id}/messages"),
+            // reset（Nous#137 的 HTTP 面）：`POST /v1/sessions/:id/reset`，body
+            // `{handoff?, requestId}`，回 202 + submission 形状。handoff 走同一个请求体
+            // 的 `handoff` 字段，所以两者同一个端点、同一条声明（`features.reset`）。
+            Self::Reset | Self::Handoff => ("POST", "v1/sessions/{id}/reset"),
             // 压缩：配置面在 `POST /v1/sessions/{id}/config`（`compaction.configure`），
             // 手动 / 自动各有自己的子键。
             Self::Compaction => ("POST", "v1/sessions/{id}/config"),

@@ -1,16 +1,16 @@
 {
-  "_captured_at": "2026-12-09",
-  "_engine_version": "0.1.50 build bb04cfac",
+  "_captured_at": "2026-12-18",
+  "_engine_version": "0.1.52 build ddddb935",
   "_provenance": {
-    "source": "GET /v1/_routes（nous-app 0.1.50 build bb04cfac faux 引擎现抓，整份覆盖）",
+    "source": "GET /v1/_routes（nous-app 0.1.52 build ddddb935 现抓，整份覆盖）",
     "repo": "JoeWest9966/Nous",
-    "branch": "feat/elements-lock",
-    "commit": "0.1.50 build bb04cfac（Nous integration/pi-durable-align @ #163 全部合入之后）",
-    "host": "远程开发机 cnb.space（/workspace/fixtures-capture，临时库）",
-    "environment": "faux 引擎（NOUS_PROVIDER=faux）+ 空库，非 j1900 真数据",
-    "route_count": 192,
+    "branch": "feat/session-reset",
+    "commit": "f906cb7e（reset 的 HTTP 入口 #137）+ 部署产物 ddddb935",
+    "host": "j1900（192.168.1.7:4789）",
+    "environment": "真数据引擎（不是 faux 空库）；`/v1/_routes` 与库内容无关，只反映编译进来的路由表",
+    "route_count": 193,
     "module_count": 16,
-    "patched": "2026-12-09：整份按真产物重抓（Nous #163 全五票合入之后）：191 → 192，新增 `POST /v1/sessions/:id/context/exclusions`（Nous#167 entry 级上下文排除/恢复）。此后不再手加。"
+    "patched": "2026-12-18：整份按真产物重抓：192 → 193，新增 `POST /v1/sessions/:id/reset`（Nous#137 的 HTTP 面）。此后不再手加。"
   },
   "routes": [
     {
@@ -732,6 +732,11 @@
       "module": "Sessions",
       "method": "POST",
       "path": "/v1/sessions/:id/fork"
+    },
+    {
+      "module": "Sessions",
+      "method": "POST",
+      "path": "/v1/sessions/:id/reset"
     },
     {
       "module": "Sessions",

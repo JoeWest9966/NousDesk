@@ -83,10 +83,9 @@ pub const DEAD_PATHS: &[DeadPath] = &[
     // sessions/{archive,purge} 2 —— 灰（等 Nous#64 / #67）
     DeadPath::gray("POST", "v1/sessions/{id}/archive"),
     DeadPath::gray("POST", "v1/sessions/{id}/purge"),
-    // reset（Desk-A6 / #85）：Desk 侧客户端已写好（`EngineClient::reset_session`），
-    // 引擎侧只有库面（`features.reset = false`，没有 /v1 入口）—— 等上游接线
-    // （#137 收口时未含 HTTP 面）。接线翻 true 后从等票台账移进 ENGINE_ROUTES。
-    DeadPath::wait("POST", "v1/sessions/{id}/reset", "Nous#137"),
+    // reset（Desk-A6 / #85）：**已接线**（Nous#137 的 HTTP 面，`features.reset = true`）。
+    // 这条从等票台账移进下面的 `ENGINE_ROUTES`（`POST v1/sessions/{id}/reset`），
+    // 客户端 `/reset` 命令与 `EngineClient::reset_session` 一起接上。
     // 「转附件」Desk#73 已随 Nous#123 落活（三条移进 `ENGINE_ROUTES`，客户端这半也接上）；
     // `GET v1/fs/dirs` 也已在 #77 从灰账移进 `ENGINE_ROUTES`（Nous#68 时期的老账）。
     // 两条都不留。
@@ -143,6 +142,8 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     // （`_routes` 与 `agent.features.contextExclusions=true` 在 0.1.50 build bb04cfac 上
     // 同时为真，夹具已整份重抓）。从等票台账搬到这里 —— 不改成第四种状态。
     ("POST", "v1/sessions/{id}/context/exclusions"),
+    // reset（Desk-A6 / #85）：开新上下文，边界落成 `pi.reset`（`head: self`）。
+    ("POST", "v1/sessions/{id}/reset"),
     ("GET", "v1/device"),
     // #77：目录页读面 `GET /v1/fs/dirs` 早已落活（Nous#68 的老账误记灰），从死路径账本移回活路由表。
     ("GET", "v1/fs/dirs"),
@@ -583,10 +584,10 @@ mod tests {
         // 2026-12-03 那次整份重抓里结清了。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            192,
-            "0.1.50（build bb04cfac）现抓整份 192 条：\
-             191（上一版）→ 192，新增 `POST /v1/sessions/:id/context/exclusions`\
-             （Nous#167 entry 级上下文排除 / 恢复，Desk-A6R1 #93）"
+            193,
+            "0.1.52（build ddddb935）现抓整份 193 条：\
+             192（上一版）→ 193，新增 `POST /v1/sessions/:id/reset`\
+             （Nous#137 的 HTTP 面，Desk-A6 #85 的 `/reset` 入口依赖它）"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }
@@ -686,19 +687,19 @@ mod tests {
     fn catalog_covers_every_dead_path_family() {
         assert_eq!(
             DEAD_PATHS.len(),
-            15,
+            14,
             "17 条减 Desk#73 落活的转附件 1 条、减 #77 抽走的 fs/dirs 与 sessions/config 两条\
              （都早已落活）；更早还减过触发器工程面 11 条（Nous#95，移进 ENGINE_ROUTES）；\
-             Desk-A6（#85）加回 reset 等票 1 条（引擎只有库面）；\
-             Desk-A6R1（#93）的 context/exclusions 已随内核 Nous#167 落活，移进 ENGINE_ROUTES"
+             Desk-A6R1（#93）的 context/exclusions 随内核 Nous#167 落活、Desk-A6（#85）的 reset\
+             随 Nous#137 的 HTTP 面落活 —— 两条都移进 ENGINE_ROUTES，不再挂等票账"
         );
         // 转附件（Desk#73）已落活：`POST /v1/resources` 与 `GET /v1/resources/:id`
         // 在 `ENGINE_ROUTES` 与夹具里都不许再挂灰账。
         assert_eq!(
             DEAD_PATHS.iter().filter(|e| e.disposition == Disposition::WaitTicket).count(),
-            3,
-            "剩 presets 2 条等票 + Desk-A6 的 reset 1 条（引擎只有库面，等 Nous#137 的 HTTP 接线）；\
-             Desk-A6R1 的 context/exclusions 已落活；\
+            2,
+            "剩 presets 2 条等票；Desk-A6 的 reset 已随 Nous#137 的 HTTP 面落活、\
+             Desk-A6R1 的 context/exclusions 已落活（两条都不再挂等票账）；\
              Desk#43 probe 是夹具手加的活路由，不进死路径台账"
         );
         assert_eq!(
