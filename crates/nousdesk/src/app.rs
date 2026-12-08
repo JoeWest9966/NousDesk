@@ -2407,6 +2407,10 @@ impl Desktop {
                     DbPickTarget::Board => this.newchat.db_menu = !this.newchat.db_menu,
                     DbPickTarget::Template => this.tpl_db_menu = !this.tpl_db_menu,
                 }
+                log::info!("库菜单：target={target:?} open={}", match target {
+                    DbPickTarget::Board => this.newchat.db_menu,
+                    DbPickTarget::Template => this.tpl_db_menu,
+                });
                 cx.notify();
             }))
         };
@@ -2474,6 +2478,7 @@ impl Desktop {
                     el.cursor_pointer()
                         .hover(|h| h.bg(rgb(t().p.hover)))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            log::info!("库选择：target={target:?} -> {select_id}");
                             match target {
                                 DbPickTarget::Board => this.newchat.db = select_id.clone(),
                                 DbPickTarget::Template => this.tpl_db = select_id.clone(),
@@ -7056,6 +7061,11 @@ impl Desktop {
             return;
         }
         self.db = db;
+        // 视图换库 = 模板页下一次出生默认跟随新库（用户仍可在页头改）。
+        // 两个浮层都收起：它们的目标库就是「当前库」，换库后不能还挂着旧菜单。
+        self.tpl_db = self.db.clone();
+        self.tpl_db_menu = false;
+        self.newchat.db_menu = false;
         // 旧库的置顶立刻作废（每库一份），别让界面拿默认库的置顶当当前库的。
         self.pins_client = None;
         self.pins.clear();
