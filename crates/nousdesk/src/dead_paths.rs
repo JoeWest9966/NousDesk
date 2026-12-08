@@ -587,10 +587,11 @@ mod tests {
         // 2026-12-03 那次整份重抓里结清了。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            192,
-            "0.1.50（build bb04cfac）现抓整份 192 条：\
+            195,
+            "0.1.50（build bb04cfac）现抓整份 192 条 + 头像设置接上的 3 条媒体路由：\
              191（上一版）→ 192，新增 `POST /v1/sessions/:id/context/exclusions`\
-             （Nous#167 entry 级上下文排除 / 恢复，Desk-A6R1 #93）"
+             （Nous#167 entry 级上下文排除 / 恢复，Desk-A6R1 #93）→ 195，新增\
+             `GET /v1/elements/packages/:id/media` 与其两张取图"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }
