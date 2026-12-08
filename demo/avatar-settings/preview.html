@@ -211,14 +211,15 @@
           </div>
           <div class="set-sub">同一个种子 + 同一套 → 永远同一张脸；换套 / 换某层的颜色会得到另一张。</div>
 
-          <div class="inbox">
-            <div class="block-label">会话行预览（头像落到列表里的样子）</div>
-            <div class="inbox-card" id="inbox"></div>
-          </div>
         </div>
       </section>
 
       <div class="picker" id="picker"></div>
+
+      <section class="inbox">
+        <div class="block-label">会话行预览（头像落到列表里的样子）</div>
+        <div class="inbox-card" id="inbox"></div>
+      </section>
 
       <section>
         <p class="note">
@@ -251,7 +252,7 @@ function renderRail(order){
      colored 套（set1）：{ c: <颜色 id>, i: <该颜色下的形状序号> }
      其他套：            { i: <该层形状序号> }
    颜色是层属性，不是整张一个颜色 —— 上游 `set1/<color>/<part>/` 是同一形状换色。 */
-const state = { mode:'random', set:'set1', seed:'sess-1', round:0, picks:[] };
+const state = { mode:'random', set:'set1', seed:'sess-1', round:0, picks:[], perLayer:false };
 
 const setOf = id => DATA.sets.find(s => s.id === id);
 const layersOf = () => setOf(state.set).layers;
@@ -280,13 +281,14 @@ function randomize(){
   const rng = mulberry32(hash32(`${state.seed}|${state.set}|${state.round}`));
   // 随机组合对齐上游 robohash.org：set1 整张同一个配色（上游就是一个 color 目录）；
   // 逐层自由配色留给「人工挑选」——那才是设计场景。
-  const whole = isColored()
-    ? Object.keys(layersOf()[0].byColor)[Math.floor(rng() * Object.keys(layersOf()[0].byColor).length)]
-    : null;
+  const ids = isColored() ? Object.keys(layersOf()[0].byColor) : [];
+  const whole = ids.length ? ids[Math.floor(rng() * ids.length)] : null;
   state.picks = layersOf().map(l => {
     if (l.byColor){
-      const n = l.byColor[whole].length;
-      return { c: whole, i: Math.floor(rng() * n) };
+      // 关掉「每层独立配色」时整张同色（对齐上游）；打开则每层自己随机一个颜色。
+      const c = state.perLayer ? ids[Math.floor(rng() * ids.length)] : whole;
+      const n = l.byColor[c].length;
+      return { c, i: Math.floor(rng() * n) };
     }
     return { i: Math.floor(rng() * l.imgs.length) };
   });
@@ -360,18 +362,30 @@ function renderPicker(){
     }).join('');
     parts.push(`<div><div class="block-label">逐层挑选（贴图顺序 = 数组顺序，上层压下层；每层可各选颜色）</div>${rows}</div>`);
   } else {
-    parts.push(`<div class="block-label">随机组合：每层各自随机颜色与形状；点「换一张」换一批。</div>`);
+    if (isColored()){
+      parts.push(`<div class="row" style="gap:10px">
+        <label class="field" style="cursor:pointer">
+          <input type="checkbox" id="perLayer" ${state.perLayer?'checked':''}>
+          每层独立配色（关 = 整张同色，对齐上游）
+        </label>
+        <span class="count">set1 的 10 个配色是同一形状换色</span>
+      </div>`);
+    }
+    parts.push(`<div class="block-label">随机组合：按种子挑；点「换一张」换一批。</div>`);
   }
 
   const picker = document.getElementById('picker');
   picker.innerHTML = parts.join('');
 
+  const perLayer = picker.querySelector('#perLayer');
+  if (perLayer) perLayer.onchange = () => { state.perLayer = perLayer.checked; randomize(); renderAll(); };
   picker.querySelectorAll('[data-set]').forEach(b => b.onclick = () => {
     state.set = b.dataset.set; randomize(); renderAll();
   });
   picker.querySelectorAll('[data-color]').forEach(b => b.onclick = () => {
+    // 换色保留形状序号：上游跨颜色是「同一形状编号、不同染色」。
     const i = +b.dataset.layer;
-    state.picks[i] = { c: b.dataset.color, i: 0 };
+    state.picks[i] = { c: b.dataset.color, i: state.picks[i]?.i ?? 0 };
     paint(document.getElementById('bigAvatar')); renderPicker(); renderInbox(); renderMeta();
   });
   picker.querySelectorAll('[data-idx]').forEach(b => b.onclick = () => {
