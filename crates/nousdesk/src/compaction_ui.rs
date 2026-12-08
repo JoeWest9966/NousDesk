@@ -429,6 +429,24 @@ pub fn recent(view: &CompactionView) -> Vec<(String, String)> {
     if let Some(start) = view.boundary.as_ref().and_then(|b| b.start_entry_id) {
         out.push(("上下文起点".to_string(), format!("#{start}")));
     }
+    // 落地过的压缩：只列**真 entry**（引擎没有压缩历史查询，摘要 entry 自带 reason /
+    // timestamp / head，这三样就是一条历史）。最新那条已经由上面「最近摘要」那一行代表，
+    // 这里从第二条起，别念两遍。
+    for record in view.history.iter().filter(|record| {
+        view.last_summary_entry != Some(record.entry_id)
+    }) {
+        out.push((
+            format!("摘要 #{} · {}", record.entry_id, record.trigger.label()),
+            match (record.at, record.first_kept) {
+                (Some(at), Some(head)) => {
+                    format!("{} · 第 {head} 条起原样保留", clock(at))
+                }
+                (Some(at), None) => clock(at),
+                (None, Some(head)) => format!("第 {head} 条起原样保留"),
+                (None, None) => "—".to_string(),
+            },
+        ));
+    }
     out
 }
 
@@ -1409,6 +1427,34 @@ mod tests {
         assert!(rows[1].0.contains("失败保留"));
         assert_eq!(rows[1].1, "context too long");
         assert!(rows[2].0.contains("#20"));
+    }
+
+    #[test]
+    fn 压缩历史只列落地过的_entry() {
+        use crate::compaction_state::CompactionRecord;
+        let mut v = view();
+        // 一条更早的、真的落地过的摘要：带触发器与时刻。
+        v.history = vec![
+            CompactionRecord {
+                entry_id: 20,
+                trigger: Trigger::Threshold,
+                at: Some(1_700_000_000_000),
+                first_kept: Some(10),
+            },
+            CompactionRecord {
+                entry_id: 12,
+                trigger: Trigger::Manual,
+                at: None,
+                first_kept: None,
+            },
+        ];
+        v.last_summary_entry = Some(20);
+        let rows = recent(&v);
+        // 最新那条由「最近摘要」代表，历史从第二条起 —— 不念两遍。
+        assert_eq!(rows.len(), 2, "最近摘要 + 一条历史：{rows:?}");
+        assert!(rows[0].0.contains("#20"));
+        assert!(rows[1].0.contains("#12") && rows[1].0.contains("手动"), "{rows:?}");
+        assert_eq!(rows[1].1, "—", "引擎没给时刻就不编一个");
     }
 
     #[test]
