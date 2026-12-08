@@ -69,10 +69,13 @@ fn split_root(path: &str) -> (&str, &str) {
 
 /// 这条 canonical 路径属不属于按库区分的那一批。
 ///
-/// 不看 method：同一条路径的读写落在同一份库视图里。
+/// 看 `v1/` 之后的**第一段**（`sessions` / `stats` / …），不看 method：同一条路径的
+/// 读写落在同一份库视图里。
 pub fn is_scoped(path: &str) -> bool {
-    let (root, _) = split_root(path);
-    SCOPED_FAMILIES.contains(&root)
+    let (_, rest) = split_root(path);
+    rest.split('/')
+        .next()
+        .is_some_and(|family| SCOPED_FAMILIES.contains(&family))
 }
 
 /// 路径是不是**已经**是 scoped 形状（`/v1/databases/...`）。
@@ -130,6 +133,8 @@ mod tests {
     use super::*;
 
     /// 会话面所有家族都要前缀；全局件一条都不许动。
+    ///
+    /// 家族看的是 `v1/` **之后**的第一段（`v1` 是根，不是家族）。
     #[test]
     fn only_conversation_families_are_scoped() {
         for path in [
