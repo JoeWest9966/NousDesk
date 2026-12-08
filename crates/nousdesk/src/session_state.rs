@@ -444,6 +444,7 @@ impl SessionState {
             &snap.live.compactions,
             snap.live.compaction_failure.as_ref(),
             snap.context.as_ref(),
+            snap.live.context_usage.as_ref(),
             &snap.entries,
         );
         self.inbox = snap

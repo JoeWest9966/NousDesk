@@ -576,8 +576,72 @@ pub struct Live {
     pub compaction_failure: Option<CompactionFailure>,
     #[serde(default)]
     pub run_failure: Option<RunFailure>,
+    /// `pi.live.contextUsage`（Nous#186）：当前活动上下文的规模与生效阈值。
+    ///
+    /// 缺席 = 窗口未知（编目没写 `contextWindow`）或这一轮还没起过 —— **不是**「占用 0」：
+    /// 没有分母就不画进度条（判据同引擎侧 `wire.md` 的那一节）。
+    #[serde(default)]
+    pub context_usage: Option<ContextUsage>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// `pi.live.contextUsage`：**当前活动上下文**占了多少，以及引擎正在用的三档阈值。
+///
+/// 这份是**引擎算好的数**（`estimate_context` 与阈值判定同一个口径），Desk 只画：
+/// 自己按 entry 的 `usage` 再估一遍就会变成第二套算法，卡上的进度和引擎的判定立刻分家。
+/// 也**不是** `pi.usage`（那是只增不减的累计花费账本，压完不回落）。
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextUsage {
+    /// 当前活动上下文估算出的 token 数。
+    #[serde(default)]
+    pub used_tokens: i64,
+    /// 模型窗口。
+    #[serde(default)]
+    pub window_tokens: i64,
+    /// 给回答留的空间（生效值）。
+    #[serde(default)]
+    pub reserve_tokens: i64,
+    /// 最近多少 token 原样保留（生效值）。
+    #[serde(default)]
+    pub keep_recent_tokens: i64,
+    /// 阻塞阈值：`windowTokens - reserveTokens`。
+    #[serde(default)]
+    pub threshold_tokens: i64,
+    /// 后台压缩的提前量（`0` = 关闭）。
+    #[serde(default)]
+    pub background_tokens: i64,
+    /// 后台阈值：`thresholdTokens - backgroundTokens`。
+    #[serde(default)]
+    pub background_threshold_tokens: i64,
+    /// `thresholdTokens - usedTokens`；**可以为负**（已越线、在等压缩）。
+    #[serde(default)]
+    pub remaining_tokens: i64,
+    /// 自动压缩开着没有（四层取值之后的生效值）。
+    #[serde(default)]
+    pub enabled: bool,
+    /// 这份窗口 / 阈值属于哪个模型（`provider/modelId`）。
+    #[serde(default)]
+    pub model: String,
+    /// 观测时刻（epoch ms）。
+    #[serde(default)]
+    pub at: i64,
+}
+
+impl ContextUsage {
+    /// 已用 / 阈值，夹到 `0..=1`（画条用）。阈值 <= 0 时给 0，不除零。
+    pub fn ratio(&self) -> f32 {
+        if self.threshold_tokens <= 0 {
+            return 0.;
+        }
+        (self.used_tokens as f32 / self.threshold_tokens as f32).clamp(0., 1.)
+    }
+
+    /// 已到 / 过了触发点。
+    pub fn past_threshold(&self) -> bool {
+        self.threshold_tokens > 0 && self.used_tokens >= self.threshold_tokens
+    }
 }
 
 impl Live {
@@ -1366,6 +1430,39 @@ mod tests {
         let mut all = collect(text);
         assert_eq!(all.len(), 1, "应当只有一帧，实际 {} 帧", all.len());
         all.remove(0).expect("这一帧不该报错")
+    }
+
+    #[test]
+    fn contextUsage_按加法键解析_缺席为_None() {
+        // Nous#186：`pi.live.contextUsage` 是加法键，老引擎不发它 → `None`（不是 0）。
+        let live: Live = serde_json::from_str(r#"{"run":{"taskId":1}}"#).unwrap();
+        assert!(live.context_usage.is_none(), "老引擎没有这一项");
+
+        let live: Live = serde_json::from_str(
+            r#"{"contextUsage":{"usedTokens":96400,"windowTokens":200000,
+                "reserveTokens":16384,"keepRecentTokens":20000,"thresholdTokens":183616,
+                "backgroundTokens":32768,"backgroundThresholdTokens":150848,
+                "remainingTokens":87216,"enabled":true,"model":"a/b","at":1700000000000}}"#,
+        )
+        .unwrap();
+        let usage = live.context_usage.expect("应当解出来");
+        assert_eq!(usage.used_tokens, 96_400);
+        assert_eq!(usage.threshold_tokens, 183_616);
+        assert_eq!(usage.remaining_tokens, 87_216);
+        assert!(usage.enabled);
+        assert_eq!(usage.model, "a/b");
+        assert!(!usage.past_threshold());
+        assert!((usage.ratio() - 96_400. / 183_616.).abs() < 1e-6);
+
+        // 越线：remaining 可以是负数，`ratio` 夹到 1。
+        let live: Live = serde_json::from_str(
+            r#"{"contextUsage":{"usedTokens":190000,"windowTokens":200000,
+                "thresholdTokens":183616,"remainingTokens":-6384}}"#,
+        )
+        .unwrap();
+        let usage = live.context_usage.unwrap();
+        assert!(usage.past_threshold());
+        assert_eq!(usage.ratio(), 1.0);
     }
 
     #[test]

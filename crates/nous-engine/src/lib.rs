@@ -111,7 +111,8 @@ pub use resource::{
     ResourceFileEntry, ResourceFiles, ResourceRef, RollbackResult, SaveFile, REPO_LEVEL_NAMES,
 };
 pub use sse::{
-    Boundary, Change, Compaction, CompactionFailure, ContextBoundary, Deferred, DocumentValue,
+    Boundary, Change, Compaction, CompactionFailure, ContextBoundary, ContextUsage, Deferred,
+    DocumentValue,
     Envelope, Frame, Generation, Live, LiveGeneration, NestedTool, ResyncPolicy, Retry, Run,
     RunFailure, SseError, SseEvent, Signal, Snapshot, SubmissionEntry, Task, TaskState,
     ToolSlot, Yield,
