@@ -4696,3 +4696,57 @@ assistant 那条一帧都不发。旧 reducer 在 `message_update` 上找不到�
 读写门（`path()`）按库分路径，schema 不用再动；② 若 `outbox` 确定「只发当前库」，在
 `next_step` 加一个 `db` 过滤即可，`Item.db` 已经存好了；③ 若未读将来要落盘，`UnreadByDb`
 就是现成的 key 结构，直接沿用它序列化。
+
+## 2026-12-15 · 客户端库维度：`default` 走旧别名，scoped 路径由 canonical 模板派生（Desk#106）
+
+**选了什么**：`nous-engine` 的五个客户端（`EngineClient` / `PinClient` / `StatsClient` /
+`SignalClient` / `TriggerClient`）都多一个**显式**库 id 字段（`with_db` / `with_scope`），
+路径前缀只在各自的 `url()` 一处落地。库 id 是客户端状态，**不从响应猜**。
+
+- **旧路径 `CLIENT_PATHS` 不动，也不新增 scoped 行**。引擎 Nous#177 明说
+  `/v1/databases/:db/*` 是运行期多挂的一份、**不进 `/v1/_routes`**，所以 `routes.json`
+  夹具 / 漂移清单 / 死路径账本里都不该出现它们；scoped 形状由
+  `scope::scoped_template()` 从 canonical 模板派生（Desk#107 的路径登记直接读它）。
+  这样 `client_paths()` 仍是唯一维护点：删一个方法，两边一起消失。
+- **`default` 库走旧别名**（`db_scope::scoped("default") == None`），只有非 `default`
+  才显式打 `/v1/databases/<db>/*`。理由：现有部署引擎没有 scoped 路由（能力位是 #107
+  的事），默认库显式 scoped 会 404，而 404 在客户端长得像「库不存在」。引擎侧已把
+  别名与 `/v1/databases/default/*` 钉成逐字节等价，所以别名不是降级。**不做双写**：
+  一个请求只打一条路径。
+- **`EngineClient` 只前缀会话语义家族**（sessions / tasks / unread / origins / read /
+  selection / search / resources / stats / archive / triggers / trigger-projects）；
+  device / capabilities / models / elements / presets / repos / combos / extensions /
+  modules / machines / fs 这些**全局件**带库也不前缀（引擎没给它们按库的落点）。
+  家族表在 `scope::SCOPED_FAMILIES`，单测逐条对照 `CLIENT_PATHS` 兜底（新加一条会话
+  端点忘了归类会红）。四个自建客户端（pin/stats/signal/triggers）端到端都按库，
+  所以它们的 `url()` 全域前缀。
+- **`db` 不合法在发请求前就拒**（400，`scope::valid_db`）：引擎的库 id 只允许
+  小写字母 / 数字 / `-` / `_`。不能靠 URL-encode 兜底 —— `Url::join` 按 WHATWG 把
+  `%2E%2E` 也当 `..` 折段，`/v1/databases/../sessions` 会静默折回 `/v1/sessions`，
+  库维度就这么丢了。
+
+**SSE**：`stream_for` 从 `Option<i64>` 改成 `Option<StreamKey{db, session}>`
+（`crates/nousdesk/src/db_scope.rs`）。只比 id 的话，「切到别的库再切回来」会被
+`if stream_for == Some(id) { return }` 挡住，流永远不重连。切库（`Desktop::switch_db`，
+#104 的 UI 调它）顺序是：先换 `db` → 旧循环下一拍身份对不上自己退场 → `stream_for = None`、
+`Live` 重建、`Link` 回 `Offline`（`Link` 是**一条流**的状态机，不能带上一库的倒计时；
+两份流的正文共用一份 `Live` 会灌两遍）→ 按新库重建 `EngineClient` / `PinClient` → 重新起流。
+`Lagged` 语义不变：关流 → 重连拿新 `snapshot`，**绝不 continue**；退避沿用 0.8s→10s。
+
+**outbox / 重试按库**：`Item.db`（#105 存的）现在真的被用了 —— 补发决定是
+**「发所有库」**：`outbox_pump` 逐条按 `job.db` 造目标客户端（`retry::outgoing_engine`），
+`default` 回别名、其它库 scoped；顺序仍是全局最小 `created_at`。幂等锚是
+**`(db, requestId)`**：条目带着自己的库，同一个锚只会重放到当初入队的那一库。
+置顶同款：`desk-pin-{db}-{id}-{on|off}-{version}`，`pin_seqs` 键改 `(db, id)` ——
+两个库的同一条 id 是两次不同的置顶日志。
+
+**为什么发所有库而不是只发当前库**：只发当前库会让「在 A 库离线时排的消息」在用户
+不切回 A 库时永远卡着（探索 §3.3 陷阱 3）。发所有库的代价是可能打到「在清单里但还没
+打开」的库（引擎回 503），那会按 `Later` 留在队列里等下一次 `Link` 跃迁，不会丢。
+补发成功后只有 `job.db == 当前库` 才重拉主视图，别的库同 id 不扰动界面。
+
+**反悔点**：① 若引擎把某条目前「全局」的端点改成按库（或反过来），改
+`scope::SCOPED_FAMILIES` 一处即可，客户端方法不用动；② 若 #107 决定默认库也显式
+scoped（能力位说支持后），把 `db_scope::scoped` 改成恒 `Some`，并在客户端加一条
+「不支持 → 灰」的门；③ 若产品改主意「只发当前库」，在 `outbox::next_step` 加一个
+`db` 过滤 + `flush_outbox` 传当前库，`Item.db` 已经存好，协议层不动。
