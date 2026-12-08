@@ -1993,14 +1993,18 @@ pub fn client_paths() -> &'static [(&'static str, &'static str)] {
     CLIENT_PATHS
 }
 
-/// 客户端路径的**库维度形状**（`v1/databases/{db}/...`），给 Desk#107 的路径登记 /
-/// 能力探针对齐用。
+/// 协议层会打的路径的**库维度形状**（`v1/databases/{db}/...`），给 Desk#107 的路径
+/// 登记 / 能力探针对齐用。
 ///
-/// 只由 [`CLIENT_PATHS`] 派生：全局件不在内，`_routes` 里也不该出现 scoped 路由
-/// （引擎 Nous#177 明说它们不进端点集）—— 所以这里不另开一张手写表。
+/// 从五个客户端各自的清单派生（`CLIENT_PATHS` + stats + pin + signal）：不另开一张
+/// 手写表，改一处两边一起动。全局件不在内 —— `_routes` 里也不该出现 scoped 路由
+/// （引擎 Nous#177 明说它们不进端点集），所以夹具 / 漂移清单都不该加它们。
 pub fn scoped_client_paths() -> Vec<(&'static str, String)> {
     CLIENT_PATHS
         .iter()
+        .chain(crate::console::STATS_PATHS.iter())
+        .chain(crate::pins::PIN_PATHS.iter())
+        .chain(crate::agent::SIGNAL_PATHS.iter())
         .filter(|(_, path)| crate::scope::is_scoped(path))
         .map(|(method, path)| (*method, crate::scope::scoped_template(path)))
         .collect()
