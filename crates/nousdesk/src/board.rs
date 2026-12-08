@@ -2139,7 +2139,9 @@ impl Desktop {
                         // 菜单里的按下不算「点外面」：不拦的话祖先会把菜单先收掉。
                         .on_mouse_down(
                             MouseButton::Left,
-                            |_, _, _, cx| cx.stop_propagation(),
+                            |_: &MouseDownEvent, _: &mut Window, cx: &mut App| {
+                                cx.stop_propagation()
+                            },
                         )
                         .child(self.database_menu(DbPickTarget::Board, cx)),
                 )
@@ -2392,7 +2394,9 @@ impl Desktop {
                                 .id(ElementId::Name("board-db-menu-stack".into()))
                                 .on_mouse_down(
                                     MouseButton::Left,
-                                    |_, _, _, cx| cx.stop_propagation(),
+                                    |_: &MouseDownEvent, _: &mut Window, cx: &mut App| {
+                                        cx.stop_propagation()
+                                    },
                                 )
                                 .child(self.database_menu(DbPickTarget::Board, cx)),
                         )

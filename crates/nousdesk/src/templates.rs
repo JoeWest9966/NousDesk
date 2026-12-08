@@ -6132,11 +6132,19 @@ fn preset_pick_row(&self, p: &Preset, cx: &mut Context<Self>) -> AnyElement {
                         .top(t().d(84.))
                         .on_mouse_down(
                             MouseButton::Left,
-                            |_, _, _, cx| cx.stop_propagation(),
+                            |_: &MouseDownEvent, _: &mut Window, cx: &mut App| {
+                                cx.stop_propagation()
+                            },
                         )
                         .child(self.database_menu(DbPickTarget::Template, cx)),
                 )
                 .into_any_element()
+        });
+        let close_menu = cx.listener(|this, _: &MouseDownEvent, _, cx| {
+            if this.tpl_db_menu {
+                this.tpl_db_menu = false;
+                cx.notify();
+            }
         });
         let shell = move |inner: AnyElement| {
             div()
@@ -6144,12 +6152,7 @@ fn preset_pick_row(&self, p: &Preset, cx: &mut Context<Self>) -> AnyElement {
                 .flex()
                 .flex_col()
                 .relative()
-                .on_mouse_down(MouseButton::Left, |this, _, _, cx| {
-                    if this.tpl_db_menu {
-                        this.tpl_db_menu = false;
-                        cx.notify();
-                    }
-                })
+                .on_mouse_down(MouseButton::Left, close_menu)
                 // 右栏吃掉剩余宽度（`detail_w` 是最小宽）：窗口更宽时图居中留白，
                 // 而不是在右边露出一条没人用的墙。
                 .flex_1()
