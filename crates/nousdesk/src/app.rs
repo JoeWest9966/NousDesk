@@ -2350,67 +2350,96 @@ impl Desktop {
         let rows = self.database_rows();
         let weak = cx.weak_entity();
 
-        let button = match target {
-            DbPickTarget::Board => Button::new(id)
-                .label(label.clone())
-                .rounded(px(999.))
+        let chip = match target {
+            DbPickTarget::Board => div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .w_full()
+                .h_full()
+                .rounded_full()
+                .bg(rgb(if reason.is_some() {
+                    crate::board_art::surface()
+                } else {
+                    crate::board_art::solid()
+                }))
+                .text_color(rgb(if reason.is_some() {
+                    crate::board_art::muted()
+                } else {
+                    crate::board_art::bg()
+                }))
                 .font_family(crate::board_art::mono())
                 .text_size(px(10.5 * scale))
-                .with_size(Size::Size(px(30. * scale)))
-                .bg(rgb(crate::board_art::solid()))
-                .text_color(rgb(crate::board_art::bg()))
-                .w_full()
-                .h(px(30. * scale)),
-            DbPickTarget::Template => Button::new(id)
-                .label(label.clone())
+                .child(label)
+                .when(reason.is_none(), |el| el.child("⌄")),
+            DbPickTarget::Template => div()
+                .flex()
+                .items_center()
+                .gap(t().d(6.))
+                .h(t().d(28.))
+                .px(t().d(10.))
                 .rounded(t().r(6.))
-                .text_size(t().fs(11.))
-                .with_size(Size::Size(px(28.)))
                 .bg(rgb(t().p.panel))
-                .text_color(rgb(t().p.text_2))
                 .border_1()
                 .border_color(rgb(t().p.line))
-                .h(t().d(28.))
-                .px(t().d(10.)),
+                .text_size(t().fs(11.))
+                .text_color(rgb(if reason.is_some() {
+                    t().p.faint
+                } else {
+                    t().p.text_2
+                }))
+                .child(label)
+                .when(reason.is_none(), |el| el.child("⌄")),
         };
 
-        if let Some(reason) = reason {
-            return button
-                .disabled(true)
-                .tooltip(reason)
-                .into_any_element();
-        }
-
-        button
-            .dropdown_caret(true)
-            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
-                let mut menu = menu.min_w(t().d(220.));
-                for (row_id, name, busy) in &rows {
-                    let picked = row_id == &current;
-                    let row_id = row_id.clone();
-                    let weak = weak.clone();
-                    let mut item = PopupMenuItem::new(format!(
-                        "{name} · {row_id}{}",
-                        if *busy { "（忙）" } else { "" }
-                    ))
-                    .checked(picked);
-                    if !picked {
-                        item = item.on_click(move |_, _, cx| {
-                            let row_id = row_id.clone();
-                            let _ = weak.update(cx, |this, cx| {
-                                match target {
-                                    DbPickTarget::Board => this.newchat.db = row_id,
-                                    DbPickTarget::Template => this.tpl_db = row_id,
-                                }
-                                cx.notify();
+        let root = match target {
+            DbPickTarget::Board => div().relative().w_full().h_full(),
+            DbPickTarget::Template => div().relative(),
+        };
+        let root = if let Some(reason) = reason {
+            root.child(chip).tooltip(reason)
+        } else {
+            let overlay = Button::new(id)
+                .label("")
+                .absolute()
+                .left(px(0.))
+                .top(px(0.))
+                .w_full()
+                .h_full()
+                .bg(rgb(t().p.transparent))
+                .text_color(rgb(t().p.transparent))
+                .border_0()
+                .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
+                    let mut menu = menu.min_w(t().d(220.));
+                    for (row_id, name, busy) in &rows {
+                        let picked = row_id == &current;
+                        let row_id = row_id.clone();
+                        let weak = weak.clone();
+                        let mut item = PopupMenuItem::new(format!(
+                            "{name} · {row_id}{}",
+                            if *busy { "（忙）" } else { "" }
+                        ))
+                        .checked(picked);
+                        if !picked {
+                            item = item.on_click(move |_, _, cx| {
+                                let row_id = row_id.clone();
+                                let _ = weak.update(cx, |this, cx| {
+                                    match target {
+                                        DbPickTarget::Board => this.newchat.db = row_id,
+                                        DbPickTarget::Template => this.tpl_db = row_id,
+                                    }
+                                    cx.notify();
+                                });
                             });
-                        });
+                        }
+                        menu = menu.item(item);
                     }
-                    menu = menu.item(item);
-                }
-                menu
-            })
-            .into_any_element()
+                    menu
+                });
+            root.child(chip).child(overlay)
+        };
+        root.into_any_element()
     }
 
     /// 从内核拿置顶。**失败就静默降级**：`pins_client` 留 `None`，
