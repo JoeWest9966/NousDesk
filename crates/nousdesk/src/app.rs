@@ -629,6 +629,8 @@ pub struct Desktop {
     databases: Option<nous_engine::types::DatabasesList>,
     /// 模板页下一次「开一条新对话」的目标库。默认跟随当前库；改了只影响**下一次出生**。
     pub(crate) tpl_db: String,
+    /// 模板页库选择浮层开着没有。
+    pub(crate) tpl_db_menu: bool,
     /// 输入框草稿 + 清空/大改写前的快照（票 #59 · demo 02-C）。**纯本机**：
     /// 不写引擎、不上报、不进 `desktop.toml`，见 `draft_store.rs` 的模块注释。
     drafts: crate::draft_store::Store,
@@ -1984,6 +1986,7 @@ impl Desktop {
             db: crate::local_store::DEFAULT_DB.to_string(),
             databases: None,
             tpl_db: crate::local_store::DEFAULT_DB.to_string(),
+            tpl_db_menu: false,
             // 草稿在 `Desktop::new` 末尾启一次恢复（那里有 `&mut Window`）。
             drafts: crate::draft_store::Store::load(),
             draft_for: None,
@@ -2210,6 +2213,7 @@ impl Desktop {
                         this.databases = databases;
                         // 模板页下一次出生默认跟随当前库；用户仍可在页头改。
                         this.tpl_db = this.db.clone();
+                        this.tpl_db_menu = false;
                         this.sessions = sessions;
                         this.engine_node = device.as_ref().and_then(|d| d.node.clone());
                         this.device = device;
@@ -2332,7 +2336,7 @@ impl Desktop {
     ///
     /// 能力门只有一处（`disabled_reason(DatabasesList)`）：旧引擎 / 板门关着时
     /// 按钮灰掉并带一句人话，不拿 `/v1/databases` 的 404 反推。
-    pub(crate) fn database_button(
+    pub(crate) fn database_chip(
         &self,
         id: &'static str,
         current: &str,
@@ -2341,15 +2345,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let reason = self.disabled_reason(crate::capability::Feature::DatabasesList);
-        log::info!(
-            "库控件：reason={reason:?}, rows={:?}, current={current}",
-            self.database_rows()
-        );
         let label = format!("库 · {}", self.database_label(current));
-        let current = current.to_string();
-        let rows = self.database_rows();
-        let weak = cx.weak_entity();
-
         let chip = match target {
             DbPickTarget::Board => div()
                 .flex()
@@ -2392,61 +2388,153 @@ impl Desktop {
                 .child(label)
                 .when(reason.is_none(), |el| el.child("⌄")),
         };
-
-        let root = match target {
-            DbPickTarget::Board => div().relative().w_full().h_full(),
-            DbPickTarget::Template => div().relative(),
-        };
-        let root: AnyElement = if let Some(reason) = reason {
-            root.child(chip)
-                .id(ElementId::Name(format!("{id}-disabled").into()))
-                .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
-                .into_any_element()
+        let chip = chip.id(ElementId::Name(format!("{id}-chip").into()));
+        let chip = if let Some(reason) = reason {
+            chip.tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
         } else {
-            let (ow, oh) = match target {
-                DbPickTarget::Board => (px((130. * scale).max(120.)), px(30. * scale)),
-                DbPickTarget::Template => (t().d(150.), t().d(28.)),
-            };
-            let overlay = Button::new(id)
-                .label("")
-                .absolute()
-                .left(px(0.))
-                .top(px(0.))
-                .w(ow)
-                .h(oh)
-                .bg(rgb(t().p.transparent))
-                .text_color(rgb(t().p.transparent))
-                .border_0()
-                .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
-                    let mut menu = menu.min_w(t().d(220.));
-                    for (row_id, name, busy) in &rows {
-                        let picked = row_id == &current;
-                        let row_id = row_id.clone();
-                        let weak = weak.clone();
-                        let mut item = PopupMenuItem::new(format!(
-                            "{name} · {row_id}{}",
-                            if *busy { "（忙）" } else { "" }
-                        ))
-                        .checked(picked);
-                        if !picked {
-                            item = item.on_click(move |_, _, cx| {
-                                let row_id = row_id.clone();
-                                let _ = weak.update(cx, |this, cx| {
-                                    match target {
-                                        DbPickTarget::Board => this.newchat.db = row_id,
-                                        DbPickTarget::Template => this.tpl_db = row_id,
-                                    }
-                                    cx.notify();
-                                });
-                            });
-                        }
-                        menu = menu.item(item);
-                    }
-                    menu
-                });
-            root.child(chip).child(overlay).into_any_element()
+            chip.cursor_pointer().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                match target {
+                    DbPickTarget::Board => this.newchat.db_menu = !this.newchat.db_menu,
+                    DbPickTarget::Template => this.tpl_db_menu = !this.tpl_db_menu,
+                }
+                cx.notify();
+            }))
         };
-        root
+        chip.into_any_element()
+    }
+
+    /// 库选择的浮层（A 方案的下拉）。位置由调用方决定；这里只画内容。
+    pub(crate) fn database_menu(
+        &self,
+        target: DbPickTarget,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let rows = self.database_rows();
+        let current = match target {
+            DbPickTarget::Board => self.newchat.db.clone(),
+            DbPickTarget::Template => self.tpl_db.clone(),
+        };
+        let where_ = match target {
+            DbPickTarget::Board => "board",
+            DbPickTarget::Template => "tpl",
+        };
+        let mut menu = div()
+            .flex()
+            .flex_col()
+            .w(t().d(260.))
+            .rounded(t().r(10.))
+            .bg(rgb(t().p.panel))
+            .border_1()
+            .border_color(rgb(t().p.line))
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(t().d(3.))
+                    .px(t().d(12.))
+                    .py(t().d(10.))
+                    .border_b(t().d(1.))
+                    .border_color(rgb(t().p.line_soft))
+                    .child(
+                        div()
+                            .text_size(t().fs(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("在哪个库里创建？"),
+                    )
+                    .child(
+                        div()
+                            .text_size(t().fs(10.5))
+                            .text_color(rgb(t().p.muted))
+                            .child("出生即定 · 之后不能把这条对话搬到别的库"),
+                    ),
+            );
+        for (row_id, name, busy) in rows {
+            let picked = row_id == current;
+            let select_id = row_id.clone();
+            let row = div()
+                .id(ElementId::Name(format!("{where_}-db-{row_id}").into()))
+                .flex()
+                .items_center()
+                .gap(t().d(9.))
+                .px(t().d(10.))
+                .py(t().d(8.))
+                .when(picked, |el| el.bg(rgb(t().p.accent_soft)))
+                .when(!picked, |el| {
+                    el.cursor_pointer()
+                        .hover(|h| h.bg(rgb(t().p.hover)))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            match target {
+                                DbPickTarget::Board => this.newchat.db = select_id.clone(),
+                                DbPickTarget::Template => this.tpl_db = select_id.clone(),
+                            }
+                            match target {
+                                DbPickTarget::Board => this.newchat.db_menu = false,
+                                DbPickTarget::Template => this.tpl_db_menu = false,
+                            }
+                            cx.notify();
+                        }))
+                })
+                .child(
+                    div()
+                        .flex_none()
+                        .size(t().d(25.))
+                        .rounded(t().r(7.))
+                        .bg(rgb(t().p.surface))
+                        .border_1()
+                        .border_color(rgb(t().p.line))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(t().fs(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name.chars().next().unwrap_or('?').to_string()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(t().d(0.))
+                        .gap(t().d(1.))
+                        .child(
+                            div()
+                                .text_size(t().fs(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .font_family(crate::board_art::mono())
+                                .text_size(t().fs(9.5))
+                                .text_color(rgb(t().p.faint))
+                                .child(row_id.clone()),
+                        ),
+                )
+                .child(if busy {
+                    div()
+                        .flex_none()
+                        .px(t().d(6.))
+                        .py(t().d(1.))
+                        .rounded(t().r(999.))
+                        .bg(rgb(t().p.warn_soft))
+                        .border_1()
+                        .border_color(rgb(t().p.warn))
+                        .text_size(t().fs(9.5))
+                        .text_color(rgb(t().p.warn))
+                        .child("忙")
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_none()
+                        .text_size(t().fs(9.5))
+                        .text_color(rgb(t().p.muted))
+                        .child(if picked { "✓" } else { "可用" })
+                        .into_any_element()
+                });
+            menu = menu.child(row);
+        }
+        menu.into_any_element()
     }
 
     /// 从内核拿置顶。**失败就静默降级**：`pins_client` 留 `None`，

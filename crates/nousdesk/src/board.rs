@@ -207,6 +207,8 @@ pub(crate) struct NewChat {
     template: Option<String>,
     /// 这次会话出生在哪个库（Desk#104）。只影响下一次 Create；`board_open` 重置成当前库。
     pub(crate) db: String,
+    /// 库选择浮层开着没有。关闭 = 保持当前选择。
+    pub(crate) db_menu: bool,
     /// `None` = 本机。
     machine: Option<String>,
     dir: Option<String>,
@@ -295,6 +297,7 @@ impl NewChat {
             picked_skills: BTreeSet::new(),
             template: None,
             db: crate::local_store::DEFAULT_DB.to_string(),
+            db_menu: false,
             machine: None,
             dir: None,
             dir_at: None,
@@ -547,6 +550,7 @@ impl Desktop {
         // 每次开盘面都从**当前库**起（不是上次选过的库）：不把用户上一次的选择
         // 悄悄带到下一条会话上。用户这次要别的库，再点一次选择器。
         self.newchat.db = self.db.clone();
+        self.newchat.db_menu = false;
         self.newchat.ext_query = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 1)
@@ -2100,13 +2104,25 @@ impl Desktop {
                     .top(px(n.y))
                     .w(px(w))
                     .h(px(n.h))
-                    .child(self.database_button(
+                    .child(self.database_chip(
                         "board-db",
                         &b.db,
                         DbPickTarget::Board,
                         m.scale,
                         cx,
                     ))
+            })
+            .when(b.db_menu, |el| {
+                let gap = 8.;
+                let w = (260. * m.scale).max(240.);
+                el.child(
+                    div()
+                        .absolute()
+                        .left(px(n.x - w - 12. * m.scale))
+                        .bottom(px(m.h - n.y + 8.))
+                        .w(px(w))
+                        .child(self.database_menu(DbPickTarget::Board, cx)),
+                )
             })
             .child(chip("foot-machine", art::Foot::Machine, machine, Sheet::Machine, cx))
             .child(chip("foot-dir", art::Foot::Dir, dir, Sheet::Dir, cx))
@@ -2341,7 +2357,7 @@ impl Desktop {
                                     .flex_none()
                                     .w(k(150.))
                                     .h(k(32.))
-                                    .child(self.database_button(
+                                    .child(self.database_chip(
                                         "board-db-stack",
                                         &b.db,
                                         DbPickTarget::Board,
@@ -2350,6 +2366,9 @@ impl Desktop {
                                     )),
                             ),
                     )
+                    .when(b.db_menu, |el| {
+                        el.child(self.database_menu(DbPickTarget::Board, cx))
+                    })
                     .child(
                         div()
                             .flex()

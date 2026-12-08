@@ -6124,6 +6124,7 @@ fn preset_pick_row(&self, p: &Preset, cx: &mut Context<Self>) -> AnyElement {
             div()
                 .flex()
                 .flex_col()
+                .relative()
                 // 右栏吃掉剩余宽度（`detail_w` 是最小宽）：窗口更宽时图居中留白，
                 // 而不是在右边露出一条没人用的墙。
                 .flex_1()
@@ -6133,6 +6134,15 @@ fn preset_pick_row(&self, p: &Preset, cx: &mut Context<Self>) -> AnyElement {
                 .bg(rgb(t().p.panel))
                 .border_l(t().d(1.))
                 .border_color(rgb(t().p.line))
+                .when(self.tpl_db_menu, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .right(t().d(160.))
+                            .top(t().d(84.))
+                            .child(self.database_menu(DbPickTarget::Template, cx)),
+                    )
+                })
                 .child(inner)
                 .into_any_element()
         };
@@ -6506,7 +6516,7 @@ fn preset_pick_row(&self, p: &Preset, cx: &mut Context<Self>) -> AnyElement {
                         )
                         // 「编辑」放在开会话左边：改内容比再开一条更常做。
                         .when(!is_ultimate, |el| {
-                            el.child(self.database_button(
+                            el.child(self.database_chip(
                                 "detail-db",
                                 &self.tpl_db,
                                 DbPickTarget::Template,
