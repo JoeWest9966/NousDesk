@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="zh">
+<meta charset="utf-8">
+<title>工作空间 · 盒子 · Treemap（外观稿）</title>
+<style>
+<!--FONTS-->
+/* ── 皮：默认皮那几个值（theme.rs 的 Palette::DEFAULT / Skin::DEFAULT），不是新配色 ── */
+:root{
+  --sidebar:#2e2e2e; --sidebar-hover:#3a3a3a; --sidebar-open:#3f3f3f; --sidebar-idle:#9a9a9a;
+  --list-bg:#f7f7f7; --chat-bg:#ededed; --panel:#ffffff; --panel-alt:#fafafa; --surface:#f6f6f6;
+  --overlay:#ffffff; --text:#1a1a1a; --text-2:#333333; --muted:#999999; --faint:#aaaaaa;
+  --line:#e6e6e6; --line-strong:#e2e2e2; --line-soft:#eeeeee;
+  --accent:#07c160; --accent-hover:#06ad56; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
+  --danger:#d32f2f; --danger-soft:#fff1f0; --hover:#f2f2f2; --selected:#d9d9d9;
+  /* Treemap 的 8 个序列色：一级一色，深浅靠透明度（与 pele 的 series-1..8 同思路） */
+  --s1:#4c78a8; --s2:#f58518; --s3:#54a24b; --s4:#e45756; --s5:#72b7b2; --s6:#eeca3b; --s7:#b279a2; --s8:#9d755d;
+  --rail:60px; --list:320px; --head:56px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{font-family:Inter,"Noto Sans CJK SC",sans-serif;font-size:13px;color:var(--text);background:#d9d9d9;
+     display:flex;justify-content:center;align-items:flex-start;padding:24px;gap:16px}
+button,select{font:inherit;color:inherit;background:none;border:none;cursor:pointer}
+
+/* 窗口外框：和桌面端一样的三栏骨架（窄图标条 → 列表 → 主内容） */
+.win{width:1380px;height:880px;background:var(--panel);display:flex;flex-direction:column;
+     box-shadow:0 8px 30px rgba(0,0,0,.18);overflow:hidden;border:1px solid #c9c9c9}
+.title{height:34px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--line);
+       color:var(--muted);font-size:11px;flex:none;background:var(--panel)}
+.title b{color:var(--text);font-weight:600;font-size:12px}
+.title .demo{border:1px solid var(--muted);color:var(--muted);padding:0 5px;border-radius:3px;font-size:10px;letter-spacing:.06em}
+.body{flex:1;display:flex;min-height:0}
+
+/* 最左：窄图标条（rail）。今天 6 个入口 + 新增的第 7 个「工作空间」 */
+.rail{width:var(--rail);background:var(--sidebar);display:flex;flex-direction:column;align-items:center;
+      padding:10px 0;gap:6px;flex:none}
+.rail .ic{width:40px;height:40px;border-radius:8px;display:flex;align-items:center;justify-content:center;
+          color:var(--sidebar-idle)}
+.rail .ic:hover{background:var(--sidebar-hover);color:#fff}
+.rail .ic.on{background:var(--sidebar-open);color:#fff}
+.rail .sp{flex:1}
+.rail svg{width:22px;height:22px}
+
+/* 中栏：盒子的树清单（左列新增的那个菜单页） */
+.col{width:var(--list);border-right:1px solid var(--line);display:flex;flex-direction:column;flex:none;
+     min-height:0;background:var(--list-bg)}
+.col-head{height:var(--head);display:flex;align-items:center;gap:8px;padding:0 14px;border-bottom:1px solid var(--line);flex:none}
+.col-head b{font-size:14px;font-weight:600}
+.col-head .count{color:var(--muted);font-size:11px}
+.col-head .sp{flex:1}
+.col-head .icon-btn{width:26px;height:26px;border-radius:6px;display:flex;align-items:center;justify-content:center;color:var(--text-2);font-size:15px}
+.col-head .icon-btn:hover{background:var(--hover)}
+.search{margin:10px 12px 4px;height:30px;border:1px solid var(--line);border-radius:7px;display:flex;align-items:center;
+        gap:6px;padding:0 9px;color:var(--faint);background:var(--surface);font-size:12px;flex:none}
+.tree{flex:1;overflow:auto;padding:4px 8px 12px}
+.row{display:flex;align-items:center;gap:6px;height:30px;padding:0 8px;border-radius:6px;cursor:pointer;position:relative;
+     white-space:nowrap;user-select:none}
+.row:hover{background:var(--hover)}
+.row.sel{background:var(--selected)}
+.row.sel::before{content:"";position:absolute;left:0;top:7px;bottom:7px;width:2px;border-radius:2px;background:var(--accent)}
+.row .tw{width:12px;color:var(--faint);font-size:10px;text-align:center;flex:none}
+.row .dot{width:8px;height:8px;border-radius:2px;flex:none}
+.row .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.row .badge{font-size:10px;color:var(--muted);background:var(--panel);border:1px solid var(--line);border-radius:9px;
+            padding:0 6px;line-height:16px;flex:none}
+.row.root .nm{font-weight:600}
+.col-foot{border-top:1px solid var(--line);padding:8px 12px;font-size:10.5px;color:var(--muted);
+          font-family:JBMono,monospace;display:flex;gap:8px;flex:none}
+
+/* 右栏：主内容 */
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.top{height:var(--head);display:flex;align-items:center;gap:10px;padding:0 18px;border-bottom:1px solid var(--line);flex:none}
+.top .crumb{color:var(--muted);font-size:11.5px}
+.top b{font-size:15px;font-weight:600}
+.top .sp{flex:1}
+.btn{border:1px solid var(--line-strong);border-radius:7px;padding:5px 11px;font-size:12px;background:var(--panel)}
+.btn:hover{background:var(--hover)}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.pri:hover{background:var(--accent-hover)}
+.btn.ghost{border-color:transparent;color:var(--muted)}
+.view{flex:1;display:flex;min-height:0}
+.canvas-wrap{flex:1;min-width:0;padding:16px;display:flex;flex-direction:column;gap:10px}
+.canvas-head{display:flex;align-items:center;gap:10px;font-size:11.5px;color:var(--muted)}
+.canvas-head .sp{flex:1}
+.seg{display:flex;border:1px solid var(--line-strong);border-radius:7px;overflow:hidden;align-items:center}
+.seg button{padding:4px 10px;font-size:11.5px;color:var(--muted)}
+.seg button.on{background:var(--text);color:var(--panel)}
+.seg select{border-left:1px solid var(--line-strong);padding:4px 6px;font-size:11.5px;color:var(--muted);max-width:150px}
+.canvas{flex:1;border:1px solid var(--line);border-radius:10px;background:var(--panel-alt);position:relative;overflow:hidden}
+svg.map{display:block;width:100%;height:100%}
+.node{cursor:pointer}
+.node:hover rect.leaf{filter:brightness(1.06)}
+.node text{pointer-events:none}
+.tip{position:absolute;pointer-events:none;background:var(--text);color:var(--panel);font-size:11.5px;padding:6px 9px;
+     border-radius:6px;line-height:1.5;max-width:320px;opacity:0;transition:opacity .1s;z-index:5}
+.tip small{color:var(--muted);font-family:JBMono,monospace}
+
+/* 右栏：选中盒子的资料段（详情抽屉，方案 B 时收起） */
+.detail{width:340px;border-left:1px solid var(--line);display:flex;flex-direction:column;flex:none;min-height:0}
+.view.b .detail{display:none}
+.detail-head{padding:14px 16px 10px;border-bottom:1px solid var(--line)}
+.detail-head h3{font-size:14px;font-weight:600;display:flex;align-items:center;gap:8px}
+.detail-head .path{color:var(--muted);font-size:11px;margin-top:4px;word-break:break-all}
+.detail-head .meta{color:var(--faint);font-size:10.5px;margin-top:6px;font-family:JBMono,monospace}
+.detail-body{flex:1;overflow:auto;padding:12px 16px;display:flex;flex-direction:column;gap:10px}
+.sec{border:1px solid var(--line);border-radius:8px;padding:9px 11px;background:var(--panel)}
+.sec .h{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600}
+.sec .h .kind{font-size:10px;color:var(--accent-fg);background:var(--accent-soft);border-radius:8px;padding:0 6px;font-weight:400}
+.sec .h .sp{flex:1}
+.sec .h .x{color:var(--faint);font-size:14px;line-height:1}
+.sec .b{color:var(--text-2);font-size:12px;margin-top:5px;white-space:pre-wrap;line-height:1.55}
+.sec.bad{border-color:#f1b8b8;background:var(--danger-soft)}
+.sec.bad .h .kind{background:#ffe0e0;color:var(--danger)}
+.add-sec{margin:0 16px 16px;border:1px dashed var(--line-strong);border-radius:8px;height:32px;color:var(--muted);
+         font-size:12px;display:flex;align-items:center;justify-content:center;gap:6px;flex:none}
+.add-sec:hover{border-color:var(--accent);color:var(--accent-fg)}
+
+/* 底部：方案切换（demo 自己的开关，不是产品的一部分） */
+.picker{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#1a1a1a;color:#fff;
+        border-radius:10px;display:flex;align-items:center;gap:10px;padding:8px 12px;font-size:12px;
+        box-shadow:0 6px 24px rgba(0,0,0,.25);z-index:9}
+.picker button{border:1px solid #4a4a4a;border-radius:6px;padding:3px 10px;color:#d2d2d2}
+.picker button.on{background:#fff;color:#111;border-color:#fff}
+.picker .sep{width:1px;height:18px;background:#3a3a3a}
+.picker small{color:#8a8a8a}
+</style>
+
+<div class="win">
+  <div class="title"><b>NousDesk</b><span class="demo">DEMO</span><span>· 工作空间 · 外观稿 v1（盒子 = Treemap）</span></div>
+  <div class="body">
+    <!-- ① 窄图标条：第 7 个入口 -->
+    <div class="rail">
+      <div class="ic" title="聊天"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5.4 8.4a6.6 6.6 0 0 1 13.2 0v7.2a3.6 3.6 0 0 1-3.6 3.6H9a3.6 3.6 0 0 1-3.6-3.6V8.4Z"/><circle cx="9.6" cy="11.6" r="1.05" fill="currentColor"/><circle cx="14.2" cy="11.6" r="1.05" fill="currentColor"/></svg></div>
+      <div class="ic" title="模板"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="6.4" y="6.4" width="11.2" height="11.2" rx="1.4"/><path d="M4.5 9.2H6.4M17.6 9.2h1.9M4.5 12H6.4M17.6 12h1.9M4.5 14.8H6.4M17.6 14.8h1.9"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></svg></div>
+      <div class="ic" title="触发器"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="6.4" cy="12" r="2.6"/><path d="M10.4 8.2a5.4 5.4 0 0 1 0 7.6" opacity=".9"/><path d="M13.6 6a9 9 0 0 1 0 12" opacity=".7"/><path d="M16.8 3.8a12.6 12.6 0 0 1 0 16.4" opacity=".45"/></svg></div>
+      <div class="ic" title="资源"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="4" y="3.6" width="16" height="16.8" rx="1.6"/><path d="M4 9.2h16M4 14.8h16"/><circle cx="6.6" cy="6.4" r=".75" fill="currentColor"/><circle cx="6.6" cy="12" r=".75" fill="currentColor"/><circle cx="6.6" cy="17.6" r=".75" fill="currentColor"/><path d="M10 6.4h7M10 12h7M10 17.6h4.6" opacity=".55"/></svg></div>
+      <div class="ic" title="元素"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="9" cy="9" r="4"/><circle cx="9" cy="9" r="2.25"/><path d="M12.9 9h1.35M11.43 12.05l.84 1.05M8.13 12.8l-.3 1.32M5.49 10.69l-1.22.59M5.49 7.31l-1.22-.59M8.13 5.2l-.3-1.32M11.43 5.95l.84-1.05M15.4 12.6l4 4"/><circle cx="20.4" cy="17.6" r="2.2"/></svg></div>
+      <div class="ic" title="数据"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 3.4c4.6 0 8.2 1.3 8.2 3s-3.6 3-8.2 3-8.2-1.3-8.2-3 3.6-3 8.2-3Z"/><path d="M3.8 6.4v11.2c0 1.7 3.6 3 8.2 3s8.2-1.3 8.2-3V6.4"/><path d="M3.8 12c0 1.7 3.6 3 8.2 3s8.2-1.3 8.2-3"/></svg></div>
+      <!-- 新增：工作空间（盒子）。图标 = 一层套一层的大小方块 -->
+      <div class="ic on" title="工作空间"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3.2" y="3.2" width="17.6" height="17.6" rx="1.6"/><rect x="7" y="7" width="8.2" height="8.2" rx="1.2" opacity=".8"/><rect x="10.6" y="10.6" width="3.6" height="3.6" rx=".8" opacity=".55"/></svg></div>
+      <div class="sp"></div>
+      <div class="ic" title="更多"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></div>
+    </div>
+
+    <!-- ② 盒子树清单 -->
+    <div class="col">
+      <div class="col-head">
+        <b>工作空间</b><span class="count" id="count"></span><span class="sp"></span>
+        <button class="icon-btn" title="新建盒子（建在选中的盒子下面）" onclick="addBox()">＋</button>
+        <button class="icon-btn" title="展开 / 收起全部" onclick="toggleAll()">⇅</button>
+      </div>
+      <div class="search">⌕ 搜盒子、资料段…</div>
+      <div class="tree" id="tree"></div>
+      <div class="col-foot"><span>nous-plugins.db</span><span>boxes / box_sections</span></div>
+    </div>
+
+    <!-- ③ 主内容 -->
+    <div class="main">
+      <div class="top">
+        <span class="crumb" id="crumb"></span><b id="title">工作台</b><span class="sp"></span>
+        <button class="btn ghost" onclick="addBox()">＋ 新建盒子</button>
+        <button class="btn" onclick="addSection()">＋ 资料段</button>
+      </div>
+      <div class="view" id="view">
+        <div class="canvas-wrap">
+          <div class="canvas-head">
+            <span>Treemap · 面积 = 资料段数（空盒子按 1 算）· 单击选中，双击下钻</span><span class="sp"></span>
+            <span class="seg" id="seg"></span>
+          </div>
+          <div class="canvas" id="canvas"></div>
+        </div>
+        <div class="detail">
+          <div class="detail-head">
+            <h3><span id="d-dot" style="width:10px;height:10px;border-radius:3px;background:var(--s1)"></span><span id="d-title">工作台</span></h3>
+            <div class="path" id="d-path">工作台</div>
+            <div class="meta" id="d-meta"></div>
+          </div>
+          <div class="detail-body" id="d-body"></div>
+          <div class="add-sec" onclick="addSection()">＋ 加一段资料</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="picker">
+  <small>外观稿</small>
+  <span>布局</span>
+  <button class="on" data-lay="A" onclick="setLayout('A')">A 右栏详情</button>
+  <button data-lay="B" onclick="setLayout('B')">B 全宽地图</button>
+  <span class="sep"></span>
+  <span>深浅</span>
+  <button data-dark="0" class="on" onclick="setDark(false)">浅</button>
+  <button data-dark="1" onclick="setDark(true)">深</button>
+</div>
+
+<script>
+// ── 数据：一棵 5 级、形状不齐的盒子树（真跑起来从 GET /v1/boxes 来，形状一样） ──
+let seq = 100;
+const node = (id, parent, name, description = '') => ({ id, parent, name, description, sections: [] });
+let TREE = [
+  node(1, null, '工作台', '所有事的根'),
+  node(2, 1, '前端'),
+  node(3, 2, '组件库'),
+  node(4, 3, '按钮'),
+  node(5, 3, '表单控件'),
+  node(6, 2, '设计系统'),
+  node(7, 1, '后端'),
+  node(8, 7, 'API'),
+  node(9, 8, '错误码'),
+  node(10, 7, '数据库'),
+  node(11, 10, '迁移'),
+  node(12, 1, '文档'),
+  node(13, null, '个人'),
+  node(14, 13, '读书'),
+  node(15, 14, '2026'),
+  node(16, 14, '2025'),
+  node(17, null, '归档'),
+];
+const SECTION_SEED = {
+  4: [['尺寸', 'note', '三个档：28 / 32 / 36，图标按钮一律 26。'], ['禁用态', 'rule', '灰掉 = 不挂点击，也不挂键盘 Action。']],
+  5: [['校验', 'rule', '错误码原样显示，不翻译。']],
+  6: [['字体', 'note', 'Inter 400/500/600/700；等宽 JetBrains Mono。'], ['色板', 'list', '黑白灰打底 + 一个强调色 #07c160。'], ['圆角', 'spec', '8px 起步，小控件 6。']],
+  9: [['4xx 归客户端', 'rule', '状态码跟着语义走。'], ['回包形状', 'rule', '{error} 一种。']],
+  11: [['单向', 'rule', '没有 down，回退 = 备份重放。']],
+  15: [['清单', 'list', '一周一本'], ['书摘', 'note', '还没写']],
+  17: [['旧会话', 'note', '只读，别动。']],
+  13: [['头像', 'link', '个人相册目录']],
+};
+for (const [id, rows] of Object.entries(SECTION_SEED)) {
+  TREE.find(n => n.id == id).sections = rows.map(([name, kind, body]) => ({ name, kind, body }));
+}
+
+// ── 视图状态 ──
+let selected = 6;      // 详情栏看的盒子
+let drilled = null;    // Treemap 的根（null = 全部）
+let layout = 'A';
+let collapsed = new Set();
+
+const byId = id => TREE.find(n => n.id == id);
+const kids = id => TREE.filter(n => n.parent === id);
+const roots = () => TREE.filter(n => n.parent === null);
+const pathOf = id => { const out = []; let n = byId(id); while (n) { out.unshift(n.name); n = byId(n.parent); } return out; };
+const depthOf = id => pathOf(id).length;
+const subtreeIds = id => { const out = [id]; for (const k of kids(id)) out.push(...subtreeIds(k.id)); return out; };
+const isDesc = (root, cand) => { let n = byId(cand); while (n && n.parent != null) { if (n.parent === root) return true; n = byId(n.parent); } return false; };
+const leavesUnder = rootId => {
+  const ids = rootId == null ? TREE.map(n => n.id) : subtreeIds(rootId);
+  const hasKid = new Set(TREE.filter(n => n.parent != null).map(n => n.parent));
+  return ids.filter(id => !hasKid.has(id)).map(id => ({ id, name: byId(id).name, path: pathOf(id).join(' / '), weight: Math.max(1, byId(id).sections.length) }));
+};
+// 颜色按「这一层里的大块」轮流取 8 个序列色：一级一色，同级不撞色
+const palette = i => `var(--s${i % 8 + 1})`;
+const colorById = new Map();
+function recolor() {
+  colorById.clear();
+  const walk = (list, depth) => list.forEach((n, i) => { colorById.set(n.id, palette(depth * 3 + i)); walk(kids(n.id), depth + 1); });
+  walk(roots(), 0);
+}
+const colorOf = id => colorById.get(id) || 'var(--s1)';
+
+// ── 左栏：树 ──
+function renderTree() {
+  recolor();
+  const out = [];
+  const walk = (n, depth) => {
+    const k = kids(n.id);
+    const open = !collapsed.has(n.id);
+    // 无限层级 = 一条内联缩进：每深一级多 14px（不封顶，不用 data-depth 名单）
+    out.push(`<div class="row ${selected === n.id ? 'sel' : ''} ${depth === 1 ? 'root' : ''}"
+        style="padding-left:${8 + (depth - 1) * 14}px" onclick="pick(${n.id})" ondblclick="drill(${n.id})">
+        <span class="tw" onclick="event.stopPropagation();toggle(${n.id})">${k.length ? (open ? '▾' : '▸') : ''}</span>
+        <span class="dot" style="background:${colorOf(n.id)}"></span>
+        <span class="nm">${esc(n.name)}</span>
+        ${n.sections.length ? `<span class="badge">${n.sections.length}</span>` : ''}
+      </div>`);
+    if (open) for (const c of k) walk(c, depth + 1);
+  };
+  for (const r of roots()) walk(r, 1);
+  document.getElementById('tree').innerHTML = out.join('');
+  document.getElementById('count').textContent = `${TREE.length} 个`;
+}
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function pick(id) { selected = id; renderAll(); }
+function toggle(id) { collapsed.has(id) ? collapsed.delete(id) : collapsed.add(id); renderTree(); }
+function toggleAll() { collapsed = collapsed.size ? new Set() : new Set(TREE.map(n => n.id)); renderTree(); }
+function drill(id) { drilled = id; if (id != null) selected = id; renderAll(); }
+function addBox() {
+  const parent = drilled ?? selected ?? null;
+  const n = node(++seq, parent, `新盒子 ${seq - 100}`);
+  TREE.push(n); selected = n.id; collapsed.delete(parent); renderAll();
+}
+function addSection() {
+  const n = byId(selected); if (!n) return;
+  n.sections.push({ name: `资料 ${n.sections.length + 1}`, kind: 'note', body: '' });
+  renderAll();
+}
+function delSection(name) {
+  const n = byId(selected); if (!n) return;
+  n.sections = n.sections.filter(s => s.name !== name); renderAll();
+}
+// 搬家：下拉里列出所有盒子，非法的（自己 / 自己的后代）**灰掉并说明为什么**，
+// 与引擎的成环判定同一条规则（spec::is_descendant）。
+function moveSelect(id) {
+  const options = TREE.map(n => {
+    const bad = n.id === id || isDesc(id, n.id);
+    return `<option value="${n.id}" ${bad ? 'disabled' : ''} ${n.id === byId(id).parent ? 'selected' : ''}>
+      ${bad ? '✕ ' : ''}${esc(pathOf(n.id).join(' / '))}${bad ? (n.id === id ? '（自己）' : '（自己的后代）') : ''}</option>`;
+  }).join('');
+  return `<select onchange="moveTo(${id}, this.value)" title="搬到…">${options}</select>`;
+}
+function moveTo(id, target) {
+  const n = byId(id); const t = Number(target);
+  if (!n || t === id || isDesc(id, t)) return;
+  n.parent = t; renderAll();
+}
+
+// ── Treemap：squarified（先排成行，行面积与短边成比例时切行） ──
+function squarify(items, x, y, w, h) {
+  const out = [];
+  const total = items.reduce((s, i) => s + i.weight, 0) || 1;
+  const scale = (w * h) / total;
+  let rest = items.map(i => ({ ...i, area: i.weight * scale }));
+  let box = { x, y, w, h };
+  while (rest.length) {
+    const short = Math.min(box.w, box.h);
+    if (short <= 0) break;
+    const row = [rest[0]];
+    let rowSum = row[0].area;
+    const worst = (r, sum, side) => {
+      const thick = sum / side;
+      return Math.max(...r.map(i => Math.max(thick / (i.area / thick), (i.area / thick) / thick)));
+    };
+    let best = worst(row, rowSum, short);
+    while (rest.length > row.length) {
+      const cand = row.concat(rest[row.length]);
+      const sum = rowSum + rest[row.length].area;
+      const score = worst(cand, sum, short);
+      if (score > best) break;
+      row.push(rest[row.length]); rowSum = sum; best = score;
+    }
+    rest = rest.slice(row.length);
+    const thick = rowSum / short;
+    if (box.w >= box.h) {
+      let oy = box.y;
+      for (const it of row) { const len = it.area / thick; out.push({ ...it, x: box.x, y: oy, w: thick, h: len }); oy += len; }
+      box = { x: box.x + thick, y: box.y, w: box.w - thick, h: box.h };
+    } else {
+      let ox = box.x;
+      for (const it of row) { const len = it.area / thick; out.push({ ...it, x: ox, y: box.y, w: len, h: thick }); ox += len; }
+      box = { x: box.x, y: box.y + thick, w: box.w, h: box.h - thick };
+    }
+  }
+  return out;
+}
+
+function renderMap() {
+  const box = document.getElementById('canvas');
+  const W = box.clientWidth || 760, H = box.clientHeight || 560;
+  const pad = 10;
+  // 两层，与 pele 的 section → leaf 同构：大块 = 下钻根的直接孩子，小块 = 每块里的叶子
+  const groupRoots = drilled == null ? roots() : kids(drilled);
+  const groups = (groupRoots.length ? groupRoots : [byId(drilled)]).filter(Boolean).map(g => {
+    const leaves = leavesUnder(g.id);
+    return { id: g.id, name: g.name, leaves, weight: leaves.reduce((s, l) => s + l.weight, 0), color: colorOf(g.id) };
+  }).filter(g => g.weight > 0);
+  const placed = squarify(groups, pad, pad, W - pad * 2, H - pad * 2);
+  const parts = [];
+  for (const g of placed) {
+    if (g.w < 2 || g.h < 2) continue;
+    const header = g.h > 26 && g.w > 60 ? 22 : 6;
+    parts.push(`<g class="node" onclick="pick(${g.id})" ondblclick="drill(${g.id})">
+      <rect x="${g.x}" y="${g.y}" width="${g.w}" height="${g.h}" rx="6" fill="${g.color}" fill-opacity=".10" stroke="${g.color}" stroke-opacity=".55"/>
+      ${header > 6 ? `<text x="${g.x + 8}" y="${g.y + 15}" font-size="11.5" font-weight="600" fill="var(--text)">${esc(clip(g.name, g.w - 44))}</text>
+      <text x="${g.x + g.w - 8}" y="${g.y + 15}" font-size="10.5" text-anchor="end" fill="var(--muted)">${g.leaves.reduce((s, l) => s + l.weight, 0)}</text>` : ''}
+    </g>`);
+    const inner = { x: g.x + 6, y: g.y + header, w: g.w - 12, h: g.h - header - 6 };
+    if (inner.w <= 2 || inner.h <= 2) continue;
+    for (const leaf of squarify(g.leaves, inner.x, inner.y, inner.w, inner.h)) {
+      if (leaf.w < 2 || leaf.h < 2) continue;
+      // 方案 B：标签一律画（图上带字）；方案 A：只在大方块里画
+      const force = layout === 'B';
+      const showName = leaf.w > (force ? 18 : 46) && leaf.h > (force ? 12 : 26);
+      const showWeight = leaf.w > 46 && leaf.h > 42;
+      const fs = leaf.w < 40 || leaf.h < 20 ? 9 : 12;
+      parts.push(`<g class="node" onclick="pick(${leaf.id})" ondblclick="drill(${leaf.id})"
+          onmousemove="showTip(event, ${leaf.id})" onmouseleave="hideTip()">
+        <rect class="leaf" x="${leaf.x}" y="${leaf.y}" width="${leaf.w}" height="${leaf.h}" rx="4" fill="${g.color}" ${selected === leaf.id ? 'stroke="var(--text)" stroke-width="1.5"' : ''}/>
+        ${showName ? `<text x="${leaf.x + 5}" y="${leaf.y + (showWeight ? 15 : Math.min(leaf.h - 4, 14))}" font-size="${fs}" fill="#fff">${esc(clip(leaf.name, leaf.w - 10))}</text>` : ''}
+        ${showWeight ? `<text x="${leaf.x + 5}" y="${leaf.y + 29}" font-size="10.5" fill-opacity=".8" fill="#fff">${leaf.weight}</text>` : ''}
+      </g>`);
+    }
+  }
+  box.innerHTML = `<svg class="map" viewBox="0 0 ${W} ${H}"><g>${parts.join('')}</g></svg>
+    <div class="tip" id="tip"></div>`;
+}
+const clip = (s, w) => { const max = Math.max(1, Math.floor(w / 7.2)); return s.length > max ? s.slice(0, max - 1) + '…' : s; };
+function showTip(event, id) {
+  const tip = document.getElementById('tip'); if (!tip) return;
+  const n = byId(id);
+  const boxEl = document.getElementById('canvas').getBoundingClientRect();
+  tip.innerHTML = `<b>${esc(n.name)}</b><br><small>${esc(pathOf(n.id).join(' / '))}</small><br>
+    第 ${depthOf(n.id)} 级 · 子盒子 ${kids(n.id).length} · 资料段 ${n.sections.length}`;
+  tip.style.opacity = 1;
+  tip.style.left = Math.max(0, Math.min(event.clientX - boxEl.left + 12, boxEl.width - 300)) + 'px';
+  tip.style.top = (event.clientY - boxEl.top + 12) + 'px';
+}
+function hideTip() { const tip = document.getElementById('tip'); if (tip) tip.style.opacity = 0; }
+
+// ── 右栏详情：选中盒子的资料段 ──
+function renderDetail() {
+  const n = byId(selected) || roots()[0];
+  if (!n) return;
+  selected = n.id;
+  document.getElementById('d-dot').style.background = colorOf(n.id);
+  document.getElementById('d-title').textContent = n.name;
+  document.getElementById('d-path').textContent = pathOf(n.id).join(' / ');
+  document.getElementById('d-meta').textContent =
+    `id ${n.id} · 第 ${depthOf(n.id)} 级 · ${kids(n.id).length} 个子盒子 · ${n.sections.length} 段`;
+  document.getElementById('d-body').innerHTML = n.sections.length
+    ? n.sections.map(s => `<div class="sec ${s.body ? '' : 'bad'}">
+        <div class="h"><span>${esc(s.name)}</span><span class="kind">${esc(s.kind || 'note')}</span><span class="sp"></span>
+        <span class="x" onclick="delSection('${esc(s.name)}')">×</span></div>
+        <div class="b">${s.body ? esc(s.body) : '（空段：还没写正文）'}</div></div>`).join('')
+    : `<div style="color:var(--muted);font-size:12px;padding:6px 2px">这个盒子还没有资料段。空盒子在 Treemap 上按 1 算面积，不会消失。</div>`;
+  const parents = pathOf(n.id).slice(0, -1);
+  document.getElementById('crumb').textContent = parents.length ? `工作空间 › ${parents.join(' › ')} ›` : '工作空间 ›';
+  document.getElementById('title').textContent = n.name;
+}
+
+function renderSeg() {
+  document.getElementById('seg').innerHTML = `
+    <button class="${drilled == null ? 'on' : ''}" onclick="drill(null)">全部</button>
+    ${drilled != null ? `<button class="on" onclick="drill(${drilled})">${esc(byId(drilled).name)}</button>` : ''}
+    <button onclick="drill(${selected})">下钻选中</button>
+    ${moveSelect(selected)}`;
+}
+
+function setLayout(v) {
+  layout = v;
+  document.getElementById('view').classList.toggle('b', v === 'B');
+  document.querySelectorAll('[data-lay]').forEach(b => b.classList.toggle('on', b.dataset.lay === v));
+  requestAnimationFrame(renderMap);
+}
+function setDark(v) {
+  document.querySelectorAll('[data-dark]').forEach(b => b.classList.toggle('on', (b.dataset.dark === '1') === v));
+  const r = document.documentElement.style;
+  // 深色只换那几个灰阶，Treemap 的序列色不变（pele 同思路：调色板固定，不跟主题走）
+  const set = v
+    ? { '--panel': '#1c1c1c', '--panel-alt': '#161616', '--list-bg': '#1a1a1a', '--chat-bg': '#111111',
+        '--surface': '#242424', '--text': '#f2f2f2', '--text-2': '#d4d4d4', '--muted': '#8a8a8a', '--faint': '#6b6b6b',
+        '--line': '#2c2c2c', '--line-strong': '#3a3a3a', '--line-soft': '#242424', '--hover': '#262626', '--selected': '#333333',
+        '--overlay': '#222222', '--accent-soft': '#12301f' }
+    : { '--panel': '#ffffff', '--panel-alt': '#fafafa', '--list-bg': '#f7f7f7', '--chat-bg': '#ededed',
+        '--surface': '#f6f6f6', '--text': '#1a1a1a', '--text-2': '#333333', '--muted': '#999999', '--faint': '#aaaaaa',
+        '--line': '#e6e6e6', '--line-strong': '#e2e2e2', '--line-soft': '#eeeeee', '--hover': '#f2f2f2', '--selected': '#d9d9d9',
+        '--overlay': '#ffffff', '--accent-soft': '#e8f7ee' };
+  for (const [k, val] of Object.entries(set)) r.setProperty(k, val);
+  document.body.style.background = v ? '#101010' : '#d9d9d9';
+  renderAll();
+}
+
+function renderAll() { renderTree(); renderMap(); renderDetail(); renderSeg(); }
+
+// 地址栏可以带初始状态（截图 / 讨论时指同一个画面）：#lay=B&dark=1
+const hash = new URLSearchParams(location.hash.slice(1));
+if (hash.get('lay')) setLayout(hash.get('lay'));
+if (hash.get('dark')) setDark(hash.get('dark') === '1');
+if (hash.get('sel')) selected = Number(hash.get('sel'));
+renderAll();
+window.addEventListener('resize', () => { renderMap(); });
+</script>
+</html>
