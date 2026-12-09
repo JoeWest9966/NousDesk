@@ -2111,6 +2111,10 @@ pub(crate) fn cat_menu_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> Any
                 .bg(rgb(t().p.overlay))
                 .border(t().d(1.))
                 .border_color(rgb(t().p.line))
+                // 面板本身要吃住鼠标：不吃的话点击穿到底下那行类别，等于「又点了一次」
+                // → 选中它并钻进列表，菜单项永远点不到（坑.md 59 同一族）。
+                // 用 `block_mouse_except_scroll` 而不是 `occlude`：滚轮还得能滚菜单。
+                .block_mouse_except_scroll()
                 .child(row("res-cat-rename", "改名…".into(), false).on_click(
                     cx.listener(move |this, _, window, cx| {
                         this.resource_cat_rename_start(ren.clone(), window, cx);
