@@ -192,8 +192,11 @@ pub struct SectionWrite {
 /// 写单条的三个回包（`{box}` / `{section}` / 删除回执）共用的外壳：
 /// 只取我们认识的键，其余原样留在 `extra` 里。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BoxReply {
-    #[serde(default)]
+    /// 引擎的键是 `box`（不是 camelCase 的 `boxed`）：字段名描述的是「一个盒子」，
+    /// 契约上是 `{box}` / `{section}` 两种外壳。
+    #[serde(default, rename = "box")]
     pub boxed: Option<BoxItem>,
     #[serde(default)]
     pub section: Option<BoxSection>,
