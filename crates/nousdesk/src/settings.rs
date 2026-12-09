@@ -80,6 +80,8 @@ use gpui_kit::*;
 // 用 gpui-base 那个原始 TextView（和 app.rs 同一套），不是兼容包装。
 use gpui_kit::base::text::TextView;
 
+use nous_engine::media::ColorMode;
+
 use crate::app::Desktop;
 use crate::config::Config;
 
@@ -110,6 +112,9 @@ pub(crate) enum SettingsTab {
     Theme,
     /// 哪些事该响。走的是 `sound.rs` 的 `Prefs`，落盘在 `sound.toml`。
     Sound,
+    /// 头像长什么样：图层组合 + 逐层配色。素材在元素库（`avatar.rs`），
+    /// 偏好落盘在 `avatar.toml`。
+    Avatar,
     About,
 }
 
@@ -409,12 +414,19 @@ impl Desktop {
     }
 
     fn settings_nav(&self, cx: &mut Context<Self>) -> AnyElement {
-        let tabs = [
+        // 「头像」在主题后：两者都是「长什么样」，跟声音（响不响）分开。
+        let mut tabs = vec![
             (SettingsTab::Connection, "连接"),
             (SettingsTab::Theme, "主题"),
+            (SettingsTab::Avatar, "头像"),
             (SettingsTab::Sound, "声音"),
             (SettingsTab::About, "关于"),
         ];
+        // 右上的版本开关允许把「头像」挪到最后（只在这次运行里重排，偏好照样记下来）。
+        if self.avatar_prefs.rail_last {
+            let avatar = tabs.remove(2);
+            tabs.push(avatar);
+        }
         let items: Vec<AnyElement> = tabs
             .into_iter()
             .map(|(tab, label)| {
@@ -466,6 +478,7 @@ impl Desktop {
             SettingsTab::Connection => self.connection_pane(cx),
             SettingsTab::Theme => self.theme_pane(cx),
             SettingsTab::Sound => self.sound_pane(cx),
+            SettingsTab::Avatar => self.avatar_pane(cx),
             SettingsTab::About => self.about_pane(narrow, viewport_w, cx),
         };
 
@@ -639,6 +652,727 @@ impl Desktop {
     fn close_plugin_copy(&mut self, cx: &mut Context<Self>) {
         if self.plugin_copy.take().is_some() {
             cx.notify();
+        }
+    }
+
+    /// 「头像」页：一套图层组合 + 两种模式（随机整张同色 / 逐层配色）。
+    ///
+    /// 版面照 demo 选中的那一版（`demo/avatar-settings`）：顶上状态条（端点 + 公式 + 自检），
+    /// 中间是大头像与设计串，下面按层铺缩略图，底部是落到会话行的样子。
+    /// 数据全走 `avatar.rs` 的缓存；这里只画、只发起请求。
+    fn avatar_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let t = t();
+        // 元素库还没读过 → 拉一次（只走一次 GET，元素页共用同一份数据与缓存）。
+        if self.elements_state.data.is_none() && !self.elements_state.loading {
+            self.load_elements(false, cx);
+        }
+        let sets = self.avatar_set_ids();
+        let package = self.avatar_prefs.set_id(&sets).to_string();
+        let mode = if self.avatar_prefs.per_layer { ColorMode::Layer } else { ColorMode::Whole };
+        let seed = self.avatar_seed.to_string();
+
+        if !package.is_empty() && !self.avatars.asked(&package) {
+            self.avatar_load_package(package.clone(), cx);
+        }
+        let picked = crate::avatar::preview_layers(&self.avatars, &package, &seed, mode, &self.avatar_picks);
+        if let Some(picked) = picked.as_deref() {
+            self.avatar_load_layers(package.clone(), picked.to_vec(), cx);
+        }
+        let info = self.avatars.package(&package).cloned();
+        let design = picked
+            .as_deref()
+            .map(|p| crate::avatar::AvatarCache::design(&package, p))
+            .unwrap_or_else(|| {
+                if package.is_empty() {
+                    "（元素库里还没有 imagery 组）".into()
+                } else if self.avatars.asked(&package) && info.is_none() {
+                    format!("{package}：这个包没有可用的图层")
+                } else {
+                    format!("{package} 载入中…")
+                }
+            });
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(t.d(14.))
+            .min_w(t.d(0.))
+            .max_w(t.d(640.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t.d(10.))
+                    .child(div().text_size(t.fs(15.)).child("头像"))
+                    .child(div().flex_1())
+                    .child(self.avatar_rail_toggle(cx)),
+            )
+            .child(
+                div()
+                    .text_size(t.fs(11.5))
+                    .text_color(rgb(t.p.muted))
+                    .child("对话、模板、触发器、扩展共用同一套图像集；挑图只写「种子」，不存图片文件。每一层可以各自一个颜色。"),
+            )
+            .child(self.avatar_status(&package, info.as_ref()))
+            .child(self.avatar_mode_row(cx))
+            .child(self.avatar_hero_card(&package, &seed, mode, picked.as_deref(), &design, cx))
+            .child(self.avatar_layers(&package, picked.as_deref(), cx))
+            .child(self.avatar_sets(&sets, &package, cx))
+            .child(self.avatar_inbox(&seed, mode))
+            .children(self.message_view(t))
+            .child(
+                div()
+                    .text_size(t.fs(10.5))
+                    .text_color(rgb(t.p.faint))
+                    .child("图层来自元素库 imagery 组；这一页的选择存在 ~/.config/nousdesk/avatar.toml。"),
+            )
+            .into_any_element()
+    }
+
+    /// 元素库 imagery 组里那些套的包 id（顺序照引擎回包，不重排）。
+    pub(crate) fn avatar_set_ids(&self) -> Vec<String> {
+        self.elements_state
+            .data
+            .as_ref()
+            .and_then(|data| data.groups.iter().find(|g| g.id == "imagery"))
+            .and_then(|g| g.fields.as_ref())
+            .and_then(|fields| fields.get("packages"))
+            .and_then(|packages| packages.as_array())
+            .map(|packages| {
+                packages
+                    .iter()
+                    .filter_map(|id| id.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// 左轨顺序的开关（demo 的右上角那对）。
+    fn avatar_rail_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = t();
+        let mut row = div()
+            .flex()
+            .items_center()
+            .p(t.d(2.))
+            .gap(t.d(2.))
+            .rounded(t.r(6.))
+            .bg(rgb(t.p.surface))
+            .border(t.d(1.))
+            .border_color(rgb(t.p.line_soft))
+            .child(div().px(t.d(6.)).text_size(t.fs(10.5)).text_color(rgb(t.p.faint)).child("左轨顺序"));
+        for (last, label) in [(false, "头像在主题后"), (true, "头像在最后")] {
+            let on = self.avatar_prefs.rail_last == last;
+            row = row.child(
+                div()
+                    .id(ElementId::Name(format!("avatar-rail-{last}").into()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.avatar_prefs.rail_last = last;
+                        this.avatar_save_prefs(cx);
+                    }))
+                    .px(t.d(8.))
+                    .py(t.d(3.))
+                    .rounded(t.r(5.))
+                    .text_size(t.fs(11.))
+                    .when(on, |el| {
+                        el.bg(rgb(t.p.accent_soft))
+                            .text_color(rgb(t.p.accent_fg))
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(!on, |el| {
+                        el.text_color(rgb(t.p.text_2)).hover(|h| h.bg(rgb(t.p.line_soft)))
+                    })
+                    .child(label),
+            );
+        }
+        row.into_any_element()
+    }
+
+    /// 状态条：端点 + 公式版本 + 金矢量自检（跑真公式，不是写死的 7/7）。
+    fn avatar_status(&self, package: &str, info: Option<&crate::avatar::PackageInfo>) -> AnyElement {
+        let t = t();
+        let (passed, total) = crate::avatar::self_check();
+        let layers = info.map(|i| i.layers.len()).unwrap_or(0);
+        let shapes: u32 = info
+            .map(|i| i.layers.iter().flat_map(|l| l.shapes.iter()).map(|s| s.count).sum())
+            .unwrap_or(0);
+        div()
+            .flex()
+            .flex_col()
+            .gap(t.d(3.))
+            .p(t.d(9.))
+            .rounded(t.r(7.))
+            .bg(rgb(t.p.surface))
+            .border(t.d(1.))
+            .border_color(rgb(t.p.line_soft))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(t.d(10.))
+                    .text_size(t.fs(10.5))
+                    .text_color(rgb(t.p.muted))
+                    .child("引擎端点 /v1/elements/packages/{id}/media · …/media/{layer}/[{color}/]{name}")
+                    .child(format!("公式 v{}", nous_engine::media::PICK_VERSION))
+                    .child(
+                        div()
+                            .px(t.d(5.))
+                            .rounded(t.r(4.))
+                            .bg(rgb(if passed == total { t.p.ok_fg } else { t.p.danger }))
+                            .text_color(rgb(t.p.panel))
+                            .child(format!("金矢量自检 {passed}/{total}")),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(t.fs(10.5))
+                    .text_color(rgb(t.p.faint))
+                    .child(format!("{package} · {layers} 层 / {shapes} 张")),
+            )
+            .into_any_element()
+    }
+
+    /// 两种模式 + 一句当前口径。
+    fn avatar_mode_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = t();
+        let mut row = div().flex().items_center().gap(t.d(10.));
+        for (per_layer, label) in [(false, "随机组合"), (true, "人工挑选")] {
+            let on = self.avatar_prefs.per_layer == per_layer;
+            row = row.child(
+                div()
+                    .id(ElementId::Name(format!("avatar-mode-{per_layer}").into()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.avatar_prefs.per_layer = per_layer;
+                        this.avatar_save_prefs(cx);
+                    }))
+                    .px(t.d(10.))
+                    .py(t.d(5.))
+                    .rounded(t.r(5.))
+                    .text_size(t.fs(12.))
+                    .when(on, |el| {
+                        el.bg(rgb(t.p.accent_soft))
+                            .text_color(rgb(t.p.accent))
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(!on, |el| {
+                        el.text_color(rgb(t.p.text_2)).hover(|h| h.bg(rgb(t.p.line_soft)))
+                    })
+                    .child(label),
+            );
+        }
+        row.child(
+            div()
+                .text_size(t.fs(10.5))
+                .text_color(rgb(t.p.faint))
+                .child(if self.avatar_prefs.per_layer {
+                    "逐层配色：每层各自一个颜色"
+                } else {
+                    "整张同色：对齐 robohash.org"
+                }),
+        )
+        .into_any_element()
+    }
+
+    /// 大头像卡片：图 + 设计串 + 换一张 / 复制。
+    fn avatar_hero_card(
+        &mut self,
+        package: &str,
+        seed: &str,
+        mode: ColorMode,
+        picked: Option<&[nous_engine::media::Picked]>,
+        design: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = t();
+        let (show, source) = crate::avatar::HERO;
+        let image = picked.and_then(|picked| crate::avatar::image(&mut self.avatars, package, picked, source));
+        let tile: AnyElement = match image {
+            Some(image) => img(ImageSource::Render(crate::avatar::render_image(&image.rgba)))
+                .w(t.d(show as f32))
+                .h(t.d(show as f32))
+                .rounded(t.r(10.))
+                .into_any_element(),
+            None => div()
+                .flex_none()
+                .w(t.d(show as f32))
+                .h(t.d(show as f32))
+                .rounded(t.r(10.))
+                .bg(rgb(t.p.surface))
+                .border(t.d(1.))
+                .border_color(rgb(t.p.line_soft))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(t.fs(28.))
+                .text_color(rgb(t.p.muted))
+                .child(
+                    package
+                        .chars()
+                        .next()
+                        .map(|c| c.to_uppercase().to_string())
+                        .unwrap_or_default(),
+                )
+                .into_any_element(),
+        };
+        let design_owned = design.to_string();
+        div()
+            .flex()
+            .gap(t.d(16.))
+            .p(t.d(12.))
+            .rounded(t.r(9.))
+            .bg(rgb(t.p.panel))
+            .border(t.d(1.))
+            .border_color(rgb(t.p.line_soft))
+            .child(tile)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(t.d(8.))
+                    .flex_1()
+                    .min_w(t.d(0.))
+                    .child(
+                        div()
+                            .text_size(t.fs(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(set_title(package)),
+                    )
+                    .child(
+                        div()
+                            .p(t.d(6.))
+                            .rounded(t.r(5.))
+                            .bg(rgb(t.p.surface))
+                            .text_size(t.fs(11.))
+                            .text_color(rgb(t.p.text_2))
+                            .child(design.to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(t.d(8.))
+                            .child(
+                                div()
+                                    .id(ElementId::Name("avatar-shuffle".into()))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.avatar_shuffle(cx);
+                                    }))
+                                    .px(t.d(10.))
+                                    .py(t.d(5.))
+                                    .rounded(t.r(5.))
+                                    .bg(rgb(t.p.accent))
+                                    .text_color(rgb(t.p.panel))
+                                    .text_size(t.fs(11.5))
+                                    .hover(|h| h.bg(rgb(t.p.accent_hover)))
+                                    .child("换一张"),
+                            )
+                            .child(
+                                div()
+                                    .id(ElementId::Name("avatar-copy".into()))
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        this.settings_msg =
+                                            Some((format!("设计串：{design_owned}"), false));
+                                        cx.notify();
+                                    }))
+                                    .px(t.d(10.))
+                                    .py(t.d(5.))
+                                    .rounded(t.r(5.))
+                                    .bg(rgb(t.p.hover))
+                                    .text_color(rgb(t.p.text_2))
+                                    .text_size(t.fs(11.5))
+                                    .hover(|h| h.bg(rgb(t.p.line_soft)))
+                                    .child("复制设计串"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t.fs(10.5))
+                                    .text_color(rgb(t.p.faint))
+                                    .child(format!("种子 {seed} · 取源 {source}px")),
+                            ),
+                    )
+                    .when(picked.is_some(), |el| {
+                        el.child(
+                            div()
+                                .text_size(t.fs(10.5))
+                                .text_color(rgb(t.p.faint))
+                                .child("同一个种子 + 同一套 → 永远同一张脸；换套 / 换某层的颜色会得到另一张。"),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// 逐层缩略图：每层一行，行首是配色点，后面是该配色下的形状。
+    fn avatar_layers(
+        &self,
+        package: &str,
+        picked: Option<&[nous_engine::media::Picked]>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = t();
+        let Some(info) = self.avatars.package(package) else {
+            return div().into_any_element();
+        };
+        let mut rows = Vec::new();
+        for (i, layer) in info.layers.iter().enumerate() {
+            let selected = picked.and_then(|p| p.get(i));
+            let color = selected.and_then(|p| p.color.clone());
+            let index = selected.map(|p| p.index).unwrap_or(0);
+            let dots: Vec<AnyElement> = layer
+                .shapes
+                .iter()
+                .filter_map(|s| s.color.clone())
+                .map(|c| {
+                    let on = color.as_deref() == Some(c.as_str());
+                    let swatch = palette_color(&c);
+                    div()
+                        .id(ElementId::Name(format!("avatar-dot-{i}-{c}").into()))
+                        .on_click(cx.listener({
+                            let package = package.to_string();
+                            let c = c.clone();
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.avatar_pick_layer(&package, i as u32, index, Some(c.clone()), cx);
+                            }
+                        }))
+                        .w(t.d(16.))
+                        .h(t.d(16.))
+                        .rounded_full()
+                        .bg(rgb(swatch))
+                        .when(on, |el| el.border(t.d(2.)).border_color(rgb(t.p.accent)))
+                        .into_any_element()
+                })
+                .collect();
+            let count = layer
+                .shapes
+                .iter()
+                .find(|s| s.color == color)
+                .map(|s| s.count)
+                .unwrap_or(0);
+            let mut opts = div().flex().gap(t.d(4.)).flex_wrap();
+            for shape in 0..count {
+                let on = shape == index;
+                opts = opts.child(
+                    div()
+                        .id(ElementId::Name(format!("avatar-shape-{i}-{shape}").into()))
+                        .on_click(cx.listener({
+                            let package = package.to_string();
+                            let c = color.clone();
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.avatar_pick_layer(&package, i as u32, shape, c.clone(), cx);
+                            }
+                        }))
+                        .w(t.d(30.))
+                        .h(t.d(30.))
+                        .rounded(t.r(5.))
+                        .bg(rgb(t.p.surface))
+                        .border(t.d(1.))
+                        .border_color(rgb(if on { t.p.accent } else { t.p.line_soft }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(t.fs(9.))
+                        .text_color(rgb(t.p.faint))
+                        .child(format!("{shape:02}")),
+                );
+            }
+            rows.push(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(t.d(10.))
+                    .py(t.d(5.))
+                    .child(
+                        div()
+                            .w(t.d(52.))
+                            .flex_none()
+                            .text_size(t.fs(11.))
+                            .text_color(rgb(t.p.muted))
+                            .child(layer.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(t.d(5.))
+                            .flex_1()
+                            .min_w(t.d(0.))
+                            .when(!dots.is_empty(), |el| {
+                                el.child(div().flex().gap(t.d(5.)).children(dots))
+                            })
+                            .child(opts),
+                    ),
+            );
+        }
+        div().flex().flex_col().children(rows).into_any_element()
+    }
+
+    /// 换套：一排胶囊，点一下换图集。
+    fn avatar_sets(&self, sets: &[String], current: &str, cx: &mut Context<Self>) -> AnyElement {
+        let t = t();
+        let mut row = div()
+            .flex()
+            .flex_wrap()
+            .gap(t.d(6.))
+            .child(div().w_full().text_size(t.fs(10.5)).text_color(rgb(t.p.faint)).child("图像集"));
+        for id in sets {
+            let on = id == current;
+            let id_for_click = id.clone();
+            row = row.child(
+                div()
+                    .id(ElementId::Name(format!("avatar-set-{id}").into()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.avatar_prefs.choose_set(&id_for_click);
+                        this.avatar_picks.clear();
+                        this.avatar_save_prefs(cx);
+                    }))
+                    .px(t.d(10.))
+                    .py(t.d(4.))
+                    .rounded(t.r(999.))
+                    .border(t.d(1.))
+                    .border_color(rgb(if on { t.p.accent } else { t.p.line_soft }))
+                    .bg(rgb(if on { t.p.accent_soft } else { t.p.panel }))
+                    .text_color(rgb(if on { t.p.accent } else { t.p.text_2 }))
+                    .text_size(t.fs(11.))
+                    .child(set_title(&id)),
+            );
+        }
+        row.into_any_element()
+    }
+
+    /// 会话行预览：同一张脸放进列表的样子（28px，取 56 源）。
+    fn avatar_inbox(&mut self, seed: &str, mode: ColorMode) -> AnyElement {
+        let t = t();
+        let rows: [(&str, &str, &str); 3] = [
+            ("重构元素库的媒体目录", "把 media/<包 id>/ 的命名定成 0000.png…，别再加前缀。", "14:02"),
+            ("模板编辑器 · 收尾", "终极模板里那个「来源」字段还要一行说明。", "11:47"),
+            ("触发器测试回来 3 条", "sandbox 里 /tmp 构建又撞了，先记坑，不着急修。", "昨天"),
+        ];
+        let package = self.avatar_prefs.set_id(&self.avatar_set_ids()).to_string();
+        let items: Vec<AnyElement> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(k, (name, preview, when))| {
+                let picked = crate::avatar::preview_layers(
+                    &self.avatars,
+                    &package,
+                    &format!("{seed}-{k}"),
+                    mode,
+                    &[],
+                );
+                let rgba = picked.as_deref().and_then(|picked| {
+                    crate::avatar::image(&mut self.avatars, &package, picked, crate::avatar::INBOX.1)
+                });
+                let tile: AnyElement = match rgba {
+                    Some(image) => img(ImageSource::Render(crate::avatar::render_image(&image.rgba)))
+                        .w(t.d(crate::avatar::INBOX.0 as f32))
+                        .h(t.d(crate::avatar::INBOX.0 as f32))
+                        .flex_none()
+                        .rounded(t.r(8.))
+                        .into_any_element(),
+                    None => div()
+                        .flex_none()
+                        .w(t.d(crate::avatar::INBOX.0 as f32))
+                        .h(t.d(crate::avatar::INBOX.0 as f32))
+                        .rounded(t.r(8.))
+                        .bg(rgb(t.p.surface))
+                        .border(t.d(1.))
+                        .border_color(rgb(t.p.line_soft))
+                        .into_any_element(),
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t.d(9.))
+                    .px(t.d(10.))
+                    .py(t.d(7.))
+                    .border_b(t.d(1.))
+                    .border_color(rgb(t.p.line_soft))
+                    .child(tile)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(t.d(0.))
+                            .child(div().text_size(t.fs(12.)).child(name))
+                            .child(div().text_size(t.fs(10.5)).text_color(rgb(t.p.muted)).child(preview)),
+                    )
+                    .child(div().text_size(t.fs(10.5)).text_color(rgb(t.p.faint)).child(when))
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .rounded(t.r(8.))
+            .border(t.d(1.))
+            .border_color(rgb(t.p.line_soft))
+            .bg(rgb(t.p.panel))
+            .child(
+                div()
+                    .px(t.d(10.))
+                    .pt(t.d(8.))
+                    .text_size(t.fs(10.5))
+                    .text_color(rgb(t.p.faint))
+                    .child("会话行预览"),
+            )
+            .children(items)
+            .into_any_element()
+    }
+
+    /// 头像那个小客户端：地址就是 `desktop.toml` 那一个，token 走 `auth` 同一个注入点。
+    fn avatar_client(&self) -> Option<nous_engine::media::MediaClient> {
+        let url = url::Url::parse(&self.conn.host).ok()?;
+        let token = self.conn.resolve_token();
+        match nous_engine::media::MediaClient::new(url, token.as_deref()) {
+            Ok(client) => Some(client),
+            Err(e) => {
+                log::warn!("头像客户端建不起来：{e}");
+                None
+            }
+        }
+    }
+
+    /// 偏好落盘：先写，成功了再认（与 `set_sound` 一个规矩）。
+    fn avatar_save_prefs(&mut self, cx: &mut Context<Self>) {
+        match self.avatar_prefs.save() {
+            Ok(_) => self.settings_msg = None,
+            Err(e) => self.settings_msg = Some((format!("头像设置没写进去：{e}"), true)),
+        }
+        cx.notify();
+    }
+
+    /// 「换一张」：种子轮一圈（偏好只存模式与套装，不存这张脸）。
+    fn avatar_shuffle(&mut self, cx: &mut Context<Self>) {
+        self.avatar_seed = self.avatar_seed.wrapping_add(1);
+        cx.notify();
+    }
+
+    /// 点一层的一个形状 / 一个配色：记进 `avatar_picks` 并切到逐层配色。
+    fn avatar_pick_layer(
+        &mut self,
+        _package: &str,
+        layer: u32,
+        index: u32,
+        color: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        match self.avatar_picks.iter_mut().find(|(i, _, _)| *i == layer) {
+            Some((_, slot_index, slot_color)) => {
+                *slot_index = index;
+                if color.is_some() {
+                    *slot_color = color;
+                }
+            }
+            None => self.avatar_picks.push((layer, index, color)),
+        }
+        self.avatar_picks.sort_by_key(|(i, _, _)| *i);
+        // 人工挑选 = 逐层配色：点一下就切过去（用户挑的就是「这一层这个颜色」）。
+        self.avatar_prefs.per_layer = true;
+        cx.notify();
+    }
+
+    /// 问一次包的清单（后台，回来 `cx.notify`）。
+    fn avatar_load_package(&mut self, package: String, cx: &mut Context<Self>) {
+        let Some(client) = self.avatar_client() else {
+            self.avatars.set_package(&package, None);
+            cx.notify();
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let listing = {
+                let client = client.clone();
+                let package = package.clone();
+                handle.spawn(async move { client.listing(&package).await }).await
+            };
+            let _ = this.update(cx, |this, cx| {
+                match listing {
+                    Ok(Ok(listing)) => {
+                        let info = (listing.declared && !listing.layers.is_empty()).then(|| {
+                            crate::avatar::PackageInfo {
+                                format: listing.format.clone(),
+                                layers: listing.layers.clone(),
+                                colors: listing.colors.clone(),
+                            }
+                        });
+                        if info.is_none() {
+                            log::info!("头像：{package} 没有可用的图层");
+                        }
+                        this.avatars.set_package(&package, info);
+                    }
+                    Ok(Err(e)) => {
+                        log::info!("头像清单取不到：{package} {e}");
+                        this.avatars.set_package(&package, None);
+                    }
+                    Err(e) => {
+                        log::info!("头像清单任务挂了：{package} {e}");
+                        this.avatars.set_package(&package, None);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 取缺的图层字节（一张一张来，回来 `cx.notify`）。
+    fn avatar_load_layers(
+        &mut self,
+        package: String,
+        picked: Vec<nous_engine::media::Picked>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.avatar_client() else { return };
+        let missing: Vec<nous_engine::media::Picked> = picked
+            .into_iter()
+            .filter(|p| {
+                let key = format!("{package}/{}", p.path);
+                self.avatars.blob(&package, &p.path).is_none() && !self.avatar_flying.contains(&key)
+            })
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        for p in &missing {
+            self.avatar_flying.insert(format!("{package}/{}", p.path));
+        }
+        for layer in missing {
+            let key = format!("{package}/{}", layer.path);
+            let name = layer
+                .path
+                .rsplit('/')
+                .next()
+                .unwrap_or("")
+                .to_string();
+            let client = client.clone();
+            let package = package.clone();
+            cx.spawn(async move |this, cx| {
+                let Some(handle) = crate::TOKIO.get().cloned() else { return };
+                let image = {
+                    let client = client.clone();
+                    let package = package.clone();
+                    let layer = layer.clone();
+                    let name = name.clone();
+                    handle
+                        .spawn(async move {
+                            client
+                                .bytes(&package, &layer.layer, layer.color.as_deref(), &name, None)
+                                .await
+                        })
+                        .await
+                };
+                let _ = this.update(cx, |this, cx| {
+                    this.avatar_flying.remove(&key);
+                    match image {
+                        Ok(Ok(image)) => this.avatars.set_blob(&package, &layer.path, image.bytes),
+                        Ok(Err(e)) => log::info!("头像图层取不到：{package}/{} {e}", layer.path),
+                        Err(e) => log::info!("头像图层任务挂了：{package}/{} {e}", layer.path),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
         }
     }
 
@@ -2690,6 +3424,38 @@ fn theme_thumb(card: crate::theme::Skin, t: crate::theme::Skin) -> AnyElement {
                 ),
         )
         .into_any_element()
+}
+
+/// 一套图的显示名：包 id 去掉 `robohash-` 前缀的中文名（引擎不给 title 时用）。
+/// 真名在包 JSON 的 `name` 里，这里只在读不到时兜底 —— 不另开一份词表。
+fn set_title(package: &str) -> String {
+    match package.strip_prefix("robohash-") {
+        Some("robots") => "经典机器人".into(),
+        Some("monsters") => "怪物".into(),
+        Some("heads") => "机械头".into(),
+        Some("cats") => "猫".into(),
+        Some("humans") => "人类技师".into(),
+        Some("apes") => "星际猿".into(),
+        Some(other) if !other.is_empty() => other.to_string(),
+        _ => package.to_string(),
+    }
+}
+
+/// 上游 set1 的十个配色名 → 色值（只用于设置页那排色点；图片本身是原色）。
+fn palette_color(color: &str) -> u32 {
+    match color {
+        "blue" => 0x5a8fd6,
+        "brown" => 0x8a6244,
+        "green" => 0x5aa86a,
+        "grey" => 0x9aa0a6,
+        "orange" => 0xe2913c,
+        "pink" => 0xe78bb0,
+        "purple" => 0x8b7ad0,
+        "red" => 0xd4594f,
+        "white" => 0xe9e9e9,
+        "yellow" => 0xe6c84f,
+        _ => 0xcccccc,
+    }
 }
 
 fn pill(

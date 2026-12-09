@@ -1,0 +1,568 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>NousDesk · 设置「头像」— demo</title>
+<style>
+  /* 皮：theme.rs 的 Palette::DEFAULT（浅色 + 绿强调色） */
+  :root{
+    --panel:#ffffff; --panel-alt:#fafafa; --list:#f7f7f7; --chat:#ededed;
+    --surface:#f6f6f6; --text:#1a1a1a; --text2:#333333; --muted:#999999; --faint:#aaaaaa;
+    --line:#e6e6e6; --line-soft:#eeeeee; --hover:#f2f2f2; --selected:#d9d9d9;
+    --accent:#07c160; --accent-hover:#06ad56; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
+    --danger:#d32f2f; --radius:6px;
+    --font:"Noto Sans CJK SC","Source Han Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+    --mono:"JetBrains Mono","JetBrainsMono","DejaVu Sans Mono",ui-monospace,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{
+    font-family:var(--font); font-size:13px; color:var(--text);
+    background:#d8d8d8; display:flex; align-items:center; justify-content:center;
+    -webkit-font-smoothing:antialiased;
+  }
+  .frame{
+    width:1180px; height:820px; background:var(--panel); border-radius:10px; overflow:hidden;
+    display:flex; flex-direction:column; box-shadow:0 14px 44px rgba(0,0,0,.22);
+  }
+  /* ── 顶栏 ── */
+  .topbar{
+    height:56px; flex:none; display:flex; align-items:center; gap:8px; padding:0 18px;
+    border-bottom:1px solid var(--line-soft);
+  }
+  .back{
+    display:flex; align-items:center; gap:6px; padding:6px 8px; border-radius:var(--radius);
+    color:var(--text2); cursor:default;
+  }
+  .back svg{width:14px;height:14px}
+  .crumb{color:var(--muted); font-size:13px}
+  .spacer{flex:1}
+  .order-toggle{
+    display:flex; align-items:center; gap:6px; font-size:11px; color:var(--muted);
+  }
+  .order-toggle button{
+    font:inherit; color:var(--text2); background:var(--surface); border:1px solid var(--line);
+    border-radius:999px; padding:3px 9px; cursor:pointer;
+  }
+  .order-toggle button.on{background:var(--accent-soft); border-color:var(--accent-soft); color:var(--accent-fg); font-weight:600}
+  /* ── 主体 ── */
+  .body{display:flex; flex:1; min-height:0}
+  .rail{
+    width:170px; flex:none; padding:10px; display:flex; flex-direction:column; gap:2px;
+    background:var(--panel-alt); border-right:1px solid var(--line-soft);
+  }
+  .tab{
+    padding:8px 10px; border-radius:var(--radius); font-size:12.5px; color:var(--text2);
+    cursor:pointer; user-select:none;
+  }
+  .tab:hover{background:var(--line-soft)}
+  .tab.on{background:var(--accent-soft); color:var(--accent-fg); font-weight:600}
+  .pane{flex:1; min-width:0; overflow:auto; padding:22px}
+  h1{font-size:19px; font-weight:600; margin:0 0 4px}
+  .sub{margin:0 0 16px; color:var(--muted); font-size:12px}
+  /* ── 状态条：这一页依赖的引擎能力 ── */
+  .status{
+    display:flex; align-items:center; gap:14px; flex-wrap:wrap;
+    background:var(--panel-alt); border:1px solid var(--line-soft); border-radius:var(--radius);
+    padding:9px 12px; margin-bottom:18px; font-family:var(--mono); font-size:10.5px; color:var(--muted);
+  }
+  .status b{color:var(--text2); font-weight:600}
+  .chip-ok{display:inline-flex; align-items:center; gap:5px; color:var(--accent-fg); font-weight:600}
+  .chip-ok::before{content:""; width:6px; height:6px; border-radius:50%; background:var(--accent)}
+  .chip-bad{display:inline-flex; align-items:center; gap:5px; color:var(--danger); font-weight:600}
+  .chip-bad::before{content:""; width:6px; height:6px; border-radius:50%; background:var(--danger)}
+  /* ── 分段控件 ── */
+  .segmented{
+    display:inline-flex; padding:3px; gap:2px; background:var(--surface);
+    border-radius:8px; margin-bottom:16px;
+  }
+  .segmented button{
+    font:inherit; font-size:12.5px; color:var(--text2); background:transparent; border:0;
+    padding:6px 14px; border-radius:6px; cursor:pointer;
+  }
+  .segmented button.on{background:var(--panel); color:var(--text); font-weight:600; box-shadow:0 1px 2px rgba(0,0,0,.06)}
+  /* ── 预览卡 ── */
+  .preview-card{
+    display:flex; gap:24px; align-items:flex-start;
+    background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:20px;
+  }
+  .avatar-box{
+    width:220px; height:220px; flex:none; position:relative; border-radius:10px;
+    background:var(--surface); overflow:hidden;
+  }
+  .avatar-box .layer{position:absolute; inset:0; width:100%; height:100%; image-rendering:auto}
+  .meta{display:flex; flex-direction:column; gap:10px; min-width:0; flex:1}
+  .set-title{font-size:15px; font-weight:600}
+  .set-sub{font-size:11px; color:var(--muted)}
+  .design{
+    font-family:var(--mono); font-size:11px; color:var(--text2); background:var(--surface);
+    border:1px solid var(--line-soft); border-radius:var(--radius); padding:8px 10px;
+    word-break:break-all; user-select:all;
+  }
+  .row{display:flex; align-items:center; gap:8px; flex-wrap:wrap}
+  .btn{
+    font:inherit; font-size:12.5px; padding:6px 12px; border-radius:var(--radius); cursor:pointer;
+    border:1px solid var(--line); background:var(--panel); color:var(--text2);
+  }
+  .btn:hover{background:var(--hover)}
+  .btn.primary{background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600}
+  .btn.primary:hover{background:var(--accent-hover); border-color:var(--accent-hover)}
+  .field{
+    display:flex; align-items:center; gap:6px; font-size:11.5px; color:var(--muted);
+  }
+  .field input{
+    font-family:var(--mono); font-size:11.5px; color:var(--text); background:var(--panel);
+    border:1px solid var(--line); border-radius:var(--radius); padding:5px 8px; width:140px;
+  }
+  /* ── 选择器 ── */
+  .picker{margin-top:16px; display:flex; flex-direction:column; gap:14px}
+  .block-label{font-size:11px; color:var(--muted); letter-spacing:.02em; margin-bottom:7px}
+  .pills{display:flex; gap:6px; flex-wrap:wrap}
+  .pill{
+    font:inherit; font-size:12px; padding:5px 11px; border-radius:999px; cursor:pointer;
+    border:1px solid var(--line); background:var(--panel); color:var(--text2);
+  }
+  .pill.on{border-color:var(--accent); background:var(--accent-soft); color:var(--accent-fg); font-weight:600}
+  .colors{display:flex; gap:8px; flex-wrap:wrap; align-items:center}
+  .swatch{
+    width:26px; height:26px; border-radius:50%; cursor:pointer; border:2px solid transparent;
+    box-shadow:inset 0 0 0 1px rgba(0,0,0,.08);
+  }
+  .swatch.on{border-color:var(--accent); box-shadow:0 0 0 2px var(--accent-soft)}
+  .layer-row{display:flex; align-items:flex-start; gap:12px; padding:6px 0}
+  .layer-name{width:56px; flex:none; font-size:11.5px; color:var(--muted); text-align:right; padding-top:6px}
+  .layer-body{flex:1; min-width:0; display:flex; flex-direction:column; gap:6px}
+  .color-dots{display:flex; gap:6px; align-items:center}
+  .dot{
+    width:16px; height:16px; border-radius:50%; cursor:pointer; border:2px solid transparent;
+    box-shadow:inset 0 0 0 1px rgba(0,0,0,.10); flex:none;
+  }
+  .dot.on{border-color:var(--accent)}
+  .layer-opts{display:flex; gap:5px; overflow-x:auto; padding:1px 1px 3px}
+  .layer-opts::-webkit-scrollbar{height:6px}
+  .layer-opts::-webkit-scrollbar-thumb{background:var(--line); border-radius:3px}
+  .opt{
+    width:38px; height:38px; flex:none; border-radius:5px; cursor:pointer; padding:0;
+    background:var(--surface); border:1px solid var(--line-soft); position:relative; overflow:hidden;
+  }
+  .opt img{width:100%; height:100%; display:block}
+  .opt.on{border-color:var(--accent); box-shadow:0 0 0 2px var(--accent-soft)}
+  .count{font-size:10.5px; color:var(--faint); font-family:var(--mono); margin-left:2px}
+  /* ── 会话行预览 ── */
+  .inbox{margin-top:18px}
+  .inbox-card{
+    background:var(--list); border:1px solid var(--line-soft); border-radius:8px; overflow:hidden;
+  }
+  .conv{display:flex; align-items:center; gap:10px; padding:9px 12px; background:var(--panel)}
+  .conv + .conv{border-top:1px solid var(--line-soft)}
+  .conv .ava{width:28px; height:28px; border-radius:8px; flex:none; background:var(--surface); overflow:hidden; position:relative}
+  .conv .ava .layer{position:absolute; inset:0; width:100%; height:100%}
+  .conv .t{flex:1; min-width:0}
+  .conv .n{font-size:12.5px; color:var(--text)}
+  .conv .p{font-size:11px; color:var(--muted); margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+  .conv .time{font-size:10.5px; color:var(--faint)}
+  .note{margin-top:14px; font-size:11px; color:var(--faint); line-height:1.6}
+  .note code{font-family:var(--mono); font-size:10.5px; background:var(--surface); padding:1px 4px; border-radius:3px}
+</style>
+</head>
+<body>
+<div class="frame">
+  <header class="topbar">
+    <button class="back" aria-label="返回">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3 5 8l5 5"/></svg>
+      返回聊天
+    </button>
+    <span class="crumb">设置</span>
+    <span class="spacer"></span>
+    <div class="order-toggle">
+      <span>左轨顺序</span>
+      <button data-order="after-theme" class="on">头像在主题后</button>
+      <button data-order="last">头像在最后</button>
+    </div>
+  </header>
+
+  <div class="body">
+    <nav class="rail" id="rail"></nav>
+    <main class="pane">
+      <h1>头像</h1>
+      <p class="sub">对话、模板、触发器、扩展共用同一套图像集；挑图只写「种子」，不存图片文件。每一层可以各自一个颜色。</p>
+
+      <div class="status" id="status"></div>
+
+      <div class="segmented" id="modes">
+        <button data-mode="random" class="on">随机组合</button>
+        <button data-mode="pick">人工挑选</button>
+      </div>
+
+      <section class="preview-card">
+        <div class="avatar-box" id="bigAvatar"></div>
+        <div class="meta">
+          <div>
+            <div class="set-title" id="setTitle"></div>
+            <div class="set-sub" id="setSub"></div>
+          </div>
+          <div class="design" id="design"></div>
+          <div class="row">
+            <button class="btn primary" id="reshuffle">换一张</button>
+            <div class="field" id="seedField">
+              <span>种子</span><input id="seed" value="sess-1" spellcheck="false">
+            </div>
+            <button class="btn" id="copy">复制设计串</button>
+          </div>
+          <div class="set-sub">同一个种子 + 同一套 → 永远同一张脸；换套 / 换某层的颜色会得到另一张。</div>
+
+        </div>
+      </section>
+
+      <div class="picker" id="picker"></div>
+
+      <section class="inbox">
+        <div class="block-label">会话行预览（头像落到列表里的样子）</div>
+        <div class="inbox-card" id="inbox"></div>
+      </section>
+
+      <section>
+        <p class="note">
+          这一页依赖的是引擎当前分支的两条只读端点：
+          <code>GET /v1/elements/packages/{id}/media</code> 与
+          <code>GET …/media/{name}</code>；随机挑图用公式 v1
+          <code>sha256(包 id ‖ 0x00 ‖ seed) % count</code>（上面状态条里已按金矢量自检）。
+          左轨位置两版都做了，点右上角切换。
+        </p>
+      </section>
+    </main>
+  </div>
+</div>
+
+<script>
+const DATA = __DATA__;
+
+/* ───── 左轨：两版顺序 ───── */
+const TAB_LABELS = { connection:"连接", theme:"主题", sound:"声音", avatar:"头像", about:"关于" };
+function renderRail(order){
+  const names = order === 'last'
+    ? ['connection','theme','sound','about','avatar']
+    : ['connection','theme','avatar','sound','about'];
+  document.getElementById('rail').innerHTML = names.map(n =>
+    `<div class="tab${n==='avatar'?' on':''}">${TAB_LABELS[n]}</div>`).join('');
+}
+
+/* ───── 状态 ─────
+   picks 是**逐层**的：
+     colored 套（set1）：{ c: <颜色 id>, i: <该颜色下的形状序号> }
+     其他套：            { i: <该层形状序号> }
+   颜色是层属性，不是整张一个颜色 —— 上游 `set1/<color>/<part>/` 是同一形状换色。 */
+const state = { mode:'random', set:'set1', seed:'sess-1', round:0, picks:[], perLayer:false };
+
+const setOf = id => DATA.sets.find(s => s.id === id);
+const layersOf = () => setOf(state.set).layers;
+const isColored = () => !!setOf(state.set).colored;
+
+const CSS_COLOR = { blue:'#5a8fd6', brown:'#8a6244', green:'#5aa86a', grey:'#9aa0a6',
+  orange:'#e2913c', pink:'#e78bb0', purple:'#8b7ad0', red:'#d4594f', white:'#e9e9e9', yellow:'#e6c84f' };
+const colorLabel = id => (setOf('set1').colors.find(c => c.id === id) || {label:id}).label;
+
+/* FNV-1a + mulberry32：同一 seed 每次同样组合（确定性，不进网络） */
+function hash32(str){
+  let h = 0x811c9dc5;
+  for (let i=0;i<str.length;i++){ h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h >>> 0;
+}
+function mulberry32(a){
+  return function(){
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+function randomize(){
+  const rng = mulberry32(hash32(`${state.seed}|${state.set}|${state.round}`));
+  // 随机组合对齐上游 robohash.org：set1 整张同一个配色（上游就是一个 color 目录）；
+  // 逐层自由配色留给「人工挑选」——那才是设计场景。
+  const ids = isColored() ? Object.keys(layersOf()[0].byColor) : [];
+  const whole = ids.length ? ids[Math.floor(rng() * ids.length)] : null;
+  state.picks = layersOf().map(l => {
+    if (l.byColor){
+      // 关掉「每层独立配色」时整张同色（对齐上游）；打开则每层自己随机一个颜色。
+      const c = state.perLayer ? ids[Math.floor(rng() * ids.length)] : whole;
+      const n = l.byColor[c].length;
+      return { c, i: Math.floor(rng() * n) };
+    }
+    return { i: Math.floor(rng() * l.imgs.length) };
+  });
+}
+
+/* 某一层当前选中的图片 key */
+function layerKey(layer, pick){
+  if (layer.byColor){
+    const arr = layer.byColor[pick.c] || [];
+    return arr[pick.i % (arr.length || 1)] || (arr[0] ?? '');
+  }
+  return layer.imgs[pick.i % (layer.imgs.length || 1)] || (layer.imgs[0] ?? '');
+}
+
+/* ───── 合成（逐层叠，顺序 = layers 数组顺序 = 上游 `#` 后排序） ───── */
+function paint(target){
+  const layers = layersOf();
+  target.innerHTML = layers.map((l, i) => {
+    const key = layerKey(l, state.picks[i] || {});
+    return `<img class="layer" src="${DATA.imgs[key]}" alt="">`;
+  }).join('');
+}
+
+function designString(){
+  const layers = layersOf();
+  const head = state.set;
+  const parts = layers.map((l, i) => {
+    const p = state.picks[i] || {};
+    return l.byColor ? `${l.label}:${p.c}#${p.i}` : `${l.label}:${p.i}`;
+  });
+  return `${head} ${parts.join(' ')}`;
+}
+
+function renderMeta(){
+  const s = setOf(state.set);
+  document.getElementById('setTitle').textContent = s.title;
+  const colorDesc = s.colored ? ` · ${Object.keys(s.layers[0].byColor).length} 个配色逐层可选` : '';
+  document.getElementById('setSub').textContent = `${s.author} · ${s.license}${colorDesc} · 图层全量（与上游一致）`;
+  document.getElementById('design').textContent = designString();
+}
+
+/* ───── 选择器 ───── */
+function renderPicker(){
+  const s = setOf(state.set);
+  const layers = layersOf();
+  const parts = [];
+
+  parts.push(`<div><div class="block-label">图像集</div><div class="pills">` +
+    DATA.sets.map(x => `<button class="pill${x.id===state.set?' on':''}" data-set="${x.id}">${x.title}</button>`).join('') +
+    `</div></div>`);
+
+  if (state.mode === 'pick'){
+    const rows = layers.map((l, i) => {
+      const p = state.picks[i] || {};
+      if (l.byColor){
+        const ids = Object.keys(l.byColor);
+        const dots = ids.map(c =>
+          `<button class="dot${p.c===c?' on':''}" data-layer="${i}" data-color="${c}" title="${colorLabel(c)}"
+             style="background:${CSS_COLOR[c]||'#ccc'}"></button>`).join('');
+        const arr = l.byColor[p.c] || [];
+        const opts = arr.map((key, j) =>
+          `<button class="opt${p.i===j?' on':''}" data-layer="${i}" data-idx="${j}"><img src="${DATA.imgs[key]}" alt=""></button>`).join('');
+        return `<div class="layer-row"><div class="layer-name">${l.label}</div>
+          <div class="layer-body"><div class="color-dots">${dots}<span class="count">${arr.length} 个形状</span></div>
+          <div class="layer-opts">${opts}</div></div></div>`;
+      }
+      const opts = l.imgs.map((key, j) =>
+        `<button class="opt${p.i===j?' on':''}" data-layer="${i}" data-idx="${j}"><img src="${DATA.imgs[key]}" alt=""></button>`).join('');
+      return `<div class="layer-row"><div class="layer-name">${l.label}</div>
+        <div class="layer-body"><div class="layer-opts">${opts}<span class="count">共 ${l.imgs.length} 张</span></div></div></div>`;
+    }).join('');
+    parts.push(`<div><div class="block-label">逐层挑选（贴图顺序 = 数组顺序，上层压下层；每层可各选颜色）</div>${rows}</div>`);
+  } else {
+    if (isColored()){
+      parts.push(`<div class="row" style="gap:10px">
+        <label class="field" style="cursor:pointer">
+          <input type="checkbox" id="perLayer" ${state.perLayer?'checked':''}>
+          每层独立配色（关 = 整张同色，对齐上游）
+        </label>
+        <span class="count">set1 的 10 个配色是同一形状换色</span>
+      </div>`);
+    }
+    parts.push(`<div class="block-label">随机组合：按种子挑；点「换一张」换一批。</div>`);
+  }
+
+  const picker = document.getElementById('picker');
+  picker.innerHTML = parts.join('');
+
+  const perLayer = picker.querySelector('#perLayer');
+  if (perLayer) perLayer.onchange = () => { state.perLayer = perLayer.checked; randomize(); renderAll(); };
+  picker.querySelectorAll('[data-set]').forEach(b => b.onclick = () => {
+    state.set = b.dataset.set; randomize(); renderAll();
+  });
+  picker.querySelectorAll('[data-color]').forEach(b => b.onclick = () => {
+    // 换色保留形状序号：上游跨颜色是「同一形状编号、不同染色」。
+    const i = +b.dataset.layer;
+    state.picks[i] = { c: b.dataset.color, i: state.picks[i]?.i ?? 0 };
+    paint(document.getElementById('bigAvatar')); renderPicker(); renderInbox(); renderMeta();
+  });
+  picker.querySelectorAll('[data-idx]').forEach(b => b.onclick = () => {
+    const i = +b.dataset.layer;
+    state.picks[i] = { ...state.picks[i], i: +b.dataset.idx };
+    paint(document.getElementById('bigAvatar')); renderPicker(); renderInbox(); renderMeta();
+  });
+}
+
+/* ───── 会话行预览 ───── */
+const CONV = [
+  ['重构元素库的媒体目录', '把 media/<包 id>/ 的命名定成 0000.png…，别再加前缀。', '14:02'],
+  ['模板编辑器 · 收尾', '终极模板里那个「来源」字段还要一行说明。', '11:47'],
+  ['触发器测试回来 3 条', 'sandbox 里 /tmp 构建又撞了，先记坑，不着急修。', '昨天'],
+];
+function renderInbox(){
+  const layers = layersOf();
+  const rows = CONV.map(([n,p,t], k) => {
+    // 每条会话在每一层上错开一个形状：同套图集里的三张不同脸
+    const ava = layers.map((l, i) => {
+      const base = state.picks[i] || {};
+      const pick = l.byColor
+        ? { c: base.c, i: (base.i ?? 0) + k }
+        : { i: (base.i ?? 0) + k };
+      return `<img class="layer" src="${DATA.imgs[layerKeyOrWrapped(l, pick)]}" alt="">`;
+    }).join('');
+    return `<div class="conv"><div class="ava">${ava}</div>
+      <div class="t"><div class="n">${n}</div><div class="p">${p}</div></div>
+      <div class="time">${t}</div></div>`;
+  }).join('');
+  document.getElementById('inbox').innerHTML = rows;
+}
+function layerKeyOrWrapped(layer, pick){
+  if (layer.byColor){
+    const arr = layer.byColor[pick.c] || [];
+    return arr[((pick.i % arr.length) + arr.length) % arr.length] || arr[0] || '';
+  }
+  const n = layer.imgs.length;
+  return layer.imgs[((pick.i % n) + n) % n] || layer.imgs[0] || '';
+}
+
+/* ───── 状态条：公式 v1 金矢量自检 ───── */
+function sha256(bytes){
+  const K = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+  let H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+  const msg = Array.from(bytes); const bitLen = msg.length * 8;
+  msg.push(0x80); while (msg.length % 64 !== 56) msg.push(0);
+  for (let i=7;i>=0;i--) msg.push((Math.floor(bitLen / 2**(8*i))) & 0xff);
+  const w = new Uint32Array(64);
+  for (let off=0; off<msg.length; off+=64){
+    for (let i=0;i<16;i++) w[i] = (msg[off+i*4]<<24)|(msg[off+i*4+1]<<16)|(msg[off+i*4+2]<<8)|msg[off+i*4+3];
+    for (let i=16;i<64;i++){
+      const s0 = (rotr(w[i-15],7)^rotr(w[i-15],18)^(w[i-15]>>>3));
+      const s1 = (rotr(w[i-2],17)^rotr(w[i-2],19)^(w[i-2]>>>10));
+      w[i] = (w[i-16] + s0 + w[i-7] + s1) >>> 0;
+    }
+    let [a,b,c,d,e,f,g,h] = H;
+    for (let i=0;i<64;i++){
+      const S1 = (rotr(e,6)^rotr(e,11)^rotr(e,25));
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (h + S1 + ch + K[i] + w[i]) >>> 0;
+      const S0 = (rotr(a,2)^rotr(a,13)^rotr(a,22));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      h=g; g=f; f=e; e=(d+t1)>>>0; d=c; c=b; b=a; a=(t1+t2)>>>0;
+    }
+    H = [ (H[0]+a)>>>0, (H[1]+b)>>>0, (H[2]+c)>>>0, (H[3]+d)>>>0,
+          (H[4]+e)>>>0, (H[5]+f)>>>0, (H[6]+g)>>>0, (H[7]+h)>>>0 ];
+  }
+  const out = new Uint8Array(32);
+  H.forEach((v,i) => { out[i*4]=v>>>24; out[i*4+1]=v>>>16&0xff; out[i*4+2]=v>>>8&0xff; out[i*4+3]=v&0xff; });
+  return out;
+}
+const rotr = (x,n) => (x>>>n) | (x<<(32-n));
+
+function pickIndex(pkg, seed, count){
+  if (!pkg || !count) return null;
+  const enc = new TextEncoder();
+  const p = enc.encode(pkg), s = enc.encode(seed);
+  const buf = new Uint8Array(p.length + 1 + s.length);
+  buf.set(p, 0); buf[p.length] = 0; buf.set(s, p.length + 1);
+  const h = sha256(buf);
+  let hi = 0n;
+  for (let i=0;i<8;i++) hi = (hi << 8n) | BigInt(h[i]);
+  return Number(hi % BigInt(count));
+}
+
+const GOLDEN = [
+  ['robohash-robots','sess-1',120,77], ['robohash-robots','sess-2',120,20],
+  ['robohash-robots','',120,83], ['robohash-robots','sess-1',1,0],
+  ['robohash-cats','sess-1',64,52], ['robohash-robots','会话-中文',120,97],
+  ['robohash-robots','sess-1',999,995],
+];
+
+const LAYER_STATS = (() => {
+  const sets = DATA.sets.map(s => {
+    const n = s.layers.reduce((a, l) => a + (l.byColor ? Object.values(l.byColor).reduce((x,arr)=>x+arr.length,0) : l.imgs.length), 0);
+    return `${s.title} ${s.layers.length} 层/${n} 张`;
+  });
+  return `${DATA.sets.length} 套 · ${sets.join(' · ')}`;
+})();
+
+function renderStatus(){
+  const bad = GOLDEN.filter(([p,s,n,want]) => pickIndex(p,s,n) !== want);
+  const sample = pickIndex('robohash-robots','sess-1',120);
+  document.getElementById('status').innerHTML = `
+    <span><b>引擎端点</b> /v1/elements/packages/{id}/media · …/media/{name}</span>
+    <span><b>公式</b> v1</span>
+    <span class="${bad.length ? 'chip-bad' : 'chip-ok'}">
+      金矢量自检 ${GOLDEN.length - bad.length}/${GOLDEN.length}
+      ${bad.length ? '（不一致）' : '· 与 wire.md 一致'}
+    </span>
+    <span><b>图层</b> ${LAYER_STATS}</span>
+    <span><b>示例</b> robohash-robots / sess-1 → ${String(sample).padStart(4,'0')}.png</span>`;
+}
+
+/* ───── 组装 ───── */
+function renderAll(){
+  paint(document.getElementById('bigAvatar'));
+  renderMeta();
+  renderPicker();
+  renderInbox();
+}
+
+function applyHash(){
+  const h = new URLSearchParams(location.hash.replace(/^#/, ''));
+  if (h.get('order') === 'last'){
+    document.querySelectorAll('.order-toggle button').forEach(x => x.classList.toggle('on', x.dataset.order === 'last'));
+    renderRail('last');
+  }
+  if (h.get('mode') === 'pick'){
+    document.querySelectorAll('#modes button').forEach(x => x.classList.toggle('on', x.dataset.mode === 'pick'));
+    state.mode = 'pick';
+  }
+  const set = h.get('set'); if (set && setOf(set)) state.set = set;
+  const seed = h.get('seed');
+  if (seed){ state.seed = seed; document.getElementById('seed').value = seed; }
+}
+
+function boot(){
+  renderRail('after-theme');
+  renderStatus();
+  applyHash();
+  randomize();
+  const randomMode = state.mode === 'random';
+  document.getElementById('seedField').style.display = randomMode ? 'flex' : 'none';
+  document.getElementById('reshuffle').style.display = randomMode ? '' : 'none';
+  renderAll();
+
+  document.querySelectorAll('.order-toggle button').forEach(b => b.onclick = () => {
+    document.querySelectorAll('.order-toggle button').forEach(x => x.classList.toggle('on', x === b));
+    renderRail(b.dataset.order);
+  });
+  document.querySelectorAll('#modes button').forEach(b => b.onclick = () => {
+    document.querySelectorAll('#modes button').forEach(x => x.classList.toggle('on', x === b));
+    state.mode = b.dataset.mode;
+    if (state.mode === 'random') randomize();
+    document.getElementById('seedField').style.display = state.mode === 'random' ? 'flex' : 'none';
+    document.getElementById('reshuffle').style.display = state.mode === 'random' ? '' : 'none';
+    renderAll();
+  });
+  document.getElementById('reshuffle').onclick = () => { state.round++; randomize(); renderAll(); };
+  document.getElementById('seed').oninput = e => { state.seed = e.target.value; state.round = 0; randomize(); renderAll(); };
+  document.getElementById('copy').onclick = () => {
+    navigator.clipboard?.writeText(designString());
+    const btn = document.getElementById('copy'); btn.textContent = '已复制';
+    setTimeout(() => btn.textContent = '复制设计串', 1200);
+  };
+}
+boot();
+</script>
+</body>
+</html>

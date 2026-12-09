@@ -735,6 +735,17 @@ pub struct Desktop {
     pub(crate) sound: crate::sound::Prefs,
     /// 设置页底部的一行反馈：文案 + 是不是错。
     pub(crate) settings_msg: Option<(String, bool)>,
+    /// 「头像」页的图层缓存与状态（`avatar.rs`）。按 `(包, seed, 模式, 尺寸)` 缓存成品，
+    /// 按 `(包, 层, 配色, 图名)` 缓存下载过的图层。
+    pub(crate) avatars: crate::avatar::AvatarCache,
+    /// 「头像」页的本地偏好（`avatar.toml`）：左轨位置、用哪套、哪种模式。
+    pub(crate) avatar_prefs: crate::avatar::AvatarPrefs,
+    /// 「头像」页里「人工挑选」那一列的选中：`(层序号, 形状序号, 配色)`。
+    pub(crate) avatar_picks: Vec<(u32, u32, Option<String>)>,
+    /// 「换一张」轮的种子序号（偏好只存模式与套装，不存这张脸）。
+    pub(crate) avatar_seed: u32,
+    /// 正在飞的取图请求（键是 `包/层路径`），防连点、防同图重复下载。
+    pub(crate) avatar_flying: std::collections::HashSet<String>,
     /// 归档库页开着没有（右栏整页）。优先级：设置 > 归档库 > New Manual > 聊天。
     pub(crate) archive_open: bool,
     /// 归档库页的状态（数据 / 载入中 / 错误原文 / 选中行）。
@@ -1928,6 +1939,11 @@ impl Desktop {
             theme_name: crate::theme::ThemeName::load(),
             sound: crate::sound::Prefs::load(),
             settings_msg: None,
+            avatars: crate::avatar::AvatarCache::default(),
+            avatar_prefs: crate::avatar::AvatarPrefs::load(),
+            avatar_picks: Vec::new(),
+            avatar_seed: 1,
+            avatar_flying: std::collections::HashSet::new(),
             archive_open: false,
             archive: crate::archive_page::ArchivePageState::new(),
             console: crate::data_console::ConsoleState::new(),

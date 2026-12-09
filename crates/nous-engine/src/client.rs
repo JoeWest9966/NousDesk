@@ -1941,8 +1941,12 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("POST", "v1/tasks/:id/signal"),
 ];
 /// `EngineClient::client_paths_manifest` 的自由函数别名（静态清单用）。
-pub fn client_paths() -> &'static [(&'static str, &'static str)] {
+pub fn client_paths() -> Vec<(&'static str, &'static str)> {
     CLIENT_PATHS
+        .iter()
+        .chain(crate::media::MEDIA_PATHS.iter())
+        .copied()
+        .collect()
 }
 
 /// `/validate` / `/resolve` 回包 → `PresetValidation`。`ok` 与老内核的 `valid` 同义。
@@ -2017,7 +2021,7 @@ mod 批量与登记表 {
             assert_eq!(hits, 1, "{method} {path} 在 CLIENT_PATHS 里该恰好一条，实际 {hits}");
         }
         // `client_paths_manifest()` 就是这张表本身（没有第二份要拼）。
-        assert_eq!(client_paths().len(), CLIENT_PATHS.len());
+        assert_eq!(client_paths().len(), CLIENT_PATHS.len() + crate::media::MEDIA_PATHS.len());
     }
 
     /// Desk#68 评审 B1/B2：三条批量走同一个 `run_many`，**每条都带锚**，

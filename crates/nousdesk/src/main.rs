@@ -12,6 +12,8 @@ mod archive_confirm;
 mod archive_menu;
 mod archive_page;
 mod attachments;
+// 头像：图层叠图 + 按 (包, seed, 模式, 尺寸) 缓存（Desk 头像设置页与未来的会话行共用）。
+mod avatar;
 mod board;
 mod board_art;
 mod capability;
