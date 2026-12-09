@@ -745,6 +745,53 @@ impl EngineClient {
         self.json(resp).await
     }
 
+    /// `POST /v1/repos/{repo}/commit` `{paths, message, request_id}`：只提交点名的路径。
+    ///
+    /// 与 `POST /v1/{kind}/publish` 的区别是**范围**：publish 把仓里所有 dirty 路径一起提交
+    /// （`publish_entry` 自己问 `pending`），这条只提交 `paths` 里那几个 —— 仓片抽屉
+    /// 勾选几条就发几条，没勾的留在工作区。
+    ///
+    /// `paths` 是**仓根相对**的路径（`GET …/pending` 里 `units[].paths` 原样给回去），
+    /// 不是文件面的 `<name>/<file>`；内核按 pathspec 限住，不 `git add .`。
+    /// `request_id` 是幂等锚：同一锚重放回到第一次的回执，不会多一条提交。
+    pub async fn repo_commit(
+        &self,
+        repo: &str,
+        paths: &[String],
+        message: &str,
+        request_id: &str,
+    ) -> Result<serde_json::Value, EngineError> {
+        let base = repo_base(repo)?;
+        let body = serde_json::json!({
+            "paths": paths,
+            "message": message,
+            "request_id": request_id,
+        });
+        let resp = self
+            .http
+            .post(self.url(&format!("{base}/commit"))?)
+            .json(&body)
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
+    /// `GET /v1/repos/{repo}/pending/diff?path=`：一个文件的改动前 / 后正文。
+    ///
+    /// 路径与 `pending` 的 `units[].paths[]` 同一口径（仓根相对）。返回的是全文，
+    /// 行级增删由客户端 `diff::diff_lines` 现算 —— 引擎不回声一份 diff。
+    pub async fn pending_diff(
+        &self,
+        repo: &str,
+        path: &str,
+    ) -> Result<serde_json::Value, EngineError> {
+        let base = repo_base(repo)?;
+        let mut url = self.url(&format!("{base}/pending/diff"))?;
+        url.query_pairs_mut().append_pair("path", path);
+        let resp = self.http.get(url).send().await?;
+        self.json(resp).await
+    }
+
     /// `GET /v1/repos/{repo}/history?name=&limit=`：动过这个目录的提交，新到旧（Desk#67）。
     ///
     /// 名字走 **query**（与 `pending` / `status` 同款拓扑，不做 `/:name/history` 路径段）。
@@ -1887,6 +1934,13 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("GET", "v1/repos/extend/pending"),
     ("GET", "v1/repos/extend/history"),
     ("POST", "v1/repos/extend/rollback"),
+    // 仓片抽屉：勾选几条就发几条（只提交点名的路径），文件级增删按需拉。
+    ("POST", "v1/repos/skills/commit"),
+    ("POST", "v1/repos/prompts/commit"),
+    ("POST", "v1/repos/extend/commit"),
+    ("GET", "v1/repos/skills/pending/diff"),
+    ("GET", "v1/repos/prompts/pending/diff"),
+    ("GET", "v1/repos/extend/pending/diff"),
     ("POST", "v1/repos/skills/archive"),
     ("POST", "v1/repos/skills/restore"),
     ("POST", "v1/repos/skills/purge"),

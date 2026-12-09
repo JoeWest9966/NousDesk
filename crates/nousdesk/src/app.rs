@@ -769,6 +769,8 @@ pub struct Desktop {
     /// 启动时（`NOUS_DESKTOP_OPEN=upstream`）直接开在上游工作台：验死链红标 / 确认层用，
     /// 省得在 headless 里点两层。只为验界面，不是功能。
     pub(crate) auto_upstream: bool,
+    /// `NOUS_AUTO_PUBLISH=1`：清单一到就把仓片抽屉拉开（只为验界面，跟 `auto_upstream` 同族）。
+    pub(crate) autopublish_open: bool,
     /// 启动时（`NOUS_DESKTOP_OPEN=newcat` / `=newcat2`）把「新建类别」两步弹层直接拉起来：
     /// 1 / 2 是要停在哪一步，0 = 不拉。只为验界面（headless 点不动鼠标）。
     pub(crate) auto_newcat: u8,
@@ -1525,6 +1527,22 @@ impl Desktop {
                                 this.resource_confirm_no(cx);
                                 return true;
                             }
+                            // 仓片的类别菜单（仓片抽屉里的类别行右键出来的）先收。
+                            if this.resources.cat_menu.is_some() {
+                                this.resource_cat_menu_close(cx);
+                                return true;
+                            }
+                            // 单条发布的小表单 → 仓片抽屉：各收一层，不顺手把两层一起关。
+                            if this.resources.publish.one {
+                                this.resource_publish_one_close(cx);
+                                return true;
+                            }
+                            if this.resources.publish.open {
+                                this.resources.publish.open = false;
+                                this.resources.publish.unit = None;
+                                cx.notify();
+                                return true;
+                            }
                             if this.ext_history_esc(cx) {
                                 return true;
                             }
@@ -1900,6 +1918,7 @@ impl Desktop {
             auto_editor: open_at_start == "editor",
             auto_graph: open_at_start == "graph",
             auto_upstream: open_at_start == "upstream",
+            autopublish_open: false,
             auto_newcat: match open_at_start.as_str() {
                 "newcat" => 1,
                 "newcat2" => 2,
@@ -2238,6 +2257,16 @@ impl Desktop {
                             if let Ok(word) = std::env::var("NOUS_AUTO_CAT_MENU") {
                                 this.resources.auto_cat_menu = Some(word);
                             }
+                            // 验界面用：`NOUS_AUTO_PUBLISH=1` 直接把仓片抽屉拉开
+                            // （headless 点不动仓片，跟上面同一族钩子）。这里拿得到 window，
+                            // 说明框也顺手建好。
+                            if std::env::var("NOUS_AUTO_PUBLISH").is_ok() {
+                                this.autopublish_open = true;
+                            }
+                        }
+                        if this.autopublish_open {
+                            this.autopublish_open = false;
+                            this.resource_publish_open(true, window, cx);
                         }
                         if this.auto_upstream {
                             this.auto_upstream = false;

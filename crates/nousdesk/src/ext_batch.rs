@@ -743,7 +743,9 @@ pub(crate) fn select_bar(
 }
 
 /// 13px 方框：`All` 打勾、`Some` 一横、`None` 空。禁用态只降透明度、不给点击。
-fn box_mark(tri: Tri, disabled: bool) -> AnyElement {
+///
+/// 仓片抽屉的勾选行也用它 —— 同一颗方框，不另画一个（两处长不一样就是两个控件）。
+pub(crate) fn box_mark(tri: Tri, disabled: bool) -> AnyElement {
     let mark = match tri {
         Tri::All => "✓",
         Tri::Some => "–",

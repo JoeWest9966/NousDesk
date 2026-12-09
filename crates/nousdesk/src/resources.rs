@@ -49,7 +49,7 @@ fn t() -> crate::theme::Skin {
 }
 
 /// 底部仓片的徽标：GitHub mark（内联 SVG，填色版）。不请求 github.com、不抓头像。
-const GH_MARK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="M12 2C6.48 2 2 6.58 2 12.25c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.48v-1.7c-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.63.07-.62.07-.62 1 .07 1.53 1.06 1.53 1.06.89 1.57 2.34 1.12 2.91.85.09-.66.35-1.12.63-1.38-2.22-.26-4.55-1.14-4.55-5.06 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.4 9.4 0 0 1 5 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.93-2.34 4.8-4.57 5.05.36.32.68.94.68 1.9v2.82c0 .27.18.58.69.48A10.02 10.02 0 0 0 22 12.25C22 6.58 17.52 2 12 2Z"/></svg>"##;
+pub(crate) const GH_MARK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="M12 2C6.48 2 2 6.58 2 12.25c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.48v-1.7c-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.63.07-.62.07-.62 1 .07 1.53 1.06 1.53 1.06.89 1.57 2.34 1.12 2.91.85.09-.66.35-1.12.63-1.38-2.22-.26-4.55-1.14-4.55-5.06 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.4 9.4 0 0 1 5 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.93-2.34 4.8-4.57 5.05.36.32.68.94.68 1.9v2.82c0 .27.18.58.69.48A10.02 10.02 0 0 0 22 12.25C22 6.58 17.52 2 12 2Z"/></svg>"##;
 
 /// 有远端时那个圆按钮里的箭头（右上）。
 const ARROW_UP_RIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 8.5 3.5M8.5 3.5H4.6M8.5 3.5v3.9"/></svg>"##;
@@ -1370,7 +1370,10 @@ impl Desktop {
                 *p = RepoProbe::default();
             }
         }
-        if self.resources.probe[idx].loading || self.resources.probe[idx].status.is_some() {
+        // 两半各自判缓存：status 到了、pending 没到（上回那一半失败）时也要补拉，
+        // 不然仓片有分支名、抽屉永远「正在读」（两份缓存，不能拿一份当两半的证明）。
+        let p = &self.resources.probe[idx];
+        if p.loading || (p.status.is_some() && p.pending.is_some()) {
             return;
         }
         if self.resources.probe[idx].failed && !force {
@@ -1413,7 +1416,7 @@ impl Desktop {
     /// 只在 `status.remote` 存在时才画这个按钮，所以这里收到的应该是引擎给的 origin URL；
     /// 仍然再过一遍 `external_url` —— 远端字段是数据，不是信任状。打不开就说打不开，
     /// 别假装点成功了（点下去没反应算 bug）。
-    fn open_repo_remote(&mut self, url: String, cx: &mut Context<Self>) {
+    pub(crate) fn open_repo_remote(&mut self, url: String, cx: &mut Context<Self>) {
         if open_external(&url) {
             return;
         }
@@ -1609,7 +1612,6 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) ->
     let body = match desk.resources.view {
         View::New => crate::resource_write::render_new(desk, cx),
         View::Edit => crate::resource_write::render_edit(desk, cx),
-        View::Publish => crate::resource_write::render_publish(desk, cx),
         View::Variant => crate::resource_write::render_variant(desk, cx),
         View::Category => crate::resource_write::render_category(desk, cx),
         View::Trash => crate::resource_write::render_trash(desk, cx),
@@ -1633,7 +1635,18 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) ->
             root = if narrow && desk.resources.narrow_col == ResCol::Tree {
                 root.child(render_tree(desk, cx, true))
             } else {
-                root.child(render_list(desk, cx, narrow))
+                // 仓片抽屉是 `absolute`，锚点是它的祖先里第一个 `relative`。
+                // 列表列这一层加 `relative`，抽屉才贴在仓片上方，而不是飘到整页顶上。
+                // 锚点只在浏览态需要：别的视图里没有仓片，也就没有抽屉。
+                root.child(
+                    div()
+                        .relative()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .min_h(t().d(0.))
+                        .child(render_list(desk, cx, narrow)),
+                )
             };
             root.child(render_detail(desk, cx)).into_any_element()
         }
@@ -2503,13 +2516,24 @@ fn repo_plaque(r: &ResourceState, cx: &mut Context<Desktop>) -> AnyElement {
         )
         .child(meta);
 
+    // 点仓片 = 打开仓片抽屉（待发布清单 / 勾选 / 发布）。以前这里什么都不做，
+    // 一个长得像按钮的块点下去没反应，发布入口只剩右上角那一个。
+    let open_drawer = desk.resources.publish.open;
     let mut top = div()
+        .id("res-repo-plaque")
         .flex()
         .items_center()
         .gap(t().d(11.))
         .px(t().d(12.))
         .pt(t().d(10.))
         .pb(t().d(9.))
+        .cursor_pointer()
+        .when(open_drawer, |el| el.bg(rgb(t().p.panel_alt)))
+        .hover(|el| el.bg(rgb(t().p.panel_alt)))
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            let open = !this.resources.publish.open;
+            this.resource_publish_open(open, window, cx);
+        }))
         .child(avatar)
         .child(body);
     // 没有 remote 就不画那个 → 圆按钮（不猜、不降级）。有就真能点：系统浏览器打开。
@@ -2529,6 +2553,8 @@ fn repo_plaque(r: &ResourceState, cx: &mut Context<Desktop>) -> AnyElement {
                 .cursor_pointer()
                 .hover(|el| el.bg(rgb(t().p.hover)))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                // 点 ↗ 只该开浏览器，不该顺手把抽屉也拉开（外层仓片整块是可点的）。
+                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.stop_propagation()))
                 .child(
                     Icon::empty()
                         .data(ARROW_UP_RIGHT)
@@ -2572,6 +2598,8 @@ fn repo_plaque(r: &ResourceState, cx: &mut Context<Desktop>) -> AnyElement {
                 .text_size(t().fs(8.5))
                 .text_color(rgb(muted()))
                 .hover(|el| el.text_color(rgb(text_color())))
+                // COPY 同上：只复制，不拉抽屉。
+                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.stop_propagation()))
                 .child("COPY")
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.copy_repo_path(copy_path.clone(), cx);
@@ -3062,10 +3090,15 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
         return list
             .child(body)
             .child(repo_plaque(r, cx))
+            .child(crate::resource_write::render_publish_drawer(desk, cx))
             .when(r.batch.mode, |el| el.child(crate::ext_batch::bottom_bar(desk, false, cx)))
             .into_any_element();
     }
-    list.child(body).child(repo_plaque(r, cx)).into_any_element()
+    // 仓片 + 它上面那张抽屉（抽屉锚在列表列这一层的 `relative` 上，见 `render` 的根）。
+    list.child(body)
+        .child(repo_plaque(r, cx))
+        .child(crate::resource_write::render_publish_drawer(desk, cx))
+        .into_any_element()
 }
 
 /// 当前筛选下**能勾**的那些名字（全选三态与「全选」按钮共用这一份）。
@@ -3674,8 +3707,9 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
             .text_color(rgb(t().p.text_2))
             .hover(|el| el.bg(rgb(t().p.hover)))
             .child("发布")
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.resource_open_publish(cx);
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                // 右上角只管这一条：开小表单，不跳整页、不动别处的勾选。
+                this.resource_publish_one_open(window, cx);
             })),
     );
     }
@@ -3704,6 +3738,11 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     }
     head = head.child(acts);
     body = body.child(head);
+
+    // 右上角「发布」开的那一层：只管当前这一条的小表单（与仓片抽屉不是一回事）。
+    if desk.resources.publish.one {
+        body = body.child(crate::resource_write::render_publish_one(desk, cx));
+    }
 
     // Desk#70：从命中行点进来的，详情正文最上面先给代码页（行号 + 命中行高亮）。
     // 只有这一条的缓存里有那个文件才画 —— 没拉过就不假装「文件是空的」。

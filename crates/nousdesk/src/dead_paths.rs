@@ -235,6 +235,13 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     // `history` 内核本来就有（`{repo}` 模板）；`rollback` 是新的 —— 夹具手加、等真产物复核。
     ("GET", "v1/repos/extend/history"),
     ("POST", "v1/repos/extend/rollback"),
+    // 仓片抽屉：只提交点名的路径（与整仓 publish 的区别就是范围）+ 文件级增删读面。
+    ("POST", "v1/repos/skills/commit"),
+    ("POST", "v1/repos/prompts/commit"),
+    ("POST", "v1/repos/extend/commit"),
+    ("GET", "v1/repos/skills/pending/diff"),
+    ("GET", "v1/repos/prompts/pending/diff"),
+    ("GET", "v1/repos/extend/pending/diff"),
     // 仓级生命周期：三个内容仓共用一套路由，仓名写在路径里而不是 `{repo}` 模板 ——
     // 台账要的是「客户端真会打的这一条」。
     ("POST", "v1/repos/extend/archive"),

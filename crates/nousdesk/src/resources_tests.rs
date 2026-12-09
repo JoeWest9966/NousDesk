@@ -893,3 +893,62 @@ fn 词表写操作问的是模板路径而不是展开后的段名() {
         );
     }
 }
+
+/// 仓片抽屉的勾选与计数：勾选是 `(仓, 单元名)` 的集合，不跨仓串。
+#[test]
+fn 发布勾选按仓隔离_全选只动这一仓() {
+    use crate::resource_write::PublishState;
+    use nous_engine::resource::Repo;
+
+    let mut st = PublishState::default();
+    assert!(st.toggle(Repo::Skills, "code-review"), "第一次点 = 勾上");
+    assert!(st.is_picked(Repo::Skills, "code-review"));
+    // 同名单元在别的仓里是另一条，不跟着亮。
+    assert!(!st.is_picked(Repo::Prompts, "code-review"));
+    assert!(!st.toggle(Repo::Skills, "code-review"), "再点一次 = 取消");
+    assert!(!st.is_picked(Repo::Skills, "code-review"));
+}
+
+/// 行级增删从 `pending/diff` 的两段全文现算（引擎不回 diff，只回 before/after）。
+#[test]
+fn diff_counts_按行算增删_文件状态字母跟_git_一致() {
+    use crate::resource_write::{diff_counts, file_state};
+
+    let before = "a\nb\nc\n";
+    let after = "a\nB\nc\nd\n";
+    let (add, del) = diff_counts(before, after);
+    assert_eq!(del, 1, "b 被换掉 = 一行删");
+    assert_eq!(add, 2, "B 与 d = 两行增");
+
+    // 新增文件 before 为空；删除文件 after 为空；两边都有就是改。
+    assert_eq!(file_state("", "x\n"), "A");
+    assert_eq!(file_state("x\n", ""), "D");
+    assert_eq!(file_state("x\n", "y\n"), "M");
+}
+
+/// 抽屉默认说明跟内核 `POST /v1/{kind}/publish` 那句一致：空着说明不该发一条无题提交。
+#[test]
+fn 默认提交说明跟内核一致() {
+    use crate::resource_write::default_message;
+    use nous_engine::resource::Repo;
+    assert_eq!(default_message(Repo::Skills), "skill: 更新技能仓库");
+    assert_eq!(default_message(Repo::Prompts), "prompt: 更新模板仓库");
+    assert_eq!(default_message(Repo::Extensions), "extend: 更新扩展仓库");
+}
+
+/// 抽屉的写面路径都能在能力表里找到归属（找不到 = 闸门永远灰）。
+#[test]
+fn 仓片抽屉的写面路径有归属() {
+    for (method, path) in [
+        ("POST", "/v1/repos/skills/commit"),
+        ("POST", "/v1/repos/prompts/commit"),
+        ("POST", "/v1/repos/extend/commit"),
+        ("GET", "/v1/repos/skills/pending/diff"),
+        ("GET", "/v1/repos/extend/pending/diff"),
+    ] {
+        assert!(
+            crate::capability::feature_for_path(method, path).is_some(),
+            "{method} {path} 在能力表里没有归属"
+        );
+    }
+}

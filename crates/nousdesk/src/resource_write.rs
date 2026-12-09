@@ -23,7 +23,9 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::StatefulInteractiveElement as _;
 use gpui_kit::*;
-use nous_engine::resource::{NewExtension, NewPrompt, NewSkill, Repo, ResourceFileEntry, SaveFile};
+use nous_engine::resource::{
+    NewExtension, NewPrompt, NewSkill, Repo, RepoPendingUnit, ResourceFileEntry, SaveFile,
+};
 
 use crate::app::{Desktop, NoticeKind};
 use crate::resources::{CatMenu, CatRename, CatScope, Section, Selected};
@@ -98,7 +100,6 @@ pub(crate) enum View {
     Browse,
     New,
     Edit,
-    Publish,
     /// 变体表单：开变体（bind）或改分支（branch）。两个都只有一个输入框，
     /// 但**落的是两个不同端点**，所以用 mode 分而不是拆两个视图。
     Variant,
@@ -180,12 +181,45 @@ pub(crate) fn is_dirty(saved: &str, current: &str) -> bool {
     saved != current
 }
 
-/// 发布面板：三个仓各自的忙碌 / 成功 / 失败。**不合并**成一个总状态。
+/// 发布面板的状态。
+///
+/// 两半，管的事不同（demo `publish-picker` 方案 C 定稿）：
+/// - **仓片抽屉**（`open` / `tab` / `picked` / `unit`）：仓级。列出这个仓待发布的每一处
+///   改动，勾选后一次提交；仓名 / 分支 / 处数都在仓片上。
+/// - **单条发布**（`one` / `message`）：详情右上角「发布」只发当前这一条。
+///
+/// 忙碌 / 成功 / 失败仍按仓各存一份（`busy` / `done` / `err`）—— 三个仓是三件独立的事，
+/// 谁失败只染谁，不并成一个总状态。
 #[derive(Default)]
 pub(crate) struct PublishState {
     pub(crate) busy: [bool; 3],
     pub(crate) done: [bool; 3],
     pub(crate) err: [Option<String>; 3],
+    /// 仓片抽屉开着没有（贴在仓片上方，不是整页）。
+    pub(crate) open: bool,
+    /// 抽屉里当前看哪个仓（默认跟当前段）。
+    pub(crate) tab: Repo,
+    /// 勾选的待发布单元，键是 `(仓, 单元名)`。用 `BTreeSet` 是为了渲染顺序稳定 ——
+    /// `HashSet` 的遍历顺序每次重画都可能变，勾选行会自己跳。
+    pub(crate) picked: std::collections::BTreeSet<(Repo, String)>,
+    /// 详情列正在展开的那条单元（仓 + 名字），`None` = 详情照常画选中条目。
+    pub(crate) unit: Option<(Repo, String)>,
+    /// 单条发布开着没有 + 那个说明输入框（进视图时建，要 `window`）。
+    pub(crate) one: bool,
+    pub(crate) message: Option<Entity<InputState>>,
+    /// 抽屉里那个说明输入框（跟单条的不是同一个：两处各写各的，互不串字）。
+    pub(crate) batch_message: Option<Entity<InputState>>,
+    /// 单元 → 文件改动数（`+a −d`）。按需拉 `pending/diff`，拉到就缓存。
+    pub(crate) unit_diff: std::collections::HashMap<(Repo, String), UnitDiff>,
+}
+
+/// 一条待发布单元的文件级增删。一行一个文件：路径、状态字母（`M` / `A` / `D`）、增、删。
+/// 空 `lines` + `loading` = 还在拉；`err` 有值 = 这一条没拉到（不画 0 行冒充「没改动」）。
+#[derive(Default)]
+pub(crate) struct UnitDiff {
+    pub(crate) lines: Vec<(String, &'static str, usize, usize)>,
+    pub(crate) loading: bool,
+    pub(crate) err: Option<String>,
 }
 
 impl PublishState {
@@ -193,6 +227,27 @@ impl PublishState {
     /// `resources::Section::slot` 里排一次**，这里转一手（评审 E）。
     pub(crate) fn idx(repo: Repo) -> usize {
         crate::resources::Section::slot_of(repo)
+    }
+
+    /// 这个单元勾上了没有。
+    pub(crate) fn is_picked(&self, repo: Repo, name: &str) -> bool {
+        self.picked.contains(&(repo, name.to_string()))
+    }
+
+    /// 勾 / 取消。返回勾完之后的态。
+    pub(crate) fn toggle(&mut self, repo: Repo, name: &str) -> bool {
+        let key = (repo, name.to_string());
+        if self.picked.remove(&key) {
+            false
+        } else {
+            self.picked.insert(key);
+            true
+        }
+    }
+
+    /// 这个仓勾了几条（只数还在清单里的，发布完的单元不该继续算）。
+    pub(crate) fn picked_count(&self, repo: Repo, units: &[RepoPendingUnit]) -> usize {
+        units.iter().filter(|u| self.is_picked(repo, &u.name)).count()
     }
 }
 
@@ -1465,13 +1520,25 @@ impl Desktop {
         cx.notify();
     }
 
+    /// 打开发布入口。**入口只有仓片抽屉**（仓库级清单）—— 这里只把它拉开并停在
+    /// 当前段那个仓上，不跳整页、不清已勾选的。
+    ///
+    /// 以前这里是「整页发布面板」的入口（`PublishState::default()` + `View::Publish`），
+    /// 于是每次点一下都把别处勾好的选择清掉。现在发布是仓片上方那张抽屉
+    /// （`render_publish_drawer`），历史页的「发布这次回滚 ›」也走到这里。
     pub(crate) fn resource_open_publish(&mut self, cx: &mut Context<Self>) {
-        self.resources.publish = PublishState::default();
-        self.resources.view = View::Publish;
+        self.resources.publish.open = true;
+        self.resources.publish.tab = self.resources.section.repo();
+        self.resources.publish.unit = None;
         cx.notify();
     }
 
-    /// 发布**一个**仓。三个仓各走各的，谁失败只染谁。
+    /// 发布**一个**仓（整仓一发）。三个仓各走各的，谁失败只染谁。
+    ///
+    /// 现在只有历史页的回滚横幅还走它（`ext_history_publish`）：「发布这次回滚」
+    /// 要的是把整个仓推出去，不是挑几项。仓片抽屉与详情右上角都改走
+    /// `repo_commit`（只提交点名的路径），见 `resource_publish_selected` /
+    /// `resource_publish_one`。
     pub(crate) fn resource_publish(&mut self, repo: Repo, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(reason) = self.resource_write_gate("POST", &format!("/v1/{}/publish", repo.key())) {
             self.notify(reason, NoticeKind::Error, cx);
@@ -2830,132 +2897,384 @@ fn kv(k: &str, v: &str) -> AnyElement {
         .into_any_element()
 }
 
-/// 发布：三个仓各一个按钮，不做一键全发。
-pub(crate) fn render_publish(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
-    let mut list = div()
-        .flex()
-        .flex_col()
-        .gap(t().d(10.))
-        .p(t().d(22.));
+// ── 发布 ───────────────────────────────────────────────────────────────
 
-    for repo in Repo::all() {
-        let i = PublishState::idx(repo);
-        let busy = desk.resources.publish.busy[i];
-        let done = desk.resources.publish.done[i];
-        let err = desk.resources.publish.err[i].clone();
-        let pending = pending_count(desk, repo);
-        let root = repo_root(desk, repo);
+/// 一个单元的文件级增删是从 `pending/diff` 的全文中算出来的：引擎只给改动前 / 后正文，
+/// 行级 diff 在客户端（同一份 `diff::diff_lines`，编辑器也在用）。
+///
+/// 回包形状与 `pending` 的 `paths[]` 同一口径：`path` 是仓根相对，`before` / `after`
+/// 是全文。新增文件 `before` 为空、删除文件 `after` 为空。
+pub(crate) fn diff_counts(before: &str, after: &str) -> (usize, usize) {
+    let mut add = 0;
+    let mut del = 0;
+    for line in nous_engine::diff::diff_lines(before, after) {
+        match line.kind {
+            nous_engine::diff::DiffKind::Add => add += 1,
+            nous_engine::diff::DiffKind::Del => del += 1,
+            nous_engine::diff::DiffKind::Same => {}
+        }
+    }
+    (add, del)
+}
 
-        list = list.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(t().d(14.))
-                .px(t().d(16.))
-                .py(t().d(13.))
-                .rounded(t().r(9.))
-                .border(t().d(1.))
-                .border_color(rgb(if err.is_some() { t().p.danger } else { t().p.line }))
-                .bg(rgb(if err.is_some() { t().p.danger_soft } else { t().p.panel }))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(t().d(2.))
-                        .flex_1()
-                        .min_w(t().d(0.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(t().d(7.))
-                                .text_size(t().fs(12.5))
-                                .text_color(rgb(text_color()))
-                                .child(repo.label().to_string())
-                                .child(
-                                    div()
-                                        .text_size(t().fs(10.5))
-                                        .text_color(rgb(if pending > 0 {
-                                            t().p.warn
-                                        } else {
-                                            t().p.accent_fg
-                                        }))
-                                        .child(if pending > 0 {
-                                            format!("{pending} 处待发布")
-                                        } else {
-                                            "没有待发布".to_string()
-                                        }),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(t().fs(10.5))
-                                .font_family("JetBrainsMono")
-                                .text_color(rgb(muted()))
-                                .child(root),
-                        )
-                        .when_some(err.clone(), |el, e| {
-                            el.child(
-                                div()
-                                    .pt(t().d(3.))
-                                    .text_size(t().fs(11.))
-                                    .line_height(t().d(16.))
-                                    .text_color(rgb(t().p.danger_fg))
-                                    .child(e),
-                            )
-                        }),
-                )
-                .child(
-                    btn(
-                        &format!("res-pub-{}", repo.key()),
-                        if done {
-                            "已发布"
-                        } else if busy {
-                            "发布中…"
-                        } else {
-                            "发布"
-                        },
-                        !done,
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.resource_publish(repo, window, cx);
-                    })),
-                ),
-        );
+/// 文件状态字母：盘上没有 = 新增（A），HEAD 里没有 = 新增（A），两边都有 = 改（M），
+/// 后正文为空 = 删（D）。跟 `git status --porcelain` 的读法一致，不自己另编一套。
+pub(crate) fn file_state(before: &str, after: &str) -> &'static str {
+    if after.is_empty() {
+        "D"
+    } else if before.is_empty() {
+        "A"
+    } else {
+        "M"
+    }
+}
+
+/// 一个仓的默认提交说明。与内核 `POST /v1/{kind}/publish` 里那句一致 ——
+/// 抽屉的说明框空着时就用它，不让「空说明」变成一条无题的提交。
+pub(crate) fn default_message(repo: Repo) -> &'static str {
+    match repo {
+        Repo::Skills => "skill: 更新技能仓库",
+        Repo::Prompts => "prompt: 更新模板仓库",
+        Repo::Extensions => "extend: 更新扩展仓库",
+    }
+}
+
+/// 这个仓的待发布单元（仓片抽屉的清单）。仓片探针与抽屉读的是同一份缓存。
+pub(crate) fn repo_units(desk: &Desktop, repo: Repo) -> Vec<RepoPendingUnit> {
+    let idx = crate::resources::Section::slot_of(repo);
+    desk.resources.probe[idx]
+        .pending
+        .as_ref()
+        .map(|p| p.units.clone())
+        .unwrap_or_default()
+}
+
+impl Desktop {
+    /// 打开 / 收起仓片抽屉。打开时默认看当前段那个仓，并把那个仓的待发布清单拉一次。
+    pub(crate) fn resource_publish_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !open {
+            self.resources.publish.open = false;
+            self.resources.publish.unit = None;
+            cx.notify();
+            return;
+        }
+        self.resources.publish.open = true;
+        self.resources.publish.tab = self.resources.section.repo();
+        self.resources.publish.unit = None;
+        if self.resources.publish.batch_message.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("提交说明（可空）"));
+            // 抽屉那层永远是展开的（没有「盖住正文」这回事），所以只订阅改字重画，
+            // 不给它绑回车 —— 回车在这里没有可确认的东西。
+            let sub = cx.subscribe_in(&input, window, |_, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
+            self.resources.write_subs.push(sub);
+            self.resources.publish.batch_message = Some(input);
+        }
+        self.ensure_repo_probe(false, cx);
+        cx.notify();
     }
 
-    list = list.child(
-        div()
-            .px(t().d(12.))
-            .py(t().d(9.))
-            .rounded(t().r(6.))
-            .bg(rgb(t().p.panel_alt))
-            .text_size(t().fs(11.))
-            .line_height(t().d(17.))
-            .text_color(rgb(muted()))
-            .child("为什么不做「一键全发」：三个仓是三件独立的事。谁失败只染谁 —— 一键发会把别人卡住的仓拖成整片红。"),
-    );
+    /// 抽屉里换仓：清单是各仓自己的探针缓存，换过去没拉过就拉一次。
+    pub(crate) fn resource_publish_tab(&mut self, repo: Repo, cx: &mut Context<Self>) {
+        self.resources.publish.tab = repo;
+        self.resources.publish.unit = None;
+        // 抽屉里的仓可能不是当前段那个：探针按槽位存，先把段切过去再拉，
+        // 不然拉的是段的仓、看的是抽屉的仓（两份真相）。
+        if self.resources.section != crate::resources::Section::from_repo(repo) {
+            self.resource_section(crate::resources::Section::from_repo(repo), cx);
+        }
+        self.ensure_repo_probe(false, cx);
+        cx.notify();
+    }
 
-    div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .h_full()
-        .min_w(t().d(0.))
-        .bg(rgb(t().p.panel))
-        .child(page_head(
-            "发布",
-            "三个仓各走各的，不做一键全发。发布 = 内容闸 + 重扫 index.json + commit + push，一步。",
-        ))
-        .child(
-            div()
-                .id("res-publish")
-                .flex_1()
-                .min_h(t().d(0.))
-                .overflow_y_scroll()
-                .child(list),
-        )
-        .into_any_element()
+    /// 勾 / 取消一个待发布单元。
+    pub(crate) fn resource_publish_toggle(&mut self, repo: Repo, name: &str, cx: &mut Context<Self>) {
+        self.resources.publish.toggle(repo, name);
+        cx.notify();
+    }
+
+    /// 全选 / 全不选这一仓（只动还在清单里的）。
+    pub(crate) fn resource_publish_toggle_all(&mut self, repo: Repo, cx: &mut Context<Self>) {
+        let units = repo_units(self, repo);
+        let all_picked = units.iter().all(|u| self.resources.publish.is_picked(repo, &u.name));
+        for u in &units {
+            let picked = self.resources.publish.is_picked(repo, &u.name);
+            if all_picked == picked {
+                self.resources.publish.toggle(repo, &u.name);
+            }
+        }
+        cx.notify();
+    }
+
+    /// 在详情列展开一条单元（文件级增删按需拉一次 `pending/diff`）。
+    pub(crate) fn resource_publish_unit(&mut self, repo: Repo, name: String, cx: &mut Context<Self>) {
+        let key = (repo, name.clone());
+        let already = self.resources.publish.unit.as_ref() == Some(&key);
+        self.resources.publish.unit = if already { None } else { Some(key.clone()) };
+        cx.notify();
+        if already || self.resources.publish.unit_diff.contains_key(&key) {
+            return;
+        }
+        let Some(engine) = self.engine.clone() else { return };
+        let paths = repo_units(self, repo)
+            .into_iter()
+            .find(|u| u.name == name)
+            .map(|u| u.paths)
+            .unwrap_or_default();
+        self.resources.publish.unit_diff.insert(
+            key.clone(),
+            UnitDiff { lines: Vec::new(), loading: true, err: None },
+        );
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let repo_key = repo.repo_key().to_string();
+            let res = handle
+                .spawn(async move {
+                    let mut out = Vec::new();
+                    for path in paths {
+                        let v = engine.pending_diff(&repo_key, &path).await?;
+                        let before = v.get("before").and_then(|x| x.as_str()).unwrap_or_default();
+                        let after = v.get("after").and_then(|x| x.as_str()).unwrap_or_default();
+                        let (a, d) = diff_counts(before, after);
+                        out.push((path, a, d, file_state(before, after)));
+                    }
+                    Ok::<_, nous_engine::EngineError>(out)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // 发布已经清掉了这一条（缓存里没有了）：旧回话别再插回去。
+                if this.resources.publish.unit_diff.get(&key).is_none() {
+                    return;
+                }
+                let lines = match res {
+                    Ok(Ok(rows)) => rows.into_iter().map(|(p, a, d, st)| (p, st, a, d)).collect(),
+                    _ => Vec::new(),
+                };
+                this.resources.publish.unit_diff.insert(
+                    key,
+                    UnitDiff {
+                        lines,
+                        loading: false,
+                        err: match res {
+                            Ok(Err(e)) => Some(format!("{e}")),
+                            Err(e) => Some(format!("任务挂了：{e}")),
+                            _ => None,
+                        },
+                    },
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 单条发布：只提交这一条的路径（`POST /v1/repos/{repo}/commit`，与抽屉同一条端点）。
+    ///
+    /// **不走 `POST /v1/{kind}/publish`**：那个端点把仓里所有 dirty 路径一起提交，
+    /// 「只发这一条」就成了一句空话。`publish` 仍是整仓一发（历史页的回滚横幅走它）。
+    pub(crate) fn resource_publish_one(
+        &mut self,
+        repo: Repo,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(reason) =
+            self.resource_write_gate("POST", &format!("/v1/repos/{}/commit", repo.repo_key()))
+        {
+            self.notify(reason, NoticeKind::Error, cx);
+            return;
+        }
+        let Some(engine) = self.engine.clone() else {
+            self.notify("还没连上引擎", NoticeKind::Error, cx);
+            return;
+        };
+        let unit = repo_units(self, repo).into_iter().find(|u| u.name == name);
+        let Some(unit) = unit else {
+            self.notify(format!("{name} 没有待发布的改动"), NoticeKind::Info, cx);
+            return;
+        };
+        if unit.paths.is_empty() {
+            self.notify(format!("{name} 只有「已提交没推」，这里没有可提交的文件"), NoticeKind::Info, cx);
+            return;
+        }
+        let message = self
+            .resources
+            .publish
+            .message
+            .as_ref()
+            .map(|i| i.read(cx).value().trim().to_string())
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| default_message(repo).to_string());
+        let request_id = format!(
+            "desk-{}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos(),
+            std::process::id()
+        );
+        let paths = unit.paths.clone();
+        let i = PublishState::idx(repo);
+        self.resources.publish.busy[i] = true;
+        self.resources.publish.err[i] = None;
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let repo_key = repo.repo_key().to_string();
+            let sent = paths.clone();
+            let res = handle
+                .spawn(async move { engine.repo_commit(&repo_key, &sent, &message, &request_id).await })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.resources.publish.busy[i] = false;
+                match res {
+                    Ok(Ok(_)) => {
+                        this.resources.publish.one = false;
+                        this.resources.publish.picked.remove(&(repo, name.clone()));
+                        this.resources.publish.unit_diff.remove(&(repo, name.clone()));
+                        if let Some(input) = this.resources.publish.message.clone() {
+                            input.update(cx, |st, cx| st.set_value("", window, cx));
+                        }
+                        this.notify(format!("{name}：已提交并推送"), NoticeKind::Info, cx);
+                        this.load_resources(true, cx);
+                    }
+                    Ok(Err(e)) => this.resources.publish.err[i] = Some(format!("{e}")),
+                    Err(e) => this.resources.publish.err[i] = Some(format!("任务挂了：{e}")),
+                }
+                let _ = window;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 右上角「发布」：只发当前选中这一条。开那一层小表单（输入框第一次用时建）。
+    pub(crate) fn resource_publish_one_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.resources.publish.message.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("提交说明（可空）"));
+            let sub = cx.subscribe_in(&input, window, |_, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
+            self.resources.write_subs.push(sub);
+            self.resources.publish.message = Some(input);
+        }
+        self.resources.publish.one = true;
+        cx.notify();
+    }
+
+    /// 关掉右上角那一层（不动已勾选的、也不清说明）。
+    pub(crate) fn resource_publish_one_close(&mut self, cx: &mut Context<Self>) {
+        self.resources.publish.one = false;
+        cx.notify();
+    }
+
+    /// 发布**一个**仓里勾选的那几条（仓片抽屉）。
+    ///
+    /// 走 `POST /v1/repos/{repo}/commit` 而不是 `POST /v1/{kind}/publish`：后者把仓里所有
+    /// dirty 路径一起提交，勾选就成了摆设。没勾的改动留在工作区，下次再发。
+    pub(crate) fn resource_publish_selected(
+        &mut self,
+        repo: Repo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(reason) = self.resource_write_gate("POST", &format!("/v1/repos/{}/commit", repo.repo_key())) {
+            self.notify(reason, NoticeKind::Error, cx);
+            return;
+        }
+        let Some(engine) = self.engine.clone() else {
+            self.notify("还没连上引擎", NoticeKind::Error, cx);
+            return;
+        };
+        let units = repo_units(self, repo);
+        let picked: Vec<RepoPendingUnit> = units
+            .into_iter()
+            .filter(|u| self.resources.publish.is_picked(repo, &u.name))
+            .collect();
+        if picked.is_empty() {
+            return;
+        }
+        let mut paths: Vec<String> = Vec::new();
+        for u in &picked {
+            for p in &u.paths {
+                if !paths.contains(p) {
+                    paths.push(p.clone());
+                }
+            }
+        }
+        if paths.is_empty() {
+            self.notify("勾的这几条只有「已提交没推」，没有要提交的文件", NoticeKind::Info, cx);
+            return;
+        }
+        let message = self
+            .resources
+            .publish
+            .batch_message
+            .as_ref()
+            .map(|i| i.read(cx).value().trim().to_string())
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| default_message(repo).to_string());
+        let request_id = format!(
+            "desk-{}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos(),
+            std::process::id()
+        );
+        let i = PublishState::idx(repo);
+        self.resources.publish.busy[i] = true;
+        self.resources.publish.err[i] = None;
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let repo_key = repo.repo_key().to_string();
+            let sent = paths.clone();
+            let res = handle
+                .spawn(async move { engine.repo_commit(&repo_key, &sent, &message, &request_id).await })
+                .await;
+
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.resources.publish.busy[i] = false;
+                match res {
+                    Ok(Ok(v)) => {
+                        let pushed = v.get("pushed").map(|p| !p.is_null()).unwrap_or(false);
+                        for u in &picked {
+                            this.resources.publish.picked.remove(&(repo, u.name.clone()));
+                            this.resources.publish.unit_diff.remove(&(repo, u.name.clone()));
+                        }
+                        this.resources.publish.unit = None;
+                        if let Some(input) = this.resources.publish.batch_message.clone() {
+                            input.update(cx, |st, cx| st.set_value("", window, cx));
+                        }
+                        this.notify(
+                            if pushed {
+                                format!("{}仓：已提交并推送", repo.label())
+                            } else {
+                                format!("{}仓：已提交，远端没推上去", repo.label())
+                            },
+                            NoticeKind::Info,
+                            cx,
+                        );
+                        this.load_resources(true, cx);
+                    }
+                    Ok(Err(e)) => this.resources.publish.err[i] = Some(format!("{e}")),
+                    Err(e) => this.resources.publish.err[i] = Some(format!("任务挂了：{e}")),
+                }
+                let _ = window;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 }
 
 /// 确认层：不可逆的动作多走一步才够得到。
@@ -3056,6 +3375,585 @@ pub(crate) fn render_confirm(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyEl
         .into_any_element()
 }
 
+// ── 仓片抽屉（仓库级）──────────────────────────────────────────────────
+
+/// 底部仓片上方那张抽屉：这个仓待发布的每一处改动，勾选后一次提交。
+///
+/// 与详情右上角「发布」不是同一个东西（demo `publish-picker` 方案 C 定稿）：
+/// 这里管一整个仓（页签换仓、多选、一次一条提交），那里只管当前这一条。
+/// 长得也不一样：抽屉是清单 + 底部动作条，单条那层是一张小表单。
+pub(crate) fn render_publish_drawer(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let st = &desk.resources.publish;
+    if !st.open {
+        return div().into_any_element();
+    }
+    let repo = st.tab;
+    let units = repo_units(desk, repo);
+    let idx = PublishState::idx(repo);
+    let busy = st.busy[idx];
+    let err = st.err[idx].clone();
+    let picked = st.picked_count(repo, &units);
+    let probe = &desk.resources.probe[idx];
+
+    // 头一行：仓名 + 分支 + 处数。仓名照仓片的写法（「Nous-Library / Skill」）。
+    let status = probe.status.as_ref();
+    let short_repo = match repo {
+        Repo::Skills => "Skill",
+        Repo::Prompts => "Prompt",
+        Repo::Extensions => "Extension",
+    };
+    let branch = status
+        .and_then(|s| s.branch.clone())
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(|| "—".into());
+
+    let mut head = div()
+        .flex()
+        .items_center()
+        .gap(t().d(8.))
+        .px(t().d(11.))
+        .pt(t().d(10.))
+        .pb(t().d(8.))
+        .border_b(t().d(1.))
+        .border_color(rgb(t().p.line_soft))
+        .child(
+            Icon::empty()
+                .data(crate::resources::GH_MARK)
+                .with_size(Size::Size(t().d(14.)))
+                .text_color(rgb(t().p.text_2)),
+        )
+        .child(
+            div()
+                .text_size(t().fs(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(text_color()))
+                .child("发布改动"),
+        )
+        .child(
+            div()
+                .font_family("JetBrainsMono")
+                .text_size(t().fs(10.))
+                .text_color(rgb(muted()))
+                .child(format!("{branch} · {} 处", units.len())),
+        )
+        .child(div().flex_1())
+        .child(
+            div()
+                .id("res-pub-close")
+                .cursor_pointer()
+                .px(t().d(4.))
+                .rounded(t().r(4.))
+                .text_size(t().fs(13.))
+                .text_color(rgb(muted()))
+                .hover(|el| el.bg(rgb(t().p.hover)).text_color(rgb(text_color())))
+                .child("×")
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.resource_publish_open(false, window, cx);
+                })),
+        );
+    head = head.child(div()).flex_shrink_0();
+
+    // 页签：三个仓各一个，带处数。右边先放「在浏览器打开」（有 remote 才画，
+    // 跟仓片那个 ↗ 同一口径），再放「全选这一仓」（只在有单元时出现）。
+    let mut tabs = div()
+        .flex()
+        .items_center()
+        .gap(t().d(2.))
+        .px(t().d(7.))
+        .py(t().d(6.))
+        .border_b(t().d(1.))
+        .border_color(rgb(t().p.line_soft));
+    for r in Repo::all() {
+        let i = PublishState::idx(r);
+        let n = desk.resources.probe[i]
+            .pending
+            .as_ref()
+            .map(|p| pending_unit_count(r, &p.units))
+            .unwrap_or(0);
+        let on = r == repo;
+        tabs = tabs.child(
+            div()
+                .id(ElementId::Name(format!("res-pub-tab-{}", r.repo_key()).into()))
+                .flex()
+                .items_center()
+                .gap(t().d(4.))
+                .px(t().d(7.))
+                .py(t().d(3.))
+                .rounded(t().r(5.))
+                .cursor_pointer()
+                .text_size(t().fs(11.))
+                .text_color(rgb(if on { t().p.accent_fg } else { t().p.text_2 }))
+                .when(on, |el| el.bg(rgb(t().p.accent_soft)))
+                .hover(|el| el.bg(rgb(if on { t().p.accent_soft } else { t().p.hover })))
+                .child(r.label().to_string())
+                .child(
+                    div()
+                        .text_size(t().fs(9.))
+                        .text_color(rgb(if n > 0 { t().p.warn } else { muted() }))
+                        .child(format!("{n}")),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.resource_publish_tab(r, cx);
+                })),
+        );
+    }
+    let remote = status.and_then(|s| s.remote.clone()).filter(|r| !r.is_empty());
+    tabs = tabs.child(div().flex_1());
+    if let Some(remote) = remote {
+        let tip = remote.clone();
+        tabs = tabs.child(
+            div()
+                .id("res-pub-remote")
+                .cursor_pointer()
+                .px(t().d(5.))
+                .rounded(t().r(4.))
+                .text_size(t().fs(10.))
+                .text_color(rgb(muted()))
+                .hover(|el| el.bg(rgb(t().p.hover)).text_color(rgb(text_color())))
+                .child("在浏览器打开 ↗")
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.open_repo_remote(remote.clone(), cx);
+                })),
+        );
+    }
+    if !units.is_empty() {
+        tabs = tabs.child(
+            div()
+                .id("res-pub-all")
+                .cursor_pointer()
+                .px(t().d(5.))
+                .rounded(t().r(4.))
+                .text_size(t().fs(10.))
+                .text_color(rgb(muted()))
+                .hover(|el| el.bg(rgb(t().p.hover)).text_color(rgb(text_color())))
+                .child(if picked == units.len() { "全不选" } else { "全选这一仓" })
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.resource_publish_toggle_all(repo, cx);
+                })),
+        );
+    }
+
+    // 清单：一行一条单元，行首方框 + 名字 + 类别 + `+a −d`。
+    let mut list = div()
+        .id("res-pub-units")
+        .flex()
+        .flex_col()
+        .overflow_y_scroll()
+        .min_h(t().d(44.))
+        .max_h(t().d(240.))
+        .px(t().d(5.))
+        .py(t().d(3.));
+    if units.is_empty() {
+        // 三态各说各的：在等（说清在等什么）/ 空 / 拉失败了（原样错误，不翻译）。
+        let phase = if probe.failed {
+            crate::states::Phase::failed("仓状态拉不到 —— 检查引擎连接后重试")
+        } else if probe.loading || probe.pending.is_none() {
+            crate::states::Phase::loading("正在读这个仓的待发布清单")
+        } else {
+            crate::states::Phase::empty("这个仓没有待发布的改动", None::<String>)
+        };
+        list = list.child(crate::states::inline(phase));
+    }
+    for u in &units {
+        let name = u.name.clone();
+        let on = st.is_picked(repo, &u.name);
+        let open = st.unit.as_ref().is_some_and(|(r, n)| *r == repo && *n == u.name);
+        let diff = st.unit_diff.get(&(repo, u.name.clone()));
+        let (add, del): (usize, usize) = diff
+            .map(|d| {
+                (
+                    d.lines.iter().map(|(_, _, a, _)| a).sum(),
+                    d.lines.iter().map(|(_, _, _, d)| d).sum(),
+                )
+            })
+            .unwrap_or((0, 0));
+        let cat = u
+            .paths
+            .first()
+            .and_then(|p| p.rsplit_once('/').map(|(c, _)| c.to_string()))
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(|| "未分类".into());
+        if open {
+            let mut rows = div().flex().flex_col().pl(t().d(20.)).pb(t().d(4.));
+            match diff {
+                Some(d) if d.loading => rows = rows.child(
+                    div().text_size(t().fs(10.)).text_color(rgb(muted())).child("在读文件…"),
+                ),
+                Some(d) if d.err.is_some() => rows = rows.child(
+                    div()
+                        .text_size(t().fs(10.))
+                        .text_color(rgb(t().p.danger_fg))
+                        .child(d.err.clone().unwrap_or_default()),
+                ),
+                Some(d) => {
+                    for (path, st, a, del) in &d.lines {
+                        rows = rows.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(t().d(6.))
+                                .py(t().d(2.))
+                                .font_family("JetBrainsMono")
+                                .text_size(t().fs(9.5))
+                                .text_color(rgb(t().p.text_2))
+                                .child(
+                                    div()
+                                        .w(t().d(9.))
+                                        .text_color(rgb(match *st {
+                                            "A" => t().p.accent_fg,
+                                            "D" => t().p.danger,
+                                            _ => t().p.warn,
+                                        }))
+                                        .child(st.to_string()),
+                                )
+                                .child(div().flex_1().min_w(t().d(0.)).truncate().child(path.clone()))
+                                .child(div().text_color(rgb(t().p.accent_fg)).child(format!("+{a}")))
+                                .child(div().text_color(rgb(t().p.danger)).child(format!("−{del}"))),
+                        );
+                    }
+                }
+                None => {}
+            }
+            list = list.child(rows);
+        }
+        let click_name = name.clone();
+        list = list.child(
+            div()
+                .id(ElementId::Name(format!("res-pub-unit-{}-{name}", repo.repo_key()).into()))
+                .flex()
+                .items_center()
+                .gap(t().d(7.))
+                .px(t().d(6.))
+                .py(t().d(6.))
+                .rounded(t().r(5.))
+                .cursor_pointer()
+                .when(open, |el| el.bg(rgb(t().p.accent_soft)))
+                .hover(|el| el.bg(rgb(if open { t().p.accent_soft } else { t().p.hover })))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.resource_publish_unit(repo, click_name.clone(), cx);
+                }))
+                .child(crate::ext_batch::box_mark(
+                    if on { crate::ext_batch::Tri::All } else { crate::ext_batch::Tri::None },
+                    false,
+                ))
+                // 方框只管勾选，点它不该顺手展开详情（一行两种语义最容易误点，
+                // 同 `ext_batch::row` 的读法）。
+                .on_click(cx.listener({
+                    let n = name.clone();
+                    move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.resource_publish_toggle(repo, &n, cx);
+                    }
+                }))
+                .child(
+                    div()
+                        .min_w(t().d(0.))
+                        .truncate()
+                        .text_size(t().fs(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(text_color()))
+                        .child(name.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(t().d(110.))
+                        .truncate()
+                        .text_size(t().fs(10.))
+                        .text_color(rgb(muted()))
+                        .child(cat),
+                )
+                .child(div().flex_1())
+                // 增删是 `pending/diff` 现算的：没拉过就不画 0/0（那会像是「没改动」），
+                // 画一条「点开就有」。拉过才给数字。
+                .when(diff.is_some(), |el| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .font_family("JetBrainsMono")
+                            .text_size(t().fs(9.5))
+                            .text_color(rgb(t().p.accent_fg))
+                            .child(format!("+{add}")),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family("JetBrainsMono")
+                            .text_size(t().fs(9.5))
+                            .text_color(rgb(t().p.danger))
+                            .child(format!("−{del}")),
+                    )
+                })
+                .when(diff.is_none(), |el| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .text_size(t().fs(9.5))
+                            .text_color(rgb(muted()))
+                            .child(if u.ahead_commits > 0 {
+                                format!("{} 条已提交没推", u.ahead_commits)
+                            } else {
+                                "点开看文件".to_string()
+                            }),
+                    )
+                }),
+        );
+    }
+
+    // 底部：说明 + 提醒 + 按钮。
+    let rest = units.len().saturating_sub(picked);
+    let msg = st.batch_message.clone();
+    let mut foot = div()
+        .flex()
+        .flex_col()
+        .gap(t().d(6.))
+        .px(t().d(7.))
+        .py(t().d(8.))
+        .border_t(t().d(1.))
+        .border_color(rgb(t().p.line_soft));
+    foot = foot.child(
+        div()
+            .flex()
+            .items_center()
+            .gap(t().d(6.))
+            .child(
+                div()
+                    .text_size(t().fs(10.5))
+                    .text_color(rgb(t().p.text_2))
+                    .child(format!("已选 {picked} 项")),
+            )
+            .child(div().flex_1())
+            .when(picked > 0 && rest > 0, |el| {
+                el.child(
+                    div()
+                        .text_size(t().fs(10.))
+                        .text_color(rgb(t().p.warn))
+                        .child(format!("没勾的 {rest} 项留在工作区")),
+                )
+            }),
+    );
+    if let Some(msg) = msg {
+        foot = foot.child(
+            div()
+                .border(t().d(1.))
+                .border_color(rgb(t().p.line))
+                .rounded(t().r(6.))
+                .child(Input::new(&msg).appearance(true)),
+        );
+    }
+    if let Some(e) = err {
+        foot = foot.child(
+            div()
+                .text_size(t().fs(10.5))
+                .text_color(rgb(t().p.danger_fg))
+                .child(e),
+        );
+    }
+    foot = foot.child(
+        div()
+            .flex()
+            .items_center()
+            .gap(t().d(6.))
+            .child(div().flex_1())
+            .child(
+                btn("res-pub-cancel", "取消", false).on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.resource_publish_open(false, window, cx);
+                    },
+                )),
+            )
+            .child({
+                let b = btn(
+                    "res-pub-go",
+                    &if busy {
+                        "发布中…".to_string()
+                    } else if picked > 0 {
+                        format!("发布 {picked} 项")
+                    } else {
+                        "发布".to_string()
+                    },
+                    picked > 0 && !busy,
+                );
+                if picked > 0 && !busy {
+                    b.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.resource_publish_selected(repo, window, cx);
+                    }))
+                } else {
+                    b
+                }
+            }),
+    );
+
+    div()
+        .id("res-pub-drawer")
+        .absolute()
+        .left(t().d(6.))
+        .right(t().d(6.))
+        .bottom(t().d(80.))
+        .flex()
+        .flex_col()
+        .max_h(t().d(460.))
+        .rounded(t().r(9.))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .bg(rgb(t().p.panel))
+        .shadow_lg()
+        .child(head)
+        .child(tabs)
+        .child(list)
+        .child(foot)
+        .into_any_element()
+}
+
+// ── 单条发布（详情右上角「发布」）──────────────────────────────────────
+
+/// 只发当前选中这一条的小表单：这一条的文件清单 + 说明 + 取消 / 发布。
+///
+/// 与仓片抽屉刻意不同形：抽屉是仓库的清单（多选、页签、一条提交），这里是一次一个
+/// 条目的小表单。两个按钮管的事不一样，长得一样反而让人以为它们等价。
+pub(crate) fn render_publish_one(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let Some(sel) = desk.resources.selected.as_ref() else {
+        return div().into_any_element();
+    };
+    let kind = sel.kind_of();
+    let repo = kind.repo();
+    let name = sel.name_of().to_string();
+    let unit = repo_units(desk, repo).into_iter().find(|u| u.name == name);
+    let diff = desk
+        .resources
+        .publish
+        .unit_diff
+        .get(&(repo, name.clone()));
+
+    let mut card = div()
+        .id("res-pub-one")
+        .flex()
+        .flex_col()
+        .gap(t().d(8.))
+        .p(t().d(10.))
+        .rounded(t().r(9.))
+        .border(t().d(1.))
+        .border_color(rgb(t().p.line))
+        .bg(rgb(t().p.panel_alt))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(t().d(6.))
+                .text_size(t().fs(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(text_color()))
+                .child(format!("发布 {name}"))
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .id("res-pub-one-x")
+                        .cursor_pointer()
+                        .px(t().d(4.))
+                        .rounded(t().r(4.))
+                        .text_size(t().fs(12.))
+                        .text_color(rgb(muted()))
+                        .hover(|el| el.bg(rgb(t().p.hover)).text_color(rgb(text_color())))
+                        .child("×")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.resource_publish_one_close(cx);
+                        })),
+                ),
+        );
+
+    // 文件清单：有拉到就逐行画，没拉到就说「还没拉」，不画 0 行冒充空改动。
+    card = card.child(
+        div()
+            .flex()
+            .flex_col()
+            .rounded(t().r(7.))
+            .border(t().d(1.))
+            .border_color(rgb(t().p.line_soft))
+            .bg(rgb(t().p.panel))
+            .when_some(diff, |el, d| {
+                let mut rows = el;
+                for (path, st, a, del) in &d.lines {
+                    rows = rows.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(t().d(7.))
+                            .px(t().d(8.))
+                            .py(t().d(5.))
+                            .border_b(t().d(1.))
+                            .border_color(rgb(t().p.line_soft))
+                            .font_family("JetBrainsMono")
+                            .text_size(t().fs(10.5))
+                            .text_color(rgb(t().p.text_2))
+                            .child(
+                                div()
+                                    .w(t().d(10.))
+                                    .text_color(rgb(match *st {
+                                        "A" => t().p.accent_fg,
+                                        "D" => t().p.danger,
+                                        _ => t().p.warn,
+                                    }))
+                                    .child(st.to_string()),
+                            )
+                            .child(div().flex_1().min_w(t().d(0.)).truncate().child(path.clone()))
+                            .child(div().text_color(rgb(t().p.accent_fg)).child(format!("+{a}")))
+                            .child(div().text_color(rgb(t().p.danger)).child(format!("−{del}"))),
+                    );
+                }
+                rows
+            })
+            .when(diff.is_none(), |el| {
+                el.child(
+                    div()
+                        .px(t().d(8.))
+                        .py(t().d(7.))
+                        .text_size(t().fs(10.5))
+                        .text_color(rgb(muted()))
+                        .child("文件级增删还没拉到 —— 打开仓片抽屉看这一条的清单"),
+                )
+            }),
+    );
+
+    if let Some(msg) = desk.resources.publish.message.clone() {
+        card = card.child(
+            div()
+                .border(t().d(1.))
+                .border_color(rgb(t().p.line))
+                .rounded(t().r(6.))
+                .child(Input::new(&msg).appearance(true)),
+        );
+    }
+
+    card = card.child(
+        div()
+            .flex()
+            .items_center()
+            .gap(t().d(6.))
+            .child(
+                div()
+                    .text_size(t().fs(10.))
+                    .text_color(rgb(muted()))
+                    .child("只发这一条，别处不动"),
+            )
+            .child(div().flex_1())
+            .child(ghost_btn("res-pub-one-cancel", "取消").on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| this.resource_publish_one_close(cx),
+            )))
+            .child({
+                let b = btn("res-pub-one-go", "发布", unit.is_some());
+                if unit.is_some() {
+                    b.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.resource_publish_one(repo, name.clone(), window, cx);
+                    }))
+                } else {
+                    b
+                }
+            }),
+    );
+
+    card.into_any_element()
+}
+
 // ── 小工具 ─────────────────────────────────────────────────────────────
 
 /// 仓的根目录：落盘预览和状态栏都要写全路径，只写相对路径等于让人猜。
@@ -3080,34 +3978,6 @@ pub(crate) fn repo_root(desk: &Desktop, repo: Repo) -> String {
             .and_then(|v| v.as_str())
             .map(str::to_owned)
             .unwrap_or_else(|| "…".into()),
-    }
-}
-
-/// 这个仓有几处待发布。技能 / 提示词按 `tracked==false` 数，扩展按仓库 drift。
-///
-/// `tracked` 是**三态**：`None` = 引擎不查 git（Nous#71 起技能恒 `null`），
-/// 那不是「未提交」，不能计数 —— 否则整库都成了待发布。
-fn pending_count(desk: &Desktop, repo: Repo) -> usize {
-    let r = &desk.resources;
-    match repo {
-        Repo::Skills => r
-            .skills
-            .as_ref()
-            .map(|s| s.skills.iter().filter(|x| x.tracked == Some(false)).count())
-            .unwrap_or(0),
-        Repo::Prompts => r
-            .prompts
-            .as_ref()
-            .map(|p| p.prompts.iter().filter(|x| x.tracked == Some(false)).count())
-            .unwrap_or(0),
-        Repo::Extensions => r
-            .exts
-            .as_ref()
-            .and_then(|e| e.repo.as_ref())
-            .and_then(|v| v.get("drift"))
-            .and_then(|v| v.as_bool())
-            .map(usize::from)
-            .unwrap_or(0),
     }
 }
 
