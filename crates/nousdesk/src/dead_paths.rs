@@ -754,6 +754,26 @@ mod source_literal_audit {
         Some(normalized)
     }
 
+    /// 模板是否在任一张表里：`{repo}` 这种占位要按段比（`v1/repos/{repo}/categories`
+    /// 与 `v1/repos/skills/categories` 是同一件事的两种写法）。
+    fn template_is_known(
+        template: &str,
+        fixture_paths: &[String],
+        dead_paths: &[String],
+        client_paths: &[String],
+    ) -> bool {
+        let segs: Vec<&str> = template.split('/').collect();
+        fixture_paths
+            .iter()
+            .chain(dead_paths.iter())
+            .chain(client_paths.iter())
+            .any(|other| {
+                let other: Vec<&str> = other.split('/').collect();
+                other.len() == segs.len()
+                    && other.iter().zip(segs.iter()).all(|(a, b)| a == b || a.starts_with('{') || b.starts_with('{'))
+            })
+    }
+
     /// 极小 Rust 词法器：只负责把注释和字符串分开。字符串里的 `\"` / `\\`
     /// 正确跳过，原始字符串 `r#"..."#` 也认，char 字面量里的引号不误判。
     fn literals(line: &str) -> Vec<(usize, String)> {
@@ -966,14 +986,19 @@ mod source_literal_audit {
                                 // 按段替换仓名（`v1/repos/<repo>/…` 的仓名是第 3 段）。
                                 let segs: Vec<&str> = expanded.split('/').collect();
                                 if segs.len() > 3 && segs[0] == "v1" && segs[1] == "repos" {
-                                    ["presets", "skills", "prompts", "extend"].iter().any(|repo| {
-                                        let mut alt = segs.clone();
-                                        alt[2] = repo;
-                                        let alt = alt.join("/");
-                                        fixture_paths.contains(&alt)
-                                            || dead_paths.contains(&alt)
-                                            || client_paths.contains(&alt)
-                                    })
+                                    // 账本/夹具里两种写法都有：模板 `{repo}` 和具体仓名。
+                                    let mut template = segs.clone();
+                                    template[2] = "{repo}";
+                                    let template = template.join("/");
+                                    template_is_known(&template, &fixture_paths, &dead_paths, &client_paths)
+                                        || ["presets", "skills", "prompts", "extend"].iter().any(|repo| {
+                                            let mut alt = segs.clone();
+                                            alt[2] = repo;
+                                            let alt = alt.join("/");
+                                            fixture_paths.contains(&alt)
+                                                || dead_paths.contains(&alt)
+                                                || client_paths.contains(&alt)
+                                        })
                                 } else {
                                     false
                                 }
