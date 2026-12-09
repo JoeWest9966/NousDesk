@@ -1,36 +1,37 @@
-//! 头像：图层叠成一张图 + 按 `(包, seed, 模式, 尺寸)` 缓存。
+//! 头像：图层叠成一张图 + 按 `(包, 挑中的那组图层, 尺寸)` 缓存。
 //!
 //! 数据从哪儿来：元素库 `imagery` 组下的包（`media/<包>/<层>/[<配色>/]<0000>.png`），
 //! 经引擎的两条只读端点（`nous_engine::media`）。挑图是**纯公式**（`pick_all`），
 //! 所以同一个 `(包, seed, 模式)` 在任何一端、任何一次重画都得到同一张脸。
 //!
-//! 这一层只做三件事，不碰 GPUI 之外的东西：
+//! 这一层只做三件事：
 //!
-//! - **取**：清单（层表 / 形状数）与每层字节，走 `MediaClient`；每层字节按
-//!   `(包, 层, 配色, 图名)` 缓存，一张图只用下载一次。
-//! - **叠**：把各层 RGBA 按数组顺序 `over` 到一张画布上（先画的在下）。
-//! - **缩**：合成够大的一次（`SIZE` 见 [`SOURCE_SIDE`]），显示时按需缩到 28 / 56 / …
-//!   尺寸档，成品按 `(包, seed, 模式, 尺寸)` 缓存。
+//! - **取**：清单（层表 / 形状数）与每层字节，走 `MediaClient`；层字节按
+//!   `(包, 层路径)` 缓存，一张图只下载一次。
+//! - **叠**：各层 RGBA 按数组顺序 `over` 到一张画布上（先画的在下）。
+//! - **缩**：合成够大的一次（[`SOURCE_SIDE`] = 512），显示时缩到尺寸档，成品按
+//!   「实际画出来的那组图层 + 尺寸」缓存（[`AvatarKey`]）。
 //!
-//! 画质口径：显示尺寸 × 2（DPR 2）取源。会话行 28px → 56px 源，设置页大头像
-//! 220px → 440px 源；图层原图是 512px，所以 512 以内不放大，超过 512 才要更多原图。
-//!
-//! 状态机与上游头像（`upstream::AvatarCell`）同一套：占位先行、图到只换内容不重排。
+//! 画质口径：显示尺寸 × 2（DPR 2）取源。会话行 28px → 56px 源，设置页预览 128 → 256、
+//! 大头像 220 → 440；图层原图 512，所以这几档都不用放大。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use gpui_kit::*;
 use image::RgbaImage;
-use nous_engine::media::{pick_all, ColorMode, MediaClient, MediaLayer, Picked};
-
-/// 偏好文件的文件名（在 `APP_DIR` 下）。
-const FILE: &str = "avatar.toml";
+use nous_engine::media::{pick_all, ColorMode, MediaLayer, Picked};
 
 /// 图层原图长边上限（元素仓里就是 512px）。合成画布按它开。
 pub const SOURCE_SIDE: u32 = 512;
 
-/// 一张合成好的头像（RGBA，边长 = 请求的尺寸档）。
+/// 成品缓存最多留几张（一张 440px 的 RGBA 约 774KB；设置页只是来回看，不存一堵墙）。
+const CACHE_CAP: usize = 24;
+
+/// 偏好文件的文件名（在 `APP_DIR` 下）。
+const FILE: &str = "avatar.toml";
+
+/// 一张合成好的头像（RGBA，边长 = 尺寸档）。
 #[derive(Clone, PartialEq)]
 pub(crate) struct AvatarImage {
     pub side: u32,
@@ -43,24 +44,13 @@ impl std::fmt::Debug for AvatarImage {
     }
 }
 
-/// 一个头像的显示状态：占位先行，图到只换内容。
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum AvatarCell {
-    /// 请求在路上（渲染 = 首字母/色块占位，尺寸一样所以不跳）。
-    Pending,
-    /// 合成好的图。
-    Ok(Arc<AvatarImage>),
-    /// 取不到 / 解不动：本会话内不再重试。
-    Fail,
-}
-
 // ── 偏好（`avatar.toml`）────────────────────────────────────────────────
 
 /// 「头像」页的本地偏好：左轨位置、用哪套图、哪种模式。
 ///
-/// 为什么落盘：设置页一开就要显示上一回挑的样子；不存就每次回到默认，
-/// 「我刚挑好的」白挑。与 `theme.toml` / `sound.toml` 同目录（`APP_DIR`），
-/// **不写进 `desktop.toml`**（那份是连接配置，便携包里可能只读）。
+/// 为什么落盘：设置页一开就要显示上一回挑的样子；不存就每次回到默认，「刚挑好的」白挑。
+/// 与 `theme.toml` / `sound.toml` 同目录（`APP_DIR`），**不写进 `desktop.toml`**
+/// （那份是连接配置，便携包里可能只读）。
 ///
 /// 未知字段忽略、缺字段取默认 —— 以后加一项不该让老配置读不出来。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -68,9 +58,9 @@ pub(crate) enum AvatarCell {
 pub(crate) struct AvatarPrefs {
     /// 左轨里「头像」放在主题后（`false`）还是最后（`true`）。
     pub rail_last: bool,
-    /// 看哪套图（包 id 的后半段：`robots` / `cats` …）。空 = 第一套。
+    /// 看哪套图：包 id 去掉 `robohash-` 前缀（`robots` / `cats` …），定长收着好序列化。
     pub set: [u8; 16],
-    /// 整张同色还是逐层配色。
+    /// 逐层配色（`true`）还是整张同色（`false`，对齐 robohash.org）。
     pub per_layer: bool,
 }
 
@@ -109,10 +99,10 @@ impl AvatarPrefs {
         Ok(path)
     }
 
-    /// 选中的那套（空 = 第一套）。
+    /// 选中的那套（空 = 第一套）。存的是短名，`robots` 与 `robohash-robots` 两种写法都认。
     pub(crate) fn set_id<'a>(&self, all: &'a [String]) -> &'a str {
-        let want = String::from_utf8_lossy(&self.set);
-        let want = want.trim_matches('\0');
+        let raw = String::from_utf8_lossy(&self.set);
+        let want = raw.trim_matches('\0');
         all.iter()
             .find(|id| id.as_str() == want || id.strip_prefix("robohash-").is_some_and(|s| s == want))
             .or_else(|| all.first())
@@ -129,6 +119,8 @@ impl AvatarPrefs {
     }
 }
 
+// ── 缓存 ───────────────────────────────────────────────────────────────
+
 /// 一个包的清单（层表 + 格式），挑图只需要这些。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PackageInfo {
@@ -137,31 +129,38 @@ pub(crate) struct PackageInfo {
     pub colors: Vec<String>,
 }
 
-/// 头像缓存与状态。放在 `Desktop` 上一个字段，UI 只读。
-#[derive(Default)]
-pub(crate) struct AvatarCache {
-    /// 包 → 清单。`None` = 问过、没有（不再问）。
-    packages: HashMap<String, Option<PackageInfo>>,
-    /// `(包, 层, 配色, 图名)` → 解好的图层字节。图名已经是相对路径，
-    /// 配色在路径里，这里只是用它当键方便查。
-    layer_bytes: HashMap<String, Vec<u8>>,
-    /// `(包, seed, 模式, 尺寸)` → 成品。
-    finished: HashMap<AvatarKey, AvatarCell>,
-}
-
-/// 成品缓存的键：一条会话/一个设置预览就是一组。
+/// 成品缓存的键：**实际画出来的那组图层**（路径拼起来）+ 尺寸。
+///
+/// 用图层路径而不是 `seed`：人工挑选改过的层也是「另一组图层」，用 seed 当键会把
+/// 两张不同的脸混成一条缓存。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct AvatarKey {
     pub package: String,
-    pub seed: String,
-    pub mode: ColorMode,
+    pub plan: String,
     pub size: u32,
 }
 
 impl AvatarKey {
-    pub(crate) fn new(package: &str, seed: &str, mode: ColorMode, size: u32) -> Self {
-        Self { package: package.to_string(), seed: seed.to_string(), mode, size }
+    pub(crate) fn new(package: &str, picked: &[Picked], size: u32) -> Self {
+        Self {
+            package: package.to_string(),
+            plan: picked.iter().map(|p| p.path.as_str()).collect::<Vec<_>>().join(";"),
+            size,
+        }
     }
+}
+
+/// 头像缓存。放在 `Desktop` 上一个字段，UI 只读。
+#[derive(Default)]
+pub(crate) struct AvatarCache {
+    /// 包 → 清单。`None` = 问过、没有（负缓存：不再问）。
+    packages: HashMap<String, Option<PackageInfo>>,
+    /// `(包, 层路径)` → 下载过的图层字节。
+    blobs: HashMap<String, Vec<u8>>,
+    /// 成品。
+    finished: HashMap<AvatarKey, Arc<AvatarImage>>,
+    /// 成品的插入顺序（满了丢最老的）。
+    order: VecDeque<AvatarKey>,
 }
 
 impl AvatarCache {
@@ -170,23 +169,14 @@ impl AvatarCache {
         self.packages.get(id)?.as_ref()
     }
 
-    /// 记下清单：`None` = 这个包取不到/没有 media（负缓存，别反复问）。
-    pub(crate) fn set_package(&mut self, id: &str, info: Option<PackageInfo>) {
-        self.packages.insert(id.to_string(), info);
-    }
-
-    /// 问过没有？
+    /// 问过没有（含负缓存）。
     pub(crate) fn asked(&self, id: &str) -> bool {
         self.packages.contains_key(id)
     }
 
-    /// 成品。
-    pub(crate) fn finished(&self, key: &AvatarKey) -> Option<&AvatarCell> {
-        self.finished.get(key)
-    }
-
-    pub(crate) fn set_finished(&mut self, key: AvatarKey, cell: AvatarCell) {
-        self.finished.insert(key, cell);
+    /// 记下清单：`None` = 这个包取不到 / 没有 media。
+    pub(crate) fn set_package(&mut self, id: &str, info: Option<PackageInfo>) {
+        self.packages.insert(id.to_string(), info);
     }
 
     /// 一层字节的缓存键：清单里的相对路径已经含层与配色，加包 id 就够。
@@ -195,11 +185,26 @@ impl AvatarCache {
     }
 
     pub(crate) fn blob(&self, package: &str, path: &str) -> Option<&Vec<u8>> {
-        self.layer_bytes.get(&Self::blob_key(package, path))
+        self.blobs.get(&Self::blob_key(package, path))
     }
 
     pub(crate) fn set_blob(&mut self, package: &str, path: &str, bytes: Vec<u8>) {
-        self.layer_bytes.insert(Self::blob_key(package, path), bytes);
+        self.blobs.insert(Self::blob_key(package, path), bytes);
+    }
+
+    fn image(&self, key: &AvatarKey) -> Option<Arc<AvatarImage>> {
+        self.finished.get(key).cloned()
+    }
+
+    fn set_image(&mut self, key: AvatarKey, image: Arc<AvatarImage>) {
+        if self.finished.insert(key.clone(), image).is_none() {
+            self.order.push_back(key);
+        }
+        while self.order.len() > CACHE_CAP {
+            if let Some(old) = self.order.pop_front() {
+                self.finished.remove(&old);
+            }
+        }
     }
 
     /// 一条设计串能写进模板/触发器的形状：`set1 body:pink#2 face:pink#5 …`。
@@ -216,26 +221,82 @@ impl AvatarCache {
     }
 }
 
-/// 一次性把一套图合成出来：按 `(包, seed, 模式)` 挑图，再把缺的层字节从引擎取回来。
+// ── 挑 / 叠 / 缩 ───────────────────────────────────────────────────────
+
+/// 挑出「这一页该显示的那一套」：清单齐了就按公式挑，人工改过的层再覆盖上去。
 ///
-/// 返回 `(成品, 还缺哪些层)`：缺的层由调用方去取、取回来再调一次
-/// （这样 UI 线程不必等网络，取一张画一张）。
-pub(crate) fn compose(
+/// `picks` 是 `(层序号, 形状序号, 配色)`：人工挑的那一层压过公式的结果，
+/// 别的层照公式走（所以「换一张」与「手改一层」可以同时成立）。
+pub(crate) fn preview_layers(
     cache: &AvatarCache,
     package: &str,
     seed: &str,
     mode: ColorMode,
-    size: u32,
-) -> Option<(AvatarImage, Vec<Picked>)> {
+    picks: &[(u32, u32, Option<String>)],
+) -> Option<Vec<Picked>> {
     let info = cache.package(package)?;
-    let picked = pick_all(package, seed, &info.format, &info.layers, mode)?;
-    let missing: Vec<&Picked> = picked.iter().filter(|p| cache.blob(package, &p.path).is_none()).collect();
-    if !missing.is_empty() {
-        return None;
+    let mut picked = pick_all(package, seed, &info.format, &info.layers, mode)?;
+    for (layer, index, color) in picks {
+        let slot = picked.get_mut(*layer as usize)?;
+        if let Some(color) = color {
+            slot.color = Some(color.clone());
+        }
+        slot.index = *index;
+        slot.path = match &slot.color {
+            Some(color) => format!("{}/{color}/{index:04}.{}", slot.layer, info.format),
+            None => format!("{}/{index:04}.{}", slot.layer, info.format),
+        };
     }
-    let canvas = stack(cache, package, &picked, SOURCE_SIDE)?;
-    let scaled = if size == SOURCE_SIDE { canvas } else { resize(&canvas, size) };
-    Some((AvatarImage { side: scaled.width(), rgba: Arc::new(scaled) }, picked))
+    Some(picked)
+}
+
+/// 自检：金矢量跑真公式，回 `(通过条数, 总条数)`。
+///
+/// 设置页那条「金矢量自检 N/M」用它 —— 写死 `7/7` 的徽章会在公式漂移后继续撒谎。
+pub(crate) fn self_check() -> (usize, usize) {
+    let golden = nous_engine::media::golden_vectors();
+    let passed = golden
+        .iter()
+        .filter(|(package, seed, mode, layer, colors, count, color, index)| {
+            let layers = [MediaLayer {
+                name: layer.to_string(),
+                shapes: if colors.is_empty() {
+                    vec![nous_engine::media::ShapeCount { color: None, count: *count }]
+                } else {
+                    colors
+                        .iter()
+                        .map(|c| nous_engine::media::ShapeCount {
+                            color: Some(c.to_string()),
+                            count: *count,
+                        })
+                        .collect()
+                },
+            }];
+            pick_all(package, seed, "png", &layers, *mode).is_some_and(|picked| {
+                picked[0].index == *index && picked[0].color.as_deref() == *color
+            })
+        })
+        .count();
+    (passed, golden.len())
+}
+
+/// 成品图：缓存里有就取，没有就现画一张再存。任何一层没下载就回 `None`
+/// （调用方负责先把字节取回来）。
+pub(crate) fn image(
+    cache: &mut AvatarCache,
+    package: &str,
+    picked: &[Picked],
+    size: u32,
+) -> Option<Arc<AvatarImage>> {
+    let key = AvatarKey::new(package, picked, size);
+    if let Some(hit) = cache.image(&key) {
+        return Some(hit);
+    }
+    let canvas = stack(cache, package, picked, SOURCE_SIDE)?;
+    let scaled = resize(&canvas, size);
+    let image = Arc::new(AvatarImage { side: scaled.width(), rgba: Arc::new(scaled) });
+    cache.set_image(key, image.clone());
+    Some(image)
 }
 
 /// 把各层按顺序叠到 `side × side` 的画布上（先画的在下，后画的盖上去）。
@@ -295,7 +356,7 @@ pub(crate) fn render_image(rgba: &RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(smallvec::SmallVec::from_elem(frame, 1)))
 }
 
-/// 最近邻 + 面积平均的缩小（只缩不放）。
+/// 面积平均的缩小（只缩不放）。
 fn resize(src: &RgbaImage, side: u32) -> RgbaImage {
     if src.width() == side && src.height() == side {
         return src.clone();
@@ -338,143 +399,13 @@ fn resize(src: &RgbaImage, side: u32) -> RgbaImage {
     out
 }
 
-/// 取一套图：清单 + 缺的层字节。同步地用 tokio 句柄跑（调用点都在后台任务里）。
-pub(crate) async fn fetch_package(
-    client: &MediaClient,
-    cache: &mut AvatarCache,
-    package: &str,
-) -> Result<Option<PackageInfo>, nous_engine::media::MediaError> {
-    if cache.asked(package) {
-        return Ok(cache.package(package).cloned());
-    }
-    let listing = client.listing(package).await?;
-    let info = if listing.declared && !listing.layers.is_empty() {
-        Some(PackageInfo {
-            format: listing.format.clone(),
-            layers: listing.layers.clone(),
-            colors: listing.colors.clone(),
-        })
-    } else {
-        None
-    };
-    cache.set_package(package, info.clone());
-    Ok(info)
-}
-
-/// 把一套图缺的层取回来（逐层，取到就写缓存）。
-pub(crate) async fn fetch_layers(
-    client: &MediaClient,
-    cache: &mut AvatarCache,
-    package: &str,
-    picked: &[Picked],
-) -> Result<(), nous_engine::media::MediaError> {
-    for layer in picked {
-        if cache.blob(package, &layer.path).is_some() {
-            continue;
-        }
-        let image = client
-            .bytes(package, &layer.layer, layer.color.as_deref(), &layer.path.rsplit('/').next().unwrap_or(""), None)
-            .await?;
-        cache.set_blob(package, &layer.path, image.bytes);
-    }
-    Ok(())
-}
-
-// ── 设置页 ─────────────────────────────────────────────────────────────
+// ── 尺寸档 ────────────────────────────────────────────────────────────
 
 /// 显示的几档尺寸（显示 px, 取源 px）。源 = 显示 × 2（DPR 2）：
-/// 会话行 28 → 56、列表/标题栏 40 → 80、设置页预览 128 → 256、大头像 220 → 440。
-/// 图层原图 512，所以这几档都不用放大。
+/// 会话行 28 → 56、设置页预览 128 → 256、大头像 220 → 440。
 pub(crate) const INBOX: (u32, u32) = (28, 56);
-pub(crate) const ROW: (u32, u32) = (40, 80);
 pub(crate) const PREVIEW: (u32, u32) = (128, 256);
 pub(crate) const HERO: (u32, u32) = (220, 440);
-
-/// 挑出「设置页该显示的那一套」：清单齐了就按公式挑，人工挑选改过的层再覆盖上去。
-///
-/// `picks` 是 `(层序号, 形状序号, 配色)`：人工挑的那一层压过公式的结果，
-/// 别的层照公式走（所以「换一张」与「手改一层」可以同时成立）。
-pub(crate) fn preview_layers(
-    cache: &AvatarCache,
-    package: &str,
-    seed: &str,
-    mode: ColorMode,
-    picks: &[(u32, u32, Option<String>)],
-) -> Option<Vec<Picked>> {
-    let info = cache.package(package)?;
-    let mut picked = pick_all(package, seed, &info.format, &info.layers, mode)?;
-    for (layer, index, color) in picks {
-        let slot = picked.get_mut(*layer as usize)?;
-        if let Some(color) = color {
-            slot.color = Some(color.clone());
-        }
-        slot.index = *index;
-        slot.path = match &slot.color {
-            Some(color) => format!("{}/{color}/{index:04}.{}", slot.layer, info.format),
-            None => format!("{}/{index:04}.{}", slot.layer, info.format),
-        };
-    }
-    Some(picked)
-}
-
-/// 自检：金矢量跑真公式，回 `(通过条数, 总条数)`。
-///
-/// 设置页那条「金矢量自检 N/M」用它 —— 写死 `7/7` 的徽章会在公式漂移后继续撒谎。
-pub(crate) fn self_check() -> (usize, usize) {
-    let golden = nous_engine::media::golden_vectors();
-    let passed = golden
-        .iter()
-        .filter(|(package, seed, mode, layer, colors, count, color, index)| {
-            let layers = [MediaLayer {
-                name: layer.to_string(),
-                shapes: if colors.is_empty() {
-                    vec![nous_engine::media::ShapeCount { color: None, count: *count }]
-                } else {
-                    colors
-                        .iter()
-                        .map(|c| nous_engine::media::ShapeCount {
-                            color: Some(c.to_string()),
-                            count: *count,
-                        })
-                        .collect()
-                },
-            }];
-            pick_all(package, seed, "png", &layers, *mode).is_some_and(|picked| {
-                picked[0].index == *index && picked[0].color.as_deref() == *color
-            })
-        })
-        .count();
-    (passed, golden.len())
-}
-
-/// 做一张成品：挑图 → 叠图 → 缩到 `size`。任何一层没缓存就回 `None`
-/// （调用方负责先把字节取回来）。
-pub(crate) fn hero_image(
-    cache: &AvatarCache,
-    package: &str,
-    seed: &str,
-    mode: ColorMode,
-    picks: Option<&[Picked]>,
-    size: u32,
-) -> Option<RgbaImage> {
-    let picked = match picks {
-        Some(picked) => picked.to_vec(),
-        None => {
-            let info = cache.package(package)?;
-            pick_all(package, seed, &info.format, &info.layers, mode)?
-        }
-    };
-    if picked.iter().any(|p| cache.blob(package, &p.path).is_none()) {
-        return None;
-    }
-    let canvas = stack(cache, package, &picked, SOURCE_SIDE)?;
-    Some(resize(&canvas, size))
-}
-
-/// 一个尺寸档的成品图（已缓存就回 `Ok`，在飞就回 `Pending`）。
-pub(crate) fn cell(cache: &AvatarCache, key: &AvatarKey) -> AvatarCell {
-    cache.finished(key).cloned().unwrap_or(AvatarCell::Pending)
-}
 
 #[cfg(test)]
 mod tests {
@@ -503,7 +434,7 @@ mod tests {
         out.into_inner()
     }
 
-    fn stacking_paints_in_array_order() {
+    fn two_layer_cache(top: [u8; 4]) -> (AvatarCache, Vec<Picked>) {
         let mut cache = AvatarCache::default();
         cache.set_package(
             "p",
@@ -513,51 +444,36 @@ mod tests {
                 colors: vec![],
             }),
         );
-        let picked = pick_all("p", "s", "png", &cache.package("p").unwrap().layers, ColorMode::Whole).unwrap();
+        let picked = pick_all("p", "s", "png", &cache.package("p").unwrap().layers, ColorMode::Whole)
+            .unwrap();
         cache.set_blob("p", &picked[0].path, solid([255, 0, 0, 255]));
-        cache.set_blob("p", &picked[1].path, solid([0, 0, 255, 255]));
+        cache.set_blob("p", &picked[1].path, solid(top));
+        (cache, picked)
+    }
+
+    fn stacking_paints_in_array_order() {
+        let (cache, picked) = two_layer_cache([0, 0, 255, 255]);
         let img = stack(&cache, "p", &picked, 4).unwrap();
         // 后一层不透明 → 整张是后一层的颜色。
         assert_eq!(img.get_pixel(0, 0).0, [0, 0, 255, 255]);
     }
 
     fn transparent_pixels_do_not_eat_the_layer_below() {
-        let mut cache = AvatarCache::default();
-        cache.set_package(
-            "p",
-            Some(PackageInfo {
-                format: "png".into(),
-                layers: vec![layer("body", &[], 1), layer("mouth", &[], 1)],
-                colors: vec![],
-            }),
-        );
-        let picked = pick_all("p", "s", "png", &cache.package("p").unwrap().layers, ColorMode::Whole).unwrap();
-        cache.set_blob("p", &picked[0].path, solid([255, 0, 0, 255]));
-        cache.set_blob("p", &picked[1].path, solid([0, 0, 0, 0]));
+        let (cache, picked) = two_layer_cache([0, 0, 0, 0]);
         let img = stack(&cache, "p", &picked, 4).unwrap();
         assert_eq!(img.get_pixel(0, 0).0, [255, 0, 0, 255]);
     }
 
     fn half_transparent_over_opaque_is_a_blend() {
-        let mut cache = AvatarCache::default();
-        cache.set_package(
-            "p",
-            Some(PackageInfo {
-                format: "png".into(),
-                layers: vec![layer("body", &[], 1), layer("mouth", &[], 1)],
-                colors: vec![],
-            }),
-        );
-        let picked = pick_all("p", "s", "png", &cache.package("p").unwrap().layers, ColorMode::Whole).unwrap();
+        let (mut cache, picked) = two_layer_cache([255, 255, 255, 128]);
         cache.set_blob("p", &picked[0].path, solid([0, 0, 0, 255]));
-        cache.set_blob("p", &picked[1].path, solid([255, 255, 255, 128]));
         let img = stack(&cache, "p", &picked, 4).unwrap();
         let px = img.get_pixel(0, 0).0;
         assert!(px[0] > 120 && px[0] < 135, "半透明白压黑 ≈ 128，实际 {px:?}");
         assert_eq!(px[3], 255);
     }
 
-    fn compose_refuses_until_every_layer_is_cached() {
+    fn image_is_refused_until_every_layer_is_cached() {
         let mut cache = AvatarCache::default();
         cache.set_package(
             "p",
@@ -567,11 +483,34 @@ mod tests {
                 colors: vec![],
             }),
         );
-        assert!(compose(&cache, "p", "s", ColorMode::Whole, 8).is_none(), "一层都没缓存");
-        let picked = pick_all("p", "s", "png", &cache.package("p").unwrap().layers, ColorMode::Whole).unwrap();
+        let picked = pick_all("p", "s", "png", &cache.package("p").unwrap().layers, ColorMode::Whole)
+            .unwrap();
+        assert!(image(&mut cache, "p", &picked, 8).is_none(), "一层都没缓存");
         cache.set_blob("p", &picked[0].path, solid([1, 2, 3, 255]));
-        let (img, _) = compose(&cache, "p", "s", ColorMode::Whole, 8).expect("齐了就合成");
+        let img = image(&mut cache, "p", &picked, 8).expect("齐了就合成");
         assert_eq!((img.side, img.rgba.width(), img.rgba.height()), (8, 8, 8));
+        // 第二次命中缓存：同一个 Arc，不是重画。
+        let again = image(&mut cache, "p", &picked, 8).unwrap();
+        assert!(Arc::ptr_eq(&img, &again));
+    }
+
+    fn cache_evicts_the_oldest_when_full() {
+        let mut cache = AvatarCache::default();
+        cache.set_package(
+            "p",
+            Some(PackageInfo { format: "png".into(), layers: vec![layer("body", &[], 1)], colors: vec![] }),
+        );
+        let picked = pick_all("p", "s", "png", &cache.package("p").unwrap().layers, ColorMode::Whole)
+            .unwrap();
+        cache.set_blob("p", &picked[0].path, solid([1, 2, 3, 255]));
+        for size in 0..(CACHE_CAP as u32 + 4) {
+            image(&mut cache, "p", &picked, 8 + size);
+        }
+        assert_eq!(cache.finished.len(), CACHE_CAP, "缓存有上限");
+        assert_eq!(cache.order.len(), CACHE_CAP);
+        // 最老的几张被挤掉了，最新的还在。
+        assert!(cache.image(&AvatarKey::new("p", &picked, 8)).is_none());
+        assert!(cache.image(&AvatarKey::new("p", &picked, 8 + CACHE_CAP as u32 + 3)).is_some());
     }
 
     fn resize_shrinks_to_the_requested_square() {
@@ -600,7 +539,8 @@ mod tests {
             }),
         );
         let auto = preview_layers(&cache, "p", "s", ColorMode::Whole, &[]).unwrap();
-        let manual = preview_layers(&cache, "p", "s", ColorMode::Whole, &[(0, 1, Some("blue".into()))]).unwrap();
+        let manual =
+            preview_layers(&cache, "p", "s", ColorMode::Whole, &[(0, 1, Some("blue".into()))]).unwrap();
         assert_eq!((manual[0].index, manual[0].color.as_deref()), (1, Some("blue")));
         assert_eq!(manual[0].path, "body/blue/0001.png");
         assert_eq!(manual[1], auto[1], "没点过的层照公式走");
@@ -609,7 +549,7 @@ mod tests {
     fn self_check_runs_the_real_formula() {
         let (passed, total) = self_check();
         assert_eq!(total, 8);
-        assert_eq!(passed, total, "金矢量与公式不一致：{} / {}", passed, total);
+        assert_eq!(passed, total, "金矢量与公式不一致：{passed} / {total}");
     }
 
     fn prefs_default_and_round_trip() {
@@ -621,11 +561,12 @@ mod tests {
         let partial = toml::from_str::<AvatarPrefs>("rail_last = true\nfuture = 1").unwrap();
         assert!(partial.rail_last);
         assert!(!partial.per_layer);
-        // 套装 id：存短名（robots），对表时两种写法都认。
+        // 套装 id 存短名，对表时两种写法都认。
         let mut prefs = AvatarPrefs::default();
         prefs.choose_set("robohash-cats");
         let all = vec!["robohash-robots".to_string(), "robohash-cats".to_string()];
         assert_eq!(prefs.set_id(&all), "robohash-cats");
+        assert_eq!(AvatarPrefs::default().set_id(&all), "robohash-robots", "空 = 第一套");
     }
 
     fn design_string_is_the_copyable_form() {
@@ -636,17 +577,18 @@ mod tests {
         assert_eq!(AvatarCache::design("set1", &picked), "set1 body:pink#2 fur:5");
     }
 
-    /// 一条 `#[test]` 入口：GPUI 的 `#[test]` 宏展开很深，一个模块里挂十条就撞上
-    /// 默认递归上限（真撞过：`recursion limit reached while expanding #[test]`）。
-    /// 十条判据各自是普通函数，这里按名逐个跑 —— 失败信息仍带原来的断言文案。
-    // 写全路径：本模块 `use super::*` 把 gpui 的 `test` 宏也带进来了，
-    // 它展开又回写 `#[test]`，于是自己展开自己 → 递归上限（真撞过）。
+    /// 一条 `#[test]` 入口：GPUI 的 `#[test]` 宏展开很深，一个模块挂十条就撞默认递归
+    /// 上限（真撞过）。判据各自是普通函数，这里逐个跑 —— 失败信息仍带原来的断言文案。
+    ///
+    /// 写全路径：本模块 `use super::*` 会把 gpui 的 `test` 宏也带进来，它展开又回写
+    /// `#[test]`，于是自己展开自己。
     #[::core::prelude::v1::test]
     fn avatar_units() {
         stacking_paints_in_array_order();
         transparent_pixels_do_not_eat_the_layer_below();
         half_transparent_over_opaque_is_a_blend();
-        compose_refuses_until_every_layer_is_cached();
+        image_is_refused_until_every_layer_is_cached();
+        cache_evicts_the_oldest_when_full();
         resize_shrinks_to_the_requested_square();
         render_image_swaps_to_bgra();
         manual_picks_override_only_their_layer();

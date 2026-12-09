@@ -667,7 +667,6 @@ impl Desktop {
         let mode = if self.avatar_prefs.per_layer { ColorMode::Layer } else { ColorMode::Whole };
         let seed = self.avatar_seed.to_string();
 
-        let elements_ready = self.elements_state.data.is_some();
         if !package.is_empty() && !self.avatars.asked(&package) {
             self.avatar_load_package(package.clone(), cx);
         }
@@ -712,9 +711,7 @@ impl Desktop {
             )
             .child(self.avatar_status(&package, info.as_ref()))
             .child(self.avatar_mode_row(cx))
-            .when(elements_ready, |el| {
-                el.child(self.avatar_hero_card(&package, &seed, mode, picked.as_deref(), &design, cx))
-            })
+            .child(self.avatar_hero_card(&package, &seed, mode, picked.as_deref(), &design, cx))
             .child(self.avatar_layers(&package, picked.as_deref(), cx))
             .child(self.avatar_sets(&sets, &package, cx))
             .child(self.avatar_inbox(&seed, mode))
@@ -874,7 +871,7 @@ impl Desktop {
 
     /// 大头像卡片：图 + 设计串 + 换一张 / 复制。
     fn avatar_hero_card(
-        &self,
+        &mut self,
         package: &str,
         seed: &str,
         mode: ColorMode,
@@ -884,7 +881,7 @@ impl Desktop {
     ) -> AnyElement {
         let t = t();
         let (show, source) = crate::avatar::HERO;
-        let image = crate::avatar::hero_image(&self.avatars, package, seed, mode, picked, source);
+        let image = picked.and_then(|picked| crate::avatar::image(&mut self.avatars, package, picked, source));
         let tile: AnyElement = match image {
             Some(rgba) => img(ImageSource::Render(crate::avatar::render_image(&rgba)))
                 .w(t.d(show as f32))
@@ -1139,7 +1136,7 @@ impl Desktop {
     }
 
     /// 会话行预览：同一张脸放进列表的样子（28px，取 56 源）。
-    fn avatar_inbox(&self, seed: &str, mode: ColorMode) -> AnyElement {
+    fn avatar_inbox(&mut self, seed: &str, mode: ColorMode) -> AnyElement {
         let t = t();
         let rows: [(&str, &str, &str); 3] = [
             ("重构元素库的媒体目录", "把 media/<包 id>/ 的命名定成 0000.png…，别再加前缀。", "14:02"),
@@ -1151,16 +1148,18 @@ impl Desktop {
             .into_iter()
             .enumerate()
             .map(|(k, (name, preview, when))| {
-                let rgba = crate::avatar::hero_image(
+                let picked = crate::avatar::preview_layers(
                     &self.avatars,
                     &package,
                     &format!("{seed}-{k}"),
                     mode,
-                    None,
-                    crate::avatar::INBOX.1,
+                    &[],
                 );
+                let rgba = picked.as_deref().and_then(|picked| {
+                    crate::avatar::image(&mut self.avatars, &package, picked, crate::avatar::INBOX.1)
+                });
                 let tile: AnyElement = match rgba {
-                    Some(rgba) => img(ImageSource::Render(crate::avatar::render_image(&rgba)))
+                    Some(image) => img(ImageSource::Render(crate::avatar::render_image(&image.rgba)))
                         .w(t.d(crate::avatar::INBOX.0 as f32))
                         .h(t.d(crate::avatar::INBOX.0 as f32))
                         .flex_none()
