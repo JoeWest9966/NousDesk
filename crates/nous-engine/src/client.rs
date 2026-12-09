@@ -613,6 +613,38 @@ impl EngineClient {
         self.json(resp).await
     }
 
+    /// `POST /v1/repos/{repo}/categories`：类别目录的增 / 改名 / 删。
+    ///
+    /// 合仓后类别就是目录：`rename` 连子类别一起改前缀、条目真挪目录；`remove`
+    /// 只把条目清成未分类（挪回 kind 根），不删内容。**只动工作区**，发布另走
+    /// `POST /v1/{kind}/publish`。回 `{op, from, to, moved, categories}`。
+    pub async fn repo_categories(
+        &self,
+        repo: &str,
+        op: &str,
+        from: &str,
+        to: Option<&str>,
+    ) -> Result<serde_json::Value, EngineError> {
+        const REPOS: &[&str] = &["skills", "prompts", "extend"];
+        if !REPOS.contains(&repo) {
+            return Err(EngineError::Engine {
+                status: 400,
+                message: format!("未知私库：{repo}"),
+                body: None,
+            });
+        }
+        // 路径按仓写死（同 `repo_op`）：台账扫描器要看得见真字面量。
+        let path = match repo {
+            "skills" => "v1/repos/skills/categories",
+            "prompts" => "v1/repos/prompts/categories",
+            _ => "v1/repos/extend/categories",
+        };
+        let body = serde_json::json!({ "op": op, "from": from, "to": to });
+        let url = self.url(path)?;
+        let resp = self.http.post(url).json(&body).send().await?;
+        self.json(resp).await
+    }
+
     /// 批量版的 [`Self::repo_op`]：**一个名字一次单条请求**，并发打出去再收回。
     ///
     /// 引擎里没有批量端点（Desk#68 的票面也是这么定的）—— 所谓「批量」就是客户端

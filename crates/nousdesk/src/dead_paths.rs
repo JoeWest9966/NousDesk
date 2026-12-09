@@ -189,6 +189,10 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     // 它已在夹具（=活路由）里，不能同时进 DEAD_PATHS 的等票台账。
     ("POST", "v1/extensions/probe"),
     ("POST", "v1/extensions/duplicate"),
+    // 合仓后类别就是目录：建 / 改名 / 删走私库的目录动作，不再借模板系统的词表。
+    ("POST", "v1/repos/skills/categories"),
+    ("POST", "v1/repos/prompts/categories"),
+    ("POST", "v1/repos/extend/categories"),
     ("GET", "v1/repos/extend/variants"),
     ("GET", "v1/repos/extend/archive"),
     // 底部仓片（Desk#23）：每段的 git 状态 / 待提交单元。内核路由是 `{repo}` 模板，

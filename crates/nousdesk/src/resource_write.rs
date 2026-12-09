@@ -355,15 +355,13 @@ impl Confirm {
 
 // ── 纯函数（好单测）────────────────────────────────────────────────────
 
-/// 闸门要问的那条路径。**用模板而不是展开后的真路径**：`capability::feature_for_path`
-/// 只认登记过的模板（`/v1/presets/{section}/categories`），拿 `v1/presets/skills/...`
-/// 去问会落到 `Gate::Unknown` —— 于是「引擎明明有这个端点，按钮却一直是灰的」。
-/// 具体段名由 `nous-engine` 在发请求时拼（那里才是唯一拼 URL 的地方）。
-pub(crate) fn cat_write_path(section: Section) -> &'static str {
-    match section {
-        Section::Skills | Section::Prompts => "/v1/presets/{section}/categories",
-        Section::Extensions => "/v1/extensions/categories",
-    }
+/// 闸门要问的那条路径：合仓后类别是目录，三个 op 都走私库的目录动作端点。
+///
+/// **用模板而不是展开后的真路径**：`capability::feature_for_path` 只认登记过的模板
+/// （`/v1/repos/{repo}/categories`），拿 `v1/repos/skills/categories` 去问会落到
+/// `Gate::Unknown`，按钮就一直是灰的。仓名由 `nous-engine` 拼（唯一拼 URL 的地方）。
+pub(crate) fn cat_write_path(_section: Section) -> &'static str {
+    "/v1/repos/{repo}/categories"
 }
 
 /// 类别输入框 → 词表。**单值**：合仓后类别是目录（`写作/长文` 是一条路径），
@@ -907,19 +905,15 @@ impl Desktop {
                             .as_nanos(),
                         std::process::id()
                     );
-                    match section.preset_id() {
-                        Some(id) => match engine
-                            .preset_categories_op(id, op, &call_from, to, &request_id)
-                            .await
-                        {
-                            Ok(_) => Ok(None),
-                            Err(e) => Err(e),
-                        },
-                        None => match engine.ext_categories_op(op, &call_from, to).await {
-                            Ok(v) => Ok(Some(v)),
-                            Err(e) => Err(e),
-                        },
-                    }
+                    // 合仓后类别就是目录：三个 op 都走私库的目录动作端点
+                    // （`/v1/repos/{repo}/categories`），不再借模板系统那份词表
+                    // （`/v1/presets/{section}/categories` 只认 Nous-Template 的段）。
+                    let repo = match section {
+                        Section::Skills => "skills",
+                        Section::Prompts => "prompts",
+                        Section::Extensions => "extend",
+                    };
+                    engine.repo_categories(repo, op, &call_from, to).await
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -928,9 +922,10 @@ impl Desktop {
                 }
                 match res {
                     Ok(Ok(ext)) => {
+                        // 目录动作的回执：`moved` 是被挪了目录的条目名。
                         let affected = ext
                             .as_ref()
-                            .and_then(|v| v.get("affected"))
+                            .and_then(|v| v.get("moved"))
                             .and_then(|a| a.as_array())
                             .map(|a| a.len())
                             .unwrap_or(0);
@@ -1857,21 +1852,12 @@ impl Desktop {
                                     .as_nanos(),
                                 std::process::id()
                             );
-                            match kind {
-                                Kind::Skill => {
-                                    engine
-                                        .preset_categories_op("skills", "remove", &word, None, &request_id)
-                                        .await
-                                        .map(|_| serde_json::Value::Null)
-                                }
-                                Kind::Prompt => {
-                                    engine
-                                        .preset_categories_op("prompts", "remove", &word, None, &request_id)
-                                        .await
-                                        .map(|_| serde_json::Value::Null)
-                                }
-                                Kind::Ext => engine.ext_categories_op("remove", &word, None).await,
-                            }
+                            let repo = match kind {
+                                Kind::Skill => "skills",
+                                Kind::Prompt => "prompts",
+                                Kind::Ext => "extend",
+                            };
+                            engine.repo_categories(repo, "remove", &word, None).await
                         })
                         .await
                 }
