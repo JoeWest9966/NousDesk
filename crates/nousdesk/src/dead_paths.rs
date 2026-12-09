@@ -197,6 +197,7 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("POST", "v1/repos/skills/categories"),
     ("POST", "v1/repos/prompts/categories"),
     ("POST", "v1/repos/extend/categories"),
+    ("POST", "v1/repos/presets/categories"),
     // 底部仓片（Desk#23）：每段的 git 状态 / 待提交单元。内核路由是 `{repo}` 模板，
     // 这里按客户端真会打的字面量逐仓登记（skills / prompts / extend）。
     // 上游追踪（内核 #77 的 12 条 + 本票补的 preview）：只挂 skills。
