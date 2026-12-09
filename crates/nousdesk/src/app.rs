@@ -11380,6 +11380,8 @@ impl Desktop {
         self.graph_root = Some(root);
         let data = self.graph_data();
         self.graph_view.open_with(&data);
+        // A5：图上标出「当前站在哪」。
+        self.graph_view.set_current(self.selected);
         log::info!(
             "路线图：根 {root}，{} 节点 / {} 边",
             data.nodes.len(),

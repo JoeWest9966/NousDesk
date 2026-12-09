@@ -22,6 +22,7 @@
 //!   `stop_propagation` 一次，否则「点什么都关窗」。
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use fdg_sim::{ForceGraph, ForceGraphHelper, Simulation, SimulationParameters, force};
 use gpui_kit::*;
@@ -68,7 +69,21 @@ const R_MIN: f32 = 5.;
 const R_STEP: f32 = 2.4;
 const R_CAP: u32 = 6;
 
-/// 一个节点要画什么：名字、家族（[`FAMILY_COLORS`] 下标）、后代码数。
+/// 正在跑（A1）：呼吸光环。一轮的时长、外扩距离、线宽。
+const BUSY_PERIOD: f32 = 1.8;
+const BUSY_GAP: f32 = 7.;
+const BUSY_W: f32 = 1.3;
+/// 当前会话（A5）：内圈家族色 + 外圈白。
+const CUR_INNER_GAP: f32 = 1.5;
+const CUR_INNER_W: f32 = 1.;
+const CUR_GAP: f32 = 4.5;
+const CUR_W: f32 = 1.2;
+/// 归档（A7）：虚线空心圆。
+const ARCH_W: f32 = 1.2;
+const ARCH_DASH: f32 = 3.;
+const ARCH_COLOR: u32 = 0xff8a8d96;
+
+/// 一个节点要画什么：名字、家族（[`FAMILY_COLORS`] 下标）、后代码数，以及三种状态。
 #[derive(Debug, Clone)]
 pub struct NodeInfo {
     pub id: i64,
@@ -76,6 +91,99 @@ pub struct NodeInfo {
     /// `0` = 主线根，`1..` = 一级分叉家族。
     pub family: u8,
     pub subtree: u32,
+    /// 正在跑（`Session.busy` 非空）→ 呼吸光环。
+    pub busy: bool,
+    /// 归档会话（`Session.archived` 有墓碑）→ 虚线空心圆。
+    pub archived: bool,
+}
+
+/// 画一个节点的全部材料（坐标已是屏幕坐标）。
+#[derive(Debug, Clone, Copy)]
+pub struct Dot {
+    pub x: f32,
+    pub y: f32,
+    pub r: f32,
+    pub color: u32,
+    pub hot: bool,
+    pub dim: bool,
+    pub busy: bool,
+    pub current: bool,
+    pub archived: bool,
+}
+
+/// 一圈描边：半径 = 节点半径 + `gap`。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ring {
+    pub gap: f32,
+    pub width: f32,
+    pub color: u32,
+    pub opacity: f32,
+    pub dashed: bool,
+}
+
+/// 一个节点该描哪些圈（纯函数，单测钉住）。
+///
+/// 由内到外：归档虚线（贴着节点）→ 当前会话内圈（家族色）→ 当前会话外圈（白）
+/// → busy 呼吸光环（最外，家族色提亮）。
+pub fn rings(dot: &Dot, breath: f32) -> Vec<Ring> {
+    let mut out = Vec::new();
+    if dot.archived {
+        out.push(Ring {
+            gap: 0.,
+            width: ARCH_W,
+            color: ARCH_COLOR,
+            opacity: 0.9,
+            dashed: true,
+        });
+    }
+    if dot.current {
+        out.push(Ring {
+            gap: CUR_INNER_GAP,
+            width: CUR_INNER_W,
+            color: dot.color,
+            opacity: 0.9,
+            dashed: false,
+        });
+        out.push(Ring {
+            gap: CUR_GAP,
+            width: CUR_W,
+            color: 0xffffffff,
+            opacity: 0.9,
+            dashed: false,
+        });
+    }
+    if dot.busy {
+        out.push(Ring {
+            gap: BUSY_GAP,
+            width: BUSY_W,
+            color: lighten(dot.color),
+            opacity: breath,
+            dashed: false,
+        });
+    }
+    out
+}
+
+/// 提亮一档（呼吸光环取家族色提亮）：每通道向 255 走 35%。
+pub fn lighten(color: u32) -> u32 {
+    let mix = |shift: u32| {
+        let c = ((color >> shift) & 0xFF) as f32;
+        (c + (255. - c) * 0.35).round() as u32
+    };
+    (color & 0xFF00_0000) | (mix(16) << 16) | (mix(8) << 8) | mix(0)
+}
+
+/// 呼吸相位的推进（纯函数）：一轮 [`BUSY_PERIOD`] 秒，`0..1` 循环。
+pub fn advance_phase(phase: f32, dt: f32) -> f32 {
+    if !dt.is_finite() || dt <= 0. {
+        return phase;
+    }
+    (phase + dt / BUSY_PERIOD).rem_euclid(1.)
+}
+
+/// 呼吸光环这一刻的透明度：`0.25 → 0.85 → 0.25`（余弦，跟 demo 的呼吸一个意思）。
+pub fn breath(phase: f32) -> f32 {
+    0.55 - 0.30 * (phase * std::f32::consts::TAU).cos()
 }
 
 /// 图数据的不可变快照：`Desktop` 每帧从 `sessions` 拍好注进来。
@@ -85,6 +193,55 @@ pub struct GraphData {
     pub nodes: Vec<NodeInfo>,
     /// 边：`(父 id, 子 id)`。
     pub links: Vec<(i64, i64)>,
+}
+
+/// 画布前景色：深底一套、浅底一套（F1）。
+///
+/// 深底是固定色板（跟 Obsidian 同一个决定：不跟主题 palette）；浅底的值照
+/// `demo/fork-graph-enhance/preview.html` 的 `.graph.light`。
+#[derive(Debug, Clone, Copy)]
+pub struct Palette {
+    /// 弹窗标题。
+    pub title: u32,
+    pub muted: u32,
+    /// 普通标签。
+    pub label: u32,
+    /// hover 标签。
+    pub label_hot: u32,
+    /// 图例文字。
+    pub legend: u32,
+    /// 悬停提示条 / 图例底板（带 alpha）。
+    pub panel: u32,
+    /// 图例 / 底板的边线。
+    pub panel_line: u32,
+}
+
+impl Palette {
+    pub fn for_canvas(dark: bool) -> Self {
+        if dark {
+            Self {
+                title: 0xffe8e8e8,
+                muted: 0xff8a8d96,
+                label: 0xff9aa0ac,
+                label_hot: 0xffffffff,
+                legend: 0xff9aa0ac,
+                panel: 0x7514151a,
+                panel_line: 0xff3a3c44,
+            }
+        } else {
+            // demo `.graph.light`：标题 #1a1a1a、次要 #999、标签 #555、hot #111、
+            // 图例 #666、浮层白底。
+            Self {
+                title: 0xff1a1a1a,
+                muted: 0xff999999,
+                label: 0xff555555,
+                label_hot: 0xff111111,
+                legend: 0xff666666,
+                panel: 0xf2ffffff,
+                panel_line: 0xffe2e2e2,
+            }
+        }
+    }
 }
 
 /// 节点半径 = `5 + min(后代码数, 6) * 2.4`（Obsidian 按 backlink 定大小）。
@@ -115,6 +272,11 @@ pub struct GraphView {
     /// 下一帧渲染时把布局装进视口（打开 / 重新布局 / 家族长出新节点时置位）。
     /// 装的动作要画布尺寸，而那只在 `render` 里有。
     needs_fit: bool,
+    /// 当前打开的会话（A5 双环）。`None` = 没选中。
+    current: Option<i64>,
+    /// 呼吸光环的相位（`0..1`）与上一帧时刻（推相位用）。
+    phase: f32,
+    last_tick: Option<Instant>,
 }
 
 impl Default for GraphView {
@@ -137,6 +299,9 @@ impl Default for GraphView {
             down: None,
             panning: None,
             needs_fit: false,
+            current: None,
+            phase: 0.,
+            last_tick: None,
         }
     }
 }
@@ -176,6 +341,8 @@ impl GraphView {
         self.drag = None;
         self.down = None;
         self.panning = None;
+        self.phase = 0.;
+        self.last_tick = None;
         self.run(SETTLE_TICKS);
         self.open = true;
     }
@@ -201,6 +368,20 @@ impl GraphView {
 
     pub fn set_main_only(&mut self, on: bool) {
         self.main_only = on;
+    }
+
+    /// 当前打开的会话是谁（A5 双环）。由 `open_graph` 从 `Desktop.selected` 灌进来。
+    pub fn set_current(&mut self, id: Option<i64>) {
+        self.current = id;
+    }
+
+    /// 推一帧呼吸相位：返回这一帧的透明度。`reduce_motion` 时给静止值。
+    pub fn tick_breath(&mut self, now: Instant, reduce_motion: bool) -> f32 {
+        let dt = self.last_tick.map_or(0., |t| (now - t).as_secs_f32());
+        self.last_tick = Some(now);
+        // 卡了一帧 / 窗口刚回来：别让相位一次跳过去半圈。
+        self.phase = advance_phase(self.phase, dt.min(0.1));
+        if reduce_motion { 0.55 } else { breath(self.phase) }
     }
 
     /// 重新布局：把物理拉回初始状态再跑一轮。
@@ -453,6 +634,8 @@ pub(crate) fn collect_data(sessions: &[Session], root: i64) -> GraphData {
                 name: s.name.clone(),
                 family: color,
                 subtree: subtree(id),
+                busy: s.busy.is_some(),
+                archived: s.archived.is_some(),
             }
         })
         .collect();
@@ -489,18 +672,25 @@ pub fn render(
         );
         state.fit(w, h);
     }
-    let bg = if crate::theme::cur().dark {
-        CANVAS_BG_DARK
-    } else {
-        CANVAS_BG_LIGHT
-    };
+    // F1：画布跟主题。深底是写死的固定色板（连线 / 标签 / 图例都不跟 palette），
+    // 浅底才要整套换前景，见 [`Palette`]。
+    let dark = crate::theme::cur().dark;
+    let pal = Palette::for_canvas(dark);
+    let bg = if dark { CANVAS_BG_DARK } else { CANVAS_BG_LIGHT };
+    let has_busy = data.nodes.iter().any(|n| n.busy);
+    let breath = state.tick_breath(Instant::now(), cx.reduce_motion());
+    // 呼吸光环是循环动画，没有 `with_animation` 的终点可停：自己每帧要一帧
+    // （`reduce_motion` 时它是静止的，不再要帧）。
+    if has_busy && !cx.reduce_motion() {
+        cx.on_next_frame(|_, _, cx| cx.notify());
+    }
     let nb = state.neighborhood(data);
     let hot = state.hover;
 
     // ── 画布：连线 + 圆点（同一次 paint，坐标带 pan/zoom）─────────────────
     // 画的时候把每一帧算好的屏幕坐标扣下来，paint 闭包里只读它 —— 拖动时
     // 物理状态会被改，闭包不该抓着 `&mut` 跑。
-    let dots: Vec<(f32, f32, f32, u32, bool, bool)> = data
+    let dots: Vec<Dot> = data
         .nodes
         .iter()
         .filter_map(|info| {
@@ -509,18 +699,21 @@ pub fn render(
             let r = node_radius(info.subtree) * state.zoom;
             let dim = hot.is_some_and(|_| !nb.as_ref().is_some_and(|nb| nb.contains(&info.id)))
                 || (state.main_only && hot.is_none() && info.family != 0);
-            Some((
-                sx,
-                sy,
+            Some(Dot {
+                x: sx,
+                y: sy,
                 r,
-                if state.color_on {
+                color: if state.color_on {
                     FAMILY_COLORS[info.family as usize]
                 } else {
                     0xff9aa0ac
                 },
-                info.id == hot.unwrap_or(i64::MIN),
+                hot: info.id == hot.unwrap_or(i64::MIN),
                 dim,
-            ))
+                busy: info.busy,
+                current: state.current == Some(info.id),
+                archived: info.archived,
+            })
         })
         .collect();
     let edges: Vec<(f32, f32, f32, f32, bool)> = data
@@ -545,7 +738,7 @@ pub fn render(
             if state.color_on {
                 FAMILY_COLORS[info.family as usize]
             } else {
-                0xff9aa0ac
+                pal.legend
             },
         ))
     });
@@ -568,14 +761,34 @@ pub fn render(
             if let Some((hx, hy, hr, color)) = hot_halo {
                 paint_circle(window, at((hx, hy)), hr, color, HALO);
             }
-            for (sx, sy, r, color, _, dim) in &dots {
-                paint_circle(
-                    window,
-                    at((*sx, *sy)),
-                    *r,
-                    *color,
-                    if *dim { DIM } else { 0.92 },
-                );
+            for dot in &dots {
+                let alpha = if dot.dim { DIM } else { 0.92 };
+                if dot.archived {
+                    // A7：归档 = 虚线空心圆（不填色），跟活会话一眼分得开。
+                    paint_ring(
+                        window,
+                        at((dot.x, dot.y)),
+                        dot.r,
+                        ARCH_COLOR,
+                        alpha,
+                        ARCH_W,
+                        Some(ARCH_DASH),
+                    );
+                } else {
+                    paint_circle(window, at((dot.x, dot.y)), dot.r, dot.color, alpha);
+                }
+                // A1 呼吸 / A5 双环：描在节点外面，压暗的节点跟着暗。
+                for ring in rings(dot, breath) {
+                    paint_ring(
+                        window,
+                        at((dot.x, dot.y)),
+                        dot.r + ring.gap,
+                        ring.color,
+                        ring.opacity * if dot.dim { DIM } else { 1. },
+                        ring.width,
+                        ring.dashed.then_some(ARCH_DASH),
+                    );
+                }
             }
         },
     )
@@ -598,9 +811,9 @@ pub fn render(
                 .top(px(sy - 9. * state.zoom))
                 .text_size(px(10.5 * state.zoom))
                 .text_color(rgb(if info.id == hot.unwrap_or(i64::MIN) {
-                    0xffffffff
+                    pal.label_hot
                 } else {
-                    0xff9aa0ac
+                    pal.label
                 }))
                 .child(info.name.clone())
                 .into_any_element(),
@@ -620,7 +833,7 @@ pub fn render(
                     .items_center()
                     .gap(px(7.))
                     .text_size(px(10.))
-                    .text_color(rgb(0xff9aa0ac))
+                    .text_color(rgb(pal.legend))
                     .child(
                         div()
                             .flex_none()
@@ -702,7 +915,7 @@ pub fn render(
                 .gap(px(10.))
                 .px(px(14.))
                 .h(px(HEAD_H))
-                .text_color(rgb(0xffe8e8e8))
+                .text_color(rgb(pal.title))
                 .child(
                     div()
                         .flex_1()
@@ -713,7 +926,7 @@ pub fn render(
                 .child(
                     div()
                         .text_size(px(10.))
-                        .text_color(rgb(0xff8a8d96))
+                        .text_color(rgb(pal.muted))
                         .child(format!(
                             "{} 节点 · {} 边",
                             data.nodes.len(),
@@ -802,8 +1015,8 @@ pub fn render(
                         .py(px(8.))
                         .rounded(px(8.))
                         .border_1()
-                        .border_color(rgb(0xff3a3c44))
-                        .bg(rgba(0x7514151a))
+                        .border_color(rgb(pal.panel_line))
+                        .bg(rgba(pal.panel))
                         .children(legend),
                 ),
         )
@@ -812,7 +1025,7 @@ pub fn render(
                 .px(px(14.))
                 .h(px(FOOT_H))
                 .text_size(px(11.))
-                .text_color(rgb(0xff8a8d96))
+                .text_color(rgb(pal.muted))
                 .child("力导向布局 · 节点大小 = 后代码数 · 边 = parent 指针 · 点节点打开会话"),
         )
         .into_any_element()
@@ -847,6 +1060,40 @@ fn paint_circle(
     }
 }
 
+/// 描一圈（A1 光环 / A5 双环 / A7 虚线）：跟 [`paint_circle`] 同一套 48 段折线，
+/// 只是走 stroke、可选虚线。
+fn paint_ring(
+    window: &mut Window,
+    center: gpui::Point<gpui::Pixels>,
+    radius: f32,
+    color: u32,
+    opacity: f32,
+    width: f32,
+    dash: Option<f32>,
+) {
+    let steps = 48;
+    let mut pb = PathBuilder::stroke(px(width));
+    if let Some(d) = dash {
+        pb = pb.dash_array(&[px(d), px(d)]);
+    }
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32 * std::f32::consts::TAU;
+        let p = point(
+            center.x + px(radius * t.cos()),
+            center.y + px(radius * t.sin()),
+        );
+        if i == 0 {
+            pb.move_to(p);
+        } else {
+            pb.line_to(p);
+        }
+    }
+    pb.close();
+    if let Ok(path) = pb.build() {
+        window.paint_path(path, Hsla::from(rgb(color)).opacity(opacity));
+    }
+}
+
 /// 弹窗后面的遮罩：点空白处关（跟分叉面板同一套：遮罩在前、弹窗在后，后者盖前者）。
 pub fn scrim(cx: &mut Context<crate::app::Desktop>) -> AnyElement {
     div()
@@ -862,7 +1109,10 @@ pub fn scrim(cx: &mut Context<crate::app::Desktop>) -> AnyElement {
 }
 #[cfg(test)]
 mod tests {
-    use super::{collect_data, node_radius, GraphView, FAMILY_COLORS, SETTLE_TICKS};
+    use super::{
+        advance_phase, breath, collect_data, lighten, node_radius, rings, Dot, GraphView, Ring,
+        FAMILY_COLORS, SETTLE_TICKS,
+    };
     use nous_engine::types::{Session, SessionParent};
 
     fn s(id: i64, name: &str, parent: Option<i64>) -> Session {
@@ -1035,5 +1285,125 @@ mod tests {
         assert_eq!(node_radius(1), 5. + 2.4, "叶子：1 个后代 × 2.4");
         assert_eq!(node_radius(6), 5. + 6. * 2.4);
         assert_eq!(node_radius(99), node_radius(6), "封顶");
+    }
+
+    fn dot() -> Dot {
+        Dot {
+            x: 0.,
+            y: 0.,
+            r: 10.,
+            color: 0xff4c78a8,
+            hot: false,
+            dim: false,
+            busy: false,
+            current: false,
+            archived: false,
+        }
+    }
+
+    /// 三种状态各自拍对：`busy` 看 `Session.busy` 有没有值（`"queued"` 也算跑），
+    /// `archived` 看墓碑有没有。
+    #[test]
+    fn collect_data_captures_busy_and_archived() {
+        let mut sessions = family();
+        if let Some(s) = sessions.iter_mut().find(|s| s.id == 140355) {
+            s.busy = Some(serde_json::json!("running"));
+        }
+        if let Some(s) = sessions.iter_mut().find(|s| s.id == 140388) {
+            s.busy = Some(serde_json::json!("queued"));
+        }
+        if let Some(s) = sessions.iter_mut().find(|s| s.id == 140410) {
+            s.archived = Some(nous_engine::types::ArchiveTombstone::default());
+        }
+        let data = collect_data(&sessions, 139651);
+        let n = |id: i64| data.nodes.iter().find(|n| n.id == id).unwrap();
+        assert!(n(140355).busy, "running 算在跑");
+        assert!(n(140388).busy, "queued 也是在跑（busy 不是布尔）");
+        assert!(!n(139651).busy, "busy = null 就是没跑");
+        assert!(n(140410).archived, "有墓碑 = 归档");
+        assert!(!n(140355).archived, "没墓碑不是归档");
+        assert_eq!(
+            data.nodes.iter().filter(|n| n.busy).count(),
+            2,
+            "别把整棵子树带成 busy"
+        );
+        assert_eq!(data.nodes.iter().filter(|n| n.archived).count(), 1);
+    }
+
+    /// A5 双环：当前会话必描两圈，内圈家族色、外圈白；别的节点不描。
+    #[test]
+    fn current_session_gets_double_ring() {
+        let mut d = dot();
+        d.current = true;
+        let rs = rings(&d, 0.5);
+        assert_eq!(rs.len(), 2, "双环 = 两圈");
+        assert_eq!(rs[0].color, d.color, "内圈家族色");
+        assert_eq!(rs[1].color, 0xffffffff, "外圈白");
+        assert!(rs[0].gap < rs[1].gap, "内圈比外圈贴得近");
+        assert!(rs.iter().all(|r| !r.dashed));
+        assert!(rings(&dot(), 0.5).is_empty(), "普通节点不描圈");
+    }
+
+    /// A1 呼吸：busy 一圈，透明度跟着相位走（余弦，0 与 1 同一个值、半圈最亮）。
+    #[test]
+    fn busy_ring_breathes() {
+        let mut d = dot();
+        d.busy = true;
+        let one = rings(&d, 0.7);
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].opacity, 0.7, "透明度就是这一帧的呼吸值");
+        assert_eq!(one[0].color, lighten(d.color), "光环取家族色提亮");
+        assert_eq!(breath(0.), breath(1.), "一轮首尾相接");
+        assert!(breath(0.5) > breath(0.), "半圈最亮");
+        assert!((0.2..=0.9).contains(&breath(0.25)));
+        assert_eq!(advance_phase(0.9, 0.1), 0.9 + 0.1 / 1.8, "按周期推进");
+        assert!(advance_phase(0.9, 1.8) < 1., "过一轮就回卷");
+        assert_eq!(advance_phase(0.3, f32::NAN), 0.3, "坏 dt 不动相位");
+    }
+
+    /// A7 归档：虚线、不填色的那圈贴着节点；跟 busy 叠着时两圈都在。
+    #[test]
+    fn archived_ring_is_dashed_and_stacks_with_busy() {
+        let mut d = dot();
+        d.archived = true;
+        d.busy = true;
+        let rs = rings(&d, 0.4);
+        assert_eq!(rs.len(), 2);
+        assert_eq!(
+            rs[0],
+            Ring {
+                gap: 0.,
+                width: 1.2,
+                color: 0xff8a8d96,
+                opacity: 0.9,
+                dashed: true,
+            },
+            "归档虚线贴着节点"
+        );
+        assert!(!rs[1].dashed && rs[1].opacity == 0.4, "busy 在外、不虚线");
+    }
+
+    /// `set_current` 决定谁画双环（`open_graph` 灌 `Desktop.selected`）。
+    #[test]
+    fn set_current_marks_the_open_session() {
+        let data = collect_data(&family(), 139651);
+        let mut view = GraphView::default();
+        view.open_with(&data);
+        view.set_current(Some(140410));
+        let at = view.pos[&140410];
+        let d = Dot {
+            x: at.0,
+            y: at.1,
+            r: node_radius(4),
+            color: FAMILY_COLORS[0],
+            hot: false,
+            dim: false,
+            busy: false,
+            current: view.current == Some(140410),
+            archived: false,
+        };
+        assert_eq!(rings(&d, 0.).len(), 2);
+        view.set_current(None);
+        assert!(view.current.is_none());
     }
 }
