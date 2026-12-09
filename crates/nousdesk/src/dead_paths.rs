@@ -191,6 +191,12 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("POST", "v1/extensions/duplicate"),
     ("GET", "v1/repos/extend/variants"),
     ("GET", "v1/repos/extend/archive"),
+    // 合仓后类别就是目录：建 / 改名 / 删是私库的目录动作。模板同时登记在
+    // `CLIENT_PATHS` 里；这里登记具体的三个仓名，`every_engine_call_path_*`
+    // 那几条按字面量逐条比（模板本身不在它的比法里）。夹具 2026-12-09 手加。
+    ("POST", "v1/repos/skills/categories"),
+    ("POST", "v1/repos/prompts/categories"),
+    ("POST", "v1/repos/extend/categories"),
     // 底部仓片（Desk#23）：每段的 git 状态 / 待提交单元。内核路由是 `{repo}` 模板，
     // 这里按客户端真会打的字面量逐仓登记（skills / prompts / extend）。
     // 上游追踪（内核 #77 的 12 条 + 本票补的 preview）：只挂 skills。
