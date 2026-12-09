@@ -479,6 +479,7 @@ pub(crate) fn cell(cache: &AvatarCache, key: &AvatarKey) -> AvatarCell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::ImageEncoder as _;
     use nous_engine::media::ShapeCount;
 
     fn layer(name: &str, colors: &[&str], count: u32) -> MediaLayer {
@@ -492,11 +493,12 @@ mod tests {
         }
     }
 
+    /// 一张 4×4 纯色 png（真编码器出的字节，走真解码路径）。
     fn solid(rgba: [u8; 4]) -> Vec<u8> {
         let img = image::RgbaImage::from_pixel(4, 4, image::Rgba(rgba));
         let mut out = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::ImageRgba8(img)
-            .write_to(&mut out, image::ImageFormat::Png)
+        image::codecs::png::PngEncoder::new(&mut out)
+            .write_image(img.as_raw(), 4, 4, image::ExtendedColorType::Rgba8)
             .unwrap();
         out.into_inner()
     }
