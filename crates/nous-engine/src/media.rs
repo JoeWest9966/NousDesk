@@ -265,39 +265,34 @@ impl MediaClient {
     }
 }
 
-/// 金矢量（给 UI 的自检徽章用）：与引擎 `pick::GOLDEN` 逐条相等，改动两边一起改。
-pub fn golden_vectors() -> &'static [(
-    &'static str,
-    &'static str,
-    ColorMode,
-    &'static str,
-    &'static [&'static str],
-    u32,
-    Option<&'static str>,
-    u32,
-)] {
-    &tests::GOLDEN
+/// 金矢量：`(包 id, seed, 模式, 层名, 配色表, 形状数) -> (配色, 形状序号)`。
+///
+/// 与引擎 `element-core::media::pick::GOLDEN` 逐条相等（改一条两边都得改）。
+/// 生成命令见 `crates/Element/Core/src/media.rs` 的同名常量。
+pub const GOLDEN: [(&str, &str, ColorMode, &str, &[&str], u32, Option<&str>, u32); 8] = [
+    ("robohash-robots", "sess-1", ColorMode::Whole, "body", ROBOTS_COLORS, 10, Some("red"), 2),
+    ("robohash-robots", "sess-1", ColorMode::Layer, "body", ROBOTS_COLORS, 10, Some("blue"), 2),
+    ("robohash-robots", "sess-2", ColorMode::Whole, "mouth", ROBOTS_COLORS, 10, Some("blue"), 4),
+    ("robohash-robots", "会话-中文", ColorMode::Layer, "eyes", ROBOTS_COLORS, 10, Some("pink"), 9),
+    ("robohash-cats", "sess-1", ColorMode::Whole, "fur", &[], 10, None, 6),
+    ("robohash-cats", "sess-1", ColorMode::Whole, "eyes", &[], 15, None, 9),
+    ("robohash-humans", "sess-1", ColorMode::Whole, "top", &[], 365, None, 348),
+    ("robohash-robots", "sess-1", ColorMode::Whole, "body", ROBOTS_COLORS, 1, Some("red"), 0),
+];
+
+/// set1 的十个配色（与元素仓的包 JSON 逐字一致）。
+pub const ROBOTS_COLORS: &[&str] =
+    &["blue", "brown", "green", "grey", "orange", "pink", "purple", "red", "white", "yellow"];
+
+/// 金矢量（给 UI 的自检徽章用）：与公式实现共用同一份 `GOLDEN`。
+pub fn golden_vectors() -> &'static [(&'static str, &'static str, ColorMode, &'static str, &'static [&'static str], u32, Option<&'static str>, u32)] {
+    &GOLDEN
 }
+
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// 与引擎 `element-core::media::pick::GOLDEN` 逐条相等（改一条两边都得改）。
-    pub(super) const GOLDEN: [(&str, &str, ColorMode, &str, &[&str], u32, Option<&str>, u32); 8] = [
-        ("robohash-robots", "sess-1", ColorMode::Whole, "body", ROBOTS_COLORS, 10, Some("red"), 2),
-        ("robohash-robots", "sess-1", ColorMode::Layer, "body", ROBOTS_COLORS, 10, Some("blue"), 2),
-        ("robohash-robots", "sess-2", ColorMode::Whole, "mouth", ROBOTS_COLORS, 10, Some("blue"), 4),
-        ("robohash-robots", "会话-中文", ColorMode::Layer, "eyes", ROBOTS_COLORS, 10, Some("pink"), 9),
-        ("robohash-cats", "sess-1", ColorMode::Whole, "fur", &[], 10, None, 6),
-        ("robohash-cats", "sess-1", ColorMode::Whole, "eyes", &[], 15, None, 9),
-        ("robohash-humans", "sess-1", ColorMode::Whole, "top", &[], 365, None, 348),
-        ("robohash-robots", "sess-1", ColorMode::Whole, "body", ROBOTS_COLORS, 1, Some("red"), 0),
-    ];
-
-    const ROBOTS_COLORS: &[&str] =
-        &["blue", "brown", "green", "grey", "orange", "pink", "purple", "red", "white", "yellow"];
-
 
 
     fn layer(name: &str, colors: &[&str], count: u32) -> MediaLayer {
