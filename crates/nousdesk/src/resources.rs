@@ -168,13 +168,12 @@ impl Section {
     }
 }
 
-/// 类别列站在哪一档。**默认「系统」**：进来先看整体（启用中 / 内置 / 未分类这些是
-/// 引擎算的，人改不了），要改类别得先点「类别」。
+/// 类别列站在哪一档。
 ///
-/// 为什么分档（2026-11-28 用户定，demo `ext-cat-split` 的方案 02）：两样东西原来平级
-/// 排在一条列里 —— 系统档不能改、自定义类别能改，没有任何视觉线索，右键还得猜
-/// 「这一行能不能改」。分开之后**能改的和不能改的不在同一列**，右键也就有了明确作用域。
-/// 代价：`启用中 3` 和 `Basics 3` 不再同屏（用户看过 demo 后拍的，记 `decisions.md`）。
+/// **2026-12-08 起树里只有一档**（拍板，demo `skill-tree` 方案 C）：类别（目录）与属性
+/// （未分类 / 隐藏 / 默认 …）同列，靠行的样式区分「能右键改的」和「只能点的」。
+/// 这个枚举还留着，因为 `resource_scope` 与自动化的 `NOUS_AUTO_CAT_MENU` 还在用它
+/// 表示「当前想看哪一半」；渲染不再按它裁剪。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum CatScope {
     #[default]
@@ -629,6 +628,7 @@ impl ResourceState {
         self.section.slot()
     }
 
+    #[allow(dead_code)] // 渲染不再按档裁剪；留着给 resource_scope / 自动化用。
     pub(crate) fn scope(&self) -> CatScope {
         self.scope[self.slot()]
     }
@@ -1761,29 +1761,6 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
             .child(format!("{}  {n}", section.label()))
     };
 
-    // 档位：系统 / 类别。实心 pill（跟段按钮同样的形状，但更矮、字更小）——
-    // 它和段按钮是**两层**：上面换「哪一批」，下面换「这一批的哪一半能改」。
-    let scope_btn = |scope: CatScope, label: &'static str, id: &'static str, cx: &mut Context<Desktop>| {
-        let on = r.scope() == scope;
-        div()
-            .id(ElementId::Name(id.into()))
-            .flex_1()
-            .flex()
-            .items_center()
-            .justify_center()
-            .py(t().d(5.))
-            .text_size(t().fs(11.))
-            .text_color(rgb(if on { t().p.on_accent } else { muted() }))
-            .when(on, |el| el.bg(rgb(t().p.accent)))
-            .when(!on, |el| {
-                el.hover(|h| h.bg(rgb(t().p.hover)).text_color(rgb(t().p.text_2)))
-            })
-            .child(label)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.resource_scope(scope, cx);
-            }))
-    };
-
     let slot = r.slot();
     let active = r.cat[slot].as_deref();
     // 上游是「另一页的入口」，不属于任何类别：放在树外面（2026-12-08 拍板，demo C）。
@@ -1799,67 +1776,54 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
         .gap(t().d(1.))
 ;
 
-    match r.scope() {
-        CatScope::System => {
-            // 只看系统档：这里**不画类别**。以前两样混在一列，谁能不能改看不出 ——
-            // 分档的全部意义就是把这一列切开。
-            for (key, label) in &special {
-                tree = tree.child(cat_row(label, active == Some(*key), 0, *key, cx));
-            }
-        }
-        CatScope::Category => {
-            // 类别档：只有词表里的类别（含零计数的）+「未分类」+ 就地新增那一行。
-            // 系统行（启用中 / 内置…）在这一档**不画** —— 这就是分档的意义。
-            let renaming = r.cat_rename.as_ref();
-            // 改名中的那一条即使 0 计数也得画：`present_only` 把它过滤掉，
-            // 输入框就凭空消失（点了「改名」什么也没发生）。
-            let renaming_path = renaming
-                .filter(|rn| !rn.from.is_empty())
-                .map(|rn| rn.from.as_str());
-            for node in cat_nodes.iter().filter(|node| {
-                node.count > 0 || node.has_children || renaming_path == Some(node.path.as_str())
-            }) {
-                let rn = renaming.filter(|rn| !rn.from.is_empty() && rn.from == node.path);
-                tree = tree.child(match rn {
-                    Some(rn) => cat_editor_row(&node.path, node.depth, rn, cx),
-                    None => cat_live_row(
-                        &node.label,
-                        node.count,
-                        active == Some(node.path.as_str()),
-                        node.depth,
-                        &node.path,
-                        cx,
-                    ),
-                });
-            }
-            // 「未分类」不是词表里的一条，但它得能在这一档点得到 —— 否则清空类别之后
-            // 那批条目在这一档就消失了（人只会以为条目丢了）。
-            tree = tree.child(cat_row(
-                &format!("未分类  {}", uncat_count(r)),
-                active == Some("∅"),
-                0,
-                "∅",
-                cx,
-            ));
-            // 底下一行「+ 加类别」：就地变输入框，**就在这一行变**（跳去顶上变
-            // 是让人重新找位置，还是「点了就往下长」符合直觉）。跟改名共用一条提交路。
-            match r.cat_rename.as_ref().filter(|rn| rn.from.is_empty()) {
-                Some(rn) => tree = tree.child(cat_editor_row("", 0, rn, cx)),
-                None => tree = tree.child(
-                    div()
-                        .id("res-cat-add")
-                        .mt(t().d(8.))
-                        .px(t().d(10.))
-                        .py(t().d(5.))
-                        .text_size(t().fs(11.5))
-                        .text_color(rgb(muted()))
-                        .hover(|h| h.bg(rgb(t().p.hover)).text_color(rgb(t().p.text_2)))
-                        .child("+ 加类别")
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.resource_cat_add_start(window, cx);
-                        })),
+    // 一棵树，不分档（2026-12-08 拍板，demo `skill-tree` 方案 C）：类别（目录）、
+    // 属性（未分类 / 隐藏 / 默认 …）都在同一条列里，但**每一行都是能筛出一份列表的桶**。
+    // 行的样子分两种：类别行能右键（改名 / 新建 / 删除），属性行只能点（它没有可改的东西）。
+    {
+        let renaming = r.cat_rename.as_ref();
+        // 改名中的那一条即使 0 计数也得画：`present_only` 把它过滤掉，
+        // 输入框就凭空消失（点了「改名」什么也没发生）。
+        let renaming_path = renaming
+            .filter(|rn| !rn.from.is_empty())
+            .map(|rn| rn.from.as_str());
+        for node in cat_nodes.iter().filter(|node| {
+            node.count > 0 || node.has_children || renaming_path == Some(node.path.as_str())
+        }) {
+            let rn = renaming.filter(|rn| !rn.from.is_empty() && rn.from == node.path);
+            tree = tree.child(match rn {
+                Some(rn) => cat_editor_row(&node.path, node.depth, rn, cx),
+                None => cat_live_row(
+                    &node.label,
+                    node.count,
+                    active == Some(node.path.as_str()),
+                    node.depth,
+                    &node.path,
+                    cx,
                 ),
-            }
+            });
+        }
+        // 属性桶：不是词表里的一条（不落地、不建目录），但能点、能筛。
+        for (key, label) in &special {
+            tree = tree.child(cat_row(label, active == Some(*key), 0, *key, cx));
+        }
+        // 底下一行「+ 加类别」：就地变输入框，**就在这一行变**（跳去顶上变
+        // 是让人重新找位置，还是「点了就往下长」符合直觉）。跟改名共用一条提交路。
+        match renaming.filter(|rn| rn.from.is_empty()) {
+            Some(rn) => tree = tree.child(cat_editor_row("", 0, rn, cx)),
+            None => tree = tree.child(
+                div()
+                    .id("res-cat-add")
+                    .mt(t().d(8.))
+                    .px(t().d(10.))
+                    .py(t().d(5.))
+                    .text_size(t().fs(11.5))
+                    .text_color(rgb(muted()))
+                    .hover(|h| h.bg(rgb(t().p.hover)).text_color(rgb(t().p.text_2)))
+                    .child("+ 加类别")
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.resource_cat_add_start(window, cx);
+                    })),
+            ),
         }
     }
 
@@ -1934,18 +1898,6 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                     .child(seg_btn(Section::Skills, n_skills, "res-seg-skills", cx))
                     .child(seg_btn(Section::Prompts, n_prompts, "res-seg-prompts", cx))
                     .child(seg_btn(Section::Extensions, n_ext, "res-seg-ext", cx)),
-            )
-            // 第二层：这一段的哪一半能改。只挂在宽窗（窄窗的树是一条钻出来的列，
-            // 两层切换挤在 240 宽里会把人绕晕）。
-            .child(
-                div()
-                    .mx(t().d(10.))
-                    .mb(t().d(8.))
-                    .flex()
-                    .border(t().d(1.))
-                    .border_color(rgb(line_color()))
-                    .child(scope_btn(CatScope::System, "系统", "res-scope-sys", cx))
-                    .child(scope_btn(CatScope::Category, "类别", "res-scope-cat", cx)),
             )
         })
         .when_some(upstream_entry, |el, entry| {
