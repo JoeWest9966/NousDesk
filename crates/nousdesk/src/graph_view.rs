@@ -1065,8 +1065,8 @@ pub fn scrim(cx: &mut Context<crate::app::Desktop>) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::{
-        collect_data, record_radius, GraphView, SizeMode, FAMILY_COLORS, MAX_ZOOM, MIN_ZOOM,
-        SETTLE_TICKS,
+        collect_data, node_radius, record_radius, GraphView, SizeMode, FAMILY_COLORS, MAX_ZOOM,
+        MIN_ZOOM, SETTLE_TICKS,
     };
     use nous_engine::types::{Session, SessionParent};
 
