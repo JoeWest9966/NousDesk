@@ -662,6 +662,10 @@ impl Desktop {
     /// 数据全走 `avatar.rs` 的缓存；这里只画、只发起请求。
     fn avatar_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = t();
+        // 元素库还没读过 → 拉一次（只走一次 GET，元素页共用同一份数据与缓存）。
+        if self.elements_state.data.is_none() && !self.elements_state.loading {
+            self.load_elements(false, cx);
+        }
         let sets = self.avatar_set_ids();
         let package = self.avatar_prefs.set_id(&sets).to_string();
         let mode = if self.avatar_prefs.per_layer { ColorMode::Layer } else { ColorMode::Whole };
@@ -893,7 +897,7 @@ impl Desktop {
                 .w(t.d(show as f32))
                 .h(t.d(show as f32))
                 .rounded(t.r(10.))
-                .bg(rgb(t.p.avatar))
+                .bg(rgb(t.p.surface))
                 .border(t.d(1.))
                 .border_color(rgb(t.p.line_soft))
                 .flex()
@@ -1170,7 +1174,9 @@ impl Desktop {
                         .w(t.d(crate::avatar::INBOX.0 as f32))
                         .h(t.d(crate::avatar::INBOX.0 as f32))
                         .rounded(t.r(8.))
-                        .bg(rgb(t.p.avatar))
+                        .bg(rgb(t.p.surface))
+                        .border(t.d(1.))
+                        .border_color(rgb(t.p.line_soft))
                         .into_any_element(),
                 };
                 div()
