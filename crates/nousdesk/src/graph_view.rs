@@ -1956,11 +1956,9 @@ mod tests {
     use std::collections::HashMap;
 
     use super::{
-        advance_phase, breath, collect_data, lighten, node_radius, rings, Dir, Dot, GraphData,
-        GraphView, NodeInfo, Ring, FAMILY_COLORS, MINIMAP_H, MINIMAP_W, SETTLE_TICKS,
-    use super::{
-        collect_data, node_radius, record_radius, GraphView, SizeMode, FAMILY_COLORS, MAX_ZOOM,
-        MIN_ZOOM, SETTLE_TICKS,
+        advance_phase, breath, collect_data, lighten, node_radius, record_radius, rings, Dir, Dot,
+        GraphData, GraphView, NodeInfo, Ring, SizeMode, FAMILY_COLORS, MAX_ZOOM, MINIMAP_H,
+        MINIMAP_W, MIN_ZOOM, SETTLE_TICKS,
     };
     use nous_engine::types::{Session, SessionParent};
 
@@ -2543,6 +2541,8 @@ mod tests {
         let (sx, sy) = view.to_screen(world);
         assert!((sx - viewport.0 / 2.).abs() < 1.0, "水平居中：{sx}");
         assert!((sy - viewport.1 / 2.).abs() < 1.0, "垂直居中：{sy}");
+    }
+
     /// 活跃度那档：`updated_at = None` 落最小半径（「不知道」不是「很久以前」，
     /// 但也不能冒充新的）；越新越大、封顶；单位是毫秒（拿秒喂进去会顶到上限）。
     #[test]
