@@ -212,8 +212,6 @@ pub fn advance_phase(phase: f32, dt: f32) -> f32 {
 /// 呼吸光环这一刻的透明度：`0.25 → 0.85 → 0.25`（余弦，跟 demo 的呼吸一个意思）。
 pub fn breath(phase: f32) -> f32 {
     0.55 - 0.30 * (phase * std::f32::consts::TAU).cos()
-    /// `Session.updated_at`，epoch 毫秒；`None` = 不知道（老会话 / 引擎没记）。
-    pub updated_at: Option<i64>,
 }
 
 /// 图数据的不可变快照：`Desktop` 每帧从 `sessions` 拍好注进来。
