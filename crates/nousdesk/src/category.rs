@@ -147,7 +147,11 @@ mod tests {
         let tree = build_tree(&cats(&["写作", "写作/周报", "实验"]), std::iter::empty());
         assert_eq!(tree.len(), 3, "词表先行：三行都在");
         let shown = present_only(tree);
-        assert!(shown.is_empty(), "盘上什么都没有 → 树为空，不画 0 计数：{shown:?}");
+        assert_eq!(
+            shown.iter().map(|n| n.path.as_str()).collect::<Vec<_>>(),
+            ["写作"],
+            "空词表只剩带子节点的父级做路径，叶子一个都不画：{shown:?}"
+        );
 
         // 只有子类别有内容时，父级要留着当路径。
         let item = cats(&["写作/周报"]);
