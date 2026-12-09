@@ -678,12 +678,8 @@ pub fn render(
     let pal = Palette::for_canvas(dark);
     let bg = if dark { CANVAS_BG_DARK } else { CANVAS_BG_LIGHT };
     let has_busy = data.nodes.iter().any(|n| n.busy);
-    let breath = state.tick_breath(Instant::now(), cx.reduce_motion());
-    // 呼吸光环是循环动画，没有 `with_animation` 的终点可停：自己每帧要一帧
-    // （`reduce_motion` 时它是静止的，不再要帧）。
-    if has_busy && !cx.reduce_motion() {
-        cx.on_next_frame(|_, _, cx| cx.notify());
-    }
+    let reduce_motion = cx.reduce_motion();
+    let breath = state.tick_breath(Instant::now(), reduce_motion);
     let nb = state.neighborhood(data);
     let hot = state.hover;
 
@@ -743,7 +739,13 @@ pub fn render(
         ))
     });
     let canva = canvas(
-        |_bounds, _, _| {},
+        move |_bounds, window, cx| {
+            // 呼吸光环是循环动画，没有 `with_animation` 的终点可停：在跑就每帧
+            // 再要一帧（`reduce_motion` 时它是静止的，不再要）。
+            if has_busy && !cx.reduce_motion() {
+                window.request_animation_frame();
+            }
+        },
         move |bounds, _, window, _| {
             // `paint_path` 吃的是**绝对坐标**：canvas 的原点不一定在 (0,0)，
             // 忘了加就是整张图平移一个输出区偏移（`坑.md` 34）。
