@@ -11493,11 +11493,28 @@ impl Desktop {
     pub(crate) fn graph_mouse_up(&mut self, local: (f32, f32), cx: &mut Context<Self>) {
         let data = self.graph_data();
         if let Some(id) = self.graph_view.on_mouse_up(local, &data) {
-            // 点节点 = 打开那条会话，顺手收图（用户要看的就是它）。
-            self.graph_view.close();
+            // 点节点 = 打开那条会话。默认顺手收图（用户要看的就是它）；勾了
+            // 「保持打开」就留在图上（D3，方便连着看几条）。
+            if !self.graph_view.keep_open {
+                self.graph_view.close();
+            }
             self.choose_session(id, cx);
             return;
         }
+        cx.notify();
+    }
+
+    /// 工具条的 `− / +`：以画布中心为锛缩放（夹在 MIN_ZOOM / MAX_ZOOM）。
+    pub(crate) fn graph_zoom(&mut self, factor: f32, cx: &mut Context<Self>) {
+        let (w, h) = self.graph_view.canvas_size();
+        self.graph_view.zoom_by(factor, w, h);
+        cx.notify();
+    }
+
+    /// 工具条的 `⤢`：把整棵家族重新装进视口。
+    pub(crate) fn graph_fit(&mut self, cx: &mut Context<Self>) {
+        let (w, h) = self.graph_view.canvas_size();
+        self.graph_view.fit(w, h);
         cx.notify();
     }
 

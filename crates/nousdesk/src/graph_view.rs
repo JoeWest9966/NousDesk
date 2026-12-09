@@ -57,6 +57,10 @@ pub(crate) const HEAD_H: f32 = 44.;
 pub(crate) const TOOL_H: f32 = 36.;
 pub(crate) const FOOT_H: f32 = 30.;
 
+/// 缩放范围（E2）：滚轮与 `− / + / ⤢` 共用。
+pub const MIN_ZOOM: f32 = 0.2;
+pub const MAX_ZOOM: f32 = 4.0;
+
 /// 一帧的物理步长（`fdg-sim` 的 dt）。
 const DT: f32 = 0.035;
 /// 打开时跑多少帧让它稳定。
@@ -103,7 +107,8 @@ const ARCH_W: f32 = 1.2;
 const ARCH_DASH: f32 = 3.;
 const ARCH_COLOR: u32 = 0xff8a8d96;
 
-/// 一个节点要画什么：名字、家族（[`FAMILY_COLORS`] 下标）、后代码数，以及三种状态。
+/// 一个节点要画什么：名字、家族（[`FAMILY_COLORS`] 下标）、后代码数、最后落库时刻，
+/// 以及三种状态（A1 busy / A7 归档 / A5 当前会话另存于 `GraphView.current`）。
 #[derive(Debug, Clone)]
 pub struct NodeInfo {
     pub id: i64,
@@ -115,6 +120,9 @@ pub struct NodeInfo {
     pub busy: bool,
     /// 归档会话（`Session.archived` 有墓碑）→ 虚线空心圆。
     pub archived: bool,
+    /// 最后落库时刻（epoch 毫秒，`Session.updated_at`）：活跃度大小的输入。
+    /// `None` = 引擎重启前的老会话，按最小半径画。
+    pub updated_at: Option<i64>,
 }
 
 /// 画一个节点的全部材料（坐标已是屏幕坐标）。
@@ -204,6 +212,8 @@ pub fn advance_phase(phase: f32, dt: f32) -> f32 {
 /// 呼吸光环这一刻的透明度：`0.25 → 0.85 → 0.25`（余弦，跟 demo 的呼吸一个意思）。
 pub fn breath(phase: f32) -> f32 {
     0.55 - 0.30 * (phase * std::f32::consts::TAU).cos()
+    /// `Session.updated_at`，epoch 毫秒；`None` = 不知道（老会话 / 引擎没记）。
+    pub updated_at: Option<i64>,
 }
 
 /// 图数据的不可变快照：`Desktop` 每帧从 `sessions` 拍好注进来。
@@ -311,6 +321,53 @@ pub fn node_radius(subtree: u32) -> f32 {
     R_MIN + subtree.min(R_CAP) as f32 * R_STEP
 }
 
+/// 「大小」那档：节点半径按什么算（工具条循环切）。
+///
+/// 消息数那档**不做**：`/v1/sessions` 不给条数，`last` 只是最后一句摘要；
+/// 要真做得先改引擎（#114 / 用户 2026-12-09）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SizeMode {
+    /// 后代码数（默认，`node_radius`）。
+    Subtree,
+    /// 活跃度：`Session.updated_at`（epoch 毫秒）越新越大。
+    Activity,
+}
+
+impl SizeMode {
+    /// 下一档（工具条循环：后代数 ↔ 活跃度）。
+    pub fn next(self) -> Self {
+        match self {
+            Self::Subtree => Self::Activity,
+            Self::Activity => Self::Subtree,
+        }
+    }
+
+    /// 工具条按钮 / 图例 / 脚注上的文案。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Subtree => "后代数",
+            Self::Activity => "活跃度",
+        }
+    }
+}
+
+/// 活跃度档的看窗：一个月内线性，超过一个月就算「老」。
+const ACTIVITY_SPAN_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+/// 活跃度半径：越新越大，封在 `[R_MIN, R_MIN + R_CAP * R_STEP]`。
+///
+/// - `now` = 数据里最新的 `updated_at`（不取墙上时钟：那会让每帧的半径都变一点，
+///   而图只在这份数据变的时候重画）。
+/// - `updated_at = None`（引擎重启前的老会话）= 不知道，落最小半径，不冒充新的。
+pub fn record_radius(updated_at: Option<i64>, now: Option<i64>) -> f32 {
+    let (Some(at), Some(now)) = (updated_at, now) else {
+        return R_MIN;
+    };
+    let age = (now - at).max(0) as f32;
+    let frac = 1. - (age / ACTIVITY_SPAN_MS as f32).clamp(0., 1.);
+    R_MIN + frac * (R_CAP as f32 * R_STEP)
+}
+
 /// 路线图弹窗状态。`open == false` 时整块不画。
 pub struct GraphView {
     open: bool,
@@ -325,6 +382,10 @@ pub struct GraphView {
     show_all: bool,
     color_on: bool,
     main_only: bool,
+    /// 节点大小按什么算（A9 工具条循环）。
+    size_mode: SizeMode,
+    /// 点节点打开会话时**不关图**（D3 工具条小开关，默认关 = 现在的行为）。
+    pub keep_open: bool,
     /// 正在拖的节点 id（`None` = 没拖）。
     drag: Option<i64>,
     /// 按下那一点（判点击 vs 拖动）。
@@ -356,6 +417,8 @@ pub struct GraphView {
     anchor_pos: HashMap<i64, (f32, f32)>,
     /// 上一次喂进来的数据指纹（节点 id 顺序 + 边）：`sync` 靠它判断「要不要重排」。
     signature: (Vec<i64>, Vec<(i64, i64)>),
+    /// 最近一次画布区的尺寸（`− / +` 的锚点 = 它的中心）。
+    canvas: (f32, f32),
 }
 
 impl Default for GraphView {
@@ -374,6 +437,8 @@ impl Default for GraphView {
             show_all: false,
             color_on: true,
             main_only: false,
+            size_mode: SizeMode::Subtree,
+            keep_open: false,
             drag: None,
             down: None,
             panning: None,
@@ -389,6 +454,7 @@ impl Default for GraphView {
             anchor: HashSet::new(),
             anchor_pos: HashMap::new(),
             signature: (Vec::new(), Vec::new()),
+            canvas: (0., 0.),
         }
     }
 }
@@ -598,6 +664,23 @@ impl GraphView {
         if reduce_motion { 0.55 } else { breath(self.phase) }
     }
 
+    pub fn set_keep_open(&mut self, on: bool) {
+        self.keep_open = on;
+    }
+
+    /// 切下一档大小（后代数 ↔ 活跃度）。
+    pub fn cycle_size(&mut self) {
+        self.size_mode = self.size_mode.next();
+    }
+
+    /// 这个节点的半径（带大小档，不带 zoom）。
+    fn radius(&self, info: &NodeInfo, activity_now: Option<i64>) -> f32 {
+        match self.size_mode {
+            SizeMode::Subtree => node_radius(info.subtree),
+            SizeMode::Activity => record_radius(info.updated_at, activity_now),
+        }
+    }
+
     /// 重新布局：把物理拉回初始状态再跑一轮。**清空全部钉子（C4）**。
     pub fn relayout(&mut self) {
         self.pinned.clear();
@@ -721,7 +804,7 @@ impl GraphView {
         let pad = 40.;
         let bw = (max_x - min_x).max(1.);
         let bh = (max_y - min_y).max(1.);
-        let zoom = ((w - 2. * pad) / bw).min((h - 2. * pad) / bh).clamp(0.4, 2.);
+        let zoom = ((w - 2. * pad) / bw).min((h - 2. * pad) / bh).clamp(MIN_ZOOM, MAX_ZOOM);
         let (cx, cy) = ((min_x + max_x) / 2., (min_y + max_y) / 2.);
         self.zoom = zoom;
         self.pan_x = w / 2. - cx * zoom;
@@ -844,13 +927,14 @@ impl GraphView {
     fn hit_node(&self, local: (f32, f32), data: &GraphData) -> Option<i64> {
         let mut best: Option<(f32, i64)> = None;
         for (id, at) in &self.pos {
-            let r = node_radius(
-                data.nodes
-                    .iter()
-                    .find(|n| n.id == *id)
-                    .map(|n| n.subtree)
-                    .unwrap_or(1),
-            ) + 4.;
+            // 命中半径跟画出来的圆一致（含大小档），否则「点得中看不见 / 看得见点不中」。
+            let r = data
+                .nodes
+                .iter()
+                .find(|n| n.id == *id)
+                .map(|n| self.radius(n, self.activity_now(data)))
+                .unwrap_or(R_MIN)
+                + 4.;
             let dx = local.0 - at.0;
             let dy = local.1 - at.1;
             let d2 = dx * dx + dy * dy;
@@ -859,6 +943,11 @@ impl GraphView {
             }
         }
         best.map(|(_, id)| id)
+    }
+
+    /// 活跃度那档的看窗：数据里最新的 `updated_at`（不取墙上时钟，见 [`record_radius`]）。
+    fn activity_now(&self, data: &GraphData) -> Option<i64> {
+        data.nodes.iter().filter_map(|n| n.updated_at).max()
     }
 
     /// 邻域：hover 节点自己 + 相邻。
@@ -1036,8 +1125,28 @@ impl GraphView {
     pub fn on_scroll(&mut self, local: (f32, f32), delta_y: f32) {
         self.settling = false;
         let factor = if delta_y < 0. { 1.12 } else { 1. / 1.12 };
-        let z = (self.zoom * factor).clamp(0.4, 2.4);
-        // 光标在 local 坐标里不动：pan 跟着光标补偿。
+        self.zoom_at(local, factor);
+    }
+
+    /// `− / +`：以画布中心为锛 ×`factor`（E2）。
+    pub fn zoom_by(&mut self, factor: f32, w: f32, h: f32) {
+        self.zoom_at((w / 2., h / 2.), factor);
+    }
+
+    /// 最近一次画布区的尺寸（`− / + / ⤢` 要用；由 `render` 记下）。
+    pub fn canvas_size(&self) -> (f32, f32) {
+        self.canvas
+    }
+
+    /// 锛点 `local` 不动的缩放：`local` 在缩放前的 local 坐标里与缩放后一致。
+    /// 滚轮与 `− / +` 共用这一段（票里说的「复用 `on_scroll` 那段」）。
+    fn zoom_at(&mut self, local: (f32, f32), factor: f32) {
+        let z = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        // 已经在边上就不要再改 pan：否则一直按同一方向会默默漂移。
+        if (z - self.zoom).abs() < f32::EPSILON {
+            return;
+        }
+        // 锚点在 local 坐标里不动：pan 跟着锚点补偿。
         self.pan_x = local.0 - (local.0 - self.pan_x) * (z / self.zoom);
         self.pan_y = local.1 - (local.1 - self.pan_y) * (z / self.zoom);
         self.zoom = z;
@@ -1121,6 +1230,7 @@ pub(crate) fn collect_data(sessions: &[Session], root: i64) -> GraphData {
                 subtree: subtree(id),
                 busy: s.busy.is_some(),
                 archived: s.archived.is_some(),
+                updated_at: s.updated_at,
             }
         })
         .collect();
@@ -1151,12 +1261,13 @@ pub fn render(
     if !state.open {
         return div().into_any_element();
     }
+    let (cw, ch) = (
+        canvas_area.size.width.as_f32(),
+        canvas_area.size.height.as_f32(),
+    );
+    state.canvas = (cw, ch);
     if state.needs_fit {
-        let (w, h) = (
-            canvas_area.size.width.as_f32(),
-            canvas_area.size.height.as_f32(),
-        );
-        state.fit(w, h);
+        state.fit(cw, ch);
     }
     // F1：画布跟主题。深底是写死的固定色板（连线 / 标签 / 图例都不跟 palette），
     // 浅底才要整套换前景，见 [`Palette`]。
@@ -1168,6 +1279,7 @@ pub fn render(
     let breath = state.tick_breath(Instant::now(), reduce_motion);
     let nb = state.neighborhood(data);
     let hot = state.hover;
+    let activity_now = state.activity_now(data);
 
     // ── 画布：连线 + 圆点（同一次 paint，坐标带 pan/zoom）─────────────────
     // 画的时候把每一帧算好的屏幕坐标扣下来，paint 闭包里只读它 —— 拖动时
@@ -1178,7 +1290,7 @@ pub fn render(
         .filter_map(|info| {
             let at = state.pos.get(&info.id)?;
             let (sx, sy) = state.to_screen(*at);
-            let r = node_radius(info.subtree) * state.zoom;
+            let r = state.radius(info, activity_now) * state.zoom;
             let dim = hot.is_some_and(|_| !nb.as_ref().is_some_and(|nb| nb.contains(&info.id)))
                 || (state.main_only && hot.is_none() && info.family != 0);
             Some(Dot {
@@ -1216,7 +1328,7 @@ pub fn render(
         Some((
             sx,
             sy,
-            node_radius(info.subtree) * state.zoom + 4.,
+            state.radius(info, activity_now) * state.zoom + 4.,
             if state.color_on {
                 FAMILY_COLORS[info.family as usize]
             } else {
@@ -1310,7 +1422,7 @@ pub fn render(
         }
         let Some(at) = state.pos.get(&info.id) else { continue };
         let (sx, sy) = state.to_screen(*at);
-        let r = node_radius(info.subtree) * state.zoom;
+        let r = state.radius(info, activity_now) * state.zoom;
         labels.push(
             div()
                 .absolute()
@@ -1354,6 +1466,28 @@ pub fn render(
             );
         }
     }
+    // 大小档也进图例：圆点大小是什么意思，得在图旁边说清楚。
+    let size_note = match state.size_mode {
+        SizeMode::Subtree => "节点大小 = 后代数",
+        SizeMode::Activity => "节点大小 = 活跃度（越新越大）",
+    };
+    legend.push(
+        div()
+            .mt(px(2.))
+            .text_size(px(10.))
+            .text_color(rgb(0xff8a8d96))
+            .child(size_note)
+            .into_any_element(),
+    );
+    if matches!(state.size_mode, SizeMode::Activity) {
+        legend.push(
+            div()
+                .text_size(px(10.))
+                .text_color(rgb(0xff8a8d96))
+                .child("没有时间的老会话按最小画")
+                .into_any_element(),
+        );
+    }
 
     #[derive(Clone, Copy)]
     enum Tool {
@@ -1362,6 +1496,8 @@ pub fn render(
         All,
         Color,
         Main,
+        Size,
+        Keep,
     }
     let tool = |label: &str, active: bool, action: Tool, cx: &mut Context<crate::app::Desktop>| {
         div()
@@ -1397,6 +1533,43 @@ pub fn render(
                         this.graph_view.set_main_only(!this.graph_view.main_only);
                         cx.notify();
                     }
+                    Tool::Size => {
+                        this.graph_view.cycle_size();
+                        cx.notify();
+                    }
+                    Tool::Keep => {
+                        this.graph_view.set_keep_open(!this.graph_view.keep_open);
+                        cx.notify();
+                    }
+                }
+            }))
+            .child(label.to_string())
+    };
+
+    #[derive(Clone, Copy)]
+    enum ZoomAction {
+        In,
+        Out,
+        Fit,
+    }
+    let zoom_btn = |label: &str, action: ZoomAction, cx: &mut Context<crate::app::Desktop>| {
+        div()
+            .id(ElementId::Name(format!("graph-zoom-{label}").into()))
+            .flex_none()
+            .w(px(22.))
+            .h(px(20.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(5.))
+            .bg(rgb(0xff23242b))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                cx.stop_propagation();
+                match action {
+                    ZoomAction::In => this.graph_zoom(1.2, cx),
+                    ZoomAction::Out => this.graph_zoom(0.83, cx),
+                    ZoomAction::Fit => this.graph_fit(cx),
                 }
             }))
             .child(label.to_string())
@@ -1537,7 +1710,36 @@ pub fn render(
                 .child(tool("冻结物理", state.frozen, Tool::Freeze, cx))
                 .child(tool("显示全部标签", state.show_all, Tool::All, cx))
                 .child(tool("按家族着色", state.color_on, Tool::Color, cx))
-                .child(tool("只看主线", state.main_only, Tool::Main, cx)),
+                .child(tool("只看主线", state.main_only, Tool::Main, cx))
+                .child(tool(
+                    &format!("大小：{}", state.size_mode.label()),
+                    matches!(state.size_mode, SizeMode::Activity),
+                    Tool::Size,
+                    cx,
+                ))
+                .child(tool("保持打开", state.keep_open, Tool::Keep, cx))
+                .child(div().flex_1())
+                // E2 缩放控件：− 百分比 + ⤢（夹在 MIN_ZOOM / MAX_ZOOM，单测
+                // `zoom_buttons_anchor_and_clamp`）。
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .text_size(px(11.))
+                        .text_color(rgb(0xffc9ccd4))
+                        .child(zoom_btn("−", ZoomAction::Out, cx))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(42.))
+                                .text_align(gpui::TextAlign::Center)
+                                .child(format!("{}%", (state.zoom * 100.).round() as i32)),
+                        )
+                        .child(zoom_btn("+", ZoomAction::In, cx))
+                        .child(zoom_btn("⤢", ZoomAction::Fit, cx)),
+                ),
         )
         .child(
             div()
@@ -1664,7 +1866,11 @@ pub fn render(
                 .h(px(FOOT_H))
                 .text_size(px(11.))
                 .text_color(rgb(pal.muted))
-                .child("力导向布局 · 节点大小 = 后代码数 · 边 = parent 指针 · 点节点打开会话 · 方向键导航 · ↵ 打开 · 点小地图跳转"),
+                .child(format!(
+                    "力导向布局 · 节点大小 = {} · 边 = parent 指针 · 点节点打开会话{} · 方向键导航 · ↵ 打开 · 点小地图跳转",
+                    state.size_mode.label(),
+                    if state.keep_open { "（保持打开）" } else { "" }
+                )),
         )
         .into_any_element()
 }
@@ -1752,6 +1958,9 @@ mod tests {
     use super::{
         advance_phase, breath, collect_data, lighten, node_radius, rings, Dir, Dot, GraphData,
         GraphView, NodeInfo, Ring, FAMILY_COLORS, MINIMAP_H, MINIMAP_W, SETTLE_TICKS,
+    use super::{
+        collect_data, node_radius, record_radius, GraphView, SizeMode, FAMILY_COLORS, MAX_ZOOM,
+        MIN_ZOOM, SETTLE_TICKS,
     };
     use nous_engine::types::{Session, SessionParent};
 
@@ -1882,6 +2091,57 @@ mod tests {
         assert_eq!(view.on_mouse_down(p1, &data), Some(id));
         view.on_mouse_move((p1.0 + 60., p1.1 + 60.), &data);
         assert_eq!(view.on_mouse_up((p1.0 + 60., p1.1 + 60.), &data), None);
+    }
+
+    /// 缩放控件：`+` / `−` 以画布中心为锚，中心下的点不跑；范围夹在 MIN/MAX。
+    #[test]
+    fn zoom_buttons_anchor_and_clamp() {
+        let mut view = GraphView::default();
+        view.open_with(&collect_data(&family(), 139651));
+        let (w, h) = (800., 520.);
+        let center = (w / 2., h / 2.);
+        let under = |v: &GraphView| ((center.0 - v.pan_x) / v.zoom, (center.1 - v.pan_y) / v.zoom);
+        let before = under(&view);
+        let z0 = view.zoom;
+        view.zoom_by(1.2, w, h);
+        assert!((view.zoom - z0 * 1.2).abs() < 1e-5, "`+` = ×1.2");
+        let after = under(&view);
+        assert!((before.0 - after.0).abs() < 1e-2 && (before.1 - after.1).abs() < 1e-2,
+            "中心下的点跑了：{before:?} → {after:?}");
+        // 一路按到顶 / 到底：夹在 MAX_ZOOM / MIN_ZOOM。
+        for _ in 0..40 {
+            view.zoom_by(1.2, w, h);
+        }
+        assert!((view.zoom - MAX_ZOOM).abs() < 1e-6, "+ 封顶 {}", view.zoom);
+        for _ in 0..80 {
+            view.zoom_by(0.83, w, h);
+        }
+        assert!((view.zoom - MIN_ZOOM).abs() < 1e-6, "− 封底 {}", view.zoom);
+    }
+
+    /// 滚轮也吃同一对夹范围（以前没有上限）。
+    #[test]
+    fn scroll_zoom_clamps_to_range() {
+        let mut view = GraphView::default();
+        view.open_with(&collect_data(&family(), 139651));
+        for _ in 0..60 {
+            view.on_scroll((400., 300.), -1.);
+        }
+        assert!(view.zoom <= MAX_ZOOM + 1e-6, "滚轮超过上限：{}", view.zoom);
+        for _ in 0..200 {
+            view.on_scroll((400., 300.), 1.);
+        }
+        assert!(view.zoom >= MIN_ZOOM - 1e-6, "滚轮低于下限：{}", view.zoom);
+    }
+
+    /// 「保持打开」：默认关；开了之后点节点不关图。
+    #[test]
+    fn keep_open_flag() {
+        let mut view = GraphView::default();
+        view.open_with(&collect_data(&family(), 139651));
+        assert!(!view.keep_open, "默认不保持（= 现在的行为）");
+        view.set_keep_open(true);
+        assert!(view.keep_open);
     }
 
     /// 缩放：朝光标，光标对着的那个 local 点不动。
@@ -2283,5 +2543,49 @@ mod tests {
         let (sx, sy) = view.to_screen(world);
         assert!((sx - viewport.0 / 2.).abs() < 1.0, "水平居中：{sx}");
         assert!((sy - viewport.1 / 2.).abs() < 1.0, "垂直居中：{sy}");
+    /// 活跃度那档：`updated_at = None` 落最小半径（「不知道」不是「很久以前」，
+    /// 但也不能冒充新的）；越新越大、封顶；单位是毫秒（拿秒喂进去会顶到上限）。
+    #[test]
+    fn radius_by_activity() {
+        const T: i64 = 1_700_000_000_000;
+        let now = Some(T);
+        assert_eq!(record_radius(None, now), record_radius(Some(T - 365 * 86_400_000), now), "没有时间 = 最旧");
+        assert_eq!(record_radius(None, now), 5., "落最小半径");
+        assert_eq!(record_radius(Some(T), now), 5. + 6. * 2.4, "刚刚动过的封顶");
+        let day = 86_400_000;
+        let r = |ago: i64| record_radius(Some(T - ago), now);
+        assert!(r(0) >= r(day));
+        assert!(r(day) > r(7 * day));
+        assert!(r(7 * day) > r(30 * day));
+        assert!(r(30 * day) >= 5., "封底");
+        // 毫秒不是秒：130 秒前（拿秒当毫秒的话看着像 1970 年）必须还是大的。
+        assert!(record_radius(Some(T - 130_000), now) > 5. + 3. * 2.4);
+    }
+
+    /// 两档都单调、封顶：后代数越多越大（不减），越老越小（不增）。
+    #[test]
+    fn radius_modes_are_monotonic_and_capped() {
+        let now = Some(1_700_000_000_000);
+        let (mut prev_sub, mut prev_act) = (0f32, f32::MAX);
+        for i in 0..12u32 {
+            let sub = node_radius(i);
+            let act = record_radius(Some(now.unwrap() - i as i64 * 86_400_000 * 3), now);
+            assert!(sub >= prev_sub, "第 {i} 档后代码数变小了：{prev_sub} → {sub}");
+            assert!(act <= prev_act, "第 {i} 档越老反而越大：{prev_act} → {act}");
+            assert!(act >= 5., "第 {i} 档低于最小半径：{act}");
+            prev_sub = sub;
+            prev_act = act;
+        }
+        assert_eq!(prev_sub, 5. + 6. * 2.4, "后代数封顶");
+        assert_eq!(prev_act, 5., "33 天前 = 最小");
+    }
+
+    /// 大小档循环：后代数 → 活跃度 → 后代数（消息数那档不做，见票）。
+    #[test]
+    fn size_mode_cycles() {
+        assert_eq!(SizeMode::Subtree.next(), SizeMode::Activity);
+        assert_eq!(SizeMode::Activity.next(), SizeMode::Subtree);
+        assert_eq!(SizeMode::Subtree.label(), "后代数");
+        assert_eq!(SizeMode::Activity.label(), "活跃度");
     }
 }
