@@ -312,8 +312,10 @@ pub struct SaveFile<'a> {
 ///
 /// `Ord` / `Hash` 是给发布面板的勾选集合用的（`BTreeSet<(Repo, String)>`）：
 /// 排序要稳定，勾选行的顺序才不会每次重画都跳。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum Repo {
+    /// 默认第一个仓：抽屉/页签在「还没选过」时落在技能上。
+    #[default]
     Skills,
     Prompts,
     Extensions,

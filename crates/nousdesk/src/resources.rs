@@ -1179,6 +1179,12 @@ impl Desktop {
         self.resources.section = section;
         self.resources.selected = None;
         self.resources.focus_hit = None;
+        // 仓片抽屉跟着段走：在抽屉里换页签也是「换段」，两边必须停在同一个仓上，
+        // 否则抽屉说扩展、下面的仓片说技能（两份真相）。
+        if self.resources.publish.open {
+            self.resources.publish.tab = section.repo();
+            self.resources.publish.unit = None;
+        }
         self.load_resources(false, cx);
         // 列表清单可能已经 hydrated（load_resources 提前返回），但仓片还得拉新的那一段。
         self.ensure_repo_probe(false, cx);
@@ -1363,7 +1369,7 @@ impl Desktop {
     /// 当前段的仓探针：没拉过就拉一次（status + pending 并发），已有就吃缓存。
     /// `force` 把三段的缓存全清掉、只重拉当前段（写操作 / 手动刷新走这条）。
     /// 拉失败只标记 `failed`，不挡列表 —— 仓片自己降级成一行文案。
-    fn ensure_repo_probe(&mut self, force: bool, cx: &mut Context<Self>) {
+    pub(crate) fn ensure_repo_probe(&mut self, force: bool, cx: &mut Context<Self>) {
         let idx = self.resources.section.slot();
         if force {
             for p in self.resources.probe.iter_mut() {
@@ -2383,7 +2389,7 @@ fn trash_row(r: &ResourceState, cx: &mut Context<Desktop>) -> AnyElement {
 /// 形态照 `demo/repo-footer/v02` 的 03：上段是 GitHub mark、仓名、`分支 · N 处待发布`、
 /// 以及「有 remote 才有」的 ↗；下段一条 hairline 隔开的路径条 + COPY。高约 70。
 /// 三段只差数据：仓名 / 分支 / 路径 / 处数。
-fn repo_plaque(r: &ResourceState, cx: &mut Context<Desktop>) -> AnyElement {
+fn repo_plaque(r: &ResourceState, drawer_open: bool, cx: &mut Context<Desktop>) -> AnyElement {
     let idx = r.section.slot();
     let repo = r.section.repo();
     let probe = &r.probe[idx];
@@ -2518,7 +2524,7 @@ fn repo_plaque(r: &ResourceState, cx: &mut Context<Desktop>) -> AnyElement {
 
     // 点仓片 = 打开仓片抽屉（待发布清单 / 勾选 / 发布）。以前这里什么都不做，
     // 一个长得像按钮的块点下去没反应，发布入口只剩右上角那一个。
-    let open_drawer = desk.resources.publish.open;
+    let open_drawer = drawer_open;
     let mut top = div()
         .id("res-repo-plaque")
         .flex()
@@ -3089,14 +3095,14 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
         // 底部条压在**最底下**（demo 里它盖在仓片上面）：先仓片、后条，顺序反了条就悬在半空。
         return list
             .child(body)
-            .child(repo_plaque(r, cx))
+            .child(repo_plaque(r, desk.resources.publish.open, cx))
             .child(crate::resource_write::render_publish_drawer(desk, cx))
             .when(r.batch.mode, |el| el.child(crate::ext_batch::bottom_bar(desk, false, cx)))
             .into_any_element();
     }
     // 仓片 + 它上面那张抽屉（抽屉锚在列表列这一层的 `relative` 上，见 `render` 的根）。
     list.child(body)
-        .child(repo_plaque(r, cx))
+        .child(repo_plaque(r, desk.resources.publish.open, cx))
         .child(crate::resource_write::render_publish_drawer(desk, cx))
         .into_any_element()
 }

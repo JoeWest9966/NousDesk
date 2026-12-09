@@ -1538,9 +1538,7 @@ impl Desktop {
                                 return true;
                             }
                             if this.resources.publish.open {
-                                this.resources.publish.open = false;
-                                this.resources.publish.unit = None;
-                                cx.notify();
+                                this.close_publish_drawer(cx);
                                 return true;
                             }
                             if this.ext_history_esc(cx) {
@@ -2257,16 +2255,13 @@ impl Desktop {
                             if let Ok(word) = std::env::var("NOUS_AUTO_CAT_MENU") {
                                 this.resources.auto_cat_menu = Some(word);
                             }
-                            // 验界面用：`NOUS_AUTO_PUBLISH=1` 直接把仓片抽屉拉开
-                            // （headless 点不动仓片，跟上面同一族钩子）。这里拿得到 window，
-                            // 说明框也顺手建好。
+                            // 验界面用：`NOUS_AUTO_PUBLISH=1` 把仓片抽屉拉开
+                            // （headless 点不动仓片，跟上面同一族钩子）。
+                            // 这一层是 `cx.spawn` 的 update，手里没有 `window`，
+                            // 所以只置开关，由 `render`（每帧都有 `&mut Window`）去开。
                             if std::env::var("NOUS_AUTO_PUBLISH").is_ok() {
                                 this.autopublish_open = true;
                             }
-                        }
-                        if this.autopublish_open {
-                            this.autopublish_open = false;
-                            this.resource_publish_open(true, window, cx);
                         }
                         if this.auto_upstream {
                             this.auto_upstream = false;
@@ -14208,6 +14203,10 @@ impl Render for Desktop {
             if std::mem::take(&mut self.draft_fill_is_new) {
                 self.draft_on_change(cx);
             }
+        }
+        // `NOUS_AUTO_PUBLISH`：render 是每帧都拿得到 `&mut Window` 的地方，说明框要它。
+        if std::mem::take(&mut self.autopublish_open) {
+            self.resource_publish_open(true, window, cx);
         }
         // 窗口几何（大小 / 位置 / 最大化）变了就记一笔，见 `window_state.rs`。
         // 放 render 开头是因为这是唯一每帧都能拿到 `&Window` 的地方。

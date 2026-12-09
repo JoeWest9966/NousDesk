@@ -20,6 +20,7 @@
 //! 引擎回什么就显示什么（`EngineError::Engine{message}` 原样），不自己编错误话术。
 
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::{Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::StatefulInteractiveElement as _;
 use gpui_kit::*;
@@ -1530,6 +1531,8 @@ impl Desktop {
         self.resources.publish.open = true;
         self.resources.publish.tab = self.resources.section.repo();
         self.resources.publish.unit = None;
+        // 不在这里拉清单：这条没有 window，拉不了探针；`render_publish_drawer`
+        // 画的时候会补一次（`ensure_repo_probe` 有缓存，重复调不重发）。
         cx.notify();
     }
 
@@ -2977,16 +2980,23 @@ impl Desktop {
         cx.notify();
     }
 
+    /// 收起仓片抽屉（不需要 `window`：输入框留着，下次打开还是那段说明）。
+    pub(crate) fn close_publish_drawer(&mut self, cx: &mut Context<Self>) {
+        self.resources.publish.open = false;
+        self.resources.publish.unit = None;
+        cx.notify();
+    }
+
     /// 抽屉里换仓：清单是各仓自己的探针缓存，换过去没拉过就拉一次。
     pub(crate) fn resource_publish_tab(&mut self, repo: Repo, cx: &mut Context<Self>) {
         self.resources.publish.tab = repo;
         self.resources.publish.unit = None;
-        // 抽屉里的仓可能不是当前段那个：探针按槽位存，先把段切过去再拉，
-        // 不然拉的是段的仓、看的是抽屉的仓（两份真相）。
-        if self.resources.section != crate::resources::Section::from_repo(repo) {
-            self.resource_section(crate::resources::Section::from_repo(repo), cx);
+        // 抽屉里的仓就是当前段那个：探针按段槽位存，段不跟着换，就会拉一个仓的清单、
+        // 画另一个仓的（两份真相）。`resource_section` 自己会拉清单。
+        let section = crate::resources::Section::from_repo(repo);
+        if self.resources.section != section {
+            self.resource_section(section, cx);
         }
-        self.ensure_repo_probe(false, cx);
         cx.notify();
     }
 
@@ -3049,21 +3059,17 @@ impl Desktop {
                 if this.resources.publish.unit_diff.get(&key).is_none() {
                     return;
                 }
-                let lines = match res {
-                    Ok(Ok(rows)) => rows.into_iter().map(|(p, a, d, st)| (p, st, a, d)).collect(),
-                    _ => Vec::new(),
+                let (lines, err) = match res {
+                    Ok(Ok(rows)) => (
+                        rows.into_iter().map(|(p, a, d, st)| (p, st, a, d)).collect(),
+                        None,
+                    ),
+                    Ok(Err(e)) => (Vec::new(), Some(format!("{e}"))),
+                    Err(e) => (Vec::new(), Some(format!("任务挂了：{e}"))),
                 };
                 this.resources.publish.unit_diff.insert(
                     key,
-                    UnitDiff {
-                        lines,
-                        loading: false,
-                        err: match res {
-                            Ok(Err(e)) => Some(format!("{e}")),
-                            Err(e) => Some(format!("任务挂了：{e}")),
-                            _ => None,
-                        },
-                    },
+                    UnitDiff { lines, loading: false, err },
                 );
                 cx.notify();
             });
@@ -3417,10 +3423,19 @@ pub(crate) fn render_publish_drawer(desk: &Desktop, cx: &mut Context<Desktop>) -
         .border_b(t().d(1.))
         .border_color(rgb(t().p.line_soft))
         .child(
-            Icon::empty()
-                .data(crate::resources::GH_MARK)
-                .with_size(Size::Size(t().d(14.)))
-                .text_color(rgb(t().p.text_2)),
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(t().d(14.))
+                .h(t().d(14.))
+                .text_color(rgb(t().p.text_2))
+                .child(
+                    Icon::empty()
+                        .data(crate::resources::GH_MARK)
+                        .with_size(Size::Size(t().d(14.))),
+                ),
         )
         .child(
             div()
@@ -3448,7 +3463,7 @@ pub(crate) fn render_publish_drawer(desk: &Desktop, cx: &mut Context<Desktop>) -
                 .hover(|el| el.bg(rgb(t().p.hover)).text_color(rgb(text_color())))
                 .child("×")
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.resource_publish_open(false, window, cx);
+                    this.close_publish_drawer(cx);
                 })),
         );
     head = head.child(div()).flex_shrink_0();
@@ -3468,7 +3483,7 @@ pub(crate) fn render_publish_drawer(desk: &Desktop, cx: &mut Context<Desktop>) -
         let n = desk.resources.probe[i]
             .pending
             .as_ref()
-            .map(|p| pending_unit_count(r, &p.units))
+            .map(|p| nous_engine::pending_unit_count(r, &p.units))
             .unwrap_or(0);
         let on = r == repo;
         tabs = tabs.child(
@@ -3758,7 +3773,7 @@ pub(crate) fn render_publish_drawer(desk: &Desktop, cx: &mut Context<Desktop>) -
             .child(
                 btn("res-pub-cancel", "取消", false).on_click(cx.listener(
                     |this, _: &ClickEvent, _, cx| {
-                        this.resource_publish_open(false, window, cx);
+                        this.close_publish_drawer(cx);
                     },
                 )),
             )
