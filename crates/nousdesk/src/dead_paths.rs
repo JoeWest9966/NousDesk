@@ -609,6 +609,13 @@ mod tests {
                     engine.insert(format!("{method} {}", path.replace("{repo}", repo)));
                 }
             }
+            // 客户端清单里也有模板（`/v1/repos/{repo}/categories`）：夹具带 `:repo`，
+            // 两边都展开成真仓名后才对得上（只展开一边 = 「明明登记了却说没登记」）。
+            if path.contains(":repo") {
+                for repo in ["presets", "skills", "prompts", "extend"] {
+                    engine.insert(format!("{method} {}", path.replace(":repo", repo)));
+                }
+            }
         }
         engine
     }
