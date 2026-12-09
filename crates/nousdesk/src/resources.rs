@@ -2041,7 +2041,11 @@ fn cat_row(label: &str, on: bool, depth: usize, key: &str, cx: &mut Context<Desk
             };
             this.resource_cat(next, cx);
             // 窄窗：点类别 = 往下钻到条目。不钻的话点了看不出变化（树还占着这一列）。
-            this.resources.narrow_col = ResCol::Items;
+            // **只有真选中才钻**：再点一次是取消筛选，这时钻下去只会看到「全部」，
+            // 让人以为点错了行（`未分类` 看着切了、`写作` 看着没切，就是这个）。
+            if this.resources.cat[this.resources.slot()].is_some() {
+                this.resources.narrow_col = ResCol::Items;
+            }
             cx.notify();
         }))
         .flex()
@@ -2178,6 +2182,11 @@ fn cat_live_row(
                         Some(key.clone())
                     };
                 this.resource_cat(next, cx);
+                // 窄窗钻到列表，跟属性行同一个规矩（只有真选中才钻）。
+                if this.resources.cat[this.resources.slot()].is_some() {
+                    this.resources.narrow_col = ResCol::Items;
+                }
+                cx.notify();
             }
         }))
         .on_mouse_down(
