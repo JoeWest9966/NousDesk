@@ -963,9 +963,9 @@ mod source_literal_audit {
                             || {
                                 // 同一个模板按仓展开：源码里是 `v1/repos/skills/categories`
                                 // 这种具体字面量，登记的是模板或另一个仓的展开名。
-                                // 拆成 segs[1] 换仓名，别按字符串前缀拼（`v1/repos/` 多切一次就错位）。
+                                // 按段替换仓名（`v1/repos/<repo>/…` 的仓名是第 3 段）。
                                 let segs: Vec<&str> = expanded.split('/').collect();
-                                if segs.len() > 2 && segs[0] == "v1" && segs[1] == "repos" {
+                                if segs.len() > 3 && segs[0] == "v1" && segs[1] == "repos" {
                                     ["presets", "skills", "prompts", "extend"].iter().any(|repo| {
                                         let mut alt = segs.clone();
                                         alt[2] = repo;
