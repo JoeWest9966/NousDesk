@@ -908,28 +908,28 @@ pub fn render(
                     cx,
                 ))
                 .child(tool("保持打开", state.keep_open, Tool::Keep, cx))
-                .child(div().flex_1()),
-            // E2 缩放控件：− 百分比 + ⤢（夹在 MIN_ZOOM / MAX_ZOOM，单测
-            // `zoom_buttons_anchor_and_clamp`）。
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .text_size(px(11.))
-                    .text_color(rgb(0xffc9ccd4))
-                    .child(zoom_btn("−", ZoomAction::Out, cx))
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(42.))
-                            .text_align(gpui::TextAlign::Center)
-                            .child(format!("{}%", (state.zoom * 100.).round() as i32)),
-                    )
-                    .child(zoom_btn("+", ZoomAction::In, cx))
-                    .child(zoom_btn("⤢", ZoomAction::Fit, cx)),
-            ),
+                .child(div().flex_1())
+                // E2 缩放控件：− 百分比 + ⤢（夹在 MIN_ZOOM / MAX_ZOOM，单测
+                // `zoom_buttons_anchor_and_clamp`）。
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .text_size(px(11.))
+                        .text_color(rgb(0xffc9ccd4))
+                        .child(zoom_btn("−", ZoomAction::Out, cx))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(42.))
+                                .text_align(gpui::TextAlign::Center)
+                                .child(format!("{}%", (state.zoom * 100.).round() as i32)),
+                        )
+                        .child(zoom_btn("+", ZoomAction::In, cx))
+                        .child(zoom_btn("⤢", ZoomAction::Fit, cx)),
+                ),
         )
         .child(
             div()
