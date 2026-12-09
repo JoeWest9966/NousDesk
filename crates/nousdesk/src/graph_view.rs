@@ -2468,6 +2468,9 @@ mod tests {
                     name: format!("n{id}"),
                     family: 0,
                     subtree: 1,
+                    busy: false,
+                    archived: false,
+                    updated_at: None,
                 })
                 .collect(),
             links: vec![],
