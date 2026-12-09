@@ -77,8 +77,8 @@ NousDesk（你的桌面）──HTTP + Bearer token──▶ nous-app（j1900:47
 1. **这不是网页。** 没有 `package.json` / vite / 前端 bundle：加了脚手架，宿主会当它是网站
    spawn 起来、给空白页、崩了留墓碑。别为此加。
 2. **构建/测试在 Linux 上做。** headless 机器（ssh 进去的、CI）没 `DISPLAY` 就只跑
-   `cargo check` / `clippy` / `test`；看得见的东西去自己的桌面上跑。**编译本身也丢给专用开发机**，
-   见「编译机」一节（本机资源少，只负责对话与验收）。
+   `cargo check` / `clippy` / `test`；看得见的东西去自己的桌面上跑。**编译默认走 GitHub Actions**，
+   见「编译在 GitHub Actions」一节（本机不编译，只负责对话与验收）。
 3. **地址只有一个来源。** `desktop.toml` 的 `host`，没有第二个。禁止把引擎路径写进代码常量、
    禁止再拼 `/p/<board>/<block>/…` —— `board` / `block` / `resolve` 那一套在 2026-11-18
    随旧面板一起没了（`#8`）。功能有没有，问 `GET /v1/capabilities`，不猜。
@@ -119,8 +119,8 @@ token = "…"            # 可选；也可放 ~/.config/nousdesk/token（0600）
 ## 分支与交付（硬要求）
 
 1. **每一件事都开分支做**：`feat/…`、`fix/…`、`docs/…`。不直接在 `main` 上改。
-2. **做完就停**：本地 commit、跑完 `cargo test` / `cargo clippy` / 构建 / `scripts/check-desk.sh`，
-   把分支和验证方法交给用户；**不自己合并、不推 `main`、不删分支**。
+2. **做完就停**：本地 commit、推分支让 CI 跑 `cargo test` / `cargo clippy` / 构建 /
+   `scripts/check-desk.sh`，把分支和验证方法交给用户；**不自己合并、不推 `main`、不删分支**。
 3. 用户人工验过、明确说「没问题」之后才合并、推送、删分支；默认 `git merge --no-ff`。
 4. **一个 worktree 一个分支；`/opt/NousDesk` 只放 `main`。**
    `git worktree add /opt/NousDesk-<主题> -b feat/<主题> origin/main` → 干完 `--no-ff` 并进
@@ -196,9 +196,17 @@ DISPLAY=:99 import -window root /tmp/shot.png
 这台机器的全局 `CARGO_TARGET_DIR` 指向仓外，产物不在项目的 `target/` 里 —— 跑脚本一律
 `env -u CARGO_TARGET_DIR`，跑产物就写绝对路径。
 
-## 编译机（cargo check / test / clippy / 构建 一律在那台跑）
+## 编译在 GitHub Actions（默认），编译机是例外
 
-**本机只负责对话与验收**，资源少；Rust 编译一律丢给专用开发机（32 核 / 64G / Debian 13）。
+**本机不编译**：资源少，只负责对话与验收。`cargo check / test / clippy / 构建` 默认推分支让
+GitHub Actions 跑：
+
+- `verify.yml`（每次 push / PR）：编译 + `cargo test` + clippy（只报告）。
+- `linux.yml`（推 main / 打 tag / `workflow_dispatch` 且 `rolling=true`）：出 tar.gz + deb。
+
+**只有用户指定时才改走专用开发机**（32 核 / 64G / Debian 13），例如要交互式快速迭代
+（CI 排队 + 冷编译常 11–15 分钟）、或 CI 不可用。机器目标每次从用户当轮的提示里取，
+规矩见下。
 
 - **ssh 目标每次都从用户当轮的提示里取**（形如 `…@cnb.space`），**机器号会变**：不写死、
   不缓存到任何文件、不猜上一轮的地址。提示里没给 = 先问，别在本机跑编译。
@@ -223,8 +231,11 @@ DISPLAY=:99 import -window root /tmp/shot.png
   没跑通的别写成「绿」。
 - **清理**：本机 `/opt/*/target` 只是缓存（可重建），别留在本机；那台机器的
   `/workspace/target-*` 也一样，告一段落就删。
-- **看得见的东西还是在本机验**：`cargo run` / 截图 / 中文输入法 / 剪贴板 / 窗口装饰 —— 本机
-  有 Wayland 桌面，那台没有。编译在远端，验收在本机。
+- **看得见的东西还是在本机验，但本机不编译**：从 CI 下载成品二进制（`gh run download`
+  取的 artifact，或 `ci` 滚动预发布里的 `nousdesk-<sha8>-linux-x64.tar.gz`），解压直接跑 ——
+  截图 / 中文输入法 / 剪贴板 / 窗口装饰都在本机 Wayland 桌面上验。编译仍然只在 GitHub Actions。
+- **结果回收**：`gh run watch` / `gh run view --log-failed` 取结果，汇报里抄 `^error` 行与
+  `test result:` 的行数。
 
 ## 置顶的真相
 
