@@ -92,6 +92,18 @@ pub(crate) fn build_tree<'a>(
         .collect()
 }
 
+/// 只留盘上真有东西的节点：计数为 0、且没有子节点的行不占树。
+///
+/// 词表是「允许的类别」，不是「现有的类别」：`工程 0` 这种行点开是空列表，
+/// 等于对盘撒谎。空类别仍然能新增（「+ 加类别」的输入建议里还有它）。
+/// 有子节点但自身 0 的父节点要留（`工程 0` 下面挂着 `工程/事故 1` 时，路径得走得通）。
+pub(crate) fn present_only(nodes: Vec<CatNode>) -> Vec<CatNode> {
+    nodes
+        .into_iter()
+        .filter(|node| node.count > 0 || node.has_children)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CatNode, ancestors, build_tree, is_under};
@@ -127,6 +139,24 @@ mod tests {
         assert!(tree[0].has_children);
         assert_eq!(tree[1].depth, 1);
         assert_eq!(tree[1].label, "周报");
+    }
+
+    /// 树里的每一行都要能筛出一份列表：0 计数且没子节点的词表条目被 `present_only` 拿掉。
+    #[test]
+    fn present_only_drops_empty_vocabulary_rows_but_keeps_parents() {
+        let tree = build_tree(&cats(&["写作", "写作/周报", "实验"]), std::iter::empty());
+        assert_eq!(tree.len(), 3, "词表先行：三行都在");
+        let shown = present_only(tree);
+        assert!(shown.is_empty(), "盘上什么都没有 → 树为空，不画 0 计数：{shown:?}");
+
+        // 只有子类别有内容时，父级要留着当路径。
+        let item = cats(&["写作/周报"]);
+        let tree = present_only(build_tree(&cats(&["写作", "写作/周报", "实验"]), std::iter::once(item.as_slice())));
+        assert_eq!(
+            tree.iter().map(|n| (n.path.as_str(), n.count)).collect::<Vec<_>>(),
+            [("写作", 1), ("写作/周报", 1)],
+            "实验 0 计数且无子节点 → 不占树：{tree:?}"
+        );
     }
 
     /// 词表里没有、条目上挂着的路径要补进来，且父在子前。

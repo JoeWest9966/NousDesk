@@ -41,7 +41,7 @@ use nous_engine::PROBE_STEPS;
 use nous_engine::{ellipsis_middle, pending_unit_count, Repo, RepoPending, RepoStatus};
 
 use crate::app::Desktop;
-use crate::category::{CatNode, build_tree, is_under};
+use crate::category::{CatNode, build_tree, is_under, present_only};
 use crate::ext_search::{self, BodyIndex, RowHit, UnitHits};
 
 fn t() -> crate::theme::Skin {
@@ -1700,12 +1700,16 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
 
     // 类别树：复用 category.rs 的纯函数，不第三次写 count + sort。
     // 词表来源只有 `vocab()` 一处（三段各不同），这里不再按段各拼一遍。
+    //
+    // 2026-12-08 拍板（demo `skill-tree` 方案 C）：树里**每一行都是能筛出一份列表的桶**。
+    // 类别只列盘上真有的（零计数的词表条目不在树上占位），属性类（未分类 / 隐藏 / 默认）
+    // 是**算出来的虚拟桶**，不落地、不建目录，靠记号 `∅` / `◌` 区分。
     let cats: Vec<String> = r.vocab();
     let (cat_nodes, special): (Vec<CatNode>, Vec<(&str, String)>) = match r.section {
         Section::Skills => {
             let skills = r.skills.as_ref().map(|s| s.skills.as_slice()).unwrap_or(&[]);
             (
-                build_tree(&cats, skills.iter().map(|s| s.category.as_slice())),
+                present_only(build_tree(&cats, skills.iter().map(|s| s.category.as_slice()))),
                 r.skills.as_ref().map(|s| vec![
                     ("∅", format!("未分类  {}", s.skills.iter().filter(|x| x.category.is_empty() && !x.hidden).count())),
                     ("@hidden", format!("隐藏（模型看不见）  {}", hidden_skills(s).len())),
@@ -1715,7 +1719,7 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
         Section::Prompts => {
             let prompts = r.prompts.as_ref().map(|p| p.prompts.as_slice()).unwrap_or(&[]);
             (
-                build_tree(&cats, prompts.iter().map(|p| p.category.as_slice())),
+                present_only(build_tree(&cats, prompts.iter().map(|p| p.category.as_slice()))),
                 r.prompts.as_ref().map(|p| vec![
                     ("∅", format!("未分类  {}", p.prompts.iter().filter(|x| x.category.is_empty()).count())),
                     ("@default", format!("默认  {}", p.default.as_deref().unwrap_or("—"))),
@@ -1726,7 +1730,7 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
             // 每条一个类别列表，交给 `build_tree` 去数（口径在 `ext_item_cats` 一处）。
             let items: Vec<Vec<String>> = r.exts.as_ref().map(ext_item_cats).unwrap_or_default();
             (
-                build_tree(&cats, items.iter().map(|v| v.as_slice())),
+                present_only(build_tree(&cats, items.iter().map(|v| v.as_slice()))),
                 vec![
                     ("@on", "启用中".into()),
                     ("@rebuild", "需重编".into()),
@@ -1782,6 +1786,10 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
 
     let slot = r.slot();
     let active = r.cat[slot].as_deref();
+    // 上游是「另一页的入口」，不属于任何类别：放在树外面（2026-12-08 拍板，demo C）。
+    // **只在技能段出现** —— 引擎那 12 条只挂 skills 私库，提示词 / 扩展点进来是空的。
+    let upstream_entry = (r.section == Section::Skills)
+        .then(|| crate::upstream::entry_row(desk.upstream.sources_len(), cx));
     let mut tree = div()
         .flex()
         .flex_col()
@@ -1803,7 +1811,14 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
             // 类别档：只有词表里的类别（含零计数的）+「未分类」+ 就地新增那一行。
             // 系统行（启用中 / 内置…）在这一档**不画** —— 这就是分档的意义。
             let renaming = r.cat_rename.as_ref();
-            for node in &cat_nodes {
+            // 改名中的那一条即使 0 计数也得画：`present_only` 把它过滤掉，
+            // 输入框就凭空消失（点了「改名」什么也没发生）。
+            let renaming_path = renaming
+                .filter(|rn| !rn.from.is_empty())
+                .map(|rn| rn.from.as_str());
+            for node in cat_nodes.iter().filter(|node| {
+                node.count > 0 || node.has_children || renaming_path == Some(node.path.as_str())
+            }) {
                 let rn = renaming.filter(|rn| !rn.from.is_empty() && rn.from == node.path);
                 tree = tree.child(match rn {
                     Some(rn) => cat_editor_row(&node.path, node.depth, rn, cx),
@@ -1852,11 +1867,6 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
     // 混进类别树会被当成「另一个类别」）。
     if r.section == Section::Extensions {
         tree = tree.child(trash_row(r, cx));
-    }
-    // 上游同理：它是「另一页的入口」，不属于任何一个类别。**只在技能段出现** ——
-    // 引擎那 12 条只挂 skills 私库，提示词 / 扩展点进来是空的。
-    if r.section == Section::Skills {
-        tree = tree.child(crate::upstream::entry_row(desk.upstream.sources_len(), cx));
     }
 
     div()
@@ -1936,6 +1946,16 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                     .border_color(rgb(line_color()))
                     .child(scope_btn(CatScope::System, "系统", "res-scope-sys", cx))
                     .child(scope_btn(CatScope::Category, "类别", "res-scope-cat", cx)),
+            )
+        })
+        .when_some(upstream_entry, |el, entry| {
+            el.child(
+                div()
+                    .px(t().d(8.))
+                    .pb(t().d(4.))
+                    .border_t(t().d(1.))
+                    .border_color(rgb(line_color()))
+                    .child(entry),
             )
         })
         .child(tree)
