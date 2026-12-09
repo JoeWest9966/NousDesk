@@ -64,6 +64,12 @@ const DRAG_TICKS: usize = 2;
 const RELEASE_TICKS: usize = 20;
 /// 判定「点击 vs 拖动」的像素距离。
 const CLICK_SLOP: f32 = 4.;
+
+/// 小地图（B4）在画布右下角的尺寸，以及它自己的三种颜色。
+pub(crate) const MINIMAP_W: f32 = 150.;
+pub(crate) const MINIMAP_H: f32 = 104.;
+const MINI_EDGE: u32 = 0xff3a3c44;
+const MINI_VP: u32 = 0xff8fbfa8;
 /// 节点半径基数 / 每层后代码数加多少 / 封顶层数。
 const R_MIN: f32 = 5.;
 const R_STEP: f32 = 2.4;
@@ -241,6 +247,48 @@ impl Palette {
                 panel_line: 0xffe2e2e2,
             }
         }
+    }
+}
+
+/// 方向键导航的四个方向（B2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dir {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl Dir {
+    /// 单位向量。屏幕 y 向下：`Down` 是 `+y`。
+    fn vec(self) -> (f32, f32) {
+        match self {
+            Dir::Left => (-1., 0.),
+            Dir::Right => (1., 0.),
+            Dir::Up => (0., -1.),
+            Dir::Down => (0., 1.),
+        }
+    }
+}
+
+/// 小地图的坐标映射：世界坐标 × `scale` + `(ox, oy)` = 小地图里的像素。
+/// 内容在小地图里居中（两边留白），所以单独记 `ox` / `oy` 而不是只记比例。
+#[derive(Debug, Clone, Copy)]
+pub struct MinimapRect {
+    pub scale: f32,
+    pub ox: f32,
+    pub oy: f32,
+}
+
+impl MinimapRect {
+    /// 世界 → 小地图。
+    pub fn world_to_mini(&self, p: (f32, f32)) -> (f32, f32) {
+        (p.0 * self.scale + self.ox, p.1 * self.scale + self.oy)
+    }
+
+    /// 小地图 → 世界（点击反算用）。
+    pub fn mini_to_world(&self, p: (f32, f32)) -> (f32, f32) {
+        ((p.0 - self.ox) / self.scale, (p.1 - self.oy) / self.scale)
     }
 }
 
@@ -548,6 +596,98 @@ impl GraphView {
         clicked
     }
 
+    /// hover 的节点（回车要打开它）。
+    pub fn hover(&self) -> Option<i64> {
+        self.hover
+    }
+
+    /// 方向键导航（B2）：挑「该方向半平面内、投影最近」的节点，改 `hover`。
+    ///
+    /// 打分跟 demo 一致：`perp * 2 - along * 0.1`（横着偏得越少越好，
+    /// 顺带偏好远一点的，免得在两个节点之间犹豫）。`along <= 10` 的算「不在前面」。
+    /// 当前没有 hover 时从视口中心附近那个节点起步。
+    pub fn navigate(&mut self, dir: Dir, data: &GraphData) -> Option<i64> {
+        let (dx, dy) = dir.vec();
+        let cur = match self.hover.filter(|id| self.pos.contains_key(id)) {
+            Some(id) => id,
+            None => {
+                // 视口中心（世界坐标）最近的那个节点。
+                let center = (-self.pan_x / self.zoom, -self.pan_y / self.zoom);
+                self.pos
+                    .iter()
+                    .min_by(|a, b| {
+                        let d = |p: &(f32, f32)| (p.0 - center.0).powi(2) + (p.1 - center.1).powi(2);
+                        d(a.1).partial_cmp(&d(b.1)).unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .map(|(id, _)| *id)?
+            }
+        };
+        let from = self.pos[&cur];
+        let mut best: Option<(f32, i64)> = None;
+        for info in &data.nodes {
+            if info.id == cur {
+                continue;
+            }
+            let Some(at) = self.pos.get(&info.id) else { continue };
+            let (ddx, ddy) = (at.0 - from.0, at.1 - from.1);
+            let along = ddx * dx + ddy * dy;
+            if along <= 10. {
+                continue;
+            }
+            let perp = (ddx * dy - ddy * dx).abs();
+            let score = perp * 2. - along * 0.1;
+            if best.is_none_or(|(b, _)| score < b) {
+                best = Some((score, info.id));
+            }
+        }
+        if let Some((_, id)) = best {
+            self.hover = Some(id);
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    /// 小地图的坐标映射：把整张图装进 `w × h` 的框里（比例取小的那个，内容居中）。
+    pub fn minimap_rect(&self, w: f32, h: f32) -> MinimapRect {
+        let (mut min_x, mut max_x) = (f32::MAX, f32::MIN);
+        let (mut min_y, mut max_y) = (f32::MAX, f32::MIN);
+        for (x, y) in self.pos.values() {
+            min_x = min_x.min(*x);
+            max_x = max_x.max(*x);
+            min_y = min_y.min(*y);
+            max_y = max_y.max(*y);
+        }
+        if self.pos.is_empty() {
+            min_x = 0.;
+            max_x = 1.;
+            min_y = 0.;
+            max_y = 1.;
+        }
+        let bw = (max_x - min_x).max(1.);
+        let bh = (max_y - min_y).max(1.);
+        let scale = (w / bw).min(h / bh);
+        MinimapRect {
+            scale,
+            ox: (w - bw * scale) / 2. - min_x * scale,
+            oy: (h - bh * scale) / 2. - min_y * scale,
+        }
+    }
+
+    /// 点小地图：把点中的那个世界坐标挪到视口中心（`pan = center - world * zoom`）。
+    pub fn on_minimap_click(
+        &mut self,
+        at: (f32, f32),
+        viewport: (f32, f32),
+        w: f32,
+        h: f32,
+    ) {
+        let rect = self.minimap_rect(w, h);
+        let world = rect.mini_to_world(at);
+        self.pan_x = viewport.0 / 2. - world.0 * self.zoom;
+        self.pan_y = viewport.1 / 2. - world.1 * self.zoom;
+    }
+
     /// 滚轮缩放：朝光标放大 / 缩小。
     pub fn on_scroll(&mut self, local: (f32, f32), delta_y: f32) {
         let factor = if delta_y < 0. { 1.12 } else { 1. / 1.12 };
@@ -660,6 +800,7 @@ pub fn render(
     data: &GraphData,
     popup: Bounds<Pixels>,
     canvas_area: Bounds<Pixels>,
+    focus: &FocusHandle,
     cx: &mut Context<crate::app::Desktop>,
 ) -> AnyElement {
     if !state.open {
@@ -895,6 +1036,77 @@ pub fn render(
         canvas_area.origin.x.as_f32(),
         canvas_area.origin.y.as_f32(),
     );
+    let (vw, vh) = (
+        canvas_area.size.width.as_f32(),
+        canvas_area.size.height.as_f32(),
+    );
+
+    // ── 小地图（B4）：右下角 150×104，跟主画布同一份 `pos`，只是换了比例 ────────
+    let mini = state.minimap_rect(MINIMAP_W, MINIMAP_H);
+    let mini_dots: Vec<(f32, f32, u32)> = data
+        .nodes
+        .iter()
+        .filter_map(|info| {
+            let at = state.pos.get(&info.id)?;
+            let (x, y) = mini.world_to_mini(*at);
+            Some((x, y, FAMILY_COLORS[info.family as usize]))
+        })
+        .collect();
+    let mini_edges: Vec<(f32, f32, f32, f32)> = data
+        .links
+        .iter()
+        .filter_map(|(p, c)| {
+            let a = mini.world_to_mini(*state.pos.get(p)?);
+            let b = mini.world_to_mini(*state.pos.get(c)?);
+            Some((a.0, a.1, b.0, b.1))
+        })
+        .collect();
+    // 视口在世界上占的那块（左上角 = 画布 local 的 (0,0) 反算回世界），再映到小地图里。
+    let vp = {
+        let tl = mini.world_to_mini((-state.pan_x / state.zoom, -state.pan_y / state.zoom));
+        let (w, h) = (vw / state.zoom * mini.scale, vh / state.zoom * mini.scale);
+        // 夹在小地图框里：图放得很大时视口框比小地图还小，放得很小时又比它大。
+        // 四个边都夹，宽高再保单，否则左上角出框时会剩个负宽。
+        let x0 = tl.0.clamp(0., MINIMAP_W);
+        let y0 = tl.1.clamp(0., MINIMAP_H);
+        let x1 = (tl.0 + w).clamp(0., MINIMAP_W);
+        let y1 = (tl.1 + h).clamp(0., MINIMAP_H);
+        (x0, y0, (x1 - x0).max(1.), (y1 - y0).max(1.))
+    };
+    let mini_canvas = canvas(
+        |_bounds, _, _| {},
+        move |bounds, _, window, _| {
+            let (mx, my) = (bounds.origin.x.as_f32(), bounds.origin.y.as_f32());
+            let at = move |p: (f32, f32)| point(px(mx + p.0), px(my + p.1));
+            for (ax, ay, bx, by) in &mini_edges {
+                let mut pb = PathBuilder::stroke(px(1.));
+                pb.move_to(at((*ax, *ay)));
+                pb.line_to(at((*bx, *by)));
+                if let Ok(path) = pb.build() {
+                    window.paint_path(path, rgb(MINI_EDGE));
+                }
+            }
+            for (x, y, c) in &mini_dots {
+                paint_circle(window, at((*x, *y)), 1.8, *c, 0.9);
+            }
+            // 视口矩形：描边（实色，`paint_path` 不收半透明以外的花样）。
+            let (vx, vy, vw_, vh_) = vp;
+            let mut pb = PathBuilder::stroke(px(1.));
+            pb.move_to(at((vx, vy)));
+            pb.line_to(at((vx + vw_, vy)));
+            pb.line_to(at((vx + vw_, vy + vh_)));
+            pb.line_to(at((vx, vy + vh_)));
+            pb.close();
+            if let Ok(path) = pb.build() {
+                window.paint_path(path, rgb(MINI_VP));
+            }
+        },
+    )
+    .size_full();
+    let (mini_x, mini_y) = (
+        ox + vw - 12. - MINIMAP_W,
+        oy + vh - 10. - MINIMAP_H,
+    );
     div()
         .id(ElementId::Name("graph-popup".into()))
         .flex()
@@ -907,6 +1119,14 @@ pub fn render(
         .bg(rgb(bg))
         .rounded(px(12.))
         .overflow_hidden()
+        // 键盘导航（B2）的落点：弹窗根拿焦点，方向键 / ↵ / Esc 在图开着时生效。
+        // 输入框聚焦时 `graph_key` 自己不接管（不抢键）。
+        .track_focus(focus)
+        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+            if this.graph_key(&ev.keystroke, window, cx) {
+                cx.stop_propagation();
+            }
+        }))
         // 点弹窗本体不关窗：只「吃掉」不够 —— 同一个点击还会传给兄弟那层遮罩
         // （`坑.md` 61）。这里 stop 一次，下面是各个具体监听的 stop。
         .on_click(|_: &ClickEvent, _: &mut Window, cx: &mut App| cx.stop_propagation())
@@ -1006,6 +1226,36 @@ pub fn render(
                 .child(canva)
                 .children(labels)
                 .child(
+                    // 小地图：画全部节点 + 连线 + 当前视口框；点它 = 把那个世界坐标
+                    // 挪到视口中心。绝对是相对画布容器的右下角。
+                    div()
+                        .id(ElementId::Name("graph-minimap".into()))
+                        .absolute()
+                        .left(px(mini_x - ox))
+                        .top(px(mini_y - oy))
+                        .w(px(MINIMAP_W))
+                        .h(px(MINIMAP_H))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(rgb(MINI_EDGE))
+                        .bg(rgba(0xc814151a))
+                        .overflow_hidden()
+                        .cursor_crosshair()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, _w, cx| {
+                                // 先停：画布容器自己的 on_mouse_down 会把这一下当平移 / 拖节点。
+                                cx.stop_propagation();
+                                this.graph_minimap_click(
+                                    (ev.position.x.as_f32() - mini_x, ev.position.y.as_f32() - mini_y),
+                                    (vw, vh),
+                                    cx,
+                                );
+                            }),
+                        )
+                        .child(mini_canvas),
+                )
+                .child(
                     div()
                         .absolute()
                         .left(px(12.))
@@ -1028,7 +1278,7 @@ pub fn render(
                 .h(px(FOOT_H))
                 .text_size(px(11.))
                 .text_color(rgb(pal.muted))
-                .child("力导向布局 · 节点大小 = 后代码数 · 边 = parent 指针 · 点节点打开会话"),
+                .child("力导向布局 · 节点大小 = 后代码数 · 边 = parent 指针 · 点节点打开会话 · 方向键导航 · ↵ 打开 · 点小地图跳转"),
         )
         .into_any_element()
 }
@@ -1112,9 +1362,10 @@ pub fn scrim(cx: &mut Context<crate::app::Desktop>) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::{
-        advance_phase, breath, collect_data, lighten, node_radius, rings, Dot, GraphView, Ring,
-        FAMILY_COLORS, SETTLE_TICKS,
+        advance_phase, breath, collect_data, lighten, node_radius, rings, Dir, Dot, GraphData,
+        GraphView, NodeInfo, Ring, FAMILY_COLORS, MINIMAP_H, MINIMAP_W, SETTLE_TICKS,
     };
+    use std::collections::HashMap;
     use nous_engine::types::{Session, SessionParent};
 
     fn s(id: i64, name: &str, parent: Option<i64>) -> Session {
@@ -1407,5 +1658,91 @@ mod tests {
         assert_eq!(rings(&d, 0.).len(), 2);
         view.set_current(None);
         assert!(view.current.is_none());
+    }
+
+    // ── B2 方向键导航 ────────────────────────────────────────────────────
+
+    /// 手摆一个十字（世界坐标，zoom=1 / pan=0）：中心 1，右 2、左 3、下 4、上 5。
+    fn cross() -> (GraphView, GraphData) {
+        let data = GraphData {
+            nodes: (1..=5)
+                .map(|id| NodeInfo {
+                    id,
+                    name: format!("n{id}"),
+                    family: 0,
+                    subtree: 1,
+                })
+                .collect(),
+            links: vec![],
+        };
+        let mut view = GraphView::default();
+        view.open = true;
+        view.pos = HashMap::from([
+            (1, (0., 0.)),
+            (2, (100., 0.)),
+            (3, (-100., 0.)),
+            (4, (0., 100.)),
+            (5, (0., -100.)),
+        ]);
+        (view, data)
+    }
+
+    /// 四个方向各跳对一次：从中心出发，右 → 2、左 → 3、下 → 4、上 → 5。
+    #[test]
+    fn navigate_four_directions() {
+        let (mut view, data) = cross();
+        view.hover = Some(1);
+        assert_eq!(view.navigate(Dir::Right, &data), Some(2));
+        assert_eq!(view.hover, Some(2), "导航要改 hover");
+        view.hover = Some(1);
+        assert_eq!(view.navigate(Dir::Left, &data), Some(3));
+        view.hover = Some(1);
+        assert_eq!(view.navigate(Dir::Down, &data), Some(4));
+        view.hover = Some(1);
+        assert_eq!(view.navigate(Dir::Up, &data), Some(5));
+    }
+
+    /// 到边界不动：最右边再按右，没有更右的了 → 原样（hover 不变）。
+    #[test]
+    fn navigate_stops_at_edge() {
+        let (mut view, data) = cross();
+        view.hover = Some(2);
+        assert_eq!(view.navigate(Dir::Right, &data), None);
+        assert_eq!(view.hover, Some(2), "没得跳就留在原地");
+        // 没 hover 时第一步：从最近的那个（这里取第一个）开始，不 panic。
+        view.hover = None;
+        assert!(view.navigate(Dir::Right, &data).is_some());
+    }
+
+    // ── B4 小地图 ────────────────────────────────────────────────────────
+
+    /// 视口 800×600，世界摊在 0..=400 × 0..=200：映射比例取较小的那个（留白居中）。
+    #[test]
+    fn minimap_rect_scale_and_center() {
+        let mut view = GraphView::default();
+        view.pos = HashMap::from([(1, (0., 0.)), (2, (400., 200.))]);
+        let r = view.minimap_rect(MINIMAP_W, MINIMAP_H);
+        assert!(r.scale > 0.);
+        // 内容居中：世界外框的中心映射到小地图中心附近。
+        let (cx, cy) = r.world_to_mini((200., 100.));
+        assert!((cx - MINIMAP_W / 2.).abs() < 1.0, "水平居中：{cx}");
+        assert!((cy - MINIMAP_H / 2.).abs() < 1.0, "垂直居中：{cy}");
+    }
+
+    /// 点小地图里的一点 → 那个世界坐标挪到视口中心：`pan = center - world*zoom`。
+    #[test]
+    fn minimap_click_centers_that_point() {
+        let mut view = GraphView::default();
+        view.pos = HashMap::from([(1, (0., 0.)), (2, (400., 200.))]);
+        view.zoom = 1.5;
+        let viewport = (800., 600.);
+        let r = view.minimap_rect(MINIMAP_W, MINIMAP_H);
+        let world = (200., 100.);
+        let click = r.world_to_mini(world);
+        view.on_minimap_click(click, viewport, MINIMAP_W, MINIMAP_H);
+        // 点现在该在视口正中。
+        let (sx, sy) = view.to_screen(world);
+        assert!((sx - viewport.0 / 2.).abs() < 1.0, "水平居中：{sx}");
+        assert!((sy - viewport.1 / 2.).abs() < 1.0, "垂直居中：{sy}");
     }
 }
