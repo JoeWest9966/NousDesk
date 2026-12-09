@@ -191,6 +191,9 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("POST", "v1/extensions/duplicate"),
     ("GET", "v1/repos/extend/variants"),
     ("GET", "v1/repos/extend/archive"),
+    // 合仓后类别就是目录：建 / 改名 / 删是私库的目录动作（Desk 调它，模板在
+    // CLIENT_PATHS 里也有一份）。夹具 2026-12-09 手加，内核部署后整份重抓。
+    ("POST", "v1/repos/{repo}/categories"),
     // 底部仓片（Desk#23）：每段的 git 状态 / 待提交单元。内核路由是 `{repo}` 模板，
     // 这里按客户端真会打的字面量逐仓登记（skills / prompts / extend）。
     // 上游追踪（内核 #77 的 12 条 + 本票补的 preview）：只挂 skills。
