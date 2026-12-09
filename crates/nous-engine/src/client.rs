@@ -1896,6 +1896,8 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("POST", "v1/repos/extend/archive"),
     ("POST", "v1/repos/extend/restore"),
     ("POST", "v1/repos/extend/purge"),
+    // 合仓后类别就是目录：建 / 改名 / 删走这一条（三个仓共用模板）。
+    ("POST", "v1/repos/{repo}/categories"),
     ("POST", "v1/repos/extend/variants/bind"),
     ("POST", "v1/repos/extend/variants/branch"),
     ("POST", "v1/repos/extend/variants/unbind"),
