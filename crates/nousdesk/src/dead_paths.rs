@@ -167,6 +167,13 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     // Desk#42 / Nous#110：扩展引用扫描。内核端点尚未落地 → 夹具手加，等真产物复核。
     ("GET", "v1/extensions/refs"),
     // 元素库（Nous 侧 `crates/nous/server/src/elements.rs`）：两段 + 单条 + 写 + 补推。
+    ("GET", "v1/boxes"),
+    ("GET", "v1/boxes/{id}"),
+    ("POST", "v1/boxes"),
+    ("PATCH", "v1/boxes/{id}"),
+    ("DELETE", "v1/boxes/{id}"),
+    ("PUT", "v1/boxes/{id}/sections/{name}"),
+    ("DELETE", "v1/boxes/{id}/sections/{name}"),
     ("GET", "v1/elements"),
     ("GET", "v1/elements/{kind}"),
     ("GET", "v1/elements/{kind}/{id}"),

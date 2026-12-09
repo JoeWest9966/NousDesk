@@ -230,6 +230,8 @@ pub(crate) enum Tab {
     Resources,
     /// 元素库：组 / 包（方案 01：两段清单 + 右栏详情）。一份 JSON 一个元素。
     Elements,
+    /// 工作空间：可无限分级的盒子树 + 每个盒子的资料段（盘面就是 Treemap）。
+    Boxes,
 }
 
 /// 轻提示的性质：成功绿 / 失败红。
@@ -746,6 +748,8 @@ pub struct Desktop {
     /// 「资源」页（一个图标、内容 / 扩展两段）的全部状态。
     pub(crate) resources: crate::resources::ResourceState,
     pub(crate) elements_state: crate::elements::ElementState,
+    /// 「工作空间」页（盒子树 + 资料段）的全部状态。
+    pub(crate) boxes: crate::boxes_page::BoxState,
     /// 「撕原件」危险确认的状态机（票 #3）。本票只负责把它接到引擎上。
     pub(crate) purge_confirm: crate::archive_confirm::PurgeConfirm,
     /// 「归档并撕原件」确认框的输入框。和 `rename_input` 同一个套路：
@@ -1043,6 +1047,7 @@ impl Desktop {
         // 资源页三段各自的搜索框（详见 resources.rs）。
         let resources = crate::resources::ResourceState::new(window, cx);
         let elements_state = crate::elements::ElementState::new(window, cx);
+        let boxes = crate::boxes_page::BoxState::new(window, cx);
         let purge_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入会话名字"));
 
         // 配置在这里同步读掉：设置页要立刻显示 host，不能等 tokio。
@@ -1129,6 +1134,40 @@ impl Desktop {
                 }
             }),
             // 元素库：搜索框只触发重画；表单 / JSON 两个视图都写同一份 `draft`。
+            cx.subscribe_in(&boxes.new_name, window, {
+                move |this, _, event: &InputEvent, window, cx| {
+                    match event {
+                        InputEvent::Change => cx.notify(),
+                        // 回车 = 在当前那一层里建一个盒子（Shift+Enter 也一样：单行框没有换行的意思）
+                        InputEvent::PressEnter { .. } => this.box_create(window, cx),
+                        _ => {}
+                    }
+                }
+            }),
+            cx.subscribe_in(&boxes.rename_input, window, {
+                move |this, _, event: &InputEvent, _, cx| {
+                    match event {
+                        InputEvent::Change => cx.notify(),
+                        // 回车 = 提交改名；Esc 由输入框自己清空（下一帧再点「改名」会重填）
+                        InputEvent::PressEnter { .. } => {
+                            if let Some(id) = this.boxes.renaming {
+                                this.box_rename(id, cx);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }),
+            cx.subscribe_in(&boxes.sec_name, window, {
+                move |_, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) { cx.notify(); }
+                }
+            }),
+            cx.subscribe_in(&boxes.sec_kind, window, {
+                move |_, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) { cx.notify(); }
+                }
+            }),
             cx.subscribe_in(&elements_state.search, window, {
                 move |_, _, event: &InputEvent, _, cx| {
                     if matches!(event, InputEvent::Change) { cx.notify(); }
@@ -1934,6 +1973,7 @@ impl Desktop {
             contract_banner_open: false,
             resources,
             elements_state,
+            boxes,
             purge_confirm: crate::archive_confirm::PurgeConfirm::new(),
             purge_input,
             rename_box: crate::rename_box::RenameBox::new(),
@@ -2035,6 +2075,8 @@ impl Desktop {
                 Tab::Resources
             } else if open_at_start == "elements" {
                 Tab::Elements
+            } else if open_at_start == "boxes" {
+                Tab::Boxes
             } else {
                 Tab::Chats
             },
@@ -2245,6 +2287,9 @@ impl Desktop {
                         }
                         if this.tab == Tab::Elements {
                             this.load_elements(false, cx);
+                        }
+                        if this.tab == Tab::Boxes {
+                            this.load_boxes(false, cx);
                         }
                         // 置顶来自内核，地址就是这一个引擎地址 ——
                         // 手机端停不停都跟置顶无关。
@@ -7067,6 +7112,12 @@ impl Desktop {
                 crate::capability::Feature::Elements,
                 cx,
             ))
+            .child(self.gated_tab_button(
+                RailIcon::Boxes,
+                Tab::Boxes,
+                crate::capability::Feature::Workspace,
+                cx,
+            ))
             .child(self.tab_button(RailIcon::Data, Tab::Data, true, cx))
             .child(div().flex_1())
             .child(self.more_button(cx))
@@ -7124,6 +7175,7 @@ impl Desktop {
             Tab::Triggers => "tab-triggers",
             Tab::Resources => "tab-resources",
             Tab::Elements => "tab-elements",
+            Tab::Boxes => "tab-boxes",
             Tab::Data => "tab-data",
         };
         div()
@@ -14287,6 +14339,8 @@ impl Render for Desktop {
                 Tab::Resources => crate::resources::render(self, cx, narrow_tree).into_any_element(),
                 // 元素库自带两栏（清单 / 详情），自己画完全宽。
                 Tab::Elements => crate::elements::render(self, cx).into_any_element(),
+                // 工作空间自带两栏（盒子树 / 资料段），自己画完全宽。
+                Tab::Boxes => crate::boxes_page::render(self, cx).into_any_element(),
                 // 数据监控室是三列整页（拉片 / 六屏 / 时间线），自己画完全宽。
                 Tab::Data => self.render_data_console(cx).into_any_element(),
             }

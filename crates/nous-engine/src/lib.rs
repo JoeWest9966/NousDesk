@@ -17,6 +17,7 @@
 
 pub mod agent;
 pub mod auth;
+pub mod boxes;
 pub mod capabilities;
 pub mod client;
 pub mod conflict;

@@ -23,6 +23,8 @@ pub enum Feature {
     Ext,
     /// 元素库（组 / 包）：一份 JSON 一个元素（旧面板 `k3skws` 块）。
     Elements,
+    /// 工作空间（盒子）：无限层级的树 + 资料段。引擎模块全名 `Box`。
+    Workspace,
     /// `#79`：agent 面的能力（声明在 `/v1/capabilities` 的 `agent.features`；
     /// 九项 + Desk-A6R1 #93 的 `ContextExclusions` = 十项）。
     ///
@@ -77,6 +79,7 @@ impl Feature {
             Self::Stats => ("GET", "v1/stats/usage"),
             Self::Ext => ("GET", "v1/extensions"),
             Self::Elements => ("GET", "v1/elements"),
+            Self::Workspace => ("GET", "v1/boxes"),
             // Desk#73 已落活：这条探针进 `ENGINE_ROUTES`，真正的功能门仍是
             // `attachments_enabled()` 的两半（引擎声明 ∧ 客户端已接）。
             Self::Attachments => ("POST", "v1/resources"),
@@ -124,6 +127,7 @@ impl Feature {
             Self::Stats => "数据监控",
             Self::Ext => "扩展",
             Self::Elements => "元素库",
+            Self::Workspace => "工作空间",
             Self::Attachments => "附件",
             Self::Signals => "信号",
             Self::Approvals => "审批",
@@ -184,6 +188,7 @@ impl Feature {
             // 同一个插件家族里 `Models`（`crates/Element/Models`，`/v1/models/elements`）
             // 不是这一页 —— 它是编目，不是元素库本体。
             Self::Elements => "Element_Core",
+            Self::Workspace => "Box",
             // 附件没有独立模块：内核 #123 把端点注册在 `Sessions` 行。
             // 这里写宿主模块名，只为注释/诊断对齐清单；`module_feature()` 只扫
             // `Feature::ALL`（附件不在里面），所以不会把 `Sessions` 抢掉。
@@ -228,6 +233,7 @@ impl Feature {
         Self::Sessions, Self::Presets, Self::Archive,
         Self::Combos, Self::Triggers, Self::Skills, Self::Prompts,
         Self::Selection, Self::Device, Self::Stats, Self::Ext, Self::Elements,
+        Self::Workspace,
     ];
 }
 
@@ -660,6 +666,9 @@ pub fn feature_for_path(method: &str, path: &str) -> Option<Feature> {
     }
     if path == "v1/elements" || path.starts_with("v1/elements/") {
         return Some(Feature::Elements);
+    }
+    if path == "v1/boxes" || path.starts_with("v1/boxes/") {
+        return Some(Feature::Workspace);
     }
     if path.starts_with("v1/triggers") || path.starts_with("v1/trigger-projects") {
         return Some(Feature::Triggers);

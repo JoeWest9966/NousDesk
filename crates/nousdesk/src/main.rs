@@ -36,6 +36,7 @@ mod editor_presets;
 mod ext_search;
 #[cfg(test)]
 mod ext_search_tests;
+mod boxes_page;
 mod elements;
 mod ext_history;
 #[cfg(test)]

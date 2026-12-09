@@ -26,6 +26,8 @@ pub(crate) enum RailIcon {
     Elements,
     /// 数据：数据库圆柱（06–01）
     Data,
+    /// 工作空间：一层套一层的大小方块（盒子是盒子里的盒子）。
+    Boxes,
 }
 
 impl RailIcon {
@@ -37,6 +39,7 @@ impl RailIcon {
             Self::Resources => RESOURCES,
             Self::Elements => ELEMENTS,
             Self::Data => DATA,
+            Self::Boxes => BOXES,
         }
     }
 }
@@ -50,6 +53,8 @@ const TRIGGERS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" 
 const RESOURCES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3.6" width="16" height="16.8" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M4 9.2h16M4 14.8h16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6.6" cy="6.4" r="0.75" fill="currentColor"/><circle cx="6.6" cy="12" r="0.75" fill="currentColor"/><circle cx="6.6" cy="17.6" r="0.75" fill="currentColor"/><path d="M10 6.4h7M10 12h7M10 17.6h4.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/></svg>"##;
 
 const ELEMENTS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="9" r="4.0" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="9" cy="9" r="2.25" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12.90 9.00L14.25 9.00" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M11.43 12.05L12.27 13.10" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.13 12.80L7.83 14.12" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M5.49 10.69L4.27 11.28" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M5.49 7.31L4.27 6.72" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.13 5.20L7.83 3.88" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M11.43 5.95L12.27 4.90" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M15.4 12.6 19.4 16.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="20.4" cy="17.6" r="2.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M16.6 14 18 12.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" opacity="0.6"/><path d="M6.4 18.4 8.6 20.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" opacity="0.5"/><circle cx="5.4" cy="17.4" r="0.9" fill="currentColor"/></svg>"##;
+
+const BOXES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3.2" y="3.2" width="17.6" height="17.6" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="7" y="7" width="8.2" height="8.2" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.8"/><rect x="10.6" y="10.6" width="3.6" height="3.6" rx="0.8" fill="none" stroke="currentColor" stroke-width="1.7" opacity="0.55"/></svg>"##;
 
 const DATA: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.4c4.6 0 8.2 1.3 8.2 3s-3.6 3-8.2 3-8.2-1.3-8.2-3 3.6-3 8.2-3Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.8 6.4v11.2c0 1.7 3.6 3 8.2 3s8.2-1.3 8.2-3V6.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.8 12c0 1.7 3.6 3 8.2 3s8.2-1.3 8.2-3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 

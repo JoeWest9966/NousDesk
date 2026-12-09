@@ -11,6 +11,7 @@ use url::Url;
 use crate::capabilities::{Capabilities, ModuleGraph};
 use crate::sse::{Frame, SseError};
 use crate::urlencoding;
+use crate::boxes::{BoxEdit, BoxReply, BoxTree, NewBox, SectionWrite};
 use crate::elements::{
     ElementFile, ElementKind, ElementList, ElementPush, ElementReceipt, Elements,
 };
@@ -281,6 +282,69 @@ impl EngineClient {
         let mut url = self.url("v1/extensions/refs")?;
         url.query_pairs_mut().append_pair("name", name);
         let resp = self.http.get(url).send().await?;
+        self.json(resp).await
+    }
+
+    // ── 工作空间（盒子：无限层级的树 + 资料段） ───────────────────────────
+
+    /// `GET /v1/boxes`：整棵树（平表 + 叶子权重）。客户端自己按 `parent` 拼树。
+    pub async fn boxes(&self) -> Result<BoxTree, EngineError> {
+        let resp = self.http.get(self.url("v1/boxes")?).send().await?;
+        self.json(resp).await
+    }
+
+    /// `GET /v1/boxes/{id}`：一个盒子连同整棵子树。
+    pub async fn box_subtree(&self, id: u64) -> Result<BoxTree, EngineError> {
+        let resp = self.http.get(self.url(&format!("v1/boxes/{id}"))?).send().await?;
+        self.json(resp).await
+    }
+
+    /// `POST /v1/boxes`：建盒子。`parent` 可以是任意一级（不给 = 新根）。
+    pub async fn box_create(&self, new: &NewBox) -> Result<BoxReply, EngineError> {
+        let resp = self.http.post(self.url("v1/boxes")?).json(new).send().await?;
+        self.json(resp).await
+    }
+
+    /// `PATCH /v1/boxes/{id}`：改名 / 说明 / 搬家（搬到自己的后代下面 → 400）。
+    pub async fn box_edit(&self, id: u64, edit: &BoxEdit) -> Result<BoxReply, EngineError> {
+        let resp = self
+            .http
+            .patch(self.url(&format!("v1/boxes/{id}"))?)
+            .json(edit)
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
+    /// `DELETE /v1/boxes/{id}`：删盒子，子树与段由引擎级联。
+    pub async fn box_delete(&self, id: u64) -> Result<BoxReply, EngineError> {
+        let resp = self.http.delete(self.url(&format!("v1/boxes/{id}"))?).send().await?;
+        self.json(resp).await
+    }
+
+    /// `PUT /v1/boxes/{id}/sections/{name}`：写一段资料（没有就建、有就覆盖）。
+    pub async fn box_section_write(
+        &self,
+        id: u64,
+        name: &str,
+        write: &SectionWrite,
+    ) -> Result<BoxReply, EngineError> {
+        let resp = self
+            .http
+            .put(self.url(&format!("v1/boxes/{id}/sections/{}", urlencoding(name)))?)
+            .json(write)
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
+    /// `DELETE /v1/boxes/{id}/sections/{name}`：删一段。
+    pub async fn box_section_delete(&self, id: u64, name: &str) -> Result<BoxReply, EngineError> {
+        let resp = self
+            .http
+            .delete(self.url(&format!("v1/boxes/{id}/sections/{}", urlencoding(name)))?)
+            .send()
+            .await?;
         self.json(resp).await
     }
 
@@ -1828,6 +1892,13 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("POST", "v1/extensions/publish"),
     ("GET", "v1/extensions"),
     ("GET", "v1/extensions/refs"),
+    ("GET", "v1/boxes"),
+    ("GET", "v1/boxes/{id}"),
+    ("POST", "v1/boxes"),
+    ("PATCH", "v1/boxes/{id}"),
+    ("DELETE", "v1/boxes/{id}"),
+    ("PUT", "v1/boxes/{id}/sections/{name}"),
+    ("DELETE", "v1/boxes/{id}/sections/{name}"),
     ("GET", "v1/elements"),
     ("GET", "v1/elements/{kind}"),
     ("GET", "v1/elements/{kind}/{id}"),

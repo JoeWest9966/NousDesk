@@ -569,6 +569,7 @@ impl Desktop {
             Tab::Templates => Some(crate::capability::Feature::Presets),
             Tab::Triggers => Some(crate::capability::Feature::Triggers),
             Tab::Elements => Some(crate::capability::Feature::Elements),
+            Tab::Boxes => Some(crate::capability::Feature::Workspace),
             _ => None,
         };
         if feature.is_some_and(|f| !self.feature_enabled(f)) {
@@ -593,6 +594,9 @@ impl Desktop {
         if tab == Tab::Elements {
             // 一份 GET 拉两段（引擎一次给全）；拉过就不重拉。
             self.load_elements(false, cx);
+        }
+        if tab == Tab::Boxes {
+            self.load_boxes(false, cx);
         }
         cx.notify();
     }
