@@ -284,6 +284,20 @@ mod tests {
     const ROBOTS_COLORS: &[&str] =
         &["blue", "brown", "green", "grey", "orange", "pink", "purple", "red", "white", "yellow"];
 
+    /// 金矢量（给 UI 的自检徽章用）：与引擎 `pick::GOLDEN` 逐条相等。
+    pub fn golden_vectors() -> &'static [(
+        &'static str,
+        &'static str,
+        ColorMode,
+        &'static str,
+        &'static [&'static str],
+        u32,
+        Option<&'static str>,
+        u32,
+    )] {
+        &GOLDEN
+    }
+
     fn layer(name: &str, colors: &[&str], count: u32) -> MediaLayer {
         MediaLayer {
             name: name.to_string(),
