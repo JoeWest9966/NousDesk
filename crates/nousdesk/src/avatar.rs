@@ -640,7 +640,9 @@ mod tests {
     /// 一条 `#[test]` 入口：GPUI 的 `#[test]` 宏展开很深，一个模块里挂十条就撞上
     /// 默认递归上限（真撞过：`recursion limit reached while expanding #[test]`）。
     /// 十条判据各自是普通函数，这里按名逐个跑 —— 失败信息仍带原来的断言文案。
-    #[test]
+    // 写全路径：本模块 `use super::*` 把 gpui 的 `test` 宏也带进来了，
+    // 它展开又回写 `#[test]`，于是自己展开自己 → 递归上限（真撞过）。
+    #[::core::prelude::v1::test]
     fn avatar_units() {
         stacking_paints_in_array_order();
         transparent_pixels_do_not_eat_the_layer_below();
