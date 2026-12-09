@@ -503,7 +503,6 @@ mod tests {
         out.into_inner()
     }
 
-    #[test]
     fn stacking_paints_in_array_order() {
         let mut cache = AvatarCache::default();
         cache.set_package(
@@ -522,7 +521,6 @@ mod tests {
         assert_eq!(img.get_pixel(0, 0).0, [0, 0, 255, 255]);
     }
 
-    #[test]
     fn transparent_pixels_do_not_eat_the_layer_below() {
         let mut cache = AvatarCache::default();
         cache.set_package(
@@ -540,7 +538,6 @@ mod tests {
         assert_eq!(img.get_pixel(0, 0).0, [255, 0, 0, 255]);
     }
 
-    #[test]
     fn half_transparent_over_opaque_is_a_blend() {
         let mut cache = AvatarCache::default();
         cache.set_package(
@@ -560,7 +557,6 @@ mod tests {
         assert_eq!(px[3], 255);
     }
 
-    #[test]
     fn compose_refuses_until_every_layer_is_cached() {
         let mut cache = AvatarCache::default();
         cache.set_package(
@@ -578,7 +574,6 @@ mod tests {
         assert_eq!((img.side, img.rgba.width(), img.rgba.height()), (8, 8, 8));
     }
 
-    #[test]
     fn resize_shrinks_to_the_requested_square() {
         let src = image::RgbaImage::from_fn(64, 64, |x, y| image::Rgba([x as u8, y as u8, 7, 255]));
         let out = resize(&src, 16);
@@ -587,7 +582,6 @@ mod tests {
         assert_eq!(out.get_pixel(0, 0).0, [1, 1, 7, 255]);
     }
 
-    #[test]
     fn render_image_swaps_to_bgra() {
         let rgba = image::RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255]));
         let render = render_image(&rgba);
@@ -596,7 +590,6 @@ mod tests {
         assert_eq!(&bytes[..4], &[3, 2, 1, 255], "GPUI 要 BGRA");
     }
 
-    #[test]
     fn manual_picks_override_only_their_layer() {
         let mut cache = AvatarCache::default();
         cache.set_package(
@@ -614,14 +607,12 @@ mod tests {
         assert_eq!(manual[1], auto[1], "没点过的层照公式走");
     }
 
-    #[test]
     fn self_check_runs_the_real_formula() {
         let (passed, total) = self_check();
         assert_eq!(total, 8);
         assert_eq!(passed, total, "金矢量与公式不一致：{} / {}", passed, total);
     }
 
-    #[test]
     fn prefs_default_and_round_trip() {
         let prefs = AvatarPrefs::default();
         assert_eq!(prefs, AvatarPrefs::load_from(std::path::Path::new("/nonexistent/avatar.toml")));
@@ -638,12 +629,28 @@ mod tests {
         assert_eq!(prefs.set_id(&all), "robohash-cats");
     }
 
-    #[test]
     fn design_string_is_the_copyable_form() {
         let picked = vec![
             Picked { layer: "body".into(), color: Some("pink".into()), index: 2, path: "body/pink/0002.png".into() },
             Picked { layer: "fur".into(), color: None, index: 5, path: "fur/0005.png".into() },
         ];
         assert_eq!(AvatarCache::design("set1", &picked), "set1 body:pink#2 fur:5");
+    }
+
+    /// 一条 `#[test]` 入口：GPUI 的 `#[test]` 宏展开很深，一个模块里挂十条就撞上
+    /// 默认递归上限（真撞过：`recursion limit reached while expanding #[test]`）。
+    /// 十条判据各自是普通函数，这里按名逐个跑 —— 失败信息仍带原来的断言文案。
+    #[test]
+    fn avatar_units() {
+        stacking_paints_in_array_order();
+        transparent_pixels_do_not_eat_the_layer_below();
+        half_transparent_over_opaque_is_a_blend();
+        compose_refuses_until_every_layer_is_cached();
+        resize_shrinks_to_the_requested_square();
+        render_image_swaps_to_bgra();
+        manual_picks_override_only_their_layer();
+        self_check_runs_the_real_formula();
+        prefs_default_and_round_trip();
+        design_string_is_the_copyable_form();
     }
 }
