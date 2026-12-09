@@ -585,8 +585,7 @@ mod tests {
     fn render_image_swaps_to_bgra() {
         let rgba = image::RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255]));
         let render = render_image(&rgba);
-        let frame = &render.frames()[0];
-        let bytes: &[u8] = frame.as_bytes();
+        let bytes: &[u8] = render.as_bytes();
         assert_eq!(&bytes[..4], &[3, 2, 1, 255], "GPUI 要 BGRA");
     }
 
