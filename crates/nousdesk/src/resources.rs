@@ -148,16 +148,6 @@ impl Section {
         Self::from_repo(repo).slot()
     }
 
-    /// 引擎里 `presets` 那一段的 id（词表走 `POST /v1/presets/:section/categories`）。
-    /// 扩展不走这套：它的词表在自己那条 `/v1/extensions/categories` 上。
-    pub(crate) fn preset_id(self) -> Option<&'static str> {
-        match self {
-            Self::Skills => Some("skills"),
-            Self::Prompts => Some("prompts"),
-            Self::Extensions => None,
-        }
-    }
-
     /// 这一段对应的私库（`/v1/repos/{repo}/*` 用的仓名）。
     pub(crate) fn repo(self) -> Repo {
         match self {

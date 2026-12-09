@@ -896,15 +896,6 @@ impl Desktop {
             let res = handle
                 .spawn(async move {
                     let to = call_to.as_deref();
-                    // requestId：写端点的幂等锚，一次用户动作一个（同 editor.rs 的规矩）。
-                    let request_id = format!(
-                        "desk-cat-{}-{}",
-                        std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_nanos(),
-                        std::process::id()
-                    );
                     // 合仓后类别就是目录：三个 op 都走私库的目录动作端点
                     // （`/v1/repos/{repo}/categories`），不再借模板系统那份词表
                     // （`/v1/presets/{section}/categories` 只认 Nous-Template 的段）。
@@ -924,8 +915,7 @@ impl Desktop {
                     Ok(Ok(ext)) => {
                         // 目录动作的回执：`moved` 是被挪了目录的条目名。
                         let affected = ext
-                            .as_ref()
-                            .and_then(|v| v.get("moved"))
+                            .get("moved")
                             .and_then(|a| a.as_array())
                             .map(|a| a.len())
                             .unwrap_or(0);
@@ -1843,15 +1833,6 @@ impl Desktop {
                     let word = n.clone();
                     handle
                         .spawn(async move {
-                            // requestId：幂等锚，同 cat_write 的规矩。
-                            let request_id = format!(
-                                "desk-catdel-{}-{}",
-                                std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .unwrap_or_default()
-                                    .as_nanos(),
-                                std::process::id()
-                            );
                             let repo = match kind {
                                 Kind::Skill => "skills",
                                 Kind::Prompt => "prompts",
