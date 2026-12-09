@@ -1312,19 +1312,22 @@ mod tests {
         assert!(record_radius(Some(T - 130_000), now) > 5. + 3. * 2.4);
     }
 
-    /// 两档半径都单调不减、封顶。
+    /// 两档都单调、封顶：后代数越多越大（不减），越老越小（不增）。
     #[test]
     fn radius_modes_are_monotonic_and_capped() {
         let now = Some(1_700_000_000_000);
-        let mut prev = (0., 0.);
+        let (mut prev_sub, mut prev_act) = (0f32, f32::MAX);
         for i in 0..12u32 {
             let sub = node_radius(i);
-            let act = record_radius(Some(now.unwrap() - i as i64 * 86_400_000 * 30), now);
-            assert!(sub >= prev.0 && act >= prev.1, "第 {i} 档回落了：{prev:?} → {sub}/{act}");
-            assert!(sub <= 5. + 6. * 2.4 && act <= 5. + 6. * 2.4, "第 {i} 档没封顶");
-            prev = (sub, act);
+            let act = record_radius(Some(now.unwrap() - i as i64 * 86_400_000 * 3), now);
+            assert!(sub >= prev_sub, "第 {i} 档后代码数变小了：{prev_sub} → {sub}");
+            assert!(act <= prev_act, "第 {i} 档越老反而越大：{prev_act} → {act}");
+            assert!(act >= 5., "第 {i} 档低于最小半径：{act}");
+            prev_sub = sub;
+            prev_act = act;
         }
-        assert_eq!(prev.0, 5. + 6. * 2.4);
+        assert_eq!(prev_sub, 5. + 6. * 2.4, "后代数封顶");
+        assert_eq!(prev_act, 5., "33 天前 = 最小");
     }
 
     /// 大小档循环：后代数 → 活跃度 → 后代数（消息数那档不做，见票）。
