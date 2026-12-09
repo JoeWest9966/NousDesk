@@ -583,10 +583,9 @@ mod tests {
         // 2026-12-03 那次整份重抓里结清了。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            192,
-            "0.1.50（build bb04cfac）现抓整份 192 条：\
-             191（上一版）→ 192，新增 `POST /v1/sessions/:id/context/exclusions`\
-             （Nous#167 entry 级上下文排除 / 恢复，Desk-A6R1 #93）"
+            193,
+            "0.1.50（build bb04cfac）现抓 192 条，2026-12-09 手加 `POST /v1/repos/:repo/categories`\
+             成 193：它是本仓新落的类别目录动作端点，内核部署后整份重抓"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }
