@@ -265,12 +265,26 @@ impl MediaClient {
     }
 }
 
+/// 金矢量（给 UI 的自检徽章用）：与引擎 `pick::GOLDEN` 逐条相等，改动两边一起改。
+pub fn golden_vectors() -> &'static [(
+    &'static str,
+    &'static str,
+    ColorMode,
+    &'static str,
+    &'static [&'static str],
+    u32,
+    Option<&'static str>,
+    u32,
+)] {
+    &tests::GOLDEN
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// 与引擎 `element-core::media::pick::GOLDEN` 逐条相等（改一条两边都得改）。
-    const GOLDEN: [(&str, &str, ColorMode, &str, &[&str], u32, Option<&str>, u32); 8] = [
+    pub(super) const GOLDEN: [(&str, &str, ColorMode, &str, &[&str], u32, Option<&str>, u32); 8] = [
         ("robohash-robots", "sess-1", ColorMode::Whole, "body", ROBOTS_COLORS, 10, Some("red"), 2),
         ("robohash-robots", "sess-1", ColorMode::Layer, "body", ROBOTS_COLORS, 10, Some("blue"), 2),
         ("robohash-robots", "sess-2", ColorMode::Whole, "mouth", ROBOTS_COLORS, 10, Some("blue"), 4),
@@ -284,19 +298,7 @@ mod tests {
     const ROBOTS_COLORS: &[&str] =
         &["blue", "brown", "green", "grey", "orange", "pink", "purple", "red", "white", "yellow"];
 
-    /// 金矢量（给 UI 的自检徽章用）：与引擎 `pick::GOLDEN` 逐条相等。
-    pub fn golden_vectors() -> &'static [(
-        &'static str,
-        &'static str,
-        ColorMode,
-        &'static str,
-        &'static [&'static str],
-        u32,
-        Option<&'static str>,
-        u32,
-    )] {
-        &GOLDEN
-    }
+
 
     fn layer(name: &str, colors: &[&str], count: u32) -> MediaLayer {
         MediaLayer {

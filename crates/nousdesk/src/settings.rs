@@ -1115,12 +1115,12 @@ impl Desktop {
             .child(div().w_full().text_size(t.fs(10.5)).text_color(rgb(t.p.faint)).child("图像集"));
         for id in sets {
             let on = id == current;
-            let id = id.clone();
+            let id_for_click = id.clone();
             row = row.child(
                 div()
                     .id(ElementId::Name(format!("avatar-set-{id}").into()))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.avatar_prefs.choose_set(&id);
+                        this.avatar_prefs.choose_set(&id_for_click);
                         this.avatar_picks.clear();
                         this.avatar_save_prefs(cx);
                     }))
