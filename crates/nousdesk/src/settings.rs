@@ -883,7 +883,7 @@ impl Desktop {
         let (show, source) = crate::avatar::HERO;
         let image = picked.and_then(|picked| crate::avatar::image(&mut self.avatars, package, picked, source));
         let tile: AnyElement = match image {
-            Some(rgba) => img(ImageSource::Render(crate::avatar::render_image(&rgba)))
+            Some(image) => img(ImageSource::Render(crate::avatar::render_image(&image.rgba)))
                 .w(t.d(show as f32))
                 .h(t.d(show as f32))
                 .rounded(t.r(10.))
