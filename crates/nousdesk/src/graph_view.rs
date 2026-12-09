@@ -21,8 +21,10 @@
 //! - 弹窗和遮罩是兄弟，点击会继续传给遮罩（`坑.md` 61）—— 所以每个监听都
 //!   `stop_propagation` 一次，否则「点什么都关窗」。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use fdg_sim::glam::Vec3;
+use fdg_sim::petgraph::graph::NodeIndex;
 use fdg_sim::{ForceGraph, ForceGraphHelper, Simulation, SimulationParameters, force};
 use gpui_kit::*;
 use nous_engine::types::Session;
@@ -63,6 +65,18 @@ const DRAG_TICKS: usize = 2;
 const RELEASE_TICKS: usize = 20;
 /// 判定「点击 vs 拖动」的像素距离。
 const CLICK_SLOP: f32 = 4.;
+/// 碰撞力：两个节点圆盘之间至少留多少间距（C2）。
+const COLLIDE_GAP: f32 = 14.;
+/// 打开时先同步跑几帧给个初形，剩下的交给 16ms 定时器（C5）。
+const OPEN_TICKS: usize = 20;
+/// 定时器一次推几帧。
+const FRAME_TICKS: usize = 3;
+/// 收敛阈值：一帧里最大位移小于它就停。
+const SETTLE_EPS: f32 = 0.1;
+/// 逐帧展开的兜底上限（别无限跑）。
+const MAX_SETTLE_FRAMES: usize = 200;
+/// 钉住的节点上画的小方点边长。
+const PIN_DOT: f32 = 4.;
 /// 节点半径基数 / 每层后代码数加多少 / 封顶层数。
 const R_MIN: f32 = 5.;
 const R_STEP: f32 = 2.4;
@@ -115,6 +129,23 @@ pub struct GraphView {
     /// 下一帧渲染时把布局装进视口（打开 / 重新布局 / 家族长出新节点时置位）。
     /// 装的动作要画布尺寸，而那只在 `render` 里有。
     needs_fit: bool,
+    /// 冻结物理（C3）：`run()` 不再推进，拖动仍然直接写坐标。
+    frozen: bool,
+    /// 右键钉住的节点（C4）：`id → 钉在那儿的坐标`，物理每帧把坐标写回，
+    /// 「重新布局」清空。存坐标而不是只存 id：钉住的节点也要能拖（拖动写这份）。
+    pinned: HashMap<i64, (f32, f32)>,
+    /// 逐帧展开（C5）：打开只给初形，剩下的由 `tick()` 推。
+    settling: bool,
+    /// 逐帧展开已经跑了多少帧（兜底上限用）。
+    settle_frames: usize,
+    /// `id → 半径`（碰撞力每帧要用，`GraphData` 只在 open 那一下有）。
+    radius: HashMap<i64, f32>,
+    /// 刷新保位（C6）：这一轮物理里当锚的旧节点。
+    anchor: HashSet<i64>,
+    /// 锚定节点的坐标（跑完原样写回）。
+    anchor_pos: HashMap<i64, (f32, f32)>,
+    /// 上一次喂进来的数据指纹（节点 id 顺序 + 边）：`sync` 靠它判断「要不要重排」。
+    signature: (Vec<i64>, Vec<(i64, i64)>),
 }
 
 impl Default for GraphView {
@@ -137,6 +168,14 @@ impl Default for GraphView {
             down: None,
             panning: None,
             needs_fit: false,
+            frozen: false,
+            pinned: HashMap::new(),
+            settling: false,
+            settle_frames: 0,
+            radius: HashMap::new(),
+            anchor: HashSet::new(),
+            anchor_pos: HashMap::new(),
+            signature: (Vec::new(), Vec::new()),
         }
     }
 }
@@ -148,9 +187,16 @@ impl GraphView {
 
     /// 打开（或重开）：按数据重建图 → 跑稳 → 拍位置。
     ///
-    /// 开着时数据刷新（轮询回来新会话）会重建 —— 位置从零算，但**种子是确定的**
-    /// （`fdg-sim` 遍历顺序 = 我们喂进去的顺序），所以长得一样，不跳。
+    /// **刷新保位（C6）**：开着时数据刷新（轮询回来新会话）不再整张重建 —— 老节点按
+    /// `id` 沿用旧坐标，新节点绕它的父找个空位，消失的直接丢，再跑少量帧把新节点推开。
+    /// 这样新会话是「长出来」而不是「整张跳一下」。
+    ///
+    /// **逐帧展开（C5）**：打开只同步跑 [`OPEN_TICKS`] 帧给个初形，剩下的交给
+    /// [`Self::tick`]（由 `graph_layer` 的 16ms 定时器推）。
     pub fn open_with(&mut self, data: &GraphData) {
+        let reusable = self.open && !self.pos.is_empty();
+        let old_pos = self.pos.clone();
+
         let mut graph: ForceGraph<i64, ()> = ForceGraph::default();
         let mut idxs = Vec::with_capacity(data.nodes.len());
         for info in &data.nodes {
@@ -161,6 +207,26 @@ impl GraphView {
             let (Some(a), Some(b)) = (at(*parent), at(*child)) else { continue };
             graph.add_edge(idxs[a], idxs[b], ());
         }
+
+        // 半径表：碰撞力每帧要用，而 `GraphData` 只在 open 这一下有。
+        self.radius = data
+            .nodes
+            .iter()
+            .map(|n| (n.id, node_radius(n.subtree)))
+            .collect();
+
+        // 老节点当锚：坐标写进去、跑完再原样写回（物理只在新节点上生效）。
+        self.anchor.clear();
+        self.anchor_pos.clear();
+        if reusable {
+            for info in &data.nodes {
+                if let Some(p) = old_pos.get(&info.id) {
+                    self.anchor.insert(info.id);
+                    self.anchor_pos.insert(info.id, *p);
+                }
+            }
+        }
+
         self.sim = Simulation::from_graph(
             graph,
             SimulationParameters::from_force(force::handy(45.0, 0.975, true, true)),
@@ -168,20 +234,120 @@ impl GraphView {
         // 种子**自己给**：`fdg-sim` 默认的 `reset_node_placement` 抽随机数，
         // 每次打开长得都不一样、单测也没法复现。圆周摆位跟 demo 一个样。
         self.seed();
-        self.needs_fit = true;
-        self.pan_x = 0.;
-        self.pan_y = 0.;
-        self.zoom = 1.;
-        self.hover = None;
-        self.drag = None;
-        self.down = None;
-        self.panning = None;
-        self.run(SETTLE_TICKS);
+
+        // 刷新（C6）：老节点摆回原位（锚点本来就不该动），新节点绕它的父找空位。
+        if reusable {
+            self.restore_anchors();
+            self.place_new_around_parents(data, &old_pos);
+        }
+
+        if !reusable {
+            self.pan_x = 0.;
+            self.pan_y = 0.;
+            self.zoom = 1.;
+        }
+        if !reusable {
+            self.hover = None;
+            self.drag = None;
+            self.down = None;
+            self.panning = None;
+        }
+        // 打开时同步跑一小段：太长就是「点开卡一下」（C5）。
+        self.run(OPEN_TICKS);
+        self.settle_frames = 0;
+        // 正在拖的时候不抢：拖动优先（C5）。
+        self.settling = !self.frozen && self.drag.is_none();
         self.open = true;
+        // 先按初形装一次视口（马上要看得见），收敛后再装一次（`tick` 的最后一帧）：
+        // 初形还没摊开，只装一次的话最后图会跑出画布或缩成一团。
+        self.needs_fit = !reusable;
+        self.signature = (
+            data.nodes.iter().map(|n| n.id).collect(),
+            data.links.clone(),
+        );
+    }
+
+    /// 数据刷新（C6）：节点 / 边没变就什么都不做（别每帧重建）；变了才重排，
+    /// 老节点保位、新节点长出来。轮询每 3 秒一次，这里是它的入口。
+    pub fn sync(&mut self, data: &GraphData) {
+        if !self.open {
+            return;
+        }
+        // 只用 id / 边：名字变了不该触发重排。
+        let sig = (
+            data.nodes.iter().map(|n| n.id).collect::<Vec<_>>(),
+            data.links.clone(),
+        );
+        if sig == self.signature {
+            return;
+        }
+        self.open_with(data);
+    }
+
+    /// 把老节点摆回旧坐标（`seed()` 刚把它们抹成圆周，物理也会推它们）。
+    fn restore_anchors(&mut self) {
+        let anchor_pos = &self.anchor_pos;
+        let graph = self.sim.get_graph_mut();
+        for ix in graph.node_indices().collect::<Vec<_>>() {
+            if let Some((x, y)) = anchor_pos.get(&graph[ix].data) {
+                let node = &mut graph[ix];
+                node.location.x = *x;
+                node.location.y = *y;
+                node.old_location.x = *x;
+                node.old_location.y = *y;
+                node.velocity = Vec3::ZERO;
+            }
+        }
+    }
+
+    /// 新节点摆位（C6）：绕它的父摆一个圆周空位；多个新兄弟就按角度错开。
+    fn place_new_around_parents(&mut self, data: &GraphData, old: &HashMap<i64, (f32, f32)>) {
+        let mut angle: HashMap<i64, f32> = HashMap::new();
+        let Self { sim, radius, .. } = self;
+        let graph = sim.get_graph_mut();
+        for ix in graph.node_indices().collect::<Vec<_>>() {
+            let id = graph[ix].data;
+            if old.contains_key(&id) {
+                continue;
+            }
+            // 它的父：从边里找（无向图，父是另一头那个老节点）。
+            // 用**旧坐标**：这时候图里的位置还是 `seed()` 的圆周，不是老节点真正的落点。
+            let parent = graph
+                .neighbors(ix)
+                .find_map(|n| old.get(&graph[n].data).copied())
+                .or_else(|| {
+                    // 没有父（或父也是新的）：拿已有节点的均值当中心。
+                    let mut sum = (0f32, 0f32);
+                    let mut n = 0;
+                    for p in old.values() {
+                        sum = (sum.0 + p.0, sum.1 + p.1);
+                        n += 1;
+                    }
+                    (n > 0).then(|| (sum.0 / n as f32, sum.1 / n as f32))
+                });
+            let parent_at = parent.unwrap_or((0., 0.));
+            // 链接的父 id（没链接就用自己的 id）：同一父下的新兄弟按圆周分摊。
+            let key = data
+                .links
+                .iter()
+                .find(|(_, c)| *c == id)
+                .map(|(p, _)| *p)
+                .unwrap_or(id);
+            let k = angle.entry(key).or_insert(0.);
+            *k += std::f32::consts::TAU / 8.;
+            let r = 44. + radius.get(&id).copied().unwrap_or(8.) + 8.;
+            let node = &mut graph[ix];
+            node.location.x = parent_at.0 + r * k.cos();
+            node.location.y = parent_at.1 + r * k.sin();
+            node.location.z = 0.;
+            node.old_location = node.location;
+            node.velocity = Vec3::ZERO;
+        }
     }
 
     pub fn close(&mut self) {
         self.open = false;
+        self.settling = false;
         self.drag = None;
         self.down = None;
         self.panning = None;
@@ -203,11 +369,89 @@ impl GraphView {
         self.main_only = on;
     }
 
-    /// 重新布局：把物理拉回初始状态再跑一轮。
+    /// 重新布局：把物理拉回初始状态再跑一轮。**清空全部钉子（C4）**。
     pub fn relayout(&mut self) {
+        self.pinned.clear();
+        self.anchor.clear();
+        self.anchor_pos.clear();
+        if self.frozen {
+            // 冻结时只清钉子，不动坐标 —— 否则一按就跳到圆周种子。
+            return;
+        }
         self.seed();
         self.needs_fit = true;
         self.run(SETTLE_TICKS);
+        self.settling = false;
+    }
+
+    // ── 物理开关（C3 / C4 / C5）─────────────────────────────────
+
+    /// 冻结物理（C3）：`run()` 不再推进；拖动、缩放、平移照旧。
+    pub fn set_frozen(&mut self, on: bool) {
+        self.frozen = on;
+        if on {
+            self.settling = false;
+        } else {
+            // 解冻：再展开一轮（上面的力还留着没算完的部分）。
+            self.settling = true;
+            self.settle_frames = 0;
+        }
+    }
+
+    pub fn is_frozen(&self) -> bool {
+        self.frozen
+    }
+
+    /// 右键钉住 / 解钉（C4）。返回 `(id, 现在是不是钉住的)`；点空白返回 `None`。
+    pub fn toggle_pin(&mut self, local: (f32, f32), data: &GraphData) -> Option<(i64, bool)> {
+        let id = self.hit_node(local, data)?;
+        let now = if self.pinned.remove(&id).is_some() {
+            false
+        } else {
+            let at = self.pos.get(&id).copied().unwrap_or(local);
+            self.pinned.insert(id, at);
+            true
+        };
+        Some((id, now))
+    }
+
+    pub fn is_pinned(&self, id: i64) -> bool {
+        self.pinned.contains_key(&id)
+    }
+
+    /// 还在逐帧展开吗（C5）。
+    pub fn is_settling(&self) -> bool {
+        self.settling
+    }
+
+    /// 定时器一次：推 [`FRAME_TICKS`] 帧，返回「还要不要继续」（C5）。
+    /// 能量低于阈值、跑到上限、被冻结、被关掉都返回 `false`。
+    pub fn tick(&mut self) -> bool {
+        if !self.settling || self.frozen || !self.open {
+            self.settling = false;
+            return false;
+        }
+        let before = self.pos.clone();
+        self.run(FRAME_TICKS);
+        self.settle_frames += 1;
+        // 能量 = 这一帧里最大的位移。
+        let mut max = 0f32;
+        for (id, p) in &before {
+            if let Some(q) = self.pos.get(id) {
+                max = max.max((q.0 - p.0).abs().max((q.1 - p.1).abs()));
+            }
+        }
+        if max < SETTLE_EPS || self.settle_frames >= MAX_SETTLE_FRAMES {
+            self.settling = false;
+            self.needs_fit = true;
+            // 收敛了：锚点的使命结束（它的坐标本来就是终点）。
+            self.anchor.clear();
+            self.anchor_pos.clear();
+        }
+        // 收敛那一帧也要把锚点写回：`before` 里老节点本来就在旧坐标，不写回也算
+        // 「没动」，但下一帧的力又会把它们推走。
+        self.restore_anchors();
+        self.settling
     }
 
     /// 把节点按确定性圆周摆回起点（radius 跟条数走，密了自动摊大）。
@@ -257,15 +501,108 @@ impl GraphView {
     }
 
     /// 跑 `ticks` 帧物理，然后把位置拍进 [`Self::pos`]。
+    ///
+    /// 一帧 = `fdg-sim` 一步 + 我们自己的两层（它没有现成的）：
+    /// **碰撞**（C2：圆盘不重叠）、**钉子 / 锚点**（C4 / C6：坐标写回）。
     fn run(&mut self, ticks: usize) {
         for _ in 0..ticks {
-            self.sim.update(DT);
+            // 冻结（C3）：不推进物理，但钉子 / 锚点照旧写回、位置照旧拍一份
+            // （拖动、刷新还得看得见，锚点也不会被 `seed()` 覆盖掉）。
+            if !self.frozen {
+                self.sim.update(DT);
+                self.collide();
+            }
+            self.hold();
         }
+        self.snapshot();
+    }
+
+    fn snapshot(&mut self) {
         // 直接用图的节点权重迭代器：`visit_nodes` 要 `&mut impl Fn`（不能改捕获），
         // 而这里只需要读位置。
         self.pos.clear();
         for n in self.sim.get_graph().node_weights() {
             self.pos.insert(n.data, (n.location.x, n.location.y));
+        }
+    }
+
+    /// C2 碰撞力：两两推开（每帧 O(n²)，跟「上百条之前同步跑」的边界一致）。
+    /// 最小间距 = 两个半径之和（票里说的 +14 留给节点之间的边线和标签）。
+    fn collide(&mut self) {
+        // 拆开字段借用：`sim` 要可变，`pinned` / `radius` 同时只读。
+        let Self {
+            sim,
+            pinned,
+            radius,
+            ..
+        } = self;
+        let graph = sim.get_graph_mut();
+        let idxs: Vec<NodeIndex> = graph.node_indices().collect();
+        for i in 0..idxs.len() {
+            for j in (i + 1)..idxs.len() {
+                let (a, b) = (idxs[i], idxs[j]);
+                let ra = radius.get(&graph[a].data).copied().unwrap_or(6.);
+                let rb = radius.get(&graph[b].data).copied().unwrap_or(6.);
+                let min = ra + rb + COLLIDE_GAP;
+                let dx = graph[b].location.x - graph[a].location.x;
+                let dy = graph[b].location.y - graph[a].location.y;
+                let d = (dx * dx + dy * dy).sqrt().max(0.01);
+                if d >= min {
+                    continue;
+                }
+                let (ux, uy) = (dx / d, dy / d);
+                let (pin_a, pin_b) = (
+                    pinned.contains_key(&graph[a].data),
+                    pinned.contains_key(&graph[b].data),
+                );
+                // 两边都自由：各推一半；一边钉住：另一边推全额。
+                let (pa, pb) = match (pin_a, pin_b) {
+                    (true, true) => (0., 0.),
+                    (true, false) => (0., min - d),
+                    (false, true) => (min - d, 0.),
+                    (false, false) => {
+                        let half = (min - d) / 2.;
+                        (half, half)
+                    }
+                };
+                graph[a].location.x -= ux * pa;
+                graph[a].location.y -= uy * pa;
+                graph[b].location.x += ux * pb;
+                graph[b].location.y += uy * pb;
+            }
+        }
+    }
+
+    /// 钉住的、当锚的节点，坐标原样写回（速度清零）。
+    ///
+    /// 钉住的就固定在自己当前的坐标（拖动写过的也算数），不另存一份 —— 两份就
+    /// 会在拖动时打架。锚点（刷新保位）才是跑完后回到旧坐标。
+    fn hold(&mut self) {
+        if self.pinned.is_empty() && self.anchor.is_empty() {
+            return;
+        }
+        let Self {
+            sim,
+            pinned,
+            anchor,
+            anchor_pos,
+            ..
+        } = self;
+        let graph = sim.get_graph_mut();
+        for ix in graph.node_indices().collect::<Vec<_>>() {
+            let id = graph[ix].data;
+            let at = pinned
+                .get(&id)
+                .copied()
+                .or_else(|| anchor_pos.get(&id).copied().filter(|_| anchor.contains(&id)));
+            if let Some((x, y)) = at {
+                let node = &mut graph[ix];
+                node.location.x = x;
+                node.location.y = y;
+                node.old_location.x = x;
+                node.old_location.y = y;
+                node.velocity = Vec3::ZERO;
+            }
         }
     }
 
@@ -312,7 +649,9 @@ impl GraphView {
     // ── 事件（坐标已由调用方换算成 local）──────────────────────────────────
 
     /// 按下：`Some(id)` = 按在节点上，`None` = 按在空白（准备平移）。
+    /// 用户一动手就接管，不再逐帧展开（C5：用户交互优先）。
     pub fn on_mouse_down(&mut self, local: (f32, f32), data: &GraphData) -> Option<i64> {
+        self.settling = false;
         let hit = self.hit_node(local, data);
         self.down = Some(local);
         self.drag = hit;
@@ -325,6 +664,7 @@ impl GraphView {
     pub fn on_mouse_move(&mut self, local: (f32, f32), data: &GraphData) {
         if let Some(id) = self.drag {
             // 拖节点：直接写它的位置（物理继续跑其它节点，钉住的手感更像 Obsidian）。
+            // 冻结时只写坐标，不跑物理（C3）。
             let graph = self.sim.get_graph_mut();
             let found = graph
                 .node_indices()
@@ -337,6 +677,10 @@ impl GraphView {
                 node.old_location.y = local.1;
                 node.velocity.x = 0.;
                 node.velocity.y = 0.;
+            }
+            // 拖的是钉住的节点：钉子跟着走（否则下一帧就被写回原地）。
+            if let Some(p) = self.pinned.get_mut(&id) {
+                *p = local;
             }
             self.run(DRAG_TICKS);
         } else if let Some((sx, sy, ox, oy)) = self.panning {
@@ -367,8 +711,9 @@ impl GraphView {
         clicked
     }
 
-    /// 滚轮缩放：朝光标放大 / 缩小。
+    /// 滚轮缩放：朝光标放大 / 缩小。用户交互优先（C5）。
     pub fn on_scroll(&mut self, local: (f32, f32), delta_y: f32) {
+        self.settling = false;
         let factor = if delta_y < 0. { 1.12 } else { 1. / 1.12 };
         let z = (self.zoom * factor).clamp(0.4, 2.4);
         // 光标在 local 坐标里不动：pan 跟着光标补偿。
@@ -549,6 +894,13 @@ pub fn render(
             },
         ))
     });
+    // 钉住的节点（C4）：画一个小方点（跟星点不同形状）。
+    let pins: Vec<(f32, f32)> = data
+        .nodes
+        .iter()
+        .filter(|info| state.is_pinned(info.id))
+        .filter_map(|info| state.pos.get(&info.id).map(|at| state.to_screen(*at)))
+        .collect();
     let canva = canvas(
         |_bounds, _, _| {},
         move |bounds, _, window, _| {
@@ -576,6 +928,18 @@ pub fn render(
                     *color,
                     if *dim { DIM } else { 0.92 },
                 );
+            }
+            for (px_, py_) in &pins {
+                let (x, y) = (px_ - PIN_DOT / 2., py_ - PIN_DOT / 2.);
+                let mut pb = PathBuilder::fill();
+                pb.move_to(at((x, y)));
+                pb.line_to(at((x + PIN_DOT, y)));
+                pb.line_to(at((x + PIN_DOT, y + PIN_DOT)));
+                pb.line_to(at((x, y + PIN_DOT)));
+                pb.close();
+                if let Ok(path) = pb.build() {
+                    window.paint_path(path, rgb(0xffffffff));
+                }
             }
         },
     )
@@ -638,6 +1002,7 @@ pub fn render(
     #[derive(Clone, Copy)]
     enum Tool {
         Relayout,
+        Freeze,
         All,
         Color,
         Main,
@@ -659,6 +1024,11 @@ pub fn render(
                 cx.stop_propagation();
                 match action {
                     Tool::Relayout => this.graph_relayout(cx),
+                    Tool::Freeze => {
+                        let on = !this.graph_view.is_frozen();
+                        this.graph_view.set_frozen(on);
+                        cx.notify();
+                    }
                     Tool::All => {
                         this.graph_view.set_show_all(!this.graph_view.show_all);
                         cx.notify();
@@ -729,6 +1099,7 @@ pub fn render(
                 .h(px(TOOL_H))
                 .items_center()
                 .child(tool("重新布局", state.open, Tool::Relayout, cx))
+                .child(tool("冻结物理", state.frozen, Tool::Freeze, cx))
                 .child(tool("显示全部标签", state.show_all, Tool::All, cx))
                 .child(tool("按家族着色", state.color_on, Tool::Color, cx))
                 .child(tool("只看主线", state.main_only, Tool::Main, cx)),
@@ -762,6 +1133,21 @@ pub fn render(
                         cx,
                     );
                 }))
+                // 右键 = 钉住 / 解钉（C4）。坐标取 right 的 **down** 事件（Linux 上
+                // 右键菜单跟 down 走，up 不一定来）。
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, _w, cx| {
+                        cx.stop_propagation();
+                        this.graph_right_click(
+                            (
+                                (ev.position.x.as_f32() - ox) / this.graph_view.zoom,
+                                (ev.position.y.as_f32() - oy) / this.graph_view.zoom,
+                            ),
+                            cx,
+                        );
+                    }),
+                )
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseUpEvent, _w, cx| {
@@ -862,7 +1248,9 @@ pub fn scrim(cx: &mut Context<crate::app::Desktop>) -> AnyElement {
 }
 #[cfg(test)]
 mod tests {
-    use super::{collect_data, node_radius, GraphView, FAMILY_COLORS, SETTLE_TICKS};
+    use std::collections::HashMap;
+
+    use super::{collect_data, node_radius, GraphView, FAMILY_COLORS};
     use nous_engine::types::{Session, SessionParent};
 
     fn s(id: i64, name: &str, parent: Option<i64>) -> Session {
@@ -1007,13 +1395,16 @@ mod tests {
     }
 
     /// 重新布局：同种子同 tick 数 → 同样的结果（可复现）。
+    /// （先跑满一轮：`open_with` 现在只给初形，剩下交给 `tick()`。）
     #[test]
     fn relayout_is_deterministic() {
         let data = collect_data(&family(), 139651);
         let mut a = GraphView::default();
         a.open_with(&data);
+        while a.tick() {}
         let mut b = GraphView::default();
         b.open_with(&data);
+        while b.tick() {}
         b.relayout();
         a.relayout();
         let key = |v: &GraphView| {
@@ -1026,7 +1417,156 @@ mod tests {
             out
         };
         assert_eq!(key(&a), key(&b), "布局不可复现就是随机种子漏了");
-        let _ = SETTLE_TICKS;
+    }
+
+    /// 大一点的家族（53 个）：根 + 4 条一级分叉，每条再挂 12 个。
+    /// 碰撞力在小图上看不出差别（13 节点本来就不怎么重叠），验收要几十个节点。
+    fn big_family() -> Vec<Session> {
+        let mut out = vec![s(1, "root", None)];
+        let mut id = 100;
+        for f in 0..4 {
+            let head = id;
+            id += 1;
+            out.push(s(head, &format!("root · 分叉{f}"), Some(1)));
+            for k in 0..12 {
+                out.push(s(id, &format!("子 {f}-{k}"), Some(head)));
+                id += 1;
+            }
+        }
+        out
+    }
+
+    /// C2 碰撞力：几十个节点跑稳之后，任意两个圆盘都不重叠。
+    #[test]
+    fn no_overlap_after_settle() {
+        let data = collect_data(&big_family(), 1);
+        assert!(data.nodes.len() >= 50, "大图才有意义：{}", data.nodes.len());
+        let mut view = GraphView::default();
+        view.open_with(&data);
+        while view.tick() {}
+        let sub = |id: i64| data.nodes.iter().find(|n| n.id == id).unwrap().subtree;
+        let ids: Vec<i64> = view.pos.keys().copied().collect();
+        for i in 0..ids.len() {
+            for j in (i + 1)..ids.len() {
+                let a = view.pos[&ids[i]];
+                let b = view.pos[&ids[j]];
+                let d = ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
+                let min = node_radius(sub(ids[i])) + node_radius(sub(ids[j]));
+                assert!(
+                    d >= min - 1.0,
+                    "{} 与 {} 重叠：{d:.1} < {min:.1}",
+                    ids[i],
+                    ids[j]
+                );
+            }
+        }
+    }
+
+    /// C3 冻结：`run()` 不再改坐标，拖动松手补跑的那几帧也不动别人。
+    #[test]
+    fn frozen_keeps_positions() {
+        let data = collect_data(&family(), 139651);
+        let mut view = GraphView::default();
+        view.open_with(&data);
+        while view.tick() {}
+        // 冻结前的实际坐标（不靠 fit / 视口）。
+        let settled: HashMap<i64, (f32, f32)> = view.pos.clone();
+        view.set_frozen(true);
+        assert!(view.is_frozen());
+        assert!(!view.tick(), "冻结时 tick 不跑");
+        let other = *settled.keys().next().unwrap();
+        let o = settled[&other];
+        view.on_mouse_down(o, &data);
+        view.on_mouse_move((o.0 + 40., o.1 + 40.), &data);
+        view.on_mouse_up((o.0 + 40., o.1 + 40.), &data);
+        for (k, p) in &settled {
+            if *k == other {
+                continue; // 被拖的那个由拖动直接写坐标（冻结只关物理）
+            }
+            let q = view.pos[k];
+            assert!(
+                (q.0 - p.0).abs() < 0.01 && (q.1 - p.1).abs() < 0.01,
+                "{k} 冻结后动了：{p:?} → {q:?}"
+            );
+        }
+    }
+
+    /// C4 钉住：钉住的节点不再动；重新布局清空全部钉子。
+    #[test]
+    fn pinned_node_stays_and_relayout_clears() {
+        let data = collect_data(&family(), 139651);
+        let mut view = GraphView::default();
+        view.open_with(&data);
+        while view.tick() {}
+        let (id, at) = view.pos.iter().map(|(k, v)| (*k, *v)).next().unwrap();
+        assert_eq!(view.toggle_pin(at, &data), Some((id, true)));
+        assert!(view.is_pinned(id));
+        let pinned_at = view.pos[&id];
+        // 拖另一个节点并松手（松手会补跑物理）。
+        let other = *view.pos.keys().find(|k| **k != id).unwrap();
+        let o = view.pos[&other];
+        view.on_mouse_down(o, &data);
+        view.on_mouse_move((o.0 + 50., o.1 + 50.), &data);
+        view.on_mouse_up((o.0 + 50., o.1 + 50.), &data);
+        let now = view.pos[&id];
+        assert!(
+            (now.0 - pinned_at.0).abs() < 0.01 && (now.1 - pinned_at.1).abs() < 0.01,
+            "钉住的节点不该动：{pinned_at:?} → {now:?}"
+        );
+        view.relayout();
+        assert!(!view.is_pinned(id), "重新布局清空全部钉子");
+    }
+
+    /// C5 逐帧展开：打开只给初形，`tick()` 推到收敛就停；不会无限跑。
+    #[test]
+    fn tick_settles_then_stops() {
+        let data = collect_data(&family(), 139651);
+        let mut view = GraphView::default();
+        view.open_with(&data);
+        assert!(view.is_settling(), "打开先给初形，剩下的交给定时器");
+        let mut n = 0;
+        while view.tick() {
+            n += 1;
+            assert!(n < 300, "逐帧展开不该无限跑");
+        }
+        assert!(!view.is_settling());
+        assert!(view
+            .pos
+            .values()
+            .all(|p| p.0.is_finite() && p.1.is_finite()));
+    }
+
+    /// C5 用户交互优先：一交互就立刻接管，不再逐帧展开。
+    #[test]
+    fn interaction_interrupts_settling() {
+        let data = collect_data(&family(), 139651);
+        let mut view = GraphView::default();
+        view.open_with(&data);
+        assert!(view.is_settling());
+        view.on_scroll((400., 300.), -1.);
+        assert!(!view.is_settling(), "用户交互优先，立刻接管");
+    }
+
+    /// C6 刷新保位：轮询回来多一个会话，老节点不跳（位移 < 1px）。
+    #[test]
+    fn refresh_keeps_old_positions() {
+        let data = collect_data(&family(), 139651);
+        let mut view = GraphView::default();
+        view.open_with(&data);
+        while view.tick() {}
+        let before = view.pos.clone();
+        let mut grown = family();
+        grown.push(s(140600, "新会话", Some(140512)));
+        let data2 = collect_data(&grown, 139651);
+        view.open_with(&data2);
+        for (id, p) in &before {
+            let q = view.pos.get(id).expect("老节点还在");
+            assert!(
+                (q.0 - p.0).abs() < 1.0 && (q.1 - p.1).abs() < 1.0,
+                "{id} 刷新后跳了：{p:?} → {q:?}"
+            );
+        }
+        assert!(view.pos.contains_key(&140600), "新节点长出来了");
     }
 
     /// 节点半径随后代码数涨、封顶六层。

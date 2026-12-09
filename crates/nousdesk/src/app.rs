@@ -885,6 +885,8 @@ pub struct Desktop {
     pub(crate) graph_view: crate::graph_view::GraphView,
     /// 路线图画的是哪棵家族（打开时记下的根）。
     pub(crate) graph_root: Option<i64>,
+    /// 逐帧展开的定时器正在跑（C5）── 别起第二条。
+    graph_settling: bool,
     /// Desk fork：这条会话是从父会话分出来的话，继承段（父会话 `id <= at` 的那些 entry）。
     /// 引擎 0.1.50 不返回子会话的父链历史，所以由客户端拉父会话再截断。
     inherited: Option<Inherited>,
@@ -2081,6 +2083,7 @@ impl Desktop {
             fork_fresh: std::cell::Cell::new(false),
             graph_view: crate::graph_view::GraphView::default(),
             graph_root: None,
+            graph_settling: false,
             inherited: None,
             inherited_gen: 0,
             unread: Unread::default(),
@@ -11380,6 +11383,7 @@ impl Desktop {
         self.graph_root = Some(root);
         let data = self.graph_data();
         self.graph_view.open_with(&data);
+        self.graph_start_settle(cx);
         log::info!(
             "路线图：根 {root}，{} 节点 / {} 边",
             data.nodes.len(),
@@ -11429,6 +11433,8 @@ impl Desktop {
             size: gpui::size(px(w), px(h - crate::graph_view::HEAD_H - crate::graph_view::TOOL_H - crate::graph_view::FOOT_H)),
         };
         let data = self.graph_data();
+        // 轮询回来新会话：保位重排（C6），没变就什么都不做。
+        self.graph_view.sync(&data);
         // 外层必须是**满窗的绝对容器**：弹窗 / 遮罩里的 `.absolute()` 是相对它解析的
         // （套一层普通 div 的话，它是流里一个零尺寸盒子，绝对子元素会被摆到窗外 ——
         // 表现得就像「点了没反应」）。`compaction` 那层是同一个写法。
@@ -11477,7 +11483,50 @@ impl Desktop {
 
     pub(crate) fn graph_relayout(&mut self, cx: &mut Context<Self>) {
         self.graph_view.relayout();
+        self.graph_start_settle(cx);
         cx.notify();
+    }
+
+    /// 右键节点 = 钉住 / 解钉（C4）。
+    pub(crate) fn graph_right_click(&mut self, local: (f32, f32), cx: &mut Context<Self>) {
+        let data = self.graph_data();
+        self.graph_view.toggle_pin(local, &data);
+        cx.notify();
+    }
+
+    /// 逐帧展开（C5）：打开时只同步跑了一小段，剩下的由这条循环推。
+    ///
+    /// 一条循环管一个「开着的」路线图：要展开时每 16ms 推几帧（`tick()`），
+    /// 收敛 / 被用户打断 / 被冻结时歇 100ms 再看一眼（刷新长出新节点会再置位）。
+    /// 关窗就退出。这样渲染路径里不用 `spawn`（渲染期间起任务、任务又随元素被丢，
+    /// 真出过「定时器没了」这种事）。
+    pub(crate) fn graph_start_settle(&mut self, cx: &mut Context<Self>) {
+        // 没在展开时多久看一眼（刷新 / 重新布局会再置位）。
+        const IDLE_MS: u64 = 100;
+        if self.graph_settling {
+            return;
+        }
+        self.graph_settling = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let step = this.update(cx, |this, cx| {
+                    if !this.graph_view.is_open() {
+                        return None;
+                    }
+                    if this.graph_view.is_settling() {
+                        let more = this.graph_view.tick();
+                        cx.notify();
+                        Some(if more { 16 } else { IDLE_MS })
+                    } else {
+                        Some(IDLE_MS)
+                    }
+                });
+                let Ok(Some(ms)) = step else { break };
+                Timer::after(Duration::from_millis(ms)).await;
+            }
+            let _ = this.update(cx, |this, _| this.graph_settling = false);
+        })
+        .detach();
     }
 
     /// 面板上的「开分支」：名字用面板里那份（可能改过），trim 后空就拦下。
