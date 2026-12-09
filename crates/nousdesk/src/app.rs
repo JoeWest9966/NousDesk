@@ -881,6 +881,10 @@ pub struct Desktop {
     /// 分叉面板的名字输入框：刚打开那一帧要填默认名 + 抢焦点（跟
     /// `rename_box` 的 `fresh` 同一个套路 —— 填初值和抢焦点都要 `window`）。
     fork_fresh: std::cell::Cell<bool>,
+    /// 路线图画布 / 小地图 / 弹窗的键盘焦点。`open_graph` 之后下一帧抢过来。
+    pub(crate) graph_focus: gpui::FocusHandle,
+    /// 下一帧把焦点交给 `graph_focus`（开图时置位；打开那条路手上没有 `window`）。
+    pub(crate) graph_focus_pending: bool,
     /// 路线图弹窗（Obsidian Graph View 风格，`graph_view.rs`）。
     pub(crate) graph_view: crate::graph_view::GraphView,
     /// 路线图画的是哪棵家族（打开时记下的根）。
@@ -1418,6 +1422,14 @@ impl Desktop {
                     })
                     .unwrap_or(false)
                 {
+                    app.stop_propagation();
+                    return;
+                }
+                // 路线图开着时，方向键 / ↵ / Esc 先归它（B2）。
+                let handled = weak
+                    .update(app, |this, cx| this.graph_key(&ev.keystroke, window, cx))
+                    .unwrap_or(false);
+                if handled {
                     app.stop_propagation();
                     return;
                 }
@@ -2080,6 +2092,8 @@ impl Desktop {
             fork_at: None,
             fork_fresh: std::cell::Cell::new(false),
             graph_view: crate::graph_view::GraphView::default(),
+            graph_focus: cx.focus_handle(),
+            graph_focus_pending: false,
             graph_root: None,
             inherited: None,
             inherited_gen: 0,
@@ -11385,6 +11399,9 @@ impl Desktop {
             data.nodes.len(),
             data.links.len()
         );
+        // 键盘导航（B2）要弹窗根拿到焦点：不抢焦点的话 `track_focus` 白挂，
+        // 方向键会被下面的列表 / 输入框吃掉。
+        self.graph_focus_pending = true;
         cx.notify();
     }
 
@@ -11408,6 +11425,11 @@ impl Desktop {
     fn graph_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if !self.graph_view.is_open() {
             return div().into_any_element();
+        }
+        // 开图那一帧把焦点交给弹窗根（B2 的方向键得有个落点）。
+        if self.graph_focus_pending {
+            self.graph_focus_pending = false;
+            window.focus(&self.graph_focus, cx);
         }
         let win = window.bounds();
         let w = (win.size.width.as_f32() * 0.9).min(880.);
@@ -11441,6 +11463,7 @@ impl Desktop {
                 &data,
                 popup,
                 canvas,
+                &self.graph_focus,
                 cx,
             ))
             .into_any_element()
@@ -11478,6 +11501,83 @@ impl Desktop {
     pub(crate) fn graph_relayout(&mut self, cx: &mut Context<Self>) {
         self.graph_view.relayout();
         cx.notify();
+    }
+
+    /// 点小地图：把点中的那个世界坐标挪到视口中心（纯几何在 `GraphView` 里，这里只要尺寸）。
+    pub(crate) fn graph_minimap_click(
+        &mut self,
+        at: (f32, f32),
+        viewport: (f32, f32),
+        cx: &mut Context<Self>,
+    ) {
+        self.graph_view.on_minimap_click(
+            at,
+            viewport,
+            crate::graph_view::MINIMAP_W,
+            crate::graph_view::MINIMAP_H,
+        );
+        cx.notify();
+    }
+
+    /// 路线图上的键（B2）：方向键导航、回车打开、Esc 关。
+    ///
+    /// 输入框聚焦时一概不抢（`fork_overlay` 的 `rename_input`、搜索框同理） ——
+    /// 否则往名字里打字时方向键会跑去挪图上的 hover。
+    ///
+    /// 返回 `true` = 这个键归图管，调用方要 `stop_propagation`。
+    pub(crate) fn graph_key(
+        &mut self,
+        ks: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.graph_view.is_open() {
+            return false;
+        }
+        let typing = [
+            self.input.focus_handle(cx),
+            self.search.focus_handle(cx),
+            self.rename_input.focus_handle(cx),
+            self.purge_input.focus_handle(cx),
+            self.outbox_input.focus_handle(cx),
+        ]
+        .iter()
+        .any(|h| h.is_focused(window));
+        if typing {
+            return false;
+        }
+        if ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform {
+            return false;
+        }
+        // 回车有两个名字（跟 `board_key` 同一条：X11 有时传 `return`）。
+        let enter = ks.key == "enter" || ks.key == "return";
+        let dir = match ks.key.as_str() {
+            "left" => Some(crate::graph_view::Dir::Left),
+            "right" => Some(crate::graph_view::Dir::Right),
+            "up" => Some(crate::graph_view::Dir::Up),
+            "down" => Some(crate::graph_view::Dir::Down),
+            _ => None,
+        };
+        if let Some(dir) = dir {
+            let data = self.graph_data();
+            self.graph_view.navigate(dir, &data);
+            cx.notify();
+            return true;
+        }
+        if enter {
+            let Some(id) = self.graph_view.hover() else {
+                return true;
+            };
+            self.graph_view.close();
+            self.choose_session(id, cx);
+            return true;
+        }
+        if ks.key == "escape" {
+            self.graph_view.on_esc();
+            cx.notify();
+            return true;
+        }
+        false
     }
 
     /// 面板上的「开分支」：名字用面板里那份（可能改过），trim 后空就拦下。
