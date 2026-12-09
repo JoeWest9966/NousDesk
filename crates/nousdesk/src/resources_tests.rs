@@ -64,6 +64,26 @@ mod tests {
         assert!(none.is_empty(), "三条都挂了类别");
     }
 
+    /// 「上游」是属性桶，不是类别：筛的是带 `upstream` 脚注的条目，跟类别无关。
+    #[test]
+    fn 上游桶按脚注筛_不是按类别() {
+        let mut imported = skill("code-review", "审查改动", &["工程"], false);
+        imported.upstream = Some("JoeWest9966/Nous-skills@abc1234".into());
+        let local = skill("weekly", "周报", &["写作"], false);
+        let skills = Skills {
+            skills: vec![imported, local],
+            categories: vec!["工程".into(), "写作".into()],
+            root: None, extra: Default::default(),
+        };
+        let up = visible_skills(&skills, Some("@upstream"), "");
+        assert_eq!(up.len(), 1);
+        assert_eq!(up[0].name, "code-review");
+        // 类别筛选照旧：上游条目也挂在它的类别里，两件事互不吞并。
+        let eng = visible_skills(&skills, Some("工程"), "");
+        assert_eq!(eng.len(), 1);
+        assert_eq!(eng[0].name, "code-review");
+    }
+
     #[test]
     fn 默认提示词有标记_筛选能捞出() {
         let p = |name: &str, cats: &[&str]| Prompt {

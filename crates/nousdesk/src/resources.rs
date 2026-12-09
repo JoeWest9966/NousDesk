@@ -724,6 +724,9 @@ pub(crate) fn visible_skills<'a>(skills: &'a Skills, cat: Option<&str>, q: &str)
             None => true,
             Some("∅") => s.category.is_empty(),
             Some("@hidden") => false,
+            // 上游桶：有 `upstream` 脚注的（从别处同步来的）。它不是类别 —— 盘上
+            // 没有这个目录，`sources.json` 在 `Skill/` 根下，见 `upstream` 模块。
+            Some("@upstream") => s.upstream.is_some(),
             Some(c) => s.category.iter().any(|x| is_under(x, c)),
         })
         .filter(|s| {
@@ -1713,6 +1716,9 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                 r.skills.as_ref().map(|s| vec![
                     ("∅", format!("未分类  {}", s.skills.iter().filter(|x| x.category.is_empty() && !x.hidden).count())),
                     ("@hidden", format!("隐藏（模型看不见）  {}", hidden_skills(s).len())),
+                    // 上游桶：跟「隐藏」一样是属性，不是类别。数字与 `上游 N 个源` 那一行同一口径
+                    // （条目里带 `upstream` 脚注的有几条），免得两处各数一遍对不上。
+                    ("@upstream", format!("上游  {}", s.skills.iter().filter(|x| x.upstream.is_some()).count())),
                 ]).unwrap_or_default(),
             )
         }
@@ -1763,8 +1769,10 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
 
     let slot = r.slot();
     let active = r.cat[slot].as_deref();
-    // 上游是「另一页的入口」，不属于任何类别：放在树外面（2026-12-08 拍板，demo C）。
-    // **只在技能段出现** —— 引擎那 12 条只挂 skills 私库，提示词 / 扩展点进来是空的。
+    // 上游**两处入口，各管一件事**（2026-12-08 拍板，demo C）：
+    // - 树里一个属性桶 `上游 N`：筛出从别处同步来的条目（跟「隐藏」同类，不是类别）；
+    // - 树下面一行 `上游 N 个源`：进上游那一页（源清单、检查更新）。
+    // 只在技能段出现 —— 引擎那 12 条只挂 skills 私库，提示词 / 扩展点进来是空的。
     let upstream_entry = (r.section == Section::Skills)
         .then(|| crate::upstream::entry_row(desk.upstream.sources_len(), cx));
     let mut tree = div()
