@@ -80,6 +80,8 @@ use gpui_kit::*;
 // 用 gpui-base 那个原始 TextView（和 app.rs 同一套），不是兼容包装。
 use gpui_kit::base::text::TextView;
 
+use nous_engine::media::ColorMode;
+
 use crate::app::Desktop;
 use crate::config::Config;
 
@@ -732,7 +734,15 @@ impl Desktop {
             .data
             .as_ref()
             .and_then(|data| data.groups.iter().find(|g| g.id == "imagery"))
-            .map(|g| g.packages.clone())
+            .and_then(|g| g.fields.as_ref())
+            .and_then(|fields| fields.get("packages"))
+            .and_then(|packages| packages.as_array())
+            .map(|packages| {
+                packages
+                    .iter()
+                    .filter_map(|id| id.as_str().map(str::to_string))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 

@@ -22,7 +22,7 @@ use url::Url;
 pub const PICK_VERSION: u32 = 2;
 
 /// 有配色的套怎么配色。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ColorMode {
     /// 整张一个配色（对齐 robohash.org 的 `assemble(color=…)`）。
     Whole,
@@ -51,14 +51,14 @@ pub struct MediaListing {
 }
 
 /// 一层：名字 + 每组配色的形状数。`shapes.color is None` = 不分配色的套。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct MediaLayer {
     pub name: String,
     #[serde(default)]
     pub shapes: Vec<ShapeCount>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ShapeCount {
     #[serde(default)]
     pub color: Option<String>,
