@@ -960,9 +960,10 @@ mod source_literal_audit {
                                 .any(|kind| dead_paths.iter().any(|p| p == &format!("v1/{kind}/{{op}}")))
                             // 同一个模板按仓展开：源码里是 `v1/repos/skills/categories`
                             // 这种具体字面量，登记的是模板或另一个仓的展开名。
-                            || expanded.split_once('/').is_some_and(|(head, rest)| {
+                            || expanded.strip_prefix("v1/repos/").is_some_and(|rest| {
+                                let tail = rest.split_once('/').map(|(_, t)| t).unwrap_or("");
                                 ["presets", "skills", "prompts", "extend"].iter().any(|repo| {
-                                    let alt = format!("{head}/{repo}/{}", rest.split_once('/').map(|(_, t)| t).unwrap_or(""));
+                                    let alt = format!("v1/repos/{repo}/{tail}");
                                     fixture_paths.contains(&alt)
                                         || dead_paths.contains(&alt)
                                         || client_paths.contains(&alt)
