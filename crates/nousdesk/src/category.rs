@@ -106,7 +106,7 @@ pub(crate) fn present_only(nodes: Vec<CatNode>) -> Vec<CatNode> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CatNode, ancestors, build_tree, is_under};
+    use super::{CatNode, ancestors, build_tree, is_under, present_only};
 
     fn cats(paths: &[&str]) -> Vec<String> {
         paths.iter().map(|s| s.to_string()).collect()
