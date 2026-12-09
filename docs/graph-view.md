@@ -65,11 +65,34 @@ Juggl = `cytoscape`（数据+画+交互）+ `cytoscape-cola` / `-d3-force` / `-c
 落地参数（`graph_view.rs` 常量）：
 
 ```rust
-DT           = 0.035     // 一帧步长
-SETTLE_TICKS = 260       // 打开时跑多少帧
-DRAG_TICKS   = 2         // 拖动时每个 move 事件补几帧
-RELEASE_TICKS= 20        // 松手后补几帧
+DT            = 0.035    // 一帧步长
+SETTLE_TICKS  = 260      // 重新布局时一次跑满
+OPEN_TICKS    = 20       // 打开时同步跑几帧（初形），剩下的交给定时器
+FRAME_TICKS   = 3        // 定时器一拍推几帧
+SETTLE_EPS    = 0.1      // 一拍最大位移小于它就收敛
+MAX_SETTLE_FRAMES = 200  // 兜底上限
+DRAG_TICKS    = 2        // 拖动时每个 move 事件补几帧
+RELEASE_TICKS = 20       // 松手后补几帧
+COLLIDE_GAP   = 14.      // 碰撞力在半径之外再留的间距
 ```
+
+**`fdg-sim` 只给「斥力 + 弹簧 + 引力」，碰撞 / 冻结 / 钉住 / 保位是我们自己在
+`run()` 的一帧里补的**（顺序：`sim.update` → `collide` → `hold`）。它没有 collide force：
+
+- **C2 碰撞**：每帧两两推开，最小距离 = 两个半径 + `COLLIDE_GAP`。O(n²)，跟「上百条之前
+  同步跑」的边界一致。半径表 `radius` 在 `open_with` 时从 `GraphData` 拍下来
+  （碰撞在 `run` 里跑，那里没有 `GraphData`）。
+- **C3 冻结**：`frozen` 为真时 `run()` 不推进物理，但仍然拍位置、仍然写回钉子 / 锚点
+  （否则拖动看不见、锚点被 `seed()` 抹掉）。拖动节点照旧直接写坐标。
+- **C4 钉住**：右键节点 = 钉 / 解钉，`pinned: id → 坐标`（存坐标而不是只存 id：钉住的
+  节点也要能拖，拖的时候更新这份）。视觉是小方点。**「重新布局」清空全部钉子。**
+  右键坐标取 `MouseButton::Right` 的 **down** 事件（Linux 上右键菜单跟 down 走）。
+- **C5 逐帧展开**：打开只同步跑 `OPEN_TICKS` 帧，`settling` 置位；`graph_layer` 开一条
+  常驻的 16ms 循环（`Desktop::graph_start_settle`），每拍 `tick()` 推 `FRAME_TICKS` 帧，
+  返回「还要不要继续」。任何用户交互（按下 / 滚轮）立刻 `settling = false` 接管。
+  收敛后装一次视口（初形阶段还没摊开，装早了最后会跑出画布）。
+- **C6 刷新保位**：`open_with` 在已打开时不再整张重建 —— 老节点按 `id` 当锚（跑完写回旧坐标），
+  新节点绕它的父摆圆周空位，消失的直接丢。轮询入口是 `sync(&data)`（指纹没变就什么都不做）。
 
 **自造种子（必须保留）**：`fdg-sim` 的 `reset_node_placement()` 抽随机数，每次打开
 长得都不一样，单测也没法复现。所以 `GraphView::seed()` 自己按圆周摆位
@@ -128,7 +151,7 @@ canvas(
 
 ---
 
-## 5. 单测守着什么（8 条，`graph_view.rs` 的 `mod tests`）
+## 5. 单测守着什么（14 条，`graph_view.rs` 的 `mod tests`）
 
 | 测试 | 守的线 |
 |---|---|
@@ -140,6 +163,12 @@ canvas(
 | `zoom_toward_cursor` | 放大一格 ×1.12，光标下的点不跑 |
 | `relayout_is_deterministic` | 同种子同帧数 → 同结果（随机种子漏了这条会红） |
 | `radius_by_subtree` | 半径随后代码数涨、封顶 6 层 |
+| `no_overlap_after_settle` | 41 节点跑稳后任意两个圆盘不重叠（C2） |
+| `frozen_keeps_positions` | 冻结后 `run()` 不改坐标，拖动只动被拖的那个（C3） |
+| `pinned_node_stays_and_relayout_clears` | 钉住的不动、重新布局清空（C4） |
+| `tick_settles_then_stops` | 逐帧展开收敛就停、不无限跑（C5） |
+| `interaction_interrupts_settling` | 交互立刻接管（C5） |
+| `refresh_keeps_old_positions` | 刷新后老节点位移 < 1px、新节点长出来（C6） |
 
 ---
 
@@ -167,8 +196,9 @@ canvas(
 
 ## 7. 已知边界 / 反悔点
 
-- **物理是同步跑的**：打开 260 帧、拖动每事件 2 帧。家族上百条会话之前无所谓，
-  上了要先挪到 tokio 任务里（跟 `decisions.md` 2026-11-19 反悔点 ① 是同一条）。
+- **物理是同步跑的**：打开同步 20 帧，之后由 16ms 循环每拍 3 帧；拖动每事件 2 帧。
+  家族上百条会话之前无所谓，上了要先挪到 tokio 任务里（跟 `decisions.md`
+  2026-11-19 反悔点 ① 是同一条）。碰撞是 O(n²)，同一条边界。
 - **缩放只缩放坐标，不缩放像素**：标签字号手动跟 `zoom`，极端缩放有舍入差。
   真要 60fps 下的平滑放大，才考虑 `paint_glyph` 逐字画。
 - **`fit()` 只在 `needs_fit` 时跑**：打开 / 重新布局 / 家族长出新节点。窗口 resize
