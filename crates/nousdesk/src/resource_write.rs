@@ -357,11 +357,14 @@ impl Confirm {
 
 /// 闸门要问的那条路径：合仓后类别是目录，三个 op 都走私库的目录动作端点。
 ///
-/// **用模板而不是展开后的真路径**：`capability::feature_for_path` 只认登记过的模板
-/// （`/v1/repos/{repo}/categories`），拿 `v1/repos/skills/categories` 去问会落到
-/// `Gate::Unknown`，按钮就一直是灰的。仓名由 `nous-engine` 拼（唯一拼 URL 的地方）。
-pub(crate) fn cat_write_path(_section: Section) -> &'static str {
-    "/v1/repos/{repo}/categories"
+/// 给**具体仓名**而不是 `{repo}` 模板：`capability::feature_for_path` 按仓归功能面
+/// （`v1/repos/skills/…` → Skills），模板形归不到任何一段，按钮会一直是灰的。
+pub(crate) fn cat_write_path(section: Section) -> &'static str {
+    match section {
+        Section::Skills => "/v1/repos/skills/categories",
+        Section::Prompts => "/v1/repos/prompts/categories",
+        Section::Extensions => "/v1/repos/extend/categories",
+    }
 }
 
 /// 类别输入框 → 词表。**单值**：合仓后类别是目录（`写作/长文` 是一条路径），

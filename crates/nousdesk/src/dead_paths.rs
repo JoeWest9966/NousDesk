@@ -957,7 +957,17 @@ mod source_literal_audit {
                             })
                             // `{{op}}` 在 format! 里是字面 `{op}` 模板（资源仓三族）。
                             || expanded.contains("{{op}}") && ["skills", "prompts", "extensions"].iter()
-                                .any(|kind| dead_paths.iter().any(|p| p == &format!("v1/{kind}/{{op}}")));
+                                .any(|kind| dead_paths.iter().any(|p| p == &format!("v1/{kind}/{{op}}")))
+                            // 同一个模板按仓展开：源码里是 `v1/repos/skills/categories`
+                            // 这种具体字面量，登记的是模板或另一个仓的展开名。
+                            || expanded.split_once('/').is_some_and(|(head, rest)| {
+                                ["presets", "skills", "prompts", "extend"].iter().any(|repo| {
+                                    let alt = format!("{head}/{repo}/{}", rest.split_once('/').map(|(_, t)| t).unwrap_or(""));
+                                    fixture_paths.contains(&alt)
+                                        || dead_paths.contains(&alt)
+                                        || client_paths.contains(&alt)
+                                })
+                            });
                         if !known {
                             leaked.push(format!("{}:{}:{} {expanded}", file.display(), line_no + 1, col));
                         }

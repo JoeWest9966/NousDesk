@@ -875,10 +875,10 @@ fn 词表写操作问的是模板路径而不是展开后的段名() {
     use crate::resources::Section;
     use crate::resource_write::cat_write_path;
 
-    // 合仓后类别就是目录：技能 / 提示词 / 扩展都走私库那一条。
-    assert_eq!(cat_write_path(Section::Skills), "/v1/repos/{repo}/categories");
-    assert_eq!(cat_write_path(Section::Prompts), "/v1/repos/{repo}/categories");
-    assert_eq!(cat_write_path(Section::Extensions), "/v1/repos/{repo}/categories");
+    // 合仓后类别就是目录：技能 / 提示词 / 扩展都走私库那一条（按仓名归功能面）。
+    assert_eq!(cat_write_path(Section::Skills), "/v1/repos/skills/categories");
+    assert_eq!(cat_write_path(Section::Prompts), "/v1/repos/prompts/categories");
+    assert_eq!(cat_write_path(Section::Extensions), "/v1/repos/extend/categories");
 
     // 三条都能在能力表里找到归属 —— 找不到就说明用了展开后的路径（灰按钮那种）。
     for (sec, path) in [
