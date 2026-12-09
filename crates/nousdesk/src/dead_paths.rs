@@ -191,6 +191,8 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("POST", "v1/extensions/duplicate"),
     ("GET", "v1/repos/extend/variants"),
     ("GET", "v1/repos/extend/archive"),
+    // 合仓后类别就是目录：建 / 改名 / 删是私库的目录动作（同一条模板，四个仓）。
+    ("POST", "v1/repos/{repo}/categories"),
     // 合仓后类别就是目录：建 / 改名 / 删是私库的目录动作。模板同时登记在
     // `CLIENT_PATHS` 里；这里登记具体的三个仓名，`every_engine_call_path_*`
     // 那几条按字面量逐条比（模板本身不在它的比法里）。夹具 2026-12-09 手加。
