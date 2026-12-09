@@ -1,0 +1,801 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Desk · 路线图增强 · 全选项挑选</title>
+<style>
+/* ── Desk 真实色值（crates/nousdesk/src/theme.rs · Palette::DEFAULT）──────── */
+:root{
+  --sidebar:#2e2e2e; --list-bg:#f7f7f7; --chat-bg:#ededed; --panel:#ffffff; --panel-alt:#fafafa;
+  --text:#1a1a1a; --text-2:#333333; --muted:#999999; --faint:#aaaaaa;
+  --line:#e6e6e6; --line-strong:#e2e2e2; --line-soft:#eeeeee;
+  --accent:#07c160; --accent-hover:#06ad56; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
+  --mono: ui-monospace,"DejaVu Sans Mono","Liberation Mono",Consolas,monospace;
+  --sans: -apple-system,"Inter","Noto Sans CJK SC","Source Han Sans SC",sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:#f2f3f5;color:var(--text);font:13px/1.55 var(--sans)}
+.top{position:sticky;top:0;z-index:40;background:#fff;border-bottom:1px solid var(--line);
+     padding:10px 16px;display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.top .name{font-weight:650;font-size:13.5px;letter-spacing:-.01em}
+.top .name span{color:var(--muted);font-weight:400;margin-left:8px;font-size:12px}
+.why{width:100%;font-size:12.5px;color:var(--muted);line-height:1.6}
+.why b{color:var(--text)}
+.stage{padding:14px 16px 40px;display:flex;gap:16px;align-items:flex-start}
+.app{display:flex;height:760px;border:1px solid #d9dade;border-radius:10px;overflow:hidden;
+     background:#fff;box-shadow:0 8px 28px rgba(0,0,0,.07);width:max-content;position:relative}
+.rail{width:56px;flex:none;background:var(--sidebar);display:flex;flex-direction:column;align-items:center;
+      padding:12px 0;gap:20px}
+.rail i{width:20px;height:20px;border-radius:5px;background:#9a9a9a;opacity:.55;display:block}
+.rail i.on{background:#fff;opacity:.95}
+.rail .sp{flex:1}
+.list{width:280px;flex:none;background:var(--list-bg);border-right:1px solid var(--line);display:flex;flex-direction:column}
+.list .hd{padding:10px 12px 8px;display:flex;flex-direction:column;gap:6px;border-bottom:1px solid var(--line-soft)}
+.list .hd .t{font-size:13px;font-weight:600}
+.list .hd .s{font:10px var(--mono);color:var(--muted)}
+.list .hd .go{margin-top:2px;display:inline-block;border:1px solid var(--accent);color:var(--accent-fg);
+     background:var(--accent-soft);border-radius:6px;padding:4px 12px;font:12px var(--sans);cursor:pointer;width:max-content}
+.list .hd .go:hover{background:var(--accent);color:#fff}
+.list .rows{flex:1;overflow-y:auto}
+.row{padding:8px 12px;border-bottom:1px solid var(--line-soft);cursor:pointer;display:flex;flex-direction:column;gap:2px}
+.row:hover{background:#f2f2f2}
+.row.sel{background:#d9d9d9}
+.row .n{font-size:12.5px;font-weight:500;display:flex;gap:6px;align-items:baseline}
+.row .n .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .n .fm{font:9px var(--mono);color:var(--faint);margin-left:auto;flex:none}
+.row .p{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .p .who{color:var(--accent-fg)}
+.chat{flex:1;background:var(--chat-bg);display:flex;flex-direction:column}
+.chat .chd{height:48px;flex:none;display:flex;align-items:center;gap:9px;padding:0 12px;background:var(--list-bg);border-bottom:1px solid var(--line)}
+.chat .chd .ti{font-size:13.5px;font-weight:500}
+.chat .chd .me{font:10px var(--mono);color:var(--faint)}
+.chat .body{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:10px}
+.bubble{background:var(--panel);border-radius:8px;padding:9px 12px;font-size:13px;line-height:1.6;max-width:88%}
+.bubble.me{margin-left:auto;background:#95ec69}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   路线图弹窗（与 Rust 一致：深底 #191a1e，880 宽上限，头部 44 / 工具条 36 / 脚注 30）
+   ══════════════════════════════════════════════════════════════════════════ */
+.graph{position:absolute;z-index:58;left:50%;top:3%;transform:translateX(-50%);
+       width:min(880px,96%);height:88%;background:#191a1e;border-radius:12px;
+       box-shadow:0 18px 50px rgba(0,0,0,.4);display:none;overflow:hidden;flex-direction:column}
+.graph.on{display:flex}
+.graph .hh{padding:10px 14px 6px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-height:44px}
+.graph .hh .t{font-size:14px;font-weight:600;color:#e8e8e8}
+.graph .hh .s{font:10px var(--mono);color:#8a8d96}
+.graph .hh .x{margin-left:auto;color:#8a8d96;cursor:pointer;font-size:14px}
+.graph .tools{display:flex;gap:6px;padding:2px 14px 8px;flex-wrap:wrap;align-items:center;min-height:36px}
+.gbtn{flex:none;border:1px solid #3a3c44;background:#23242b;color:#c9ccd4;border-radius:999px;
+      padding:3px 11px;font:11px var(--sans);cursor:pointer;white-space:nowrap}
+.gbtn:hover{border-color:#5a5d68;color:#fff}
+.gbtn.on{background:#3d3f4a;border-color:#6a6d78;color:#fff}
+.gbtn .k{font:9px var(--mono);opacity:.55;margin-left:5px}
+.gsearch{border:1px solid #3a3c44;background:#23242b;color:#e8e8e8;border-radius:999px;
+         padding:3px 11px;font:11px var(--sans);width:130px;outline:none}
+.gsearch:focus{border-color:#6a6d78}
+.gzoom{display:flex;gap:0;border:1px solid #3a3c44;border-radius:999px;overflow:hidden}
+.gzoom button{border:0;background:#23242b;color:#c9ccd4;font:11px var(--sans);padding:3px 9px;cursor:pointer}
+.gzoom button:hover{background:#3d3f4a;color:#fff}
+.gzoom span{background:#23242b;color:#8a8d96;font:10px var(--mono);padding:3px 6px;min-width:42px;text-align:center}
+
+/* 面包屑（B5） */
+.crumb{position:absolute;left:12px;top:10px;z-index:5;display:flex;align-items:center;gap:5px;
+       background:rgba(20,21,26,.78);border:1px solid #3a3c44;border-radius:8px;padding:4px 9px;
+       font:10.5px var(--sans);color:#8a8d96;max-width:70%}
+.crumb b{color:#c9ccd4;font-weight:500;cursor:pointer}
+.crumb b:hover{color:#fff;text-decoration:underline}
+.crumb .sep{opacity:.45}
+.crumb .back{color:#8fbfa8;cursor:pointer}
+.crumb .back:hover{color:#b8e0cd}
+
+/* 画布 */
+.graph .canvas{flex:1;position:relative;overflow:hidden;cursor:grab}
+.graph .canvas.drag{cursor:grabbing}
+.graph svg{display:block;width:100%;height:100%}
+.gline{stroke:#4a4d57;stroke-width:1.1;fill:none}
+.gline.hot{stroke:#8fbfa8;stroke-width:1.6}
+.gline.blood{stroke:#8fbfa8;stroke-width:1.8}
+.glabel{font:10.5px var(--sans);fill:#9aa0ac;pointer-events:none}
+.glabel.hot{fill:#fff;font-weight:600}
+.glabel.faded{opacity:.15}
+.gdot{cursor:pointer}
+.gdot.dim{opacity:.18}
+.gdot.faded{opacity:.12}
+.gdot.busy{animation:breathe 1.8s ease-in-out infinite}
+@keyframes breathe{0%,100%{filter:drop-shadow(0 0 0 rgba(255,196,84,0))}
+                   50%{filter:drop-shadow(0 0 5px rgba(255,196,84,.85))}}
+.gring{fill:none;pointer-events:none}
+.garrow{fill:#4a4d57}
+.garrow.hot{fill:#8fbfa8}
+
+/* 小地图（B4） */
+.minimap{position:absolute;right:12px;bottom:10px;width:150px;height:104px;background:rgba(20,21,26,.78);
+          border:1px solid #3a3c44;border-radius:8px;overflow:hidden;cursor:crosshair}
+.minimap canvas{display:block;width:100%;height:100%}
+.minimap .vp{position:absolute;border:1px solid #8fbfa8;background:rgba(143,191,168,.10);pointer-events:none}
+
+/* 图例（可点：只看那一族，B7/B8） */
+.glegend{position:absolute;left:12px;bottom:10px;display:flex;flex-direction:column;gap:4px;
+         background:rgba(20,21,26,.72);border:1px solid #3a3c44;border-radius:8px;padding:8px 11px}
+.glegend .li{display:flex;align-items:center;gap:7px;font:10px var(--mono);color:#9aa0ac;cursor:pointer}
+.glegend .li:hover{color:#fff}
+.glegend .li.off{opacity:.4}
+.glegend i{width:9px;height:9px;border-radius:50%;flex:none}
+.glegend .sz{display:flex;align-items:center;gap:7px;border-top:1px solid #2c2e35;padding-top:5px;margin-top:2px;color:#8a8d96}
+.glegend .sz i{background:#9aa0ac;border-radius:50%}
+
+/* hover 提示条（F3） */
+.ghint{position:absolute;left:50%;transform:translateX(-50%);bottom:10px;background:rgba(20,21,26,.85);
+        border:1px solid #3a3c44;border-radius:8px;padding:4px 11px;font:10.5px var(--mono);color:#c9ccd4;
+        pointer-events:none;white-space:nowrap;max-width:60%;overflow:hidden;text-overflow:ellipsis}
+
+/* 空状态（F2） */
+.gempty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+        gap:8px;color:#6f727c;font-size:12px;text-align:center;pointer-events:none}
+.gempty b{color:#c9ccd4;font-size:13px}
+
+/* 右侧预览卡（D2） */
+.gcard{position:absolute;right:12px;top:10px;width:250px;background:rgba(25,26,30,.96);border:1px solid #3a3c44;
+       border-radius:10px;padding:11px 12px;display:none;flex-direction:column;gap:7px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+.gcard.on{display:flex}
+.gcard .ct{font-size:13px;font-weight:600;color:#e8e8e8;line-height:1.35}
+.gcard .cm{font:10px var(--mono);color:#8a8d96}
+.gcard .cs{font-size:11.5px;color:#c9ccd4;line-height:1.6;border-top:1px solid #2c2e35;padding-top:7px}
+.gcard .ca{display:flex;gap:6px;flex-wrap:wrap;margin-top:2px}
+.gcard .ca button{border:1px solid #3a3c44;background:#23242b;color:#c9ccd4;border-radius:6px;padding:3px 9px;
+                  font:11px var(--sans);cursor:pointer}
+.gcard .ca button:hover{border-color:#6a6d78;color:#fff}
+.gcard .ca button.pri{background:#2f4a3e;border-color:#456b58;color:#cfe9dc}
+
+/* 右键菜单（D1） */
+.gmenu{position:absolute;z-index:20;background:#23242b;border:1px solid #3a3c44;border-radius:8px;
+       padding:4px;display:none;flex-direction:column;min-width:150px;box-shadow:0 10px 28px rgba(0,0,0,.45)}
+.gmenu.on{display:flex}
+.gmenu button{border:0;background:transparent;color:#c9ccd4;text-align:left;font:11.5px var(--sans);
+              padding:5px 9px;border-radius:5px;cursor:pointer;display:flex;gap:8px;align-items:center}
+.gmenu button:hover{background:#3d3f4a;color:#fff}
+.gmenu button .k{margin-left:auto;font:9px var(--mono);opacity:.5}
+.gmenu .hr{height:1px;background:#3a3c44;margin:4px 2px}
+
+.graph .ft{padding:8px 14px 10px;font-size:11px;color:#8a8d96;line-height:1.6;min-height:30px}
+.graph .ft b{color:#c9ccd4}
+.graph .ft .og{color:#8fbfa8}
+.toast{position:absolute;z-index:70;left:50%;bottom:18px;transform:translateX(-50%);
+       background:#1a1a1a;color:#fff;font-size:12px;border-radius:8px;padding:7px 13px;display:none;max-width:80%}
+.toast.on{display:block}
+.scrim{position:absolute;inset:0;background:rgba(0,0,0,.32);z-index:50;display:none}
+.scrim.on{display:block}
+
+/* 选项面板：每个编号一行，勾选即生效 */
+.opts{width:340px;flex:none;position:sticky;top:62px;max-height:760px;overflow:auto;
+      background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px 14px;font-size:12px}
+.opts h4{margin:12px 0 5px;font-size:11px;font-weight:650;letter-spacing:.04em;color:var(--muted)}
+.opts h4:first-child{margin-top:0}
+.opts label{display:flex;gap:8px;align-items:flex-start;padding:3px 4px;border-radius:5px;cursor:pointer;line-height:1.45}
+.opts label:hover{background:#f4f4f5}
+.opts input{margin:3px 0 0;flex:none}
+.opts code{font:10px var(--mono);color:var(--accent-fg);background:var(--accent-soft);border-radius:3px;padding:0 4px;flex:none;min-width:24px;text-align:center}
+.opts .d{color:var(--muted);font-size:11px}
+.opts .arch{color:#b26a00}
+.opts .foot{margin-top:10px;padding-top:8px;border-top:1px solid var(--line-soft);color:var(--muted);font-size:11px;line-height:1.6}
+
+/* F1：浅色画布（Desk 浅色主题的色值） */
+.graph.light{background:#f7f7f7}
+.graph.light .hh .t{color:#1a1a1a}
+.graph.light .hh .s{color:#999}
+.graph.light .ft{color:#666}
+.graph.light .glabel{fill:#555}
+.graph.light .glabel.hot{fill:#111;font-weight:600}
+.graph.light .gline{stroke:#c9ccd4}
+.graph.light .gline.hot,.graph.light .gline.blood{stroke:#0a7a3f}
+.graph.light .glegend,.graph.light .crumb,.graph.light .ghint,.graph.light .minimap{background:rgba(255,255,255,.92);border-color:#e2e2e2;color:#666}
+.graph.light .glegend .li{color:#666}
+</style>
+</head>
+<body>
+
+<div class="top">
+  <span class="name">路线图增强 · 全选项 demo<span>每一条都能单独开关，挑完告诉我编号</span></span>
+  <span class="why" id="why"></span>
+</div>
+
+<div class="stage">
+<div class="app" id="app">
+  <div class="rail"><i class="on"></i><i></i><i></i><div class="sp"></div><i></i></div>
+  <div class="list">
+    <div class="hd">
+      <div class="t">全部会话</div>
+      <div class="s">主线 1 条 · 分支 12 条 · 族长 test5</div>
+      <span class="go" id="btnGraph">⑂ 路线图（Graph View）</span>
+    </div>
+    <div class="rows" id="rows"></div>
+  </div>
+  <div class="chat">
+    <div class="chd"><span class="ti" id="chatTitle">缓存方案</span><span class="me" id="chatId">#140410</span>
+      <span class="me" style="margin-left:auto" id="chatPath">⑂ 分叉自 test5 ← bash 分叉 ← 性能调优</span></div>
+    <div class="body">
+      <div class="bubble me">跑一下 CLOCK 的变体，看看命中率能不能再抬一点</div>
+      <div class="bubble">second-chance 变体比原版 CLOCK 高 1.3 个点，延迟持平。可以从这条往下做实现。</div>
+    </div>
+  </div>
+
+  <div class="scrim" id="scrim"></div>
+  <div class="graph" id="graph">
+    <div class="hh"><span class="t" id="gTitle">路线图 · test5 的家族</span>
+      <span class="s" id="gStat"></span><span class="x" id="gX">✕</span></div>
+    <div class="tools">
+      <input class="gsearch" id="gSearch" placeholder="搜索名字…">
+      <button class="gbtn" id="btnRelayout">重新布局</button>
+      <button class="gbtn" id="btnLabels">全部标签</button>
+      <button class="gbtn on" id="btnColor">家族着色</button>
+      <button class="gbtn" id="btnMain">只看主线</button>
+      <button class="gbtn" id="btnFreeze">冻结物理</button>
+      <button class="gbtn" id="btnSize">大小：后代数</button>
+      <button class="gbtn" id="btnLayout">布局：力导向</button>
+      <div class="gzoom"><button id="zOut">−</button><span id="zPct">100%</span><button id="zIn">+</button><button id="zFit" title="装进视口">⤢</button></div>
+    </div>
+    <div class="canvas" id="canvas"></div>
+    <div class="ft" id="gFoot"></div>
+  </div>
+  <div class="toast" id="toast"></div>
+</div>
+<div class="opts" id="opts"></div>
+</div>
+
+<script>
+/* ══ 数据：GET /v1/sessions 的 parent 指针，13 条、4 层 ════════════════ */
+const S = [
+  {id:139651, name:'test5',                        parent:null,    t:'11-20 09:12', busy:false, pinned:true,  archived:false, msgs:42, model:'volc-ark/deepseek-v3', last:'先建个工作目录'},
+  {id:140102, name:'test5 · 从 bash 分叉',          parent:139651, t:'11-21 14:02', busy:false, pinned:false, archived:false, msgs:31, model:'volc-ark/deepseek-v3', last:'bash 那轮输出贴一下'},
+  {id:140201, name:'test5 · 从 npm view 分叉',      parent:139651, t:'11-21 15:40', busy:false, pinned:false, archived:false, msgs:12, model:'volc-ark/deepseek-v3', last:'npm view 的版本号'},
+  {id:140300, name:'test5 · 从 read 分叉',          parent:139651, t:'11-21 18:22', busy:true,  pinned:false, archived:false, msgs:19, model:'volc-ark/kimi-k2',   last:'正在读 main.rs…'},
+  {id:140340, name:'test5 · 从 grep 分叉',          parent:139651, t:'11-22 08:05', busy:false, pinned:false, archived:true,  msgs:7,  model:'volc-ark/deepseek-v3', last:'grep 出来的三条'},
+  {id:140355, name:'性能调优',                       parent:140102, t:'11-22 10:15', busy:false, pinned:false, archived:false, msgs:28, model:'volc-ark/deepseek-v3', last:'profile 结果如上'},
+  {id:140388, name:'部署脚本',                       parent:140102, t:'11-22 16:47', busy:false, pinned:false, archived:false, msgs:22, model:'volc-ark/deepseek-v3', last:'systemd unit 写好了'},
+  {id:140410, name:'缓存方案',                       parent:140355, t:'11-23 11:30', busy:false, pinned:false, archived:false, msgs:17, model:'volc-ark/deepseek-v3', last:'second-chance 高 1.3 个点'},
+  {id:140466, name:'内存分析 · 从 top 分叉',         parent:140355, t:'11-23 15:12', busy:false, pinned:false, archived:false, msgs:9,  model:'volc-ark/deepseek-v3', last:'RSS 峰值 1.2G'},
+  {id:140477, name:'部署回滚 · 从 curl 分叉',        parent:140388, t:'11-24 09:40', busy:false, pinned:false, archived:false, msgs:11, model:'volc-ark/deepseek-v3', last:'回滚脚本 curl 404'},
+  {id:140512, name:'缓存淘汰策略',                   parent:140410, t:'11-24 14:20', busy:false, pinned:false, archived:false, msgs:14, model:'volc-ark/deepseek-v3', last:'LRU vs CLOCK'},
+  {id:140533, name:'LRU 实现对比',                   parent:140512, t:'11-25 10:02', busy:false, pinned:false, archived:false, msgs:6,  model:'volc-ark/deepseek-v3', last:'双向链表那版快'},
+  {id:140544, name:'CLOCK 算法研究',                 parent:140533, t:'11-25 16:44', busy:false, pinned:false, archived:false, msgs:4,  model:'volc-ark/deepseek-v3', last:'second-chance 的引用位'},
+];
+const byId = id => S.find(s => s.id === id);
+const kidsOf = id => S.filter(s=>s.parent===id).sort((a,b)=>a.id-b.id);
+const chain = s => { const out=[]; let c=s.parent?byId(s.parent):null;
+  while(c){ out.unshift(c); c=c.parent?byId(c.parent):null; } return out; };
+const subtree = id => 1+kidsOf(id).reduce((n,k)=>n+subtree(k.id),0);
+const family = s => { let c=s;
+  while(c.parent && byId(c.parent).parent!==null) c=byId(c.parent);
+  return c.parent ? c.id : 'main'; };
+const FAMILY_COLOR = { main:'#aab2bd', 140102:'#e45756', 140201:'#4c78a8', 140300:'#f58518', 140340:'#b279a2' };
+const MAIN_SET = new Set([139651,140102,140355,140410,140512,140533,140544]);
+let selected = 140410;
+
+/* ══ 开关（demo 用）：每一条对应清单里的编号 ══════════════════════════ */
+const OPT = {
+  A1:true,  // busy 呼吸光环
+  A2:false,  // 边方向箭头
+  A3:false,  // hover 血统链提亮
+  A4:false,  // hover 边提亮
+  A5:true,  // 当前会话双环
+  A6:false,  // 置顶星点
+  A7:true,  // 归档虚线空心
+  A8:false,  // 久未活动变淡
+  A9:true, // 大小可切换（工具条按钮）
+  B1:false,  // 搜索
+  B2:true,  // 键盘导航
+  B3:false,  // 双击隔离
+  B4:true,  // 小地图
+  B5:false,  // 面包屑
+  B6:false,  // 回到我
+  B7:false,  // 图例可点
+  B8:false,  // 图例计数 + 大小示意
+  C1:false, // 布局预设（工具条按钮）
+  C2:true,  // 碰撞力
+  C3:true,  // 冻结物理
+  C4:true,  // 右键钉住
+  C5:true, // 逐帧展开（默认关：打开就稳定）
+  C6:true,  // 刷新保位
+  D1:false,  // 右键菜单
+  D2:false,  // 右侧预览卡
+  D3:true, // 点节点不关图（默认关：保持现在的行为）
+  D4:false,  // 双击空白 = 装进视口
+  D5:false, // 拖动叠放 = 分叉（不建议）
+  E1:false,  // 触控板捏合缩放
+  E2:true,  // 缩放控件 + 夹范围
+  E3:false,  // 标签只画视口内
+  E4:false, // 大图物理挪后台（架构项）
+  F1:true, // 画布跟主题（默认关：现在深底写死）
+  F2:false,  // 空状态
+  F3:false,  // hover 提示条
+};
+
+/* ══ 选项面板：编号 + 名称 + 一句说明，勾选即生效 ══════════════════════ */
+const OPT_META = [
+  ['A 表达（节点 / 边画得更准）', [
+    ['A1','正在跑的会话加呼吸光环','busy 字段现成，引擎已有'],
+    ['A2','边加方向箭头','父 → 子，一眼看出朝向'],
+    ['A3','hover 时提亮整条血统链','不只是邻居，是到根的那条'],
+    ['A4','hover 的边也提亮','现在那个字段恒为 false'],
+    ['A5','当前打开的会话画双环','知道自己站在图上哪'],
+    ['A6','置顶会话画星点','pinned 字段'],
+    ['A7','归档会话画虚线空心圆','archived 字段'],
+    ['A8','久未活动的会话变淡','updated_at'],
+    ['A9','节点大小可切换','后代数 ↔ 消息数 ↔ 活跃度（工具条）'],
+  ]],
+  ['B 找（在一堆节点里定位）', [
+    ['B1','工具条搜索框','名字不匹配的淡出'],
+    ['B2','方向键导航 + 回车打开','Esc 关'],
+    ['B3','双击节点只看这棵','面包屑上有「← 返回全图」'],
+    ['B4','右下角小地图 + 视口框','点它跳转'],
+    ['B5','顶部面包屑','每段可点回祖先'],
+    ['B6','一键「回到我」','居中到当前打开的会话'],
+    ['B7','图例可点过滤','点家族色块只看那一族'],
+    ['B8','图例带计数 + 大小示意','bash · 8'],
+  ]],
+  ['C 布（布局与物理）', [
+    ['C1','布局预设','力导向 / 径向 / 分层树（工具条）'],
+    ['C2','碰撞力','节点多了不重叠'],
+    ['C3','冻结物理','落定后平移不再漂'],
+    ['C4','右键钉住节点','钉住的不动，重新布局才解'],
+    ['C5','打开时逐帧展开','看物理怎么铺开（默认关）'],
+    ['C6','数据刷新保留位置','只给新节点找空位'],
+  ]],
+  ['D 操作（在节点上能干什么）', [
+    ['D1','右键节点菜单','打开 / 分叉 / 重命名 / 置顶 / 复制 id'],
+    ['D2','hover 右侧预览卡','摘要、模型、最后一句、动作'],
+    ['D3','点节点不关图','连着看几条（默认关）'],
+    ['D4','双击空白 = 装进视口','等价于 fit'],
+    ['D5','拖动叠放 = 分叉','语义可疑，不建议',1],
+  ]],
+  ['E 手感与工程', [
+    ['E1','触控板捏合缩放','浏览器里就是 ctrl+wheel'],
+    ['E2','缩放控件 + 范围夹取','− 100% + ⤢，0.2–4'],
+    ['E3','标签只画视口内','大图省一堆看不见的 div'],
+    ['E4','大图物理挪后台','到量再做，不动长相',1],
+  ]],
+  ['F 一致性', [
+    ['F1','画布跟主题（浅色）','现在深底是写死的'],
+    ['F2','空状态提示','没有分叉时别只画孤点'],
+    ['F3','hover 提示条 / 脚注联动','悬停显示全名 + 路径'],
+  ]],
+];
+function buildPanel(){
+  const el = document.getElementById('opts');
+  el.innerHTML = OPT_META.map(([g, rows]) => `<h4>${g}</h4>` + rows.map(([k, name, desc, arch]) =>
+    `<label><input type="checkbox" data-opt="${k}" ${OPT[k] ? 'checked' : ''}>
+      <code>${k}</code><span>${name}<br><span class="d ${arch ? 'arch' : ''}">${desc}</span></span></label>`).join('')).join('')
+    + `<div class="foot">勾选立刻在左边图上生效。标 <span class="arch">橙色</span>的是架构 / 行为项，改的是跑法不是长相。
+       挑完把编号发我：<code>A3</code> <code>B5</code> <code>C3</code>…</div>`;
+  el.querySelectorAll('input[data-opt]').forEach(cb => cb.onchange = () => {
+    OPT[cb.dataset.opt] = cb.checked;
+    document.getElementById('graph').classList.toggle('light', !!OPT.F1);
+    if (['C1','C2','C5','C6'].includes(cb.dataset.opt)) applyLayout(); else render();
+  });
+}
+
+/* ══ 布局 ═════════════════════════════════════════════════════════════ */
+const nodes = S.map(s=>({ s, x:0, y:0, vx:0, vy:0, fixed:false }));
+const idxOf = id => nodes.findIndex(n=>n.s.id===id);
+const links = S.filter(s=>s.parent).map(s=>({ a:idxOf(s.parent), b:idxOf(s.id) }));
+const seed = spread => nodes.forEach((n,i)=>{
+  n.x = 420+Math.cos(i/S.length*6.283)*spread;
+  n.y = 300+Math.sin(i/S.length*6.283)*spread;
+  n.vx=n.vy=0; n.fixed=false;
+});
+let alpha = 1;
+function tick(spread){
+  const W=canvas.clientWidth||800, H=canvas.clientHeight||520, cx=W/2, cy=H/2;
+  for(let i=0;i<nodes.length;i++) for(let j=i+1;j<nodes.length;j++){
+    const a=nodes[i], b=nodes[j];
+    let dx=b.x-a.x, dy=b.y-a.y, d2=dx*dx+dy*dy||1;
+    if(d2>262144) continue;
+    const d=Math.sqrt(d2), f=2600/d2, fx=dx/d*f, fy=dy/d*f;
+    a.vx-=fx; a.vy-=fy; b.vx+=fx; b.vy+=fy;
+  }
+  links.forEach(l=>{ const a=nodes[l.a], b=nodes[l.b];
+    const dx=b.x-a.x, dy=b.y-a.y, d=Math.sqrt(dx*dx+dy*dy)||1, f=(d-110)*0.012;
+    const fx=dx/d*f, fy=dy/d*f; a.vx+=fx; a.vy+=fy; b.vx-=fx; b.vy-=fy; });
+  /* C2 碰撞力：半径之和以内互相推开 */
+  if(OPT.C2) for(let i=0;i<nodes.length;i++) for(let j=i+1;j<nodes.length;j++){
+    const a=nodes[i], b=nodes[j], ra=rad(a.s), rb=rad(b.s);
+    let dx=b.x-a.x, dy=b.y-a.y, d=Math.sqrt(dx*dx+dy*dy)||.01;
+    const min=ra+rb+14;
+    if(d<min){ const push=(min-d)/2, ux=dx/d, uy=dy/d;
+      a.x-=ux*push; a.y-=uy*push; b.x+=ux*push; b.y+=uy*push; }
+  }
+  nodes.forEach(n=>{ n.vx+=(cx-n.x)*0.0035; n.vy+=(cy-n.y)*0.0035;
+    n.vx*=0.86; n.vy*=0.86;
+    if(!n.fixed){ n.x+=n.vx*alpha; n.y+=n.vy*alpha; }
+    n.x=Math.max(30,Math.min(W-30,n.x)); n.y=Math.max(30,Math.min(H-30,n.y)); });
+  alpha=Math.max(0,alpha-0.012);
+}
+let frozen = false;
+function run(n,spread){ if(frozen) return; for(let i=0;i<n;i++) tick(spread); }
+
+/* ══ 视图状态 ═════════════════════════════════════════════════════════ */
+const canvas = document.getElementById('canvas');
+const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+const defs = document.createElementNS('http://www.w3.org/2000/svg','defs');
+defs.innerHTML = `<marker id="arw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+  <path d="M0,0 L10,5 L0,10 z" fill="#4a4d57"/></marker>
+<marker id="arwHot" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+  <path d="M0,0 L10,5 L0,10 z" fill="#8fbfa8"/></marker>`;
+svg.appendChild(defs);
+canvas.appendChild(svg);
+const view = {x:0,y:0,k:1};
+let hover=null, showAllLabels=false, colorOn=true, mainOnly=false, sizeMode='subtree',
+    search='', isolated=null, layoutMode='force', pinned=new Set(), legendOff=new Set();
+const ZMIN=.2, ZMAX=4;   // E2 夹范围
+const rad = s => { const base = sizeMode==='msgs' ? 5+Math.min(s.msgs/6,6)*2.4
+                       : sizeMode==='recent' ? 5+Math.min(6,6)*2.4
+                       : 5+Math.min(subtree(s.id),6)*2.4; return base; };
+const visible = () => nodes.filter(n=> !isolated || isUnder(n.s.id, isolated));
+const isUnder = (id, anc) => { let c=byId(id); while(c){ if(c.id===anc) return true; c=c.parent?byId(c.parent):null; } return false; };
+
+function render(){
+  const W=canvas.clientWidth, H=canvas.clientHeight;
+  svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+  const hot = hover ?? selected;
+  const nb = hot===null ? new Set() : new Set([hot, ...links.filter(l=>nodes[l.a].s.id===hot||nodes[l.b].s.id===hot)
+    .map(l=>nodes[l.a].s.id===hot?nodes[l.b].s.id:nodes[l.a].s.id)]);
+  /* A3 血统链：hot 往上到根 */
+  const blood = new Set();
+  if(OPT.A3 && hover!==null){ let c=byId(hover); while(c){ blood.add(c.id); c=c.parent?byId(c.parent):null; } }
+  const q = search.trim().toLowerCase();
+  const match = s => !q || s.name.toLowerCase().includes(q);
+  const vis = new Set(visible().map(n=>n.s.id));
+  let out='';
+  /* 边 */
+  links.forEach(l=>{ const a=nodes[l.a], b=nodes[l.b];
+    if(!vis.has(a.s.id)||!vis.has(b.s.id)) return;
+    const isHot = OPT.A4 && hot!==null && (a.s.id===hot||b.s.id===hot);
+    const isBlood = blood.has(a.s.id)&&blood.has(b.s.id);
+    const cls = 'gline '+(isBlood?'blood':isHot?'hot':'');
+    const mk = OPT.A2 ? ` marker-end="url(#${isHot||isBlood?'arwHot':'arw'})"` : '';
+    out+=`<line class="${cls}" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}"${mk}/>`; });
+  /* 节点 */
+  nodes.forEach(n=>{ const s=n.s; if(!vis.has(s.id)) return;
+    const r=rad(s), f=family(s);
+    const col = colorOn ? (FAMILY_COLOR[f]||'#9aa0ac') : '#9aa0ac';
+    const isHot = s.id===hot;
+    const dim = (hot!==null && !nb.has(s.id) && !blood.has(s.id))
+             || (mainOnly && hot===null && !MAIN_SET.has(s.id))
+             || (legendOff.has(String(f)) && f!=='main');
+    /* A8 久未活动变淡：按 t 字符串在数据里的顺序近似（越靠后越新） */
+    const ageOpacity = OPT.A8 ? Math.max(.35, 1 - (S.indexOf(s)/S.length)*.5) : 1;
+    const cls = 'gdot'+(dim?' dim':'')+(!match(s)?' faded':'')+(OPT.A1&&s.busy?' busy':'');
+    const dash = OPT.A7 && s.archived ? ' stroke-dasharray="3 3" stroke="#8a8d96" stroke-width="1.2" fill="none"' : '';
+    out+=`<g data-node="${s.id}">`;
+    if(OPT.A1 && s.busy) out+=`<circle class="gring" cx="${n.x}" cy="${n.y}" r="${r+7}" stroke="#ffc454" stroke-width="1.3" opacity=".75"/>`;
+    if(OPT.A5 && s.id===selected) out+=`<circle class="gring" cx="${n.x}" cy="${n.y}" r="${r+4.5}" stroke="#fff" stroke-width="1.2" opacity=".9"/>`;
+    if(dash) out+=`<circle class="gdot${dim?' dim':''}" cx="${n.x}" cy="${n.y}" r="${r}"${dash}/>`;
+    else out+=`<circle class="${cls}" cx="${n.x}" cy="${n.y}" r="${isHot?r+3:r}" fill="${col}" fill-opacity="${(isHot?1:0.92)*ageOpacity}"/>`;
+    if(OPT.A6 && s.pinned) out+=`<circle cx="${n.x+r*0.85}" cy="${n.y-r*0.85}" r="2.4" fill="#ffd97a"/>`;
+    const showLbl = showAllLabels || isHot || nb.has(s.id) || blood.has(s.id);
+    if(showLbl) out+=`<text class="glabel ${isHot?'hot':''} ${match(s)?'':'faded'}" x="${n.x+r+5}" y="${n.y+3.5}">${s.name}</text>`;
+    out+=`</g>`; });
+  svg.innerHTML=''; svg.appendChild(defs);
+  svg.insertAdjacentHTML('beforeend',`<g transform="translate(${view.x},${view.y}) scale(${view.k})">${out}</g>`);
+  drawLegend(); drawMinimap(); drawCrumb(); drawHint(); drawCard(); drawEmpty();
+  document.getElementById('zPct').textContent = Math.round(view.k*100)+'%';
+}
+const short = n => n.split(' · ')[0];
+
+/* F2 空状态：这一族只有根、没有分叉时不只画一个孤点 */
+function drawEmpty(){
+  const old=document.getElementById('gEmpty'); if(old) old.remove();
+  if(!OPT.F2 || S.filter(s=>s.parent).length) return;
+  const el=document.createElement('div'); el.className='gempty'; el.id='gEmpty';
+  el.innerHTML='<b>这一族还没有分叉</b><span>在任意会话上右键 → 分叉，这里就会长出节点。</span>';
+  canvas.appendChild(el);
+}
+
+/* B7/B8 图例：可点过滤 + 计数 + 大小示意 */
+function drawLegend(){
+  const old=document.getElementById('gLegend'); if(old) old.remove();
+  const lg=document.createElement('div'); lg.className='glegend'; lg.id='gLegend';
+  const fams=[['main','主线']];
+  S.forEach(s=>{ const f=String(family(s));
+    if(f!=='main' && !fams.some(([k])=>k===f)) fams.push([f, short(byId(+f).name)]); });
+  lg.innerHTML = fams.map(([k,label])=>{
+    const n = k==='main' ? S.filter(s=>family(s)==='main').length : S.filter(s=>String(family(s))===k).length;
+    return `<div class="li ${legendOff.has(k)?'off':''}" data-fam="${k}">
+      <i style="background:${FAMILY_COLOR[k]||'#9aa0ac'}"></i>${label}${OPT.B8?` <span style="opacity:.6">${n}</span>`:''}</div>`;
+  }).join('') + (OPT.B8?`<div class="sz"><i style="width:6px;height:6px"></i><i style="width:11px;height:11px"></i>
+    <i style="width:16px;height:16px"></i>&nbsp;小 ← 节点 = 后代数 → 大</div>`:'');
+  canvas.appendChild(lg);
+  if(OPT.B6){
+    const mine=document.createElement('div'); mine.className='li'; mine.style.borderTop='1px solid #2c2e35';
+    mine.style.paddingTop='5px'; mine.style.marginTop='2px'; mine.textContent='⊕ 回到我（缓存方案）';
+    mine.onclick=e=>{ e.stopPropagation();
+      const n=nodes[idxOf(selected)], W=canvas.clientWidth, H=canvas.clientHeight;
+      view.x=W/2-n.x*view.k; view.y=H/2-n.y*view.k; render(); };
+    lg.appendChild(mine);
+  }
+  lg.querySelectorAll('[data-fam]').forEach(el=> el.onclick = e=>{
+    e.stopPropagation();
+    const k=el.dataset.fam;
+    if(legendOff.has(k)) legendOff.delete(k); else legendOff.add(k);
+    render();
+  });
+}
+
+/* B4 小地图 */
+function drawMinimap(){
+  const old=document.getElementById('gMini'); if(old) old.remove();
+  if(!OPT.B4) return;
+  const W=canvas.clientWidth, H=canvas.clientHeight;
+  const mm=document.createElement('div'); mm.className='minimap'; mm.id='gMini';
+  const c=document.createElement('canvas'); c.width=150; c.height=104; mm.appendChild(c);
+  canvas.appendChild(mm);
+  const g=c.getContext('2d'), sc=Math.min(150/W,104/H);
+  g.clearRect(0,0,150,104);
+  links.forEach(l=>{ const a=nodes[l.a], b=nodes[l.b];
+    g.strokeStyle='#3a3c44'; g.beginPath(); g.moveTo(a.x*sc,a.y*sc); g.lineTo(b.x*sc,b.y*sc); g.stroke(); });
+  nodes.forEach(n=>{ g.fillStyle=FAMILY_COLOR[family(n.s)]||'#9aa0ac';
+    g.beginPath(); g.arc(n.x*sc,n.y*sc,2,0,6.29); g.fill(); });
+  const vp=document.createElement('div'); vp.className='vp';
+  vp.style.left=(-view.x/view.k*sc)+'px'; vp.style.top=(-view.y/view.k*sc)+'px';
+  vp.style.width=(W/view.k*sc)+'px'; vp.style.height=(H/view.k*sc)+'px';
+  mm.appendChild(vp);
+  mm.onclick = e=>{ const r=mm.getBoundingClientRect();
+    const mx=(e.clientX-r.left)/sc, my=(e.clientY-r.top)/sc;
+    view.x = W/2 - mx*view.k; view.y = H/2 - my*view.k; render(); };
+}
+
+/* B5 面包屑：hot（或 selected）到根的路径，每段可点 */
+function drawCrumb(){
+  const old=document.getElementById('gCrumb'); if(old) old.remove();
+  if(!OPT.B5) return;
+  const target = hover ?? selected;
+  const path = [byId(target), ...chain(byId(target)).reverse()];
+  const el=document.createElement('div'); el.className='crumb'; el.id='gCrumb';
+  el.innerHTML = (isolated?`<span class="back" id="crumbBack">← 返回全图</span><span class="sep">|</span>`:'')
+    + path.map((s,i)=>`<b data-go="${s.id}">${short(s.name)}</b>`).join('<span class="sep">›</span>');
+  canvas.appendChild(el);
+  el.querySelectorAll('[data-go]').forEach(b=> b.onclick=e=>{ e.stopPropagation();
+    selected=+b.dataset.go; document.getElementById('chatTitle').textContent=byId(selected).name;
+    document.getElementById('chatId').textContent='#'+selected; render(); });
+  if(isolated){ el.querySelector('#crumbBack').onclick=e=>{ e.stopPropagation(); isolated=null; render(); }; }
+}
+
+/* F3 hover 提示条 */
+function drawHint(){
+  const old=document.getElementById('gHint'); if(old) old.remove();
+  if(!OPT.F3 || hover===null) return;
+  const s=byId(hover);
+  const el=document.createElement('div'); el.className='ghint'; el.id='gHint';
+  el.textContent = `${s.name} · #${s.id} · ${s.model} · ${subtree(s.id)} 后代 · 最后：${s.last}`;
+  canvas.appendChild(el);
+}
+
+/* D2 右侧预览卡 */
+function drawCard(){
+  const old=document.getElementById('gCard'); if(old) old.remove();
+  if(!OPT.D2 || hover===null) return;
+  const s=byId(hover);
+  const el=document.createElement('div'); el.className='gcard on'; el.id='gCard';
+  el.innerHTML = `<div class="ct">${s.name}</div>
+    <div class="cm">#${s.id} · ${s.model} · ${subtree(s.id)} 后代 · ${s.msgs} 条消息</div>
+    <div class="cs">最后一句：${s.last}</div>
+    <div class="ca"><button class="pri" data-act="open">打开会话</button>
+      <button data-act="fork">在此分叉</button><button data-act="pin">${s.pinned?'取消置顶':'置顶'}</button></div>`;
+  canvas.appendChild(el);
+  el.querySelectorAll('[data-act]').forEach(b=> b.onclick=e=>{ e.stopPropagation();
+    if(b.dataset.act==='open') openSession(s.id);
+    if(b.dataset.act==='fork') toast('（demo）在「'+s.name+'」上开分叉 → 打开分叉面板');
+    if(b.dataset.act==='pin'){ s.pinned=!s.pinned; render(); } });
+}
+
+/* ══ 交互 ═════════════════════════════════════════════════════════════ */
+let dragNode=null, dragPt=null;
+function pt(e){ const r=canvas.getBoundingClientRect();
+  return {x:(e.clientX-r.left-view.x)/view.k, y:(e.clientY-r.top-view.y)/view.k}; }
+canvas.addEventListener('pointerdown',e=>{
+  hideMenu();
+  const g=e.target.closest('[data-node]');
+  dragPt={x:e.clientX,y:e.clientY,vx:view.x,vy:view.y};
+  if(g){ dragNode=nodes[idxOf(+g.dataset.node)]; dragNode.fixed=true; }
+  canvas.setPointerCapture(e.pointerId); canvas.classList.add('drag');
+});
+canvas.addEventListener('pointermove',e=>{
+  if(dragNode){ const p=pt(e); dragNode.x=p.x; dragNode.y=p.y; alpha=0.4; run(1); render(); return; }
+  if(dragPt){ view.x=dragPt.vx+e.clientX-dragPt.x; view.y=dragPt.vy+e.clientY-dragPt.y; render(); return; }
+  const g=e.target.closest('[data-node]');
+  const nh = g ? +g.dataset.node : null;
+  if(nh!==hover){ hover=nh; render(); }
+});
+canvas.addEventListener('pointerup',e=>{
+  const moved = Math.abs(e.clientX-(dragPt?.x??e.clientX)) + Math.abs(e.clientY-(dragPt?.y??e.clientY));
+  if(dragNode){ dragNode.fixed=false; run(20); }
+  if(moved<4 && dragNode){
+    /* D3：默认点节点开会话并关图；开了 D3 就不关图 */
+    if(OPT.D3){ selected=dragNode.s.id; showChat(dragNode.s.id); render(); }
+    else openSession(dragNode.s.id);
+  }
+  dragNode=null; dragPt=null; canvas.classList.remove('drag');
+});
+canvas.addEventListener('wheel',e=>{
+  e.preventDefault();
+  /* E1：触控板捏合在浏览器里就是 ctrl+wheel（Rust 侧对应 gpui 的 on_pinch） */
+  const r=canvas.getBoundingClientRect(), f=e.deltaY<0?1.12:0.89;
+  const mx=e.clientX-r.left, my=e.clientY-r.top;
+  const nk=Math.min(ZMAX,Math.max(ZMIN,view.k*f));
+  view.x=mx-(mx-view.x)*(nk/view.k); view.y=my-(my-view.y)*(nk/view.k); view.k=nk;
+  render();
+},{passive:false});
+canvas.addEventListener('dblclick',e=>{
+  const g=e.target.closest('[data-node]');
+  if(g && OPT.B3){ isolated=+g.dataset.node; view.x=0; view.y=0; view.k=1; render(); }
+  else if(!g && OPT.D4){ view.x=0; view.y=0; view.k=1; render(); }
+});
+canvas.addEventListener('contextmenu',e=>{
+  e.preventDefault();
+  const g=e.target.closest('[data-node]');
+  if(!g || !OPT.D1) return;
+  const id=+g.dataset.node;
+  showMenu(e.clientX, e.clientY, id);
+});
+/* B2 键盘导航 */
+document.addEventListener('keydown',e=>{
+  if(!document.getElementById('graph').classList.contains('on') || !OPT.B2) return;
+  if(document.activeElement && document.activeElement.tagName==='INPUT') return;
+  const cur = hover ?? selected;
+  if(e.key==='Escape'){ if(isolated){ isolated=null; render(); } else closeGraph(); return; }
+  if(e.key==='Enter'){ openSession(cur); return; }
+  const dirs={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]};
+  if(!dirs[e.key]) return;
+  e.preventDefault();
+  const [dx,dy]=dirs[e.key], c=byId(cur), cn=nodes[idxOf(cur)];
+  let best=null, bestScore=1e9;
+  nodes.forEach(n=>{ if(n.s.id===cur) return;
+    const ddx=n.x-cn.x, ddy=n.y-cn.y;
+    const along=ddx*dx+ddy*dy; if(along<=10) return;
+    const perp=Math.abs(ddx*dy-ddy*dx);
+    const score=perp*2 - along*0.1;
+    if(score<bestScore){ bestScore=score; best=n.s.id; } });
+  if(best!==null){ hover=best; render(); }
+});
+
+/* D1 右键菜单 */
+function showMenu(cx,cy,id){
+  const old=document.getElementById('gMenu'); if(old) old.remove();
+  const r=canvas.getBoundingClientRect(), s=byId(id);
+  const m=document.createElement('div'); m.className='gmenu on'; m.id='gMenu';
+  m.style.left=(cx-r.left)+'px'; m.style.top=(cy-r.top)+'px';
+  m.innerHTML=`<button data-m="open">打开会话<span class="k">↵</span></button>
+    <button data-m="fork">在此分叉</button>
+    <button data-m="solo">只看这一棵</button>
+    <div class="hr"></div>
+    <button data-m="pin">${OPT.C4&&pinned.has(id)?'解钉':'钉住（不参与物理）'}</button>
+    <button data-m="rename">重命名</button>
+    <button data-m="copy">复制 id</button>`;
+  canvas.appendChild(m);
+  m.querySelectorAll('[data-m]').forEach(b=> b.onclick=e=>{ e.stopPropagation();
+    const a=b.dataset.m;
+    if(a==='open') openSession(id);
+    if(a==='fork') toast('（demo）在「'+s.name+'」上开分叉');
+    if(a==='solo'){ isolated=id; render(); }
+    if(a==='pin'){ if(pinned.has(id)) pinned.delete(id); else pinned.add(id);
+      nodes[idxOf(id)].fixed=pinned.has(id); render(); }
+    if(a==='rename') toast('（demo）重命名「'+s.name+'」');
+    if(a==='copy'){ navigator.clipboard?.writeText(String(id)); toast('已复制 #'+id); }
+    hideMenu(); });
+}
+function hideMenu(){ const m=document.getElementById('gMenu'); if(m) m.remove(); }
+document.addEventListener('pointerdown',e=>{ if(!e.target.closest('#gMenu')) hideMenu(); });
+
+/* ══ 弹窗开关 ═════════════════════════════════════════════════════════ */
+let graphOpen=false;
+function openGraph(){
+  graphOpen=true;
+  document.getElementById('graph').classList.add('on');
+  document.getElementById('scrim').classList.add('on');
+  view.x=0; view.y=0; view.k=1; alpha=1; isolated=null;
+  document.getElementById('graph').classList.toggle('light', !!OPT.F1);
+  seed(150); run(420); fitView(); render();
+}
+function fitView(){
+  const W=canvas.clientWidth||800, H=canvas.clientHeight||520;
+  let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;
+  nodes.forEach(n=>{ x0=Math.min(x0,n.x); y0=Math.min(y0,n.y); x1=Math.max(x1,n.x); y1=Math.max(y1,n.y); });
+  const w=x1-x0||1, h=y1-y0||1;
+  view.k=Math.min(ZMAX, Math.max(ZMIN, Math.min((W-80)/w, (H-80)/h)));
+  view.x=W/2 - (x0+x1)/2*view.k; view.y=H/2 - (y0+y1)/2*view.k;
+}
+function closeGraph(){ graphOpen=false; hover=null;
+  document.getElementById('graph').classList.remove('on');
+  document.getElementById('scrim').classList.remove('on'); }
+function openSession(id){ selected=id; showChat(id); closeGraph(); }
+function showChat(id){
+  document.getElementById('chatTitle').textContent=byId(id).name;
+  document.getElementById('chatId').textContent='#'+id;
+  document.getElementById('chatPath').textContent='⑂ 分叉自 '+chain(byId(id)).map(s=>s.name).join(' ← ');
+}
+function toast(msg){ const t=document.getElementById('toast'); t.textContent=msg; t.classList.add('on');
+  clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove('on'),2000); }
+
+document.getElementById('btnGraph').onclick=openGraph;
+document.getElementById('gX').onclick=closeGraph;
+document.getElementById('scrim').onclick=closeGraph;
+
+/* 工具条 */
+document.getElementById('btnRelayout').onclick=()=>{ alpha=1; seed(160); pinned.clear();
+  nodes.forEach(n=>n.fixed=false); run(420); fitView(); render(); };
+document.getElementById('btnLabels').onclick=function(){ showAllLabels=!showAllLabels; this.classList.toggle('on',showAllLabels); render(); };
+document.getElementById('btnColor').onclick=function(){ colorOn=!colorOn; this.classList.toggle('on',colorOn); render(); };
+document.getElementById('btnMain').onclick=function(){ mainOnly=!mainOnly; this.classList.toggle('on',mainOnly);
+  toast(mainOnly?'只沿主线高亮':'全家族'); render(); };
+document.getElementById('btnFreeze').onclick=function(){ frozen=!frozen; this.classList.toggle('on',frozen);
+  toast(frozen?'物理冻结：平移不再漂':'物理恢复'); };
+document.getElementById('btnSize').onclick=function(){
+  sizeMode = sizeMode==='subtree'?'msgs':sizeMode==='msgs'?'recent':'subtree';
+  this.textContent = '大小：'+(sizeMode==='subtree'?'后代数':sizeMode==='msgs'?'消息数':'活跃度');
+  render(); };
+document.getElementById('btnLayout').onclick=function(){
+  layoutMode = layoutMode==='force'?'radial':layoutMode==='radial'?'tree':'force';
+  this.textContent = '布局：'+(layoutMode==='force'?'力导向':layoutMode==='radial'?'径向':'分层树');
+  applyLayout(); render(); };
+function applyLayout(){
+  const W=canvas.clientWidth||800, H=canvas.clientHeight||520;
+  if(layoutMode==='force'){ alpha=1; seed(150); run(420); }
+  else {
+    /* 径向：按深度套圆；分层树：按深度分列、同级按顺序排 */
+    const depth = s => { let d=0,c=s.parent?byId(s.parent):null; while(c){ d++; c=c.parent?byId(c.parent):null; } return d; };
+    const maxD = Math.max(...S.map(depth));
+    const byDepth = {}; S.forEach(s=>{ (byDepth[depth(s)] = byDepth[depth(s)]||[]).push(s); });
+    if(layoutMode==='radial'){
+      const R = (Math.min(W,H)/2 - 60) / (maxD||1);
+      Object.entries(byDepth).forEach(([d,arr])=> arr.forEach((s,i)=>{
+        const ang = i/arr.length*6.283 - 1.57, n=nodes[idxOf(s.id)];
+        n.x = W/2 + Math.cos(ang)*R*(+d||.4); n.y = H/2 + Math.sin(ang)*R*(+d||.4);
+      }));
+    } else {
+      Object.entries(byDepth).forEach(([d,arr])=> arr.forEach((s,i)=>{
+        const n=nodes[idxOf(s.id)];
+        n.x = 90 + (+d)*(W-180)/(maxD||1); n.y = 70 + (i+1)*(H-140)/(arr.length+1);
+      }));
+    }
+  }
+  fitView(); render();
+}
+document.getElementById('zIn').onclick=()=>{ const f=1.2, W=canvas.clientWidth/2, H=canvas.clientHeight/2;
+  const nk=Math.min(ZMAX,view.k*f); view.x=W-(W-view.x)*(nk/view.k); view.y=H-(H-view.y)*(nk/view.k); view.k=nk; render(); };
+document.getElementById('zOut').onclick=()=>{ const f=.83, W=canvas.clientWidth/2, H=canvas.clientHeight/2;
+  const nk=Math.max(ZMIN,view.k*f); view.x=W-(W-view.x)*(nk/view.k); view.y=H-(H-view.y)*(nk/view.k); view.k=nk; render(); };
+document.getElementById('zFit').onclick=()=>{ fitView(); render(); };
+document.getElementById('gSearch').oninput=function(){ search=this.value; render(); };
+
+/* 脚注（F3 的另一种做法：随 hover 变） */
+function foot(){
+  const h = hover!==null ? byId(hover) : null;
+  document.getElementById('gFoot').innerHTML = h
+    ? `<b>${h.name}</b> · <span class="og">#${h.id}</span> · ${h.model} · ${subtree(h.id)} 后代 · ${h.msgs} 条消息 · 最后活跃 ${h.t}`
+    : '力导向布局 · 节点大小 = 后代码数 · 边 = parent 指针 · 点节点打开会话 · 滚轮缩放 · 拖空白平移 · 双击节点只看这棵';
+}
+
+/* 列表（② 来源链） */
+function renderList(){
+  document.getElementById('rows').innerHTML = S.map(s=>`
+    <div class="row ${s.id===selected?'sel':''}" data-open="${s.id}">
+      <div class="n"><span class="nm">${s.name}</span><span class="fm">${s.parent?'':'主线'}</span></div>
+      <div class="p">${s.parent? '↳ 分叉自 '+chain(s).map((n,i,arr)=>
+        i===arr.length-1?`<span class="who">${n.name}</span>`:n.name).join(' <span style="color:var(--faint)">←</span> '):'族长 · 主线'}</div>
+    </div>`).join('');
+  document.querySelectorAll('#rows .row').forEach(r=>
+    r.onclick=()=>{ selected=+r.dataset.open; showChat(selected); renderList(); render(); });
+}
+renderList(); showChat(selected); buildPanel();
+const _render = render;
+render = function(){ _render(); foot(); };
+render();
+
+document.getElementById('why').innerHTML =
+  '这是把 <b>上一轮清单的每一条都做进去</b>的一套 demo。挑的时候直接报编号（A3 / B5 / C3…），' +
+  '或者说「A 组全要、C 组只要 C3」。工具条上的搜索、冻结、大小、布局、缩放控件对应 B1 / C3 / A9 / C1 / E2；' +
+  '右键节点出 D1；双击节点是 B3；右下角小地图 B4；左下角图例可点（B7）。' +
+  '右侧面板每个编号都能单独勾选，勾完立刻生效。';
+</script>
+</body>
+</html>
