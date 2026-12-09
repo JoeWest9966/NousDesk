@@ -960,15 +960,24 @@ mod source_literal_audit {
                                 .any(|kind| dead_paths.iter().any(|p| p == &format!("v1/{kind}/{{op}}")))
                             // 同一个模板按仓展开：源码里是 `v1/repos/skills/categories`
                             // 这种具体字面量，登记的是模板或另一个仓的展开名。
-                            || expanded.strip_prefix("v1/repos/").is_some_and(|rest| {
-                                let tail = rest.split_once('/').map(|(_, t)| t).unwrap_or("");
-                                ["presets", "skills", "prompts", "extend"].iter().any(|repo| {
-                                    let alt = format!("v1/repos/{repo}/{tail}");
-                                    fixture_paths.contains(&alt)
-                                        || dead_paths.contains(&alt)
-                                        || client_paths.contains(&alt)
-                                })
-                            });
+                            || {
+                                // 同一个模板按仓展开：源码里是 `v1/repos/skills/categories`
+                                // 这种具体字面量，登记的是模板或另一个仓的展开名。
+                                // 拆成 segs[1] 换仓名，别按字符串前缀拼（`v1/repos/` 多切一次就错位）。
+                                let segs: Vec<&str> = expanded.split('/').collect();
+                                if segs.len() > 2 && segs[0] == "v1" && segs[1] == "repos" {
+                                    ["presets", "skills", "prompts", "extend"].iter().any(|repo| {
+                                        let mut alt = segs.clone();
+                                        alt[2] = repo;
+                                        let alt = alt.join("/");
+                                        fixture_paths.contains(&alt)
+                                            || dead_paths.contains(&alt)
+                                            || client_paths.contains(&alt)
+                                    })
+                                } else {
+                                    false
+                                }
+                            };
                         if !known {
                             leaked.push(format!("{}:{}:{} {expanded}", file.display(), line_no + 1, col));
                         }
