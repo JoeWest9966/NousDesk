@@ -92,21 +92,9 @@ pub(crate) fn build_tree<'a>(
         .collect()
 }
 
-/// 只留盘上真有东西的节点：计数为 0、且没有子节点的行不占树。
-///
-/// 词表是「允许的类别」，不是「现有的类别」：`工程 0` 这种行点开是空列表，
-/// 等于对盘撒谎。空类别仍然能新增（「+ 加类别」的输入建议里还有它）。
-/// 有子节点但自身 0 的父节点要留（`工程 0` 下面挂着 `工程/事故 1` 时，路径得走得通）。
-pub(crate) fn present_only(nodes: Vec<CatNode>) -> Vec<CatNode> {
-    nodes
-        .into_iter()
-        .filter(|node| node.count > 0 || node.has_children)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{CatNode, ancestors, build_tree, is_under, present_only};
+    use super::{CatNode, ancestors, build_tree, is_under};
 
     fn cats(paths: &[&str]) -> Vec<String> {
         paths.iter().map(|s| s.to_string()).collect()
@@ -141,25 +129,26 @@ mod tests {
         assert_eq!(tree[1].label, "周报");
     }
 
-    /// 树里的每一行都要能筛出一份列表：0 计数且没子节点的词表条目被 `present_only` 拿掉。
+    /// **空类别也要占树**（2026-12-10 改口径）。
+    ///
+    /// 原来是「0 计数且没子节点就不画」，理由是「点开是空列表等于对盘撒谎」。合仓之后
+    /// 类别就是目录：用户点「+ 加类别」建出来的是一个**空目录**，按旧口径它会立刻从树上
+    /// 消失 —— 用户看到的是「加了等于没加」。盘的真相优先，空类别就在树上显示 0。
     #[test]
-    fn present_only_drops_empty_vocabulary_rows_but_keeps_parents() {
+    fn empty_category_still_gets_a_row() {
         let tree = build_tree(&cats(&["写作", "写作/周报", "实验"]), std::iter::empty());
-        assert_eq!(tree.len(), 3, "词表先行：三行都在");
-        let shown = present_only(tree);
-        assert_eq!(
-            shown.iter().map(|n| n.path.as_str()).collect::<Vec<_>>(),
-            ["写作"],
-            "空词表只剩带子节点的父级做路径，叶子一个都不画：{shown:?}"
-        );
-
-        // 只有子类别有内容时，父级要留着当路径。
-        let item = cats(&["写作/周报"]);
-        let tree = present_only(build_tree(&cats(&["写作", "写作/周报", "实验"]), std::iter::once(item.as_slice())));
         assert_eq!(
             tree.iter().map(|n| (n.path.as_str(), n.count)).collect::<Vec<_>>(),
-            [("写作", 1), ("写作/周报", 1)],
-            "实验 0 计数且无子节点 → 不占树：{tree:?}"
+            [("写作", 0), ("写作/周报", 0), ("实验", 0)],
+            "盘上有的三行都在（计数 0 也画）：{tree:?}"
+        );
+
+        let item = cats(&["写作/周报"]);
+        let tree = build_tree(&cats(&["写作", "写作/周报", "实验"]), std::iter::once(item.as_slice()));
+        assert_eq!(
+            tree.iter().map(|n| (n.path.as_str(), n.count)).collect::<Vec<_>>(),
+            [("写作", 1), ("写作/周报", 1), ("实验", 0)],
+            "计数照旧，空的那条仍然占树：{tree:?}"
         );
     }
 

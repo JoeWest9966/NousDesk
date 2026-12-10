@@ -41,7 +41,7 @@ use nous_engine::PROBE_STEPS;
 use nous_engine::{ellipsis_middle, pending_unit_count, Repo, RepoPending, RepoStatus};
 
 use crate::app::Desktop;
-use crate::category::{CatNode, build_tree, is_under, present_only};
+use crate::category::{CatNode, build_tree, is_under};
 use crate::ext_search::{self, BodyIndex, RowHit, UnitHits};
 
 fn t() -> crate::theme::Skin {
@@ -1736,27 +1736,30 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
     // 词表来源只有 `vocab()` 一处（三段各不同），这里不再按段各拼一遍。
     //
     // 2026-12-08 拍板（demo `skill-tree` 方案 C）：树里**每一行都是能筛出一份列表的桶**。
-    // 类别只列盘上真有的（零计数的词表条目不在树上占位），属性类（未分类 / 隐藏 / 默认）
-    // 是**算出来的虚拟桶**，不落地、不建目录，靠记号 `∅` / `◌` 区分。
+    // 类别行 = 盘上真有的目录，**空的也画**（2026-12-10 改口径：类别就是目录，用户刚
+    // 点「+ 加类别」建出来的空目录要是立刻消失，在他眼里就是「加了没反应」）；
+    // 属性类（未分类 / 隐藏 / 上游）是**算出来的虚拟桶**，不落地、不建目录，靠记号区分。
     let cats: Vec<String> = r.vocab();
     let (cat_nodes, special): (Vec<CatNode>, Vec<(&str, String)>) = match r.section {
         Section::Skills => {
             let skills = r.skills.as_ref().map(|s| s.skills.as_slice()).unwrap_or(&[]);
             (
-                present_only(build_tree(&cats, skills.iter().map(|s| s.category.as_slice()))),
+                build_tree(&cats, skills.iter().map(|s| s.category.as_slice())),
                 r.skills.as_ref().map(|s| vec![
                     ("∅", format!("未分类  {}", s.skills.iter().filter(|x| x.category.is_empty() && !x.hidden).count())),
                     ("@hidden", format!("隐藏（模型看不见）  {}", hidden_skills(s).len())),
                     // 上游桶：跟「隐藏」一样是属性，不是类别。数字与 `上游 N 个源` 那一行同一口径
                     // （条目里带 `upstream` 脚注的有几条），免得两处各数一遍对不上。
-                    ("@upstream", format!("上游  {}", s.skills.iter().filter(|x| x.upstream.is_some()).count())),
+                    // 名字叫「来自上游」不叫「上游」：上面那行 `上游 N 个源` 是**订阅页入口**，
+                    // 两个都叫「上游」在树里就是一对孪生行（2026-12-10 截图对照时发现的）。
+                    ("@upstream", format!("来自上游  {}", s.skills.iter().filter(|x| x.upstream.is_some()).count())),
                 ]).unwrap_or_default(),
             )
         }
         Section::Prompts => {
             let prompts = r.prompts.as_ref().map(|p| p.prompts.as_slice()).unwrap_or(&[]);
             (
-                present_only(build_tree(&cats, prompts.iter().map(|p| p.category.as_slice()))),
+                build_tree(&cats, prompts.iter().map(|p| p.category.as_slice())),
                 r.prompts.as_ref().map(|p| vec![
                     ("∅", format!("未分类  {}", p.prompts.iter().filter(|x| x.category.is_empty()).count())),
                     ("@default", format!("默认  {}", p.default.as_deref().unwrap_or("—"))),
@@ -1767,7 +1770,7 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
             // 每条一个类别列表，交给 `build_tree` 去数（口径在 `ext_item_cats` 一处）。
             let items: Vec<Vec<String>> = r.exts.as_ref().map(ext_item_cats).unwrap_or_default();
             (
-                present_only(build_tree(&cats, items.iter().map(|v| v.as_slice()))),
+                build_tree(&cats, items.iter().map(|v| v.as_slice())),
                 vec![
                     ("@on", "启用中".into()),
                     ("@rebuild", "需重编".into()),
@@ -1820,14 +1823,9 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
     // 行的样子分两种：类别行能右键（改名 / 新建 / 删除），属性行只能点（它没有可改的东西）。
     {
         let renaming = r.cat_rename.as_ref();
-        // 改名中的那一条即使 0 计数也得画：`present_only` 把它过滤掉，
-        // 输入框就凭空消失（点了「改名」什么也没发生）。
-        let renaming_path = renaming
-            .filter(|rn| !rn.from.is_empty())
-            .map(|rn| rn.from.as_str());
-        for node in cat_nodes.iter().filter(|node| {
-            node.count > 0 || node.has_children || renaming_path == Some(node.path.as_str())
-        }) {
+        // 每一行都画：`build_tree` 的输入就是内核扫盘给的类别清单（**包含空目录**），
+        // 再按计数过滤一次就等于把「刚建出来的空类别」和「改名中的那一条」一起藏了。
+        for node in cat_nodes.iter() {
             let rn = renaming.filter(|rn| !rn.from.is_empty() && rn.from == node.path);
             tree = tree.child(match rn {
                 Some(rn) => cat_editor_row(&node.path, node.depth, rn, cx),

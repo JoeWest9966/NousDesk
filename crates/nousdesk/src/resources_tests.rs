@@ -982,3 +982,20 @@ fn unpushed_单元不进提交路径() {
         "未跟踪单元照常进提交"
     );
 }
+
+/// 2026-12-10：**空类别也要在树上占一行**（截图对照 demo C 时发现的真 bug）。
+///
+/// 内核 `category_dirs` 原来按条目反推类别，刚 `add` 出来的空目录因此不进清单 ——
+/// 用户点完「+ 加类别」界面上什么都没发生，看起来就是「创建不了」。内核改成扫目录之后，
+/// 这里不能再按「计数 > 0」过滤一遍，否则同样的症状在客户端复现。
+#[test]
+fn 空类别在树上有一行_计数为零() {
+    use crate::category::build_tree;
+    let vocab = vec!["对照临时类别".to_string()];
+    let tree = build_tree(&vocab, std::iter::empty::<&[String]>());
+    assert_eq!(
+        tree.iter().map(|n| (n.path.as_str(), n.count)).collect::<Vec<_>>(),
+        [("对照临时类别", 0)],
+        "盘上真有的空类别必须画出来：{tree:?}"
+    );
+}
