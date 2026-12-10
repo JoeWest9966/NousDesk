@@ -14,6 +14,7 @@ fn t() -> crate::theme::Skin {
 }
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use gpui_kit::component::hover_card::HoverCard;
 // 目录列收起 / 再打开的两颗键（`Icon::new` + lucide 的左右箭头）。
