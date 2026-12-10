@@ -48,7 +48,7 @@ fn line_color() -> u32 {
 }
 
 /// 左列默认宽；可收起。
-const TREE_W: f32 = 300.;
+const TREE_W: f32 = 248.;
 /// 一行的高度：与 Treemap 仓的清单一致。
 const ROW_H: f32 = 32.;
 /// 每深一级多缩进这么多（Treemap 仓：16px × 层）。
@@ -1160,41 +1160,65 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         .border_color(rgb(line_color()))
         .bg(rgb(t().p.list_bg));
 
-    // 标题行：名字 + 条数 + 收 / 建
+    // 标题行：工作空间 + 条数 + ＋ + 收起（demo 的 side-head）
     col =
         col.child(
             div()
-                .h(t().d(48.))
+                .h(t().d(52.))
                 .flex()
                 .items_center()
                 .gap(t().d(6.))
                 .px(t().d(12.))
                 .border_b(t().d(1.))
                 .border_color(rgb(line_color()))
-                .child(div().text_size(t().fs(13.)).child("工作空间"))
+                .child(
+                    div()
+                        .text_size(t().fs(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("工作空间"),
+                )
                 .child(div().text_size(t().fs(11.)).text_color(rgb(muted())).child(
                     match &st.tree {
-                        Some(tree) => format!("{} 个", tree.count),
+                        Some(tree) => format!("{} 个节点", tree.count),
                         None => "—".to_string(),
                     },
                 ))
                 .child(div().flex_1())
                 .child(
                     div()
+                        .id("box-side-add")
+                        .size(t().d(26.))
+                        .rounded(t().r(6.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(t().fs(14.))
+                        .text_color(rgb(t().p.text_2))
+                        .hover(|el| el.bg(rgb(t().p.hover)))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            let here = this.boxes.here_id();
+                            if let Some(id) = here {
+                                this.box_add_child(id, cx);
+                            }
+                        }))
+                        .child("＋"),
+                )
+                .child(
+                    div()
                         .id("box-side-close")
-                        .size(t().d(24.))
-                        .rounded(t().r(5.))
+                        .size(t().d(26.))
+                        .rounded(t().r(6.))
                         .flex()
                         .items_center()
                         .justify_center()
                         .text_size(t().fs(12.))
-                        .text_color(rgb(muted()))
+                        .text_color(rgb(t().p.text_2))
                         .hover(|el| el.bg(rgb(t().p.hover)))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.boxes.side_open = false;
                             cx.notify();
                         }))
-                        .child("‹"),
+                        .child("◧"),
                 ),
         );
 
@@ -1218,7 +1242,7 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     if let Some(tree) = &st.tree {
         let here = st.here_id();
         for root in tree.roots() {
-            push_rows(tree, root, 0, here, st, cx, &mut rows);
+            push_rows(tree, root, 0, &[], here, st, cx, &mut rows);
         }
     } else if !st.loading {
         rows.push(
@@ -1275,11 +1299,13 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
 }
 
 /// 递归摊平树（只摊开着的组）。深度不限：递归跟着 `parent` 走。
+/// `last_flags` 记录每一层是否是最后一个孩子，用来画肘线。
 #[allow(clippy::too_many_arguments)]
 fn push_rows(
     tree: &BoxTree,
     node: &BoxItem,
     depth: usize,
+    last_flags: &[bool],
     here: Option<u64>,
     st: &BoxState,
     cx: &mut Context<Desktop>,
@@ -1289,28 +1315,30 @@ fn push_rows(
     let has_kids = !kids.is_empty();
     let node_id = node.id;
     let open = st.open.contains(&node.id);
-    let selected = st.selected == Some(node.id);
     let is_here = here == Some(node.id);
     let weight = node.weight(&tree.boxes);
     let renaming = st.renaming == Some(node.id) && st.renaming_where == BoxWhere::Tree;
-    let is_root = node.parent.is_none();
+    let menu_on = st.menu.as_ref().map(|m| m.id) == Some(node_id);
+    let elbow_color = if t().p.panel < 0x800000 {
+        0x3a3a3a_u32
+    } else {
+        0xd0d0d0_u32
+    };
+    let last_flags = last_flags.to_vec();
 
     let mut row = div()
         .id(ElementId::Name(format!("box-row-{}", node.id).into()))
+        .relative()
         .h(t().d(ROW_H))
         .rounded(t().r(6.))
         .flex()
         .items_center()
-        .gap(t().d(4.))
-        .pr(t().d(6.))
-        .text_size(t().fs(12.5))
+        .text_size(t().fs(13.))
         .when(is_here, |el| el.bg(rgb(t().p.accent_soft)))
         .when(!is_here, |el| el.hover(|el| el.bg(rgb(t().p.hover))))
-        .when(selected && !is_here, |el| el.bg(rgb(t().p.selected)))
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                // 右键：菜单开在光标处（盘面坐标就是窗口里的盘面那一块，这里换算成盘面内）。
                 let b = this.boxes.board;
                 this.box_menu_open(
                     node_id,
@@ -1321,28 +1349,94 @@ fn push_rows(
             }),
         )
         .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-            // 组：点名字 = 进入（与 demo / Treemap 同一条肌肉记忆）。
             this.box_select(node_id, cx);
             if has_kids && ev.click_count() == 1 {
                 this.box_enter(node_id, cx);
             }
         }));
 
-    // 弯角肘线 + ▸/▾ + 色点：缩进由 `.pl` 给，肘线只画「有更深一行」的那段。
-    row = row.child(
+    // ── 肘线（demo 的 elbowSvg）：canvas 画祖先竖线 + 当前行弯角 ──
+    if depth > 0 {
+        let ef = last_flags.clone();
+        row = row.child(
+            canvas(
+                move |_bounds, _window, _cx| {},
+                move |bounds, _, window, _cx| {
+                    let ox = f32::from(bounds.origin.x);
+                    let oy = f32::from(bounds.origin.y);
+                    let h = f32::from(bounds.size.height);
+                    let mid = h * 0.5;
+                    let color = rgb(elbow_color);
+                    // 祖先竖线：depth-1 条，在 i*16+14 的位置
+                    for i in 0..ef.len().saturating_sub(1) {
+                        let x = ox + (i as f32) * INDENT + 14.;
+                        window.paint_quad(fill(
+                            Bounds::new(point(px(x), px(oy)), size(px(1.), px(h))),
+                            color,
+                        ));
+                    }
+                    // 当前行的连接线
+                    let corner = ox + (depth - 1) as f32 * INDENT + 14.;
+                    let stub = corner + 6.;
+                    let is_last = ef.last().copied().unwrap_or(true);
+                    if is_last {
+                        // 弯角：竖线到中间 + 横线到右
+                        window.paint_quad(fill(
+                            Bounds::new(point(px(corner), px(oy)), size(px(1.), px(mid))),
+                            color,
+                        ));
+                        window.paint_quad(fill(
+                            Bounds::new(point(px(corner), px(oy + mid)), size(px(stub - corner), px(1.))),
+                            color,
+                        ));
+                    } else {
+                        // 竖线到底 + 横线到中间
+                        window.paint_quad(fill(
+                            Bounds::new(point(px(corner), px(oy)), size(px(1.), px(h))),
+                            color,
+                        ));
+                        window.paint_quad(fill(
+                            Bounds::new(point(px(corner), px(oy + mid)), size(px(stub - corner), px(1.))),
+                            color,
+                        ));
+                    }
+                },
+            )
+            .absolute()
+            .left(t().d(0.))
+            .top(t().d(0.))
+            .bottom(t().d(0.))
+            .w(t().d(depth as f32 * INDENT + 20.)),
+        );
+    }
+
+    // ── 内容区：缩进 + 箭头 + 色点 + 名字 + 数值 + ••• ──
+    let indent = depth as f32 * INDENT + 4.;
+    let mut inner = div()
+        .flex()
+        .items_center()
+        .gap(t().d(4.))
+        .flex_1()
+        .min_w(t().d(0.))
+        .h_full()
+        .pl(t().d(indent))
+        .pr(t().d(4.));
+
+    // 箭头按钮（demo 的 .tw：20x20，▸/▾）
+    inner = inner.child(
         div()
             .id(ElementId::Name(format!("box-tw-{node_id}").into()))
-            .w(t().d(14.))
+            .w(t().d(20.))
+            .h(t().d(20.))
+            .flex_none()
             .flex()
             .items_center()
             .justify_center()
+            .rounded(t().r(4.))
             .text_size(t().fs(10.))
             .text_color(rgb(muted()))
-            // `on_click` 无条件挂，条件放进回调里（when 分支会换掉 Div 的类型）。
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                if !has_kids {
-                    return;
-                }
+                if !has_kids { return; }
                 if !this.boxes.open.remove(&node_id) {
                     this.boxes.open.insert(node_id);
                 }
@@ -1356,73 +1450,97 @@ fn push_rows(
                 "▸"
             }),
     );
-    row = row.child(
+
+    // 色点（demo 的 .dot：8x8，圆角 2px）
+    inner = inner.child(
         div()
             .size(t().d(8.))
             .rounded(t().r(2.))
+            .flex_none()
             .bg(rgb(branch_color(tree, node.id))),
     );
 
+    // 名字（demo：组名带 /，叶子 78% 透明度）
     if renaming {
         let input = st.rename_input.clone();
-        row = row.child(
+        inner = inner.child(
             div()
                 .flex_1()
+                .min_w(t().d(0.))
                 .child(Input::new(&input).small().cleanable(false)),
         );
     } else {
-        let label = if kids.is_empty() {
-            node.name.clone()
-        } else {
+        let label = if has_kids {
             format!("{}/", node.name)
+        } else {
+            node.name.clone()
         };
-        row = row.child(
+        let name_color = if has_kids {
+            t().p.text
+        } else {
+            // 叶子名 78% 透明度（demo 的 .nm.leaf）
+            tint(t().p.text, 0.78, t().p.list_bg)
+        };
+        inner = inner.child(
             div()
                 .flex_1()
                 .min_w(t().d(0.))
                 .overflow_hidden()
                 .text_ellipsis()
-                .when(kids.is_empty(), |el| el.text_color(rgb(t().p.text_2)))
+                .pl(t().d(2.))
+                .text_color(rgb(name_color))
                 .child(label),
         );
     }
-    // 右缘：面积值（与盘面同一个数，组 = 子项之和）。
-    row = row.child(
+
+    // 右缘数值（demo 的 .val：11px，muted）
+    inner = inner.child(
         div()
             .flex_none()
+            .pl(t().d(8.))
             .text_size(t().fs(11.))
             .text_color(rgb(muted()))
             .child(weight.to_string()),
     );
-    // 每行的 •••（根也有：菜单里会有复制/新建，只是没有删除）。
-    row = row.child(
-        div()
-            .id(ElementId::Name(format!("box-dots-{}", node.id).into()))
-            .w(t().d(18.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(t().r(4.))
-            .text_size(t().fs(11.))
-            .text_color(rgb(muted()))
-            .hover(|el| el.bg(rgb(t().p.hover)))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                let b = this.boxes.board;
-                this.box_menu_open(node_id, b.w.min(180.), (b.h * 0.25).max(8.), cx);
-            }))
-            .child("•••"),
-    );
-    let _ = is_root;
+
+    // •••（demo：hover 才显示， renaming 时隐藏）
+    if !renaming {
+        inner = inner.child(
+            div()
+                .id(ElementId::Name(format!("box-dots-{}", node.id).into()))
+                .w(t().d(20.))
+                .h(t().d(20.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(t().r(4.))
+                .text_size(t().fs(12.))
+                .text_color(rgb(muted()))
+                .when(menu_on, |el| el.opacity(1.0))
+                .when(!menu_on, |el| el.opacity(0.0))
+                .hover(|el| el.bg(rgb(t().p.hover)).opacity(1.0))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    let b = this.boxes.board;
+                    this.box_menu_open(node_id, b.w.min(180.), (b.h * 0.25).max(8.), cx);
+                }))
+                .child("•••"),
+        );
+    }
+
+    row = row.child(inner);
     rows.push(row.into_any_element());
 
     if open {
-        for kid in kids.iter().filter_map(|id| tree.find(*id)) {
-            push_rows(tree, kid, depth + 1, here, st, cx, rows);
+        for (i, kid_id) in kids.iter().enumerate() {
+            if let Some(kid) = tree.find(*kid_id) {
+                let mut child_flags = last_flags.clone();
+                child_flags.push(i == kids.len() - 1);
+                push_rows(tree, kid, depth + 1, &child_flags, here, st, cx, rows);
+            }
         }
     }
 }
-
-/// 一个盒子的分支色：同级里的第几个 → 8 个序列色（深一层的继承父色，与 Treemap 一致）。
 fn branch_color(tree: &BoxTree, id: u64) -> u32 {
     let Some(node) = tree.find(id) else {
         return series_color(0);
@@ -1515,63 +1633,147 @@ fn render_main(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
 
     col = col.child(
         div()
-            .h(t().d(48.))
+            .h(t().d(52.))
             .flex()
             .items_center()
             .gap(t().d(8.))
-            .px(t().d(14.))
+            .px(t().d(12.))
             .border_b(t().d(1.))
             .border_color(rgb(line_color()))
             .when(!st.side_open, |el| {
                 el.child(
                     div()
                         .id("box-side-open")
-                        .px(t().d(6.))
-                        .rounded(t().r(5.))
+                        .size(t().d(26.))
+                        .rounded(t().r(6.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .text_size(t().fs(12.))
-                        .text_color(rgb(muted()))
+                        .text_color(rgb(t().p.text_2))
                         .hover(|el| el.bg(rgb(t().p.hover)))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.boxes.side_open = true;
                             cx.notify();
                         }))
-                        .child("☰"),
+                        .child("◧"),
                 )
             })
             .child(crumbs)
+            .child(div().flex_1())
+            // 已保存（demo 的 .status，等宽小字）
+            .child(
+                div()
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(muted()))
+                    .child("已保存"),
+            )
+            // 总计（demo 的 .score：span"总计" + b"数字"）
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap(t().d(6.))
+                    .child(
+                        div()
+                            .text_size(t().fs(11.))
+                            .text_color(rgb(muted()))
+                            .child("总计"),
+                    )
+                    .child(
+                        div()
+                            .text_size(t().fs(17.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(total.to_string()),
+                    ),
+            )
+            // 查找按钮（demo 的放大镜 icon-btn）
             .child(
                 div()
                     .id("box-find")
-                    .px(t().d(6.))
-                    .rounded(t().r(5.))
-                    .text_size(t().fs(12.))
-                    .text_color(rgb(muted()))
+                    .size(t().d(26.))
+                    .rounded(t().r(6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(t().fs(13.))
+                    .text_color(rgb(t().p.text_2))
                     .hover(|el| el.bg(rgb(t().p.hover)))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.boxes.find = Some(BoxFind::new());
                         cx.notify();
                     }))
-                    .child("⌕ 查找"),
+                    .child("⌕"),
             )
-            .child(
-                div()
-                    .text_size(t().fs(11.))
-                    .text_color(rgb(muted()))
-                    .child(format!("总计 {total}")),
-            )
+            // 撤销 pill
             .child(
                 div()
                     .id("box-undo")
-                    .px(t().d(8.))
-                    .py(t().d(2.))
-                    .rounded(t().r(6.))
+                    .px(t().d(11.))
+                    .py(t().d(3.))
+                    .rounded(t().r(9999.))
                     .border(t().d(1.))
-                    .border_color(rgb(line_color()))
-                    .text_size(t().fs(11.5))
+                    .border_color(rgb(t().p.line_strong))
+                    .text_size(t().fs(12.))
                     .when(can_undo, |el| el.hover(|h| h.bg(rgb(t().p.hover))))
                     .when(!can_undo, |el| el.opacity(0.45))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.box_undo(cx)))
                     .child("撤销"),
+            )
+            // ＋ 块 pill
+            .child(
+                div()
+                    .id("box-add-leaf")
+                    .px(t().d(11.))
+                    .py(t().d(3.))
+                    .rounded(t().r(9999.))
+                    .border(t().d(1.))
+                    .border_color(rgb(t().p.line_strong))
+                    .text_size(t().fs(12.))
+                    .hover(|el| el.bg(rgb(t().p.hover)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if let Some(id) = this.boxes.here_id() {
+                            this.box_add_child(id, cx);
+                        }
+                    }))
+                    .child("＋ 块"),
+            )
+            // ＋ 组 pill
+            .child(
+                div()
+                    .id("box-add-section")
+                    .px(t().d(11.))
+                    .py(t().d(3.))
+                    .rounded(t().r(9999.))
+                    .border(t().d(1.))
+                    .border_color(rgb(t().p.line_strong))
+                    .text_size(t().fs(12.))
+                    .hover(|el| el.bg(rgb(t().p.hover)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if let Some(id) = this.boxes.here_id() {
+                            this.box_begin_section(id, cx);
+                        }
+                    }))
+                    .child("＋ 组"),
+            )
+            // 重开 pill（muted）
+            .child(
+                div()
+                    .id("box-reset")
+                    .px(t().d(11.))
+                    .py(t().d(3.))
+                    .rounded(t().r(9999.))
+                    .border(t().d(1.))
+                    .border_color(rgb(t().p.line_strong))
+                    .text_size(t().fs(12.))
+                    .text_color(rgb(muted()))
+                    .hover(|el| el.bg(rgb(t().p.hover)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.boxes.focus.clear();
+                        this.boxes.selected = None;
+                        cx.notify();
+                    }))
+                    .child("重开"),
             ),
     );
 
