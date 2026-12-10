@@ -9,11 +9,15 @@
 //! - **取**：清单（层表 / 形状数）与每层字节，走 `MediaClient`；层字节按
 //!   `(包, 层路径)` 缓存，一张图只下载一次。
 //! - **叠**：各层 RGBA 按数组顺序 `over` 到一张画布上（先画的在下）。
-//! - **缩**：合成够大的一次（[`SOURCE_SIDE`] = 512），显示时缩到尺寸档，成品按
-//!   「实际画出来的那组图层 + 尺寸」缓存（[`AvatarKey`]）。
+//! - **裁**：合成后按 alpha 紧裁（[`trim`]）。头像画的是**透明人物**，不是方框圆框：
+//!   不裁的话整张 512 画布缩到 28px，人物只占 46% 宽 = 实际 13px（真踩过）。
+//! - **缩**：紧裁之后再缩到尺寸档，成品按「实际画出来的那组图层 + 尺寸」缓存（[`AvatarKey`]）。
 //!
-//! 画质口径：显示尺寸 × 2（DPR 2）取源。会话行 28px → 56px 源，设置页预览 128 → 256、
-//! 大头像 220 → 440；图层原图 512，所以这几档都不用放大。
+//! 画质口径：显示尺寸 × 2（DPR 2）取源。会话行 28px → 56px 源，消息行 40 → 80，
+//! 聊天顶栏 22 → 44，设置页预览 128 → 256、大头像 220 → 440；图层原图 512，所以这几档都不用放大。
+//!
+//! 尺寸档是**宽**：紧裁后等比缩到「宽 = size」，高由人物自身比例定（竖条人物不被压扁，
+//! 行内垂直居中、slot 高度不变）。
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -151,6 +155,9 @@ impl AvatarKey {
 }
 
 /// 头像缓存。放在 `Desktop` 上一个字段，UI 只读。
+///
+/// 设置页与对话页**共用这一份**：同一个 `(包, 层路径)` 只下载一次，
+/// 同一张脸在列表 / 消息 / 设置预览里也只叠一次。
 #[derive(Default)]
 pub(crate) struct AvatarCache {
     /// 包 → 清单。`None` = 问过、没有（负缓存：不再问）。
@@ -182,6 +189,15 @@ impl AvatarCache {
     /// 一层字节的缓存键：清单里的相对路径已经含层与配色，加包 id 就够。
     fn blob_key(package: &str, path: &str) -> String {
         format!("{package}/{path}")
+    }
+
+    /// 这一层（某个配色）下载过没有：同层各形状共用一个目录，只要有一张就够。
+    pub(crate) fn has_layer(&self, package: &str, layer: &str, color: Option<&str>) -> bool {
+        let prefix = match color {
+            Some(color) => format!("{package}/{layer}/{color}/"),
+            None => format!("{package}/{layer}/"),
+        };
+        self.blobs.keys().any(|key| key.starts_with(&prefix))
     }
 
     pub(crate) fn blob(&self, package: &str, path: &str) -> Option<&Vec<u8>> {
@@ -293,7 +309,8 @@ pub(crate) fn image(
         return Some(hit);
     }
     let canvas = stack(cache, package, picked, SOURCE_SIDE)?;
-    let scaled = resize(&canvas, size);
+    // 紧裁再缩：不裁的话人物只占画布一小块，28px 下等于一个点（见模块头）。
+    let scaled = fit_width(&trim(&canvas), size);
     let image = Arc::new(AvatarImage { side: scaled.width(), rgba: Arc::new(scaled) });
     cache.set_image(key, image.clone());
     Some(image)
@@ -308,6 +325,10 @@ pub(crate) fn stack(
 ) -> Option<RgbaImage> {
     let mut canvas: Option<RgbaImage> = None;
     for layer in picked {
+        // 透明人物：`background` 那层不画（星际猿有，别的套没有）。
+        if is_backdrop(&layer.layer) {
+            continue;
+        }
         let bytes = cache.blob(package, &layer.path)?;
         let img = image::load_from_memory(bytes).ok()?.to_rgba8();
         let img = if img.width() != side || img.height() != side { resize(&img, side) } else { img };
@@ -399,13 +420,94 @@ fn resize(src: &RgbaImage, side: u32) -> RgbaImage {
     out
 }
 
+// ── 紧裁：透明人物 ─────────────────────────────────────────────────────
+
+/// 这一层的名字是不是「整张不透明的底」。
+///
+/// 星际猿（`robohash-apes`）有一层 `background`：整张 512×512 全不透明。
+/// 透明人物不画它，否则那套的头像就是一个方块（别的五套都没有这层）。
+pub(crate) fn is_backdrop(layer: &str) -> bool {
+    layer.to_ascii_lowercase().contains("background")
+}
+
+/// 按 alpha 紧裁：去掉四周全透明的边，回裁好的图（全透明就回原图）。
+///
+/// 只认 alpha（不看颜色）：图层是带 premultiply 之外的普通 RGBA，
+/// 半透明边缘保留，裁出来的边界就是「有像素」的最小矩形。
+pub(crate) fn trim(src: &RgbaImage) -> RgbaImage {
+    let mut x0 = u32::MAX;
+    let mut y0 = u32::MAX;
+    let mut x1 = 0;
+    let mut y1 = 0;
+    let mut any = false;
+    for (x, y, px) in src.enumerate_pixels() {
+        if px[3] == 0 {
+            continue;
+        }
+        any = true;
+        x0 = x0.min(x);
+        y0 = y0.min(y);
+        x1 = x1.max(x + 1);
+        y1 = y1.max(y + 1);
+    }
+    if !any {
+        return src.clone();
+    }
+    image::imageops::crop_imm(src, x0, y0, x1 - x0, y1 - y0).to_image()
+}
+
+/// 紧裁后缩到「宽 = `size`」，只缩不放（源比目标窄就保持 1:1，centered 不需要：宽度就是口径）。
+pub(crate) fn fit_width(src: &RgbaImage, size: u32) -> RgbaImage {
+    let w = src.width().max(1);
+    if size >= w {
+        return src.clone();
+    }
+    let h = ((src.height() as u64 * size as u64) / w as u64).max(1) as u32;
+    image::imageops::resize(src, size, h, image::imageops::FilterType::Triangle)
+}
+
 // ── 尺寸档 ────────────────────────────────────────────────────────────
 
-/// 显示的几档尺寸（显示 px, 取源 px）。源 = 显示 × 2（DPR 2）：
-/// 会话行 28 → 56、设置页预览 128 → 256、大头像 220 → 440。
+/// 显示的几档尺寸（显示宽 px, 取源宽 px）。源 = 显示 × 2（DPR 2）：
+/// 会话行 28 → 56、消息行 40 → 80、聊天顶栏 22 → 44、目录列 18 → 36、
+/// 设置页预览 128 → 256、大头像 220 → 440。
 pub(crate) const INBOX: (u32, u32) = (28, 56);
+pub(crate) const MSG: (u32, u32) = (40, 80);
+pub(crate) const HEAD: (u32, u32) = (22, 44);
+pub(crate) const NAV: (u32, u32) = (18, 36);
 pub(crate) const PREVIEW: (u32, u32) = (128, 256);
 pub(crate) const HERO: (u32, u32) = (220, 440);
+
+/// 这张脸被画在哪些地方（设置页「谁在用」那张卡按它列，尺寸也回它）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Consumer {
+    Inbox,
+    Message,
+    Head,
+    Nav,
+}
+
+impl Consumer {
+    /// `(显示宽, 取源宽)`。
+    pub(crate) fn size(self) -> (u32, u32) {
+        match self {
+            Self::Inbox => INBOX,
+            Self::Message => MSG,
+            Self::Head => HEAD,
+            Self::Nav => NAV,
+        }
+    }
+
+    /// 给界面看的一句话。
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Inbox => "会话行",
+            Self::Message => "消息行",
+            Self::Head => "聊天顶栏",
+            Self::Nav => "目录列",
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -513,6 +615,71 @@ mod tests {
         assert!(cache.image(&AvatarKey::new("p", &picked, 8 + CACHE_CAP as u32 + 3)).is_some());
     }
 
+    fn trim_cuts_the_transparent_border() {
+        // 8×8 里只有中间 4×4 有像素：裁出来就是那 4×4。
+        let src = image::RgbaImage::from_fn(8, 8, |x, y| {
+            if (2..6).contains(&x) && (2..6).contains(&y) {
+                image::Rgba([9, 9, 9, 255])
+            } else {
+                image::Rgba([9, 9, 9, 0])
+            }
+        });
+        let out = trim(&src);
+        assert_eq!(out.dimensions(), (4, 4));
+        assert_eq!(out.get_pixel(0, 0).0, [9, 9, 9, 255]);
+        // 全透明：原样回来，不裁成 0×0。
+        let empty = image::RgbaImage::new(8, 8);
+        assert_eq!(trim(&empty).dimensions(), (8, 8));
+    }
+
+    fn fit_width_keeps_the_aspect_and_never_upscales() {
+        // 40×120 的竖条缩到宽 20 → 20×60（比例不变）。
+        let src = image::RgbaImage::from_pixel(40, 120, image::Rgba([1, 2, 3, 255]));
+        let out = fit_width(&src, 20);
+        assert_eq!(out.dimensions(), (20, 60));
+        // 只缩不放：源比目标窄就原样。
+        assert_eq!(fit_width(&src, 80).dimensions(), (40, 120));
+    }
+
+    fn backdrop_layer_is_skipped_when_stacking() {
+        assert!(is_backdrop("background"));
+        assert!(is_backdrop("Background"));
+        assert!(!is_backdrop("body"));
+        // 两层：背景层不透明，前景层全透明 → 成品应该是全透明（背景没被画上去）。
+        let mut cache = AvatarCache::default();
+        cache.set_package(
+            "p",
+            Some(PackageInfo {
+                format: "png".into(),
+                layers: vec![layer("background", &[], 1), layer("body", &[], 1)],
+                colors: vec![],
+            }),
+        );
+        let picked = pick_all("p", "s", "png", &cache.package("p").unwrap().layers, ColorMode::Whole)
+            .unwrap();
+        cache.set_blob("p", &picked[0].path, solid([255, 0, 0, 255]));
+        cache.set_blob("p", &picked[1].path, solid([0, 0, 0, 0]));
+        assert_eq!(picked[0].layer, "background", "背景层排在最前");
+        let img = stack(&cache, "p", &picked, 4).unwrap();
+        assert_eq!(img.get_pixel(0, 0).0[3], 0, "背景层不该被画上去");
+    }
+
+    fn consumers_share_one_size_table() {
+        // 两处口径（常量与枚举）必须是同一份数字。
+        assert_eq!(Consumer::Inbox.size(), INBOX);
+        assert_eq!(Consumer::Message.size(), MSG);
+        assert_eq!(Consumer::Head.size(), HEAD);
+        assert_eq!(Consumer::Nav.size(), NAV);
+        // 列表与消息的尺寸故意不一样（用户的要求）。
+        assert_ne!(INBOX.0, MSG.0);
+        // 每一档的源都是显示的 2 倍（DPR 2）。
+        for c in [Consumer::Inbox, Consumer::Message, Consumer::Head, Consumer::Nav] {
+            let (show, source) = c.size();
+            assert_eq!(source, show * 2, "{c:?} 取源不是显示的两倍");
+            assert!(!c.label().is_empty());
+        }
+    }
+
     fn resize_shrinks_to_the_requested_square() {
         let src = image::RgbaImage::from_fn(64, 64, |x, y| image::Rgba([x as u8, y as u8, 7, 255]));
         let out = resize(&src, 16);
@@ -590,6 +757,10 @@ mod tests {
         image_is_refused_until_every_layer_is_cached();
         cache_evicts_the_oldest_when_full();
         resize_shrinks_to_the_requested_square();
+        trim_cuts_the_transparent_border();
+        fit_width_keeps_the_aspect_and_never_upscales();
+        consumers_share_one_size_table();
+        backdrop_layer_is_skipped_when_stacking();
         render_image_swaps_to_bgra();
         manual_picks_override_only_their_layer();
         self_check_runs_the_real_formula();

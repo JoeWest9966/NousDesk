@@ -219,6 +219,8 @@ pub fn nav_column(
                     ctxedit,
                     ctx_map,
                     gate.as_deref(),
+                    // 组头那一枚小头像：目录列的第一轮「是谁问的」。
+                    // 方案「全量（含目录列）」里才有，尺寸 `avatar::NAV`。
                     cx,
                 )
             }));
@@ -569,6 +571,40 @@ fn day_group(
     let closed = nav.closed.contains(&g.label);
     let label = g.label.clone();
     let count = g.rounds.len();
+    // 组头的小头像：这一天的第一轮的会话头像（18px 宽，取源 36）。
+    // 只画一次（组头），不是每行都画 —— 一轮是一个「你」，重复 20 次是噪声。
+    let head_avatar: Option<AnyElement> = g
+        .rounds
+        .first()
+        .map(|_| {
+            let (show, _source) = crate::avatar::NAV;
+            let sess = cx.entity().read(cx).selected.unwrap_or(0);
+            let mut cache = cx.entity().read(cx).avatars.borrow_mut();
+            let package = cx.entity().read(cx).chat_avatar_package();
+            let image = package.and_then(|package| {
+                let picked = crate::avatar::preview_layers(
+                    &cache,
+                    &package,
+                    &format!("sess-{sess}"),
+                    nous_engine::media::ColorMode::Whole,
+                    &[],
+                )?;
+                crate::avatar::image(&mut cache, &package, &picked, show * 2)
+            });
+            match image {
+                Some(image) => div()
+                    .flex_none()
+                    .w(t().d(show as f32))
+                    .h(t().d(image.rgba.height() as f32 * show as f32 / (show * 2) as f32))
+                    .child(
+                        img(ImageSource::Render(crate::avatar::render_image(&image.rgba)))
+                            .w(t().d(show as f32))
+                            .h(t().d(image.rgba.height() as f32 * show as f32 / (show * 2) as f32)),
+                    )
+                    .into_any_element(),
+                None => div().flex_none().w(t().d(show as f32)).into_any_element(),
+            }
+        });
     div()
         .flex()
         .flex_col()
@@ -600,6 +636,8 @@ fn day_group(
                         .text_color(rgb(day_muted()))
                         .child(g.label.clone()),
                 )
+                // 组头的小头像（透明人物，18 宽）。没有头像数据时整块不画，组头回到原来的样子。
+                .children(head_avatar)
                 .child(
                     div()
                         .ml_auto()

@@ -671,21 +671,21 @@ impl Desktop {
         let mode = if self.avatar_prefs.per_layer { ColorMode::Layer } else { ColorMode::Whole };
         let seed = self.avatar_seed.to_string();
 
-        if !package.is_empty() && !self.avatars.asked(&package) {
+        if !package.is_empty() && !self.avatars.borrow().asked(&package) {
             self.avatar_load_package(package.clone(), cx);
         }
-        let picked = crate::avatar::preview_layers(&self.avatars, &package, &seed, mode, &self.avatar_picks);
+        let picked = crate::avatar::preview_layers(&self.avatars.borrow(), &package, &seed, mode, &self.avatar_picks);
         if let Some(picked) = picked.as_deref() {
             self.avatar_load_layers(package.clone(), picked.to_vec(), cx);
         }
-        let info = self.avatars.package(&package).cloned();
+        let info = self.avatars.borrow().package(&package).cloned();
         let design = picked
             .as_deref()
             .map(|p| crate::avatar::AvatarCache::design(&package, p))
             .unwrap_or_else(|| {
                 if package.is_empty() {
                     "（元素库里还没有 imagery 组）".into()
-                } else if self.avatars.asked(&package) && info.is_none() {
+                } else if self.avatars.borrow().asked(&package) && info.is_none() {
                     format!("{package}：这个包没有可用的图层")
                 } else {
                     format!("{package} 载入中…")
@@ -730,6 +730,15 @@ impl Desktop {
     }
 
     /// 元素库 imagery 组里那些套的包 id（顺序照引擎回包，不重排）。
+    /// 对话页头像用哪一套：`imagery` 组里的第一个包。
+    ///
+    /// 设置页默认也选第一套（`AvatarPrefs::set_id` 空值回第一套），两处因此是同一张脸。
+    /// 不做成「跟随设置页的偏好」：`avatar.toml` 里存的是短名、读它还要处理坏值，
+    /// 而对话页只想要一张稳定的脸 —— 要换再单独加一个字段。
+    pub(crate) fn chat_avatar_package(&self) -> Option<String> {
+        self.avatar_set_ids().into_iter().next()
+    }
+
     pub(crate) fn avatar_set_ids(&self) -> Vec<String> {
         self.elements_state
             .data
@@ -885,7 +894,7 @@ impl Desktop {
     ) -> AnyElement {
         let t = t();
         let (show, source) = crate::avatar::HERO;
-        let image = picked.and_then(|picked| crate::avatar::image(&mut self.avatars, package, picked, source));
+        let image = picked.and_then(|picked| crate::avatar::image(&mut self.avatars.borrow_mut(), package, picked, source));
         let tile: AnyElement = match image {
             Some(image) => img(ImageSource::Render(crate::avatar::render_image(&image.rgba)))
                 .w(t.d(show as f32))
@@ -1010,7 +1019,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = t();
-        let Some(info) = self.avatars.package(package) else {
+        let Some(info) = self.avatars.borrow().package(package) else {
             return div().into_any_element();
         };
         let mut rows = Vec::new();
@@ -1153,14 +1162,14 @@ impl Desktop {
             .enumerate()
             .map(|(k, (name, preview, when))| {
                 let picked = crate::avatar::preview_layers(
-                    &self.avatars,
+                    &self.avatars.borrow(),
                     &package,
                     &format!("{seed}-{k}"),
                     mode,
                     &[],
                 );
                 let rgba = picked.as_deref().and_then(|picked| {
-                    crate::avatar::image(&mut self.avatars, &package, picked, crate::avatar::INBOX.1)
+                    crate::avatar::image(&mut self.avatars.borrow_mut(), &package, picked, crate::avatar::INBOX.1)
                 });
                 let tile: AnyElement = match rgba {
                     Some(image) => img(ImageSource::Render(crate::avatar::render_image(&image.rgba)))
@@ -1220,19 +1229,6 @@ impl Desktop {
             .into_any_element()
     }
 
-    /// 头像那个小客户端：地址就是 `desktop.toml` 那一个，token 走 `auth` 同一个注入点。
-    fn avatar_client(&self) -> Option<nous_engine::media::MediaClient> {
-        let url = url::Url::parse(&self.conn.host).ok()?;
-        let token = self.conn.resolve_token();
-        match nous_engine::media::MediaClient::new(url, token.as_deref()) {
-            Ok(client) => Some(client),
-            Err(e) => {
-                log::warn!("头像客户端建不起来：{e}");
-                None
-            }
-        }
-    }
-
     /// 偏好落盘：先写，成功了再认（与 `set_sound` 一个规矩）。
     fn avatar_save_prefs(&mut self, cx: &mut Context<Self>) {
         match self.avatar_prefs.save() {
@@ -1270,110 +1266,6 @@ impl Desktop {
         // 人工挑选 = 逐层配色：点一下就切过去（用户挑的就是「这一层这个颜色」）。
         self.avatar_prefs.per_layer = true;
         cx.notify();
-    }
-
-    /// 问一次包的清单（后台，回来 `cx.notify`）。
-    fn avatar_load_package(&mut self, package: String, cx: &mut Context<Self>) {
-        let Some(client) = self.avatar_client() else {
-            self.avatars.set_package(&package, None);
-            cx.notify();
-            return;
-        };
-        cx.spawn(async move |this, cx| {
-            let Some(handle) = crate::TOKIO.get().cloned() else { return };
-            let listing = {
-                let client = client.clone();
-                let package = package.clone();
-                handle.spawn(async move { client.listing(&package).await }).await
-            };
-            let _ = this.update(cx, |this, cx| {
-                match listing {
-                    Ok(Ok(listing)) => {
-                        let info = (listing.declared && !listing.layers.is_empty()).then(|| {
-                            crate::avatar::PackageInfo {
-                                format: listing.format.clone(),
-                                layers: listing.layers.clone(),
-                                colors: listing.colors.clone(),
-                            }
-                        });
-                        if info.is_none() {
-                            log::info!("头像：{package} 没有可用的图层");
-                        }
-                        this.avatars.set_package(&package, info);
-                    }
-                    Ok(Err(e)) => {
-                        log::info!("头像清单取不到：{package} {e}");
-                        this.avatars.set_package(&package, None);
-                    }
-                    Err(e) => {
-                        log::info!("头像清单任务挂了：{package} {e}");
-                        this.avatars.set_package(&package, None);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// 取缺的图层字节（一张一张来，回来 `cx.notify`）。
-    fn avatar_load_layers(
-        &mut self,
-        package: String,
-        picked: Vec<nous_engine::media::Picked>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(client) = self.avatar_client() else { return };
-        let missing: Vec<nous_engine::media::Picked> = picked
-            .into_iter()
-            .filter(|p| {
-                let key = format!("{package}/{}", p.path);
-                self.avatars.blob(&package, &p.path).is_none() && !self.avatar_flying.contains(&key)
-            })
-            .collect();
-        if missing.is_empty() {
-            return;
-        }
-        for p in &missing {
-            self.avatar_flying.insert(format!("{package}/{}", p.path));
-        }
-        for layer in missing {
-            let key = format!("{package}/{}", layer.path);
-            let name = layer
-                .path
-                .rsplit('/')
-                .next()
-                .unwrap_or("")
-                .to_string();
-            let client = client.clone();
-            let package = package.clone();
-            cx.spawn(async move |this, cx| {
-                let Some(handle) = crate::TOKIO.get().cloned() else { return };
-                let image = {
-                    let client = client.clone();
-                    let package = package.clone();
-                    let layer = layer.clone();
-                    let name = name.clone();
-                    handle
-                        .spawn(async move {
-                            client
-                                .bytes(&package, &layer.layer, layer.color.as_deref(), &name, None)
-                                .await
-                        })
-                        .await
-                };
-                let _ = this.update(cx, |this, cx| {
-                    this.avatar_flying.remove(&key);
-                    match image {
-                        Ok(Ok(image)) => this.avatars.set_blob(&package, &layer.path, image.bytes),
-                        Ok(Err(e)) => log::info!("头像图层取不到：{package}/{} {e}", layer.path),
-                        Err(e) => log::info!("头像图层任务挂了：{package}/{} {e}", layer.path),
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
     }
 
     fn connection_pane(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1532,6 +1424,76 @@ impl Desktop {
                     .text_color(rgb(t.p.faint))
                     .child("主题存在 ~/.config/nousdesk/theme.toml，不写进 desktop.toml。"),
             )
+            .child(self.consumers_card(t, cx))
+            .into_any_element()
+    }
+
+    /// 「谁在用这张脸」：对话页头像的消费方与尺寸档（只读）。
+    ///
+    /// 这一轮落的是对话页：会话行 28、消息行 40、顶栏 22。数据全从
+    /// `crate::avatar` 的常量来 —— 别在这里另写一份数字。
+    fn consumers_card(&self, t: crate::theme::Skin, cx: &mut Context<Self>) -> AnyElement {
+        let rows: [(crate::avatar::Consumer, &str); 3] = [
+            (crate::avatar::Consumer::Inbox, "左列每一条会话"),
+            (crate::avatar::Consumer::Message, "助手气泡左侧"),
+            (crate::avatar::Consumer::Head, "聊天顶栏"),
+        ];
+        let _ = cx;
+        div()
+            .flex()
+            .flex_col()
+            .gap(t.d(8.))
+            .rounded(t.r(8.))
+            .border(t.d(1.))
+            .border_color(rgb(t.p.line_soft))
+            .bg(rgb(t.p.panel))
+            .px(t.d(12.))
+            .py(t.d(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t.d(8.))
+                    .child(div().text_size(t.fs(12.)).child("对话页也在用这张脸"))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_size(t.fs(10.5))
+                            .text_color(rgb(t.p.faint))
+                            .child("用户的头像是 Desk 图标，不是这套人物"),
+                    ),
+            )
+            .children(rows.into_iter().map(|(consumer, where_)| {
+                let (show, source) = consumer.size();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t.d(8.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(t.d(44.))
+                            .text_size(t.fs(11.))
+                            .text_color(rgb(t.p.text_2))
+                            .child(consumer.label()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(t.d(0.))
+                            .text_size(t.fs(11.))
+                            .text_color(rgb(t.p.muted))
+                            .child(where_),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family("monospace")
+                            .text_size(t.fs(10.5))
+                            .text_color(rgb(t.p.faint))
+                            .child(format!("{show} / {source}")),
+                    )
+            }))
             .into_any_element()
     }
 
