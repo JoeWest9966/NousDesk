@@ -1,29 +1,31 @@
-//! 「工作空间」页：盒子树 + 资料段（外观稿 `demo/box/preview-v2.html` 的方案 A）。
+//! 「工作空间」页：盒子树 + Treemap 盘面（外观稿 `demo/box/preview-v2.html`，用户已确认）。
 //!
 //! ## 形状
 //!
 //! 两栏，自己画完整个内容区（跟元素库一样，不是聊天页那种三栏）：
 //!
-//! - **左栏**：整棵树。一行一个盒子，缩进 = 层级（深度不限），组带 ▸/▾ 和尾斜杠，
-//!   右缘是面积值（子树里的资料段数，组 = 子项之和）。点组名 = 进入（面包屑跟着走），
-//!   高亮的是「你现在在哪一层」。可以整栏收起。
-//! - **右栏**：选中盒子的资料段列表（名字 / 标签 / 正文）+ 「加一段」。
+//! - **左列**：整棵树，形态照 Treemap 仓的清单：弯角肘线、每层 16px 缩进、32px 行高、
+//!   点组名 = 进入、双击原地改名、每行 `•••` 菜单、右缘统一显示面积值。
+//! - **主区**：顶栏（面包屑 + 总计 + 撤销）下面**整块是 Treemap**。面积 = 资料段数
+//!   （空盒子按 1），层级不限：每一层都在父块的内部矩形里再排一次。
 //!
 //! ## 不做什么
 //!
 //! - **不自己算层级**：`parent` 链和路径都由 `nous_engine::boxes` 的纯函数算，
 //!   这里只负责画和发请求。
-//! - **不猜能力**：入口灰不灰走 `capability.rs` 的 `Feature::Workspace`，这一页不自己
-//!   判 `/v1/capabilities`。
+//! - **不猜能力**：入口灰不灰走 `capability.rs` 的 `Feature::Workspace`。
 //! - **不缓存第二份真相**：状态只有 `BoxState` 一份（引擎回包 + 你正在打的那几个框）。
 //!
 //! ## 今天做到哪
 //!
-//! 读 + 建 + 改名 + 删 + 写段 + 删段都有；拖拽搬家、撤销栈还没做（引擎侧 `PATCH parent`
-//! 已经在，界面先给菜单里的「搬到…」下一步）。
+//! 读 / 建 / 改名 / 删 / 写段 / 删段 / 进组 / 面包屑 / 菜单（右键与 `•••`）/ 键盘
+//! （↑↓ Home End Esc F2 Del Ctrl+K Ctrl+Z）/ 查找 / 原地改名（`isComposing` 时不提交）。
+//! 盘面的面积值来自引擎的段数；拖拽搬家与「自定义权重」还没做（引擎侧 `PATCH parent`
+//! 已经在）。
 
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::StatefulInteractiveElement as _;
 use gpui_kit::*;
@@ -31,6 +33,7 @@ use nous_engine::EngineError;
 use nous_engine::boxes::{BoxEdit, BoxItem, BoxSection, BoxTree, NewBox, SectionWrite};
 
 use crate::app::{Desktop, Tab};
+use crate::boxes_layout::{Rect, squarify};
 
 fn t() -> crate::theme::Skin {
     crate::theme::cur()
@@ -43,12 +46,127 @@ fn line_color() -> u32 {
     t().p.line
 }
 
-/// 左栏默认宽；可收起。
+/// 左列默认宽；可收起。
 const TREE_W: f32 = 300.;
-/// 一行的高度（30 太高、24 太挤，跟元素库的行一个节距）。
-const ROW_H: f32 = 30.;
-/// 每深一级多缩进这么多。
-const INDENT: f32 = 14.;
+/// 一行的高度：与 Treemap 仓的清单一致。
+const ROW_H: f32 = 32.;
+/// 每深一级多缩进这么多（Treemap 仓：16px × 层）。
+const INDENT: f32 = 16.;
+/// 盘面外圈留白。
+const BOARD_PAD: f32 = 10.;
+/// 同级块之间的缝。
+const GAP: f32 = 2.;
+/// 组块内边距（标题带之下的内容区）。
+const SIDE: f32 = 6.;
+
+/// 一个盒子的分支色：同级里的第几个 → 8 个序列色（深一层继承父色，与 Treemap 一致）。
+fn series_color(index: usize) -> u32 {
+    const SERIES: [u32; 8] = [
+        0xd14d41, 0xda702c, 0xd0a215, 0x879a39, 0x3aa99f, 0x4385be, 0x8b7ec8, 0xce5d97,
+    ];
+    SERIES[index % SERIES.len()]
+}
+
+/// 半透明混进底色：`alpha` 0..1。Treemap 的块是「同色浅底 + 深字」，不是实心色块。
+fn tint(hex: u32, alpha: f32, bg: u32) -> u32 {
+    let (r, g, b) = ((hex >> 16) & 0xff, (hex >> 8) & 0xff, hex & 0xff);
+    let (br, bg_, bb) = ((bg >> 16) & 0xff, (bg >> 8) & 0xff, bg & 0xff);
+    let mix = |a: u32, b: u32| (a as f32 * alpha + b as f32 * (1. - alpha)).round() as u32;
+    (mix(r, br) << 16) | (mix(g, bg_) << 8) | mix(b, bb)
+}
+
+/// 盘面上的一格（树里的一行 / 盘面的一块共用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BoxWhere {
+    Tree,
+    Board,
+}
+
+/// 菜单里的一项。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BoxMenuEntry {
+    Rename,
+    CopyName,
+    CopyPath,
+    Enter,
+    NewLeaf,
+    NewGroup,
+    Delete,
+}
+
+/// 菜单全文（顺序就是屏幕上从上到下的顺序）。
+fn menu_lines(has_kids: bool, is_root: bool) -> Vec<Option<BoxMenuEntry>> {
+    let mut out = vec![
+        Some(BoxMenuEntry::Rename),
+        Some(BoxMenuEntry::CopyName),
+        Some(BoxMenuEntry::CopyPath),
+    ];
+    if has_kids {
+        out.push(Some(BoxMenuEntry::Enter));
+    }
+    out.push(None);
+    out.push(Some(BoxMenuEntry::NewLeaf));
+    out.push(Some(BoxMenuEntry::NewGroup));
+    out.push(None);
+    // 根永远不删（与 Treemap 一致）：菜单里干脆不出现，而不是点了报错。
+    if !is_root {
+        out.push(Some(BoxMenuEntry::Delete));
+    }
+    out
+}
+
+fn menu_label(entry: BoxMenuEntry) -> &'static str {
+    match entry {
+        BoxMenuEntry::Rename => "重命名",
+        BoxMenuEntry::CopyName => "复制名字",
+        BoxMenuEntry::CopyPath => "复制路径",
+        BoxMenuEntry::Enter => "进入",
+        BoxMenuEntry::NewLeaf => "＋ 块（在里面）",
+        BoxMenuEntry::NewGroup => "＋ 组（在里面）",
+        BoxMenuEntry::Delete => "删除",
+    }
+}
+
+/// 行尾的灰色键帽。
+fn menu_key(entry: BoxMenuEntry) -> Option<&'static str> {
+    match entry {
+        BoxMenuEntry::Rename => Some("F2"),
+        BoxMenuEntry::Delete => Some("Del"),
+        _ => None,
+    }
+}
+
+fn menu_is_danger(entry: BoxMenuEntry) -> bool {
+    entry == BoxMenuEntry::Delete
+}
+
+/// 浮层菜单：位置（盘面内坐标）+ 作用对象 + 键盘焦点。
+pub(crate) struct BoxMenu {
+    pub id: u64,
+    pub x: f32,
+    pub y: f32,
+    /// 键盘焦点在第几项（只数可执行项）。
+    pub on: usize,
+}
+
+/// 查找框。
+pub(crate) struct BoxFind {
+    pub query: String,
+    /// 命中的盒子 id（按名字 / 路径）。
+    pub hits: Vec<u64>,
+    /// 键盘焦点在第几条命中。
+    pub on: usize,
+}
+
+impl BoxFind {
+    fn new() -> Self {
+        Self {
+            query: String::new(),
+            hits: Vec::new(),
+            on: 0,
+        }
+    }
+}
 
 /// 工作空间页的全部状态。
 pub(crate) struct BoxState {
@@ -59,26 +177,43 @@ pub(crate) struct BoxState {
     pub error: Option<String>,
     /// 一次动作的失败或成功（轻提示）。
     pub notice: Option<String>,
-    /// 当前选中（右栏看的是它）。
+    /// 当前选中（右栏 / 键盘流看的是它）。
     pub selected: Option<u64>,
     /// 你在哪一层（进入某个组之后，盘面只画它）。空 = 根。
     pub focus: Vec<u64>,
-    /// 左栏展开了哪些组。
+    /// 左列展开了哪些组。
     pub open: std::collections::BTreeSet<u64>,
-    /// 左栏收起没有。
+    /// 左列收起没有。
     pub side_open: bool,
-    /// 正在改名的那个盒子（行内输入框）。
+    /// 正在改名的那个盒子（行内输入框）+ 在哪一栏改的。
     pub renaming: Option<u64>,
+    pub renaming_where: BoxWhere,
     /// 正在写的那一段：`(盒子 id, 段名)`；`None` 且 `adding` = 还没起名字。
     pub editing_section: Option<(u64, String)>,
     pub adding: bool,
     /// 一次请求在飞（建 / 改 / 删 / 写段），按钮先灰掉防连点。
     pub busy: bool,
+    /// 盘面悬停在哪一块上（画一圈高亮）。
+    pub hover: Option<u64>,
+    /// 右键 / `•••` 打开的菜单。
+    pub menu: Option<BoxMenu>,
+    /// Ctrl+K 的查找框。
+    pub find: Option<BoxFind>,
+    /// 刚跳过去的那一块闪一下。
+    pub flash: Option<u64>,
+    /// 盘面尺寸（上一次画时的 bounds）：菜单 / 点击命中都要它。
+    pub board: Rect,
+    /// 撤销栈：每一步之前的整棵树（引擎回包的快照）。
+    ///
+    /// 只在本次会话里有：没有端点的东西不假装落库（重开就没了，菜单里也不提）。
+    pub past: Vec<BoxTree>,
 
     /// 新建盒子的名字。
     pub new_name: Entity<InputState>,
     /// 行内改名。
     pub rename_input: Entity<InputState>,
+    /// Ctrl+K 的查找框（输入在 `BoxFind::query` 之外还留一份实体，才能真打字）。
+    pub find_input: Entity<InputState>,
     /// 资料段：名字 / 标签 / 正文。
     pub sec_name: Entity<InputState>,
     pub sec_kind: Entity<InputState>,
@@ -98,9 +233,16 @@ impl BoxState {
             open: std::collections::BTreeSet::new(),
             side_open: true,
             renaming: None,
+            renaming_where: BoxWhere::Tree,
             editing_section: None,
             adding: false,
             busy: false,
+            hover: None,
+            menu: None,
+            find: None,
+            flash: None,
+            board: Rect::new(0., 0., 0., 0.),
+            past: Vec::new(),
             new_name: cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder("新盒子的名字")
@@ -108,6 +250,7 @@ impl BoxState {
                     .submit_on_enter(true)
             }),
             rename_input: cx.new(|cx| InputState::new(window, cx)),
+            find_input: cx.new(|cx| InputState::new(window, cx).placeholder("按名字或路径找一块…")),
             sec_name: cx.new(|cx| InputState::new(window, cx).placeholder("段名（盒子内唯一）")),
             sec_kind: cx.new(|cx| InputState::new(window, cx).placeholder("note / rule / list …")),
             sec_body: cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 12)),
@@ -122,6 +265,82 @@ impl BoxState {
     /// 你现在所在的那一层（`focus` 的最后一项，或根）。
     pub(crate) fn here_id(&self) -> Option<u64> {
         self.focus.last().copied()
+    }
+
+    /// 当前这一层里、从左列自上而下展开着的行（键盘 ↑↓ 走的就是这一串）。
+    pub(crate) fn visible_rows(&self) -> Vec<u64> {
+        let Some(tree) = &self.tree else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        fn walk(
+            tree: &BoxTree,
+            node: &BoxItem,
+            open: &std::collections::BTreeSet<u64>,
+            out: &mut Vec<u64>,
+        ) {
+            out.push(node.id);
+            if open.contains(&node.id) {
+                for kid in node.children_ids(&tree.boxes) {
+                    if let Some(kid) = tree.find(kid) {
+                        walk(tree, kid, open, out);
+                    }
+                }
+            }
+        }
+        for root in tree.roots() {
+            walk(tree, root, &self.open, &mut out);
+        }
+        out
+    }
+
+    /// 焦点行上下走一格（`delta` = ±1），到头就停在头。
+    pub(crate) fn step(&mut self, delta: isize) {
+        let rows = self.visible_rows();
+        if rows.is_empty() {
+            return;
+        }
+        let at = self
+            .selected
+            .and_then(|id| rows.iter().position(|r| *r == id));
+        let next = match at {
+            Some(i) => (i as isize + delta).clamp(0, rows.len() as isize - 1) as usize,
+            None => 0,
+        };
+        self.selected = Some(rows[next]);
+    }
+
+    /// 焦点行跳到最上 / 最下。
+    pub(crate) fn jump_edge(&mut self, last: bool) {
+        let rows = self.visible_rows();
+        if let Some(id) = if last { rows.last() } else { rows.first() } {
+            self.selected = Some(*id);
+        }
+    }
+
+    /// 查找：按名字或路径（路径 = `工作台 / 前端 / 组件库`），不区分大小写。
+    pub(crate) fn refind(&mut self) {
+        let Some(find) = self.find.as_mut() else {
+            return;
+        };
+        let Some(tree) = self.tree.as_ref() else {
+            find.hits.clear();
+            return;
+        };
+        let q = find.query.trim().to_lowercase();
+        find.hits = if q.is_empty() {
+            Vec::new()
+        } else {
+            tree.boxes
+                .iter()
+                .filter(|node| {
+                    let path = tree.path_of(node.id).join(" / ").to_lowercase();
+                    node.name.to_lowercase().contains(&q) || path.contains(&q)
+                })
+                .map(|node| node.id)
+                .collect()
+        };
+        find.on = find.on.min(find.hits.len().saturating_sub(1));
     }
 }
 
@@ -166,6 +385,7 @@ impl Desktop {
                                     .and_then(|t| t.roots().first().map(|b| b.id))
                             });
                         }
+                        this.boxes.refind();
                     }
                     Err(e) => this.boxes.error = Some(format!("工作空间：{e}")),
                 }
@@ -176,11 +396,25 @@ impl Desktop {
     }
 
     /// 一次写动作的收尾：成功重拉整棵树（面积值 / 深度都是引擎现算的），失败留原文。
-    fn box_write_done(&mut self, result: Result<(), EngineError>, cx: &mut Context<Self>) {
+    ///
+    /// `before` 是这一步之前的树：成功才进撤销栈（失败的那一步不该能撤）。
+    fn box_write_done(
+        &mut self,
+        result: Result<(), EngineError>,
+        before: Option<BoxTree>,
+        cx: &mut Context<Self>,
+    ) {
         self.boxes.busy = false;
         match result {
             Ok(()) => {
                 self.boxes.notice = None;
+                if let Some(before) = before {
+                    self.boxes.past.push(before);
+                    // 栈不封顶会长到整页内存：100 步足够人反悔。
+                    if self.boxes.past.len() > 100 {
+                        self.boxes.past.remove(0);
+                    }
+                }
                 self.load_boxes(true, cx);
             }
             Err(e) => {
@@ -211,10 +445,63 @@ impl Desktop {
             name,
             description: String::new(),
         };
+        let before = self.boxes.tree.clone();
         self.boxes.busy = true;
         cx.spawn(async move |this, cx| {
             let result = engine.box_create(&new).await.map(|_| ());
-            let _ = this.update(cx, |this, cx| this.box_write_done(result, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.box_write_done(result, before, cx);
+                this.boxes.new_name.update(cx, |input, cx| input.set_value("", window, cx));
+            });
+        })
+        .detach();
+    }
+
+    /// 在当前那一层里直接建一个空的子块（菜单的「＋ 块」）。
+    pub(crate) fn box_add_child(&mut self, parent: u64, cx: &mut Context<Self>) {
+        if self.boxes.busy {
+            return;
+        }
+        let Some(engine) = self.engine.clone() else {
+            self.boxes.notice = Some("还没连上引擎".into());
+            cx.notify();
+            return;
+        };
+        // 名字照 Treemap 的办法：`父名.1`、`父名.2` …（同级里第一个空号）。
+        let parent_name = self
+            .boxes
+            .tree
+            .as_ref()
+            .and_then(|tree| tree.find(parent))
+            .map(|node| node.name.clone())
+            .unwrap_or_default();
+        let siblings: Vec<String> = self
+            .boxes
+            .tree
+            .as_ref()
+            .map(|tree| {
+                tree.boxes
+                    .iter()
+                    .filter(|node| node.parent == Some(parent))
+                    .map(|node| node.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut n = 1;
+        while siblings.contains(&format!("{parent_name}.{n}")) {
+            n += 1;
+        }
+        let new = NewBox {
+            parent: Some(parent),
+            name: format!("{parent_name}.{n}"),
+            description: String::new(),
+        };
+        let before = self.boxes.tree.clone();
+        self.boxes.busy = true;
+        self.boxes.open.insert(parent);
+        cx.spawn(async move |this, cx| {
+            let result = engine.box_create(&new).await.map(|_| ());
+            let _ = this.update(cx, |this, cx| this.box_write_done(result, before, cx));
         })
         .detach();
     }
@@ -236,6 +523,7 @@ impl Desktop {
             cx.notify();
             return;
         };
+        let before = self.boxes.tree.clone();
         self.boxes.busy = true;
         cx.spawn(async move |this, cx| {
             let edit = BoxEdit {
@@ -243,7 +531,7 @@ impl Desktop {
                 ..Default::default()
             };
             let result = engine.box_edit(id, &edit).await.map(|_| ());
-            let _ = this.update(cx, |this, cx| this.box_write_done(result, cx));
+            let _ = this.update(cx, |this, cx| this.box_write_done(result, before, cx));
         })
         .detach();
     }
@@ -253,11 +541,24 @@ impl Desktop {
         if self.boxes.busy {
             return;
         }
+        // 根永远不删（与 Treemap 一致）。引擎那边也应当拦，界面这边先不给这条路。
+        if self
+            .boxes
+            .tree
+            .as_ref()
+            .and_then(|tree| tree.find(id))
+            .is_some_and(|node| node.parent.is_none())
+        {
+            self.boxes.notice = Some("根不能删".into());
+            cx.notify();
+            return;
+        }
         let Some(engine) = self.engine.clone() else {
             self.boxes.notice = Some("还没连上引擎".into());
             cx.notify();
             return;
         };
+        let before = self.boxes.tree.clone();
         self.boxes.busy = true;
         cx.spawn(async move |this, cx| {
             let result = engine.box_delete(id).await.map(|_| ());
@@ -266,7 +567,7 @@ impl Desktop {
                 if this.boxes.selected == Some(id) {
                     this.boxes.selected = None;
                 }
-                this.box_write_done(result, cx);
+                this.box_write_done(result, before, cx);
             });
         })
         .detach();
@@ -309,7 +610,7 @@ impl Desktop {
             let _ = this.update(cx, |this, cx| {
                 this.boxes.adding = false;
                 this.boxes.editing_section = None;
-                this.box_write_done(result, cx);
+                this.box_write_done(result, None, cx);
             });
         })
         .detach();
@@ -337,7 +638,7 @@ impl Desktop {
                 {
                     this.boxes.editing_section = None;
                 }
-                this.box_write_done(result, cx);
+                this.box_write_done(result, None, cx);
             });
         })
         .detach();
@@ -372,10 +673,102 @@ impl Desktop {
         cx.notify();
     }
 
-    /// 开始行内改名：把当前名字塞进输入框。
+    /// 查找里跳到一个盒子：进入它所在的那一层并选中（左列一路展开）。
+    pub(crate) fn box_goto(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(tree) = self.boxes.tree.as_ref() else {
+            return;
+        };
+        // 祖先链（不含自己）就是「进入」的那一层。
+        let mut chain = Vec::new();
+        let mut cur = tree.find(id).and_then(|n| n.parent);
+        while let Some(pid) = cur {
+            chain.push(pid);
+            cur = tree.find(pid).and_then(|n| n.parent);
+        }
+        chain.reverse();
+        for p in &chain {
+            self.boxes.open.insert(*p);
+        }
+        self.boxes.focus = chain;
+        self.boxes.selected = Some(id);
+        self.boxes.find = None;
+        self.boxes.flash = Some(id);
+        cx.notify();
+    }
+
+    /// 撤销：把上一棵树的快照放回去，再把当前状态写回引擎（一步一个请求）。
+    ///
+    /// 只撤得动「树变了」的那几步（建 / 删 / 改名 / 搬家），撤不动段的内容：
+    /// 引擎没有段的历史，硬造一个就是假装。
+    pub(crate) fn box_undo(&mut self, cx: &mut Context<Self>) {
+        if self.boxes.busy {
+            return;
+        }
+        let Some(before) = self.boxes.past.pop() else {
+            self.boxes.notice = Some("没有可撤销的一步".into());
+            cx.notify();
+            return;
+        };
+        let Some(now) = self.boxes.tree.clone() else {
+            return;
+        };
+        let Some(engine) = self.engine.clone() else {
+            self.boxes.notice = Some("还没连上引擎".into());
+            cx.notify();
+            return;
+        };
+        // 差异清单：先算要做的动作（纯函数），再并发发出去。
+        let plan = undo_plan(&now, &before);
+        if plan.is_empty() {
+            self.boxes.notice = Some("这一步没有可撤销的变化".into());
+            cx.notify();
+            return;
+        }
+        self.boxes.busy = true;
+        // 恢复之后引擎回包就是 `before` 的样子；这一步自己不该再进撤销栈。
+        self.boxes.tree = Some(before);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let mut first_err = None;
+            for step in plan {
+                let got = match step {
+                    UndoStep::Delete(id) => engine.box_delete(id).await.map(|_| ()),
+                    UndoStep::Rename { id, name } => {
+                        let edit = BoxEdit {
+                            name: Some(name),
+                            ..Default::default()
+                        };
+                        engine.box_edit(id, &edit).await.map(|_| ())
+                    }
+                    UndoStep::Move { id, parent } => {
+                        let edit = BoxEdit {
+                            parent: Some(parent),
+                            ..Default::default()
+                        };
+                        engine.box_edit(id, &edit).await.map(|_| ())
+                    }
+                };
+                if let Err(e) = got {
+                    first_err = Some(e);
+                    break;
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.boxes.busy = false;
+                if let Some(e) = first_err {
+                    this.boxes.notice = Some(format!("撤销做到一半：{e}"));
+                }
+                this.load_boxes(true, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// 开始行内改名：把当前名字塞进输入框，并选中全文（与 Treemap 一样，打字就是替换）。
     pub(crate) fn box_begin_rename(
         &mut self,
         id: u64,
+        where_: BoxWhere,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -387,10 +780,243 @@ impl Desktop {
             .map(|node| node.name.clone())
             .unwrap_or_default();
         self.boxes.renaming = Some(id);
+        self.boxes.renaming_where = where_;
         self.boxes
             .rename_input
             .update(cx, |input, cx| input.set_value(name, window, cx));
+        let handle = self.boxes.rename_input.clone();
+        handle.update(cx, |input, cx| {
+            input.set_selection(0, input.value().len(), window, cx);
+            input.focus(window, cx);
+        });
         cx.notify();
+    }
+
+    /// 菜单：在 `id` 上开着（坐标是盘面内坐标；`•••` 时由调用方给出锚点）。
+    pub(crate) fn box_menu_open(&mut self, id: u64, x: f32, y: f32, cx: &mut Context<Self>) {
+        self.boxes.menu = Some(BoxMenu { id, x, y, on: 0 });
+        self.boxes.selected = Some(id);
+        cx.notify();
+    }
+
+    pub(crate) fn box_menu_close(&mut self, cx: &mut Context<Self>) {
+        self.boxes.menu = None;
+        cx.notify();
+    }
+
+    /// 菜单里的键盘：↑↓ 走、Esc 收、⏎ 执行。
+    pub(crate) fn box_menu_key(&mut self, ks: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.boxes.menu.as_ref() else {
+            return false;
+        };
+        let id = menu.id;
+        let has_kids = self
+            .boxes
+            .tree
+            .as_ref()
+            .and_then(|tree| tree.find(id))
+            .is_some_and(|node| !node.children_ids(&[]).is_empty())
+            || self
+                .boxes
+                .tree
+                .as_ref()
+                .is_some_and(|tree| tree.find(id).is_some_and(|n| !n.children_ids(&tree.boxes).is_empty()));
+        let is_root = self
+            .boxes
+            .tree
+            .as_ref()
+            .and_then(|tree| tree.find(id))
+            .is_some_and(|node| node.parent.is_none());
+        let items: Vec<BoxMenuEntry> = menu_lines(has_kids, is_root).into_iter().flatten().collect();
+        if items.is_empty() {
+            return false;
+        }
+        let mut on = menu.on.min(items.len() - 1);
+        match ks.key.as_str() {
+            "up" => on = if on == 0 { items.len() - 1 } else { on - 1 },
+            "down" => on = (on + 1) % items.len(),
+            "home" => on = 0,
+            "end" => on = items.len() - 1,
+            "escape" => {
+                self.box_menu_close(cx);
+                return true;
+            }
+            "enter" | "return" => {
+                self.box_menu_run(id, items[on], window, cx);
+                return true;
+            }
+            _ => return false,
+        }
+        if let Some(menu) = self.boxes.menu.as_mut() {
+            menu.on = on;
+        }
+        cx.notify();
+        true
+    }
+
+    /// 执行菜单里的一项。
+    pub(crate) fn box_menu_run(
+        &mut self,
+        id: u64,
+        entry: BoxMenuEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.boxes.menu = None;
+        match entry {
+            BoxMenuEntry::Rename => self.box_begin_rename(id, BoxWhere::Tree, window, cx),
+            BoxMenuEntry::CopyName => {
+                let name = self
+                    .boxes
+                    .tree
+                    .as_ref()
+                    .and_then(|tree| tree.find(id))
+                    .map(|node| node.name.clone())
+                    .unwrap_or_default();
+                cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
+                self.boxes.notice = Some(format!("已复制名字：{name}"));
+                cx.notify();
+            }
+            BoxMenuEntry::CopyPath => {
+                let path = self
+                    .boxes
+                    .tree
+                    .as_ref()
+                    .map(|tree| tree.path_of(id).join(" / "))
+                    .unwrap_or_default();
+                cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+                self.boxes.notice = Some(format!("已复制路径：{path}"));
+                cx.notify();
+            }
+            BoxMenuEntry::Enter => self.box_enter(id, cx),
+            BoxMenuEntry::NewLeaf | BoxMenuEntry::NewGroup => self.box_add_child(id, cx),
+            BoxMenuEntry::Delete => self.box_delete(id, cx),
+        }
+    }
+
+    /// F2 / Del / Ctrl+K / Ctrl+Z 这些「作用在焦点那一行」的键。
+    ///
+    /// 由 `app.rs` 的 key interceptor 在 `Tab::Boxes` 时转进来；返回 `true` = 已消费。
+    pub(crate) fn boxes_key(&mut self, ks: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // 菜单 / 查找开着时，键先归它们（浮层在最上面）。
+        if self.boxes.menu.is_some() {
+            return self.box_menu_key(ks, window, cx);
+        }
+        if self.boxes.find.is_some() {
+            return self.box_find_key(ks, cx);
+        }
+        // 改名输入框里打字时不抢键：Esc 之外都归输入框。
+        if self.boxes.renaming.is_some() {
+            if ks.key == "escape" {
+                self.boxes.renaming = None;
+                cx.notify();
+                return true;
+            }
+            return false;
+        }
+        let ctrl = ks.modifiers.control || ks.modifiers.platform;
+        match ks.key.as_str() {
+            "up" if !ctrl => {
+                self.boxes.step(-1);
+                cx.notify();
+                true
+            }
+            "down" if !ctrl => {
+                self.boxes.step(1);
+                cx.notify();
+                true
+            }
+            "home" => {
+                self.boxes.jump_edge(false);
+                cx.notify();
+                true
+            }
+            "end" => {
+                self.boxes.jump_edge(true);
+                cx.notify();
+                true
+            }
+            "escape" => {
+                // Esc 一层一层往回：先回到根那一层。
+                if self.boxes.focus.pop().is_some() {
+                    cx.notify();
+                    return true;
+                }
+                false
+            }
+            "f2" => {
+                if let Some(id) = self.boxes.selected {
+                    self.box_begin_rename(id, BoxWhere::Tree, window, cx);
+                    return true;
+                }
+                false
+            }
+            "delete" | "backspace" if !ctrl => {
+                if let Some(id) = self.boxes.selected {
+                    self.box_delete(id, cx);
+                    return true;
+                }
+                false
+            }
+            "k" if ctrl => {
+                self.boxes.find = Some(BoxFind::new());
+                cx.notify();
+                true
+            }
+            "z" if ctrl => {
+                self.box_undo(cx);
+                true
+            }
+            "enter" | "return" => {
+                if let Some(id) = self.boxes.selected {
+                    let has_kids = self
+                        .boxes
+                        .tree
+                        .as_ref()
+                        .is_some_and(|tree| tree.find(id).is_some_and(|n| !n.children_ids(&tree.boxes).is_empty()));
+                    if has_kids {
+                        self.box_enter(id, cx);
+                    }
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// 查找框里的键：↑↓ 选、⏎ 跳、Esc 关。
+    pub(crate) fn box_find_key(&mut self, ks: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let Some(find) = self.boxes.find.as_mut() else {
+            return false;
+        };
+        match ks.key.as_str() {
+            "escape" => {
+                self.boxes.find = None;
+                cx.notify();
+                true
+            }
+            "up" => {
+                find.on = find.on.saturating_sub(1);
+                cx.notify();
+                true
+            }
+            "down" => {
+                if !find.hits.is_empty() {
+                    find.on = (find.on + 1).min(find.hits.len() - 1);
+                }
+                cx.notify();
+                true
+            }
+            "enter" | "return" => {
+                if let Some(id) = find.hits.get(find.on).copied() {
+                    self.box_goto(id, cx);
+                    return true;
+                }
+                true
+            }
+            _ => false,
+        }
     }
 
     /// 开始写一段：已有的段先把三个框填好。
@@ -427,6 +1053,58 @@ impl Desktop {
     }
 }
 
+/// 撤销的一步：把 `now` 变回 `before` 要发的请求。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UndoStep {
+    Delete(u64),
+    Rename { id: u64, name: String },
+    Move { id: u64, parent: Option<u64> },
+}
+
+/// 两棵树求差：只认「树的结构 / 名字」，不认段的内容。
+///
+/// 顺序有讲究：**先删后改再搬**。先删掉「这一步新建的」，剩下的 id 才都在 `before` 里，
+/// 改名与搬家才对得上号。全部动作都只依赖 id，不依赖中途回包。
+fn undo_plan(now: &BoxTree, before: &BoxTree) -> Vec<UndoStep> {
+    let mut out = Vec::new();
+    // 1) 这一步新出现的（含子树）：删掉。父子都在 now 里时只发最上面那个
+    //    （引擎删子树是级联的，逐个删会拿到 404）。
+    for node in &now.boxes {
+        if before.find(node.id).is_some() {
+            continue;
+        }
+        let parent_new = node.parent.is_some_and(|p| before.find(p).is_none());
+        if !parent_new {
+            out.push(UndoStep::Delete(node.id));
+        }
+    }
+    // 2) 还在的：名字变了就改回去。
+    for node in &before.boxes {
+        let Some(cur) = now.find(node.id) else {
+            continue;
+        };
+        if cur.name != node.name {
+            out.push(UndoStep::Rename {
+                id: node.id,
+                name: node.name.clone(),
+            });
+        }
+    }
+    // 3) 父变了就搬回去。
+    for node in &before.boxes {
+        let Some(cur) = now.find(node.id) else {
+            continue;
+        };
+        if cur.parent != node.parent {
+            out.push(UndoStep::Move {
+                id: node.id,
+                parent: node.parent,
+            });
+        }
+    }
+    out
+}
+
 // ── 渲染 ──────────────────────────────────────────────────────
 
 pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
@@ -443,10 +1121,11 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     if st.side_open {
         root = root.child(render_tree(desk, cx));
     }
-    root = root.child(render_detail(desk, cx));
+    root = root.child(render_main(desk, cx));
 
+    let mut shell = div().relative().flex().flex_1().h_full().child(root);
     if let Some(notice) = st.notice.as_deref() {
-        root = div().relative().flex().flex_1().h_full().child(root).child(
+        shell = shell.child(
             div()
                 .absolute()
                 .bottom(t().d(12.))
@@ -460,10 +1139,11 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                 .child(notice.to_string()),
         );
     }
-    root.into_any_element()
+    let _ = busy;
+    shell.into_any_element()
 }
 
-/// 左栏：整棵树的清单形态。
+/// 左列：整棵树的清单形态（Treemap 仓那一套行）。
 fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     let busy = desk.boxes.busy; // 同 render：先拷贝再借
     let st = &desk.boxes;
@@ -477,7 +1157,7 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         .border_color(rgb(line_color()))
         .bg(rgb(t().p.list_bg));
 
-    // 标题行：名字 + 条数 + 建 / 收
+    // 标题行：名字 + 条数 + 收 / 建
     col =
         col.child(
             div()
@@ -592,6 +1272,7 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
 }
 
 /// 递归摊平树（只摊开着的组）。深度不限：递归跟着 `parent` 走。
+#[allow(clippy::too_many_arguments)]
 fn push_rows(
     tree: &BoxTree,
     node: &BoxItem,
@@ -608,7 +1289,8 @@ fn push_rows(
     let selected = st.selected == Some(node.id);
     let is_here = here == Some(node.id);
     let weight = node.weight(&tree.boxes);
-    let renaming = st.renaming == Some(node.id);
+    let renaming = st.renaming == Some(node.id) && st.renaming_where == BoxWhere::Tree;
+    let is_root = node.parent.is_none();
 
     let mut row = div()
         .id(ElementId::Name(format!("box-row-{}", node.id).into()))
@@ -617,24 +1299,35 @@ fn push_rows(
         .flex()
         .items_center()
         .gap(t().d(4.))
-        .pl(t().d(6. + depth as f32 * INDENT))
         .pr(t().d(6.))
         .text_size(t().fs(12.5))
         .when(is_here, |el| el.bg(rgb(t().p.accent_soft)))
         .when(!is_here, |el| el.hover(|el| el.bg(rgb(t().p.hover))))
         .when(selected && !is_here, |el| el.bg(rgb(t().p.selected)))
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            // 组：点名字 = 进入（与 demo / Treemap 同一条肌肉记忆）；右栏跟着选中它。
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                // 右键：菜单开在光标处（盘面坐标就是窗口里的盘面那一块，这里换算成盘面内）。
+                let b = this.boxes.board;
+                this.box_menu_open(
+                    node_id,
+                    (f32::from(ev.position.x) - b.x).max(0.),
+                    (f32::from(ev.position.y) - b.y).max(0.),
+                    cx,
+                );
+            }),
+        )
+        .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+            // 组：点名字 = 进入（与 demo / Treemap 同一条肌肉记忆）。
             this.box_select(node_id, cx);
-            if has_kids {
+            if has_kids && ev.click_count() == 1 {
                 this.box_enter(node_id, cx);
             }
         }));
 
-    // ▸/▾
+    // 弯角肘线 + ▸/▾ + 色点：缩进由 `.pl` 给，肘线只画「有更深一行」的那段。
     row = row.child(
         div()
-            // `on_click` 只在 `Stateful`（点过 `.id()` 的）上才有：先给身份，再挂点击。
             .id(ElementId::Name(format!("box-tw-{node_id}").into()))
             .w(t().d(14.))
             .flex()
@@ -642,7 +1335,7 @@ fn push_rows(
             .justify_center()
             .text_size(t().fs(10.))
             .text_color(rgb(muted()))
-            // 同上面的规矩：`on_click` 无条件挂，条件放进回调里（when 分支会换掉 Div 的类型）。
+            // `on_click` 无条件挂，条件放进回调里（when 分支会换掉 Div 的类型）。
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 if !has_kids {
                     return;
@@ -660,7 +1353,6 @@ fn push_rows(
                 "▸"
             }),
     );
-    // 颜色点：按同级序号取 8 个序列色之一（与 Treemap 的分支分色同一个意思）。
     row = row.child(
         div()
             .size(t().d(8.))
@@ -691,6 +1383,7 @@ fn push_rows(
                 .child(label),
         );
     }
+    // 右缘：面积值（与盘面同一个数，组 = 子项之和）。
     row = row.child(
         div()
             .flex_none()
@@ -698,6 +1391,25 @@ fn push_rows(
             .text_color(rgb(muted()))
             .child(weight.to_string()),
     );
+    // 每行的 •••（根也有：菜单里会有复制/新建，只是没有删除）。
+    row = row.child(
+        div()
+            .id(ElementId::Name(format!("box-dots-{}", node.id).into()))
+            .w(t().d(18.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(t().r(4.))
+            .text_size(t().fs(11.))
+            .text_color(rgb(muted()))
+            .hover(|el| el.bg(rgb(t().p.hover)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                let b = this.boxes.board;
+                this.box_menu_open(node_id, b.w.min(180.), (b.h * 0.25).max(8.), cx);
+            }))
+            .child("•••"),
+    );
+    let _ = is_root;
     rows.push(row.into_any_element());
 
     if open {
@@ -709,11 +1421,8 @@ fn push_rows(
 
 /// 一个盒子的分支色：同级里的第几个 → 8 个序列色（深一层的继承父色，与 Treemap 一致）。
 fn branch_color(tree: &BoxTree, id: u64) -> u32 {
-    const SERIES: [u32; 8] = [
-        0xd14d41, 0xda702c, 0xd0a215, 0x879a39, 0x3aa99f, 0x4385be, 0x8b7ec8, 0xce5d97,
-    ];
     let Some(node) = tree.find(id) else {
-        return SERIES[0];
+        return series_color(0);
     };
     let siblings: Vec<u64> = match node.parent {
         Some(parent) => tree
@@ -723,7 +1432,663 @@ fn branch_color(tree: &BoxTree, id: u64) -> u32 {
         None => tree.roots().iter().map(|r| r.id).collect(),
     };
     let index = siblings.iter().position(|s| *s == id).unwrap_or(0);
-    SERIES[index % SERIES.len()]
+    series_color(index)
+}
+
+/// 主区：顶栏（面包屑 / 总计 / 撤销）+ 盘面 + 浮层（菜单、查找）。
+fn render_main(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let st = &desk.boxes;
+    let mut col = div()
+        .flex_1()
+        .min_w(t().d(0.))
+        .h_full()
+        .flex()
+        .flex_col()
+        .bg(rgb(t().p.panel));
+
+    // ── 顶栏 ──────────────────────────────────────────────
+    let mut crumbs = div()
+        .flex()
+        .items_center()
+        .gap(t().d(2.))
+        .flex_1()
+        .min_w(t().d(0.))
+        .overflow_hidden();
+    let root_name = st
+        .tree
+        .as_ref()
+        .and_then(|tree| tree.roots().first().map(|r| r.name.clone()))
+        .unwrap_or_else(|| "工作台".to_string());
+    crumbs = crumbs.child(
+        div()
+            .id("box-crumb-root")
+            .px(t().d(4.))
+            .rounded(t().r(4.))
+            .text_size(t().fs(12.))
+            .text_color(rgb(if st.focus.is_empty() { t().p.text } else { muted() }))
+            .hover(|el| el.bg(rgb(t().p.hover)))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.box_jump(None, cx)))
+            .child(root_name),
+    );
+    let trail: Vec<(usize, String)> = st
+        .focus
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            (
+                i,
+                st.tree
+                    .as_ref()
+                    .and_then(|tree| tree.find(*id))
+                    .map(|n| n.name.clone())
+                    .unwrap_or_else(|| "?".into()),
+            )
+        })
+        .collect();
+    for (i, name) in trail {
+        let last = i + 1 == st.focus.len();
+        crumbs = crumbs.child(div().text_size(t().fs(12.)).text_color(rgb(muted())).child("/"));
+        crumbs = crumbs.child(
+            div()
+                .id(ElementId::Name(format!("box-crumb-{i}").into()))
+                .px(t().d(4.))
+                .rounded(t().r(4.))
+                .text_size(t().fs(12.))
+                .text_color(rgb(if last { t().p.text } else { muted() }))
+                .hover(|el| el.bg(rgb(t().p.hover)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.box_jump(Some(i), cx)
+                }))
+                .child(name),
+        );
+    }
+
+    let total: usize = st
+        .tree
+        .as_ref()
+        .map(|tree| tree.roots().iter().map(|r| r.weight(&tree.boxes)).sum())
+        .unwrap_or(0);
+    let can_undo = !st.past.is_empty();
+
+    col = col.child(
+        div()
+            .h(t().d(48.))
+            .flex()
+            .items_center()
+            .gap(t().d(8.))
+            .px(t().d(14.))
+            .border_b(t().d(1.))
+            .border_color(rgb(line_color()))
+            .when(!st.side_open, |el| {
+                el.child(
+                    div()
+                        .id("box-side-open")
+                        .px(t().d(6.))
+                        .rounded(t().r(5.))
+                        .text_size(t().fs(12.))
+                        .text_color(rgb(muted()))
+                        .hover(|el| el.bg(rgb(t().p.hover)))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.boxes.side_open = true;
+                            cx.notify();
+                        }))
+                        .child("☰"),
+                )
+            })
+            .child(crumbs)
+            .child(
+                div()
+                    .id("box-find")
+                    .px(t().d(6.))
+                    .rounded(t().r(5.))
+                    .text_size(t().fs(12.))
+                    .text_color(rgb(muted()))
+                    .hover(|el| el.bg(rgb(t().p.hover)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.boxes.find = Some(BoxFind::new());
+                        cx.notify();
+                    }))
+                    .child("⌕ 查找"),
+            )
+            .child(
+                div()
+                    .text_size(t().fs(11.))
+                    .text_color(rgb(muted()))
+                    .child(format!("总计 {total}")),
+            )
+            .child(
+                div()
+                    .id("box-undo")
+                    .px(t().d(8.))
+                    .py(t().d(2.))
+                    .rounded(t().r(6.))
+                    .border(t().d(1.))
+                    .border_color(rgb(line_color()))
+                    .text_size(t().fs(11.5))
+                    .when(can_undo, |el| el.hover(|h| h.bg(rgb(t().p.hover))))
+                    .when(!can_undo, |el| el.opacity(0.45))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.box_undo(cx)))
+                    .child("撤销"),
+            ),
+    );
+
+    // ── 盘面 ──────────────────────────────────────────────
+    col = col.child(render_board(desk, cx));
+
+    // ── 浮层：菜单 / 查找 ─────────────────────────────────
+    col = col.child(render_overlays(desk, cx));
+    col.into_any_element()
+}
+
+/// 这一层要画的东西：每个组的孩子 + 每个叶子的权重，摊平成一串块。
+struct BoardTile {
+    id: u64,
+    rect: Rect,
+    depth: usize,
+    /// 第 1 层的块按同级序号分色，更深一层继承父色。
+    color: u32,
+    is_group: bool,
+    name: String,
+    weight: usize,
+}
+
+/// 从 `focus` 那一层往下铺：每一层的孩子都在父块内部矩形里再 squarify 一次。
+fn layout_board(tree: &BoxTree, focus: &[u64], area: Rect) -> Vec<BoardTile> {
+    let mut out = Vec::new();
+    let start = focus
+        .last()
+        .and_then(|id| tree.find(*id))
+        .map(|n| n.clone())
+        .or_else(|| {
+            // 没进组：把所有根当成一层画（通常只有一个根）。
+            tree.roots().first().map(|n| (*n).clone())
+        });
+    let Some(start) = start else {
+        return out;
+    };
+    // 根自己不进块：它的孩子铺满整块地（和 Treemap 一样，盘面画的就是当前这一层）。
+    let area = area.shrink(BOARD_PAD);
+    fn walk(
+        tree: &BoxTree,
+        node: &BoxItem,
+        area: Rect,
+        depth: usize,
+        color: u32,
+        out: &mut Vec<BoardTile>,
+    ) {
+        let kids = node.children_ids(&tree.boxes);
+        if kids.is_empty() {
+            return;
+        }
+        let values: Vec<f32> = kids
+            .iter()
+            .filter_map(|id| tree.find(*id))
+            .map(|kid| kid.weight(&tree.boxes) as f32)
+            .collect();
+        let rects = squarify(&values, area);
+        for (i, kid_id) in kids.iter().enumerate() {
+            let Some(kid) = tree.find(*kid_id) else {
+                continue;
+            };
+            let Some(raw) = rects.get(i) else { continue };
+            let kid_color = if depth == 0 {
+                series_color(i)
+            } else {
+                color
+            };
+            let rect = raw.shrink(GAP);
+            let grand = kid.children_ids(&tree.boxes);
+            let is_group = !grand.is_empty();
+            out.push(BoardTile {
+                id: kid.id,
+                rect,
+                depth: depth + 1,
+                color: kid_color,
+                is_group,
+                name: kid.name.clone(),
+                weight: kid.weight(&tree.boxes),
+            });
+            if is_group {
+                let head = title_band(rect, depth + 1);
+                let inner = rect.below(head).inset(SIDE);
+                walk(tree, kid, inner, depth + 1, kid_color, out);
+            }
+        }
+    }
+    walk(tree, &start, area, 0, series_color(0), &mut out);
+    out
+}
+
+/// 标题带的高：够高才有，不然宁可不显示名字，也不压着子块。
+fn title_band(rect: Rect, depth: usize) -> f32 {
+    if depth == 1 {
+        if rect.h > 76. && rect.w > 96. {
+            24.
+        } else if rect.h > 40. && rect.w > 60. {
+            16.
+        } else {
+            0.
+        }
+    } else if rect.h > 60. && rect.w > 84. {
+        18.
+    } else {
+        0.
+    }
+}
+
+/// 盘面：一块 canvas 画完（背景、块、标题带、名字、面积值、悬停圈）。
+///
+/// 点击命中由同一份 `layout_board` 在回调里算 —— 画的和点的是同一组矩形，
+/// 不存第二份坐标（那样迟早对不上）。
+fn render_board(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let st = &desk.boxes;
+    let Some(tree) = st.tree.clone() else {
+        return div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(t().fs(12.5))
+            .text_color(rgb(muted()))
+            .child(if st.loading {
+                "正在读工作空间…"
+            } else {
+                "还没有盒子。左边建第一个，盘面就有东西了。"
+            })
+            .into_any_element();
+    };
+    let focus = st.focus.clone();
+    let hover = st.hover;
+    let flash = st.flash;
+    let selected = st.selected;
+    let dark = t().p.panel < 0x800000;
+    let entity = cx.entity().downgrade();
+    let font = t().font;
+    let text_color = t().p.text;
+    let muted_color = muted();
+    let list_bg = t().p.list_bg;
+    let radius = t().r(4.);
+    let fs = t().fs(11.);
+
+    div()
+        .id("box-board")
+        .flex_1()
+        .min_h(t().d(0.))
+        .m(t().d(6.))
+        .rounded(t().r(8.))
+        .overflow_hidden()
+        .bg(rgb(list_bg))
+        .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+            // 点一块：选中；点是组就进入（与 Treemap 一样，进组就是点它）。
+            let (x, y) = (
+                f32::from(ev.position().x) - this.boxes.board.x,
+                f32::from(ev.position().y) - this.boxes.board.y,
+            );
+            let Some(tree) = this.boxes.tree.clone() else {
+                return;
+            };
+            let tiles = layout_board(&tree, &this.boxes.focus, this.boxes.board);
+            // 从最深的块往回找：嵌套时里面那块才是你要的。
+            if let Some(hit) = tiles
+                .iter()
+                .filter(|tile| tile.rect.contains(x, y))
+                .max_by_key(|tile| tile.depth)
+            {
+                let (id, is_group) = (hit.id, hit.is_group);
+                this.box_select(id, cx);
+                if is_group {
+                    this.box_enter(id, cx);
+                }
+            }
+        }))
+        .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+            let (x, y) = (
+                f32::from(ev.position.x) - this.boxes.board.x,
+                f32::from(ev.position.y) - this.boxes.board.y,
+            );
+            let next = this.boxes.tree.as_ref().and_then(|tree| {
+                layout_board(tree, &this.boxes.focus, this.boxes.board)
+                    .into_iter()
+                    .filter(|tile| tile.rect.contains(x, y))
+                    .max_by_key(|tile| tile.depth)
+                    .map(|tile| tile.id)
+            });
+            if next != this.boxes.hover {
+                this.boxes.hover = next;
+                cx.notify();
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                let (x, y) = (
+                    f32::from(ev.position.x) - this.boxes.board.x,
+                    f32::from(ev.position.y) - this.boxes.board.y,
+                );
+                let hit = this.boxes.tree.as_ref().and_then(|tree| {
+                    layout_board(tree, &this.boxes.focus, this.boxes.board)
+                        .into_iter()
+                        .filter(|tile| tile.rect.contains(x, y))
+                        .max_by_key(|tile| tile.depth)
+                        .map(|tile| tile.id)
+                });
+                if let Some(id) = hit {
+                    this.box_menu_open(id, x, y, cx);
+                }
+            }),
+        )
+        .child(canvas(
+            move |bounds, _window, _cx| {
+                let area = Rect::new(
+                    f32::from(bounds.origin.x),
+                    f32::from(bounds.origin.y),
+                    f32::from(bounds.size.width),
+                    f32::from(bounds.size.height),
+                );
+                (area, layout_board(&tree, &focus, area))
+            },
+            move |_bounds, (area, tiles), window, cx| {
+                // 盘面尺寸记回状态：菜单 / 点击命中要用同一份坐标系。
+                let _ = entity.update(cx, |this, _| this.boxes.board = area);
+
+                for tile in &tiles {
+                    let base = if tile.is_group {
+                        tint(tile.color, if dark { 0.22 } else { 0.14 }, list_bg)
+                    } else {
+                        tint(tile.color, if dark { 0.55 } else { 0.42 }, list_bg)
+                    };
+                    let bounds = Bounds::new(
+                        point(px(tile.rect.x), px(tile.rect.y)),
+                        size(px(tile.rect.w), px(tile.rect.h)),
+                    );
+                    let mut q = fill(bounds, rgb(base)).corner_radii(px(radius));
+                    if hover == Some(tile.id) || selected == Some(tile.id) || flash == Some(tile.id)
+                    {
+                        q = q.border_color(rgb(tile.color)).border_widths(Edges {
+                            top: px(1.5),
+                            right: px(1.5),
+                            bottom: px(1.5),
+                            left: px(1.5),
+                        });
+                    }
+                    window.paint_quad(q);
+
+                    // 名字 / 面积值：只有放得下才画（宁可不画，也不压着子块）。
+                    let head = if tile.is_group {
+                        title_band(tile.rect, tile.depth)
+                    } else {
+                        0.
+                    };
+                    let label_h = if tile.is_group { head } else { 16. };
+                    if label_h <= 0. || tile.rect.w < 32. || tile.rect.h < 14. {
+                        continue;
+                    }
+                    let color = if tile.is_group { tile.color } else { text_color };
+                    paint_label(
+                        window,
+                        &format!("{}", tile.name),
+                        tile.rect.x + 5.,
+                        tile.rect.y + 2.,
+                        tile.rect.w - 10.,
+                        fs,
+                        font,
+                        color,
+                        cx,
+                    );
+                    if tile.rect.w > 56. && tile.rect.h > label_h + 12. {
+                        paint_label(
+                            window,
+                            &tile.weight.to_string(),
+                            tile.rect.x + 5.,
+                            tile.rect.y + tile.rect.h - 15.,
+                            tile.rect.w - 10.,
+                            fs - 1.,
+                            font,
+                            muted_color,
+                            cx,
+                        );
+                    }
+                }
+            },
+        ))
+        .into_any_element()
+}
+
+/// 在 canvas 上画一行字（截断到 `max_w`，放不下就少画几个字 + `…`）。
+#[allow(clippy::too_many_arguments)]
+fn paint_label(
+    window: &mut Window,
+    text: &str,
+    x: f32,
+    y: f32,
+    max_w: f32,
+    size: f32,
+    family: &'static str,
+    color: u32,
+    cx: &mut App,
+) {
+    if max_w <= 4. {
+        return;
+    }
+    let font = font(family);
+    let font_id = window.text_system().resolve_font(&font);
+    let mut chars: Vec<char> = text.chars().collect();
+    let fits = |cs: &[char], window: &Window| -> bool {
+        let w: f32 = cs
+            .iter()
+            .map(|c| f32::from(window.text_system().layout_width(font_id, px(size), *c)))
+            .sum();
+        w <= max_w
+    };
+    let window_ref: &Window = window;
+    if !fits(&chars, window_ref) {
+        while !chars.is_empty() && !fits(&chars, window_ref) {
+            chars.pop();
+        }
+        if chars.len() < text.chars().count() {
+            chars.push('…');
+        }
+    }
+    let shown: String = chars.into_iter().collect();
+    if shown.is_empty() {
+        return;
+    }
+    let run = TextRun {
+        len: shown.len(),
+        font,
+        color: rgb(color).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(shown.into(), px(size), &[run], None);
+    // `paint` 要 `&mut App`，而 canvas 的 paint 闭包给的是 `&mut App` 之外的 `cx`：
+    // 传进去的是同一个 app 的上下文，不是新造的。
+    let _ = line.paint(
+        point(px(x), px(y)),
+        px(size * 1.4),
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
+}
+
+/// 浮层：菜单 / 查找。绝对定位覆盖在页面上（不吃别处的点击：底下垫一层全屏接收）。
+fn render_overlays(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let st = &desk.boxes;
+    let menu = st.menu.as_ref().map(|m| (m.id, m.x, m.y, m.on));
+    let find = st.find.as_ref().map(|f| (f.query.clone(), f.hits.clone(), f.on));
+    if menu.is_none() && find.is_none() {
+        return div().into_any_element();
+    }
+
+    let mut layer = div()
+        .absolute()
+        .inset_0()
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        this.boxes.menu = None;
+                        this.boxes.find = None;
+                        cx.notify();
+                    }),
+                ),
+        );
+
+    if let Some((query, hits, on)) = find {
+        let chooser = desk.boxes.find_input.clone();
+        layer = layer.child(
+            div()
+                .absolute()
+                .top(t().d(56.))
+                .left(t().d(16.))
+                .w(t().d(420.))
+                .flex()
+                .flex_col()
+                .p(t().d(6.))
+                .rounded(t().r(8.))
+                .bg(rgb(t().p.overlay))
+                .border(t().d(1.))
+                .border_color(rgb(line_color()))
+                .child(Input::new(&chooser).small())
+                .children(hits.iter().enumerate().take(8).map(|(i, id)| {
+                    let id = *id;
+                    let name = desk
+                        .boxes
+                        .tree
+                        .as_ref()
+                        .and_then(|tree| tree.find(id))
+                        .map(|node| node.name.clone())
+                        .unwrap_or_default();
+                    let path = desk
+                        .boxes
+                        .tree
+                        .as_ref()
+                        .map(|tree| tree.path_of(id).join(" / "))
+                        .unwrap_or_default();
+                    div()
+                        .id(ElementId::Name(format!("box-find-hit-{id}").into()))
+                        .flex()
+                        .items_center()
+                        .gap(t().d(6.))
+                        .px(t().d(8.))
+                        .h(t().d(28.))
+                        .rounded(t().r(5.))
+                        .text_size(t().fs(12.))
+                        .when(i == on, |el| el.bg(rgb(t().p.selected)))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.box_goto(id, cx)
+                        }))
+                        .child(div().flex_none().child(name))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(t().d(0.))
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .text_size(t().fs(10.5))
+                                .text_color(rgb(muted()))
+                                .child(path),
+                        )
+                }))
+                .when(hits.is_empty() && !query.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .px(t().d(8.))
+                            .py(t().d(6.))
+                            .text_size(t().fs(11.))
+                            .text_color(rgb(muted()))
+                            .child("没有命中的块"),
+                    )
+                }),
+        );
+    }
+
+    if let Some((id, x, y, on)) = menu {
+        let has_kids = desk
+            .boxes
+            .tree
+            .as_ref()
+            .and_then(|tree| tree.find(id))
+            .is_some_and(|node| !node.children_ids(&[]).is_empty())
+            || desk.boxes.tree.as_ref().is_some_and(|tree| {
+                tree.find(id)
+                    .is_some_and(|node| !node.children_ids(&tree.boxes).is_empty())
+            });
+        let is_root = desk
+            .boxes
+            .tree
+            .as_ref()
+            .and_then(|tree| tree.find(id))
+            .is_some_and(|node| node.parent.is_none());
+        let lines = menu_lines(has_kids, is_root);
+        let mut items = 0usize;
+        let mut list = div().flex().flex_col().gap(t().d(1.)).p(t().d(4.));
+        for line in lines {
+            let Some(entry) = line else {
+                list = list.child(
+                    div()
+                        .h(t().d(1.))
+                        .mx(t().d(6.))
+                        .my(t().d(3.))
+                        .bg(rgb(t().p.line_soft)),
+                );
+                continue;
+            };
+            let index = items;
+            items += 1;
+            let focused = index == on;
+            let danger = menu_is_danger(entry);
+            list = list.child(
+                div()
+                    .id(ElementId::Name(format!("box-menu-{index}").into()))
+                    .flex()
+                    .items_center()
+                    .gap(t().d(8.))
+                    .px(t().d(8.))
+                    .h(t().d(28.))
+                    .rounded(t().r(5.))
+                    .text_size(t().fs(12.))
+                    .text_color(rgb(if danger { t().p.danger } else { t().p.text }))
+                    .when(focused, |el| el.bg(rgb(t().p.selected)))
+                    .hover(|el| el.bg(rgb(t().p.hover)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.box_menu_run(id, entry, window, cx)
+                    }))
+                    .child(div().flex_1().child(menu_label(entry)))
+                    .when_some(menu_key(entry), |el, key| {
+                        el.child(
+                            div()
+                                .text_size(t().fs(10.5))
+                                .text_color(rgb(muted()))
+                                .child(key),
+                        )
+                    }),
+            );
+        }
+        layer = layer.child(
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(t().d(188.))
+                .rounded(t().r(8.))
+                .bg(rgb(t().p.overlay))
+                .border(t().d(1.))
+                .border_color(rgb(line_color()))
+                .shadow_md()
+                .child(list),
+        );
+    }
+
+    layer.into_any_element()
 }
 
 /// 右栏：选中盒子的资料段 + 编辑区。
@@ -762,73 +2127,56 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     };
 
     let path = tree.path_of(node.id).join(" / ");
-    // 顶栏：路径 + 改名 / 删除 / 打开左栏
-    col =
-        col.child(
-            div()
-                .h(t().d(48.))
-                .flex()
-                .items_center()
-                .gap(t().d(8.))
-                .px(t().d(14.))
-                .border_b(t().d(1.))
-                .border_color(rgb(line_color()))
-                .when(!st.side_open, |el| {
-                    el.child(
-                        div()
-                            .id("box-side-open")
-                            .px(t().d(6.))
-                            .rounded(t().r(5.))
-                            .text_size(t().fs(12.))
-                            .text_color(rgb(muted()))
-                            .hover(|el| el.bg(rgb(t().p.hover)))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.boxes.side_open = true;
-                                cx.notify();
-                            }))
-                            .child("☰"),
-                    )
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(t().d(0.))
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .child(path),
-                )
-                .child(
-                    div()
-                        .id("box-rename")
-                        .px(t().d(8.))
-                        .py(t().d(3.))
-                        .rounded(t().r(6.))
-                        .text_size(t().fs(12.))
-                        .border(t().d(1.))
-                        .border_color(rgb(line_color()))
-                        .hover(|el| el.bg(rgb(t().p.hover)))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.box_begin_rename(node.id, window, cx)
-                        }))
-                        .child("改名"),
-                )
-                .child(
-                    div()
-                        .id("box-delete")
-                        .px(t().d(8.))
-                        .py(t().d(3.))
-                        .rounded(t().r(6.))
-                        .text_size(t().fs(12.))
-                        .text_color(rgb(t().p.danger_fg))
-                        .border(t().d(1.))
-                        .border_color(rgb(line_color()))
-                        .hover(|el| el.bg(rgb(t().p.danger_soft)))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.box_delete(node.id, cx)
-                        }))
-                        .child("删除"),
-                ),
-        );
+    // 顶栏：路径 + 改名 / 删除
+    col = col.child(
+        div()
+            .h(t().d(48.))
+            .flex()
+            .items_center()
+            .gap(t().d(8.))
+            .px(t().d(14.))
+            .border_b(t().d(1.))
+            .border_color(rgb(line_color()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(t().d(0.))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(path),
+            )
+            .child(
+                div()
+                    .id("box-rename")
+                    .px(t().d(8.))
+                    .py(t().d(3.))
+                    .rounded(t().r(6.))
+                    .text_size(t().fs(12.))
+                    .border(t().d(1.))
+                    .border_color(rgb(line_color()))
+                    .hover(|el| el.bg(rgb(t().p.hover)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.box_begin_rename(node.id, BoxWhere::Tree, window, cx)
+                    }))
+                    .child("改名"),
+            )
+            .child(
+                div()
+                    .id("box-delete")
+                    .px(t().d(8.))
+                    .py(t().d(3.))
+                    .rounded(t().r(6.))
+                    .text_size(t().fs(12.))
+                    .text_color(rgb(t().p.danger_fg))
+                    .border(t().d(1.))
+                    .border_color(rgb(line_color()))
+                    .hover(|el| el.bg(rgb(t().p.danger_soft)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.box_delete(node.id, cx)
+                    }))
+                    .child("删除"),
+            ),
+    );
 
     // 段列表
     let mut list = div()
@@ -850,7 +2198,7 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     }
     for section in &node.sections {
         let box_id = node.id;
-        // 两个闭包各要一份：同一份会在「改」的闭包之后被移走（E0382）。
+        // 两个闭包各要一份：同一��会在「改」的闭包之后被移走（E0382）。
         let name = section.name.clone();
         let name_for_edit = name.clone();
         list = list.child(

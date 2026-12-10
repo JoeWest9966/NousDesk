@@ -1144,6 +1144,17 @@ impl Desktop {
                     }
                 }
             }),
+            cx.subscribe_in(&boxes.find_input, window, {
+                move |this, _, event: &InputEvent, _, cx| {
+                    if let InputEvent::Change = event {
+                        if let Some(find) = this.boxes.find.as_mut() {
+                            find.query = this.boxes.find_input.read(cx).value().to_string();
+                        }
+                        this.boxes.refind();
+                        cx.notify();
+                    }
+                }
+            }),
             cx.subscribe_in(&boxes.rename_input, window, {
                 move |this, _, event: &InputEvent, _, cx| {
                     match event {
@@ -1393,6 +1404,20 @@ impl Desktop {
                         app.stop_propagation();
                     }
                     // 别的 Ctrl 组合照旧不归这里管。
+                    return;
+                }
+                // 工作空间页自己的键（菜单 / 查找 / ↑↓ / F2 / Del / Ctrl+K / Ctrl+Z）。
+                // 排在投递面板之前：这一页没有投递面板，不必互相等。
+                if weak
+                    .update(app, |this, cx| {
+                        if this.tab != Tab::Boxes {
+                            return false;
+                        }
+                        this.boxes_key(&ev.keystroke, window, cx)
+                    })
+                    .unwrap_or(false)
+                {
+                    app.stop_propagation();
                     return;
                 }
                 // Desk-A4（demo 07）：投递面板开着时 ↑↓ / ⏎ / Alt ⏎ / Tab / Del / esc
