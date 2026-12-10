@@ -11,6 +11,8 @@
 # 环境变量：
 #   NOUS_HOST   有值就把它写进便携包的 desktop.toml（内网地址不该进公库，所以走环境变量）
 #   NOUS_BOARD  同上，默认 new1
+#   NOUS_PKG_FLAVOR  口味名（如 box）：设了就出 `box/` 目录 + `nousdesk-box-…` 的包名，
+#                    好与 main 的正式包并排装、并排试，互不覆盖。不设 = 与以前完全相同。
 #
 # 为什么不用 cargo-packager：它现在只把 Linux 当实验格式，msi/nsis 才是它的主场。
 # tar.gz + dpkg-deb 是两段各二十行、能读懂的 shell，比多一个工具链好维护。
@@ -39,6 +41,11 @@ case "$ARCH_DEB" in
   *) ARCH_TAR="$(uname -m)" ;;
 esac
 
+# 口味：只影响产物名字与便携包里那个目录名，二进制还是同一个。
+FLAVOR="${NOUS_PKG_FLAVOR:-}"
+SUFFIX=""
+[ -n "$FLAVOR" ] && SUFFIX="-$FLAVOR"
+
 BIN="$ROOT/target/release/nousdesk"
 STAGE="$ROOT/dist/stage"
 DIST="$ROOT/dist"
@@ -55,7 +62,7 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE"
 
 # ── 便携包：一个目录 = 一份安装，`cp -a` 走就是搬家 ─────────────────────────
-PKG="$STAGE/nousdesk"
+PKG="$STAGE/${FLAVOR:-nousdesk}"
 mkdir -p "$PKG"
 install -m755 "$BIN" "$PKG/nousdesk"
 install -m644 README.md LICENSE "$PKG/"
@@ -77,8 +84,8 @@ host = "http://127.0.0.1:4789"
 TOML
 fi
 
-TARBALL="$DIST/nousdesk-$VERSION-linux-$ARCH_TAR.tar.gz"
-tar -C "$STAGE" -czf "$TARBALL" nousdesk
+TARBALL="$DIST/nousdesk$SUFFIX-$VERSION-linux-$ARCH_TAR.tar.gz"
+tar -C "$STAGE" -czf "$TARBALL" "${FLAVOR:-nousdesk}"
 
 # ── .deb ─────────────────────────────────────────────────────────────────
 DEB="$STAGE/deb"
@@ -140,12 +147,12 @@ Description: NousDesk — Nous 桌面客户端
  原生 GPUI 应用，不是网页；引擎地址来自 desktop.toml 的 host（一个地址 + Bearer token）。
 CONTROL
 
-DEBFILE="$DIST/nousdesk_${VERSION}_${ARCH_DEB}.deb"
+DEBFILE="$DIST/nousdesk${SUFFIX}_${VERSION}_${ARCH_DEB}.deb"
 dpkg-deb --root-owner-group --build "$DEB" "$DEBFILE" >/dev/null
 
 echo
 echo "出包完成（$VERSION / $ARCH_DEB）："
 ls -lh "$TARBALL" "$DEBFILE" | sed 's/^/  /'
 echo
-echo "便携：  tar -xzf $(basename "$TARBALL") && ./nousdesk/nousdesk"
+echo "便携：  tar -xzf $(basename "$TARBALL") && ./${FLAVOR:-nousdesk}/nousdesk"
 echo "安装：  sudo apt install ./$(basename "$DEBFILE")"
