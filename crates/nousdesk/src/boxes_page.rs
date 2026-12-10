@@ -1844,7 +1844,7 @@ fn render_board(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                             tile.rect.x + 5.,
                             tile.rect.y + tile.rect.h - 15.,
                             tile.rect.w - 10.,
-                            fs - 1.,
+                            fs - px(1.),
                             font,
                             muted_color,
                             cx,
@@ -1864,7 +1864,7 @@ fn paint_label(
     x: f32,
     y: f32,
     max_w: f32,
-    size: f32,
+    size: Pixels,
     family: &'static str,
     color: u32,
     cx: &mut App,
@@ -1879,7 +1879,7 @@ fn paint_label(
     let width_of = |cs: &[char], window: &Window| -> f32 {
         let w: Pixels = cs
             .iter()
-            .map(|c| window.text_system().layout_width(font_id, px(size), *c))
+            .map(|c| window.text_system().layout_width(font_id, size, *c))
             .fold(px(0.), |a, b| a + b);
         w.into()
     };
@@ -1905,12 +1905,12 @@ fn paint_label(
     };
     let line = window
         .text_system()
-        .shape_line(shown.into(), px(size), &[run], None);
+        .shape_line(shown.into(), size, &[run], None);
     // `paint` 要 `&mut App`，而 canvas 的 paint 闭包给的是 `&mut App` 之外的 `cx`：
     // 传进去的是同一个 app 的上下文，不是新造的。
     let _ = line.paint(
         point(px(x), px(y)),
-        px(size * 1.4),
+        size * 1.4,
         TextAlign::Left,
         None,
         window,
