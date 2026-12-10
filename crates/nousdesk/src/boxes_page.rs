@@ -24,6 +24,7 @@
 //! 已经在）。
 
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -1862,7 +1863,7 @@ fn render_board(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                         // 标题带：名字（正文色）+ 块数（弱化），带够高才画。
                         let head = title_band(tile.rect, tile.depth);
                         if head >= 16. && tile.rect.w > 60. {
-                            let cy = tile.rect.y + (head - fs.0) * 0.5;
+                            let cy = tile.rect.y + (head - f32::from(fs)) * 0.5;
                             paint_label(
                                 window,
                                 &tile.name,
@@ -1907,13 +1908,13 @@ fn render_board(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                     let w55 = white_on(0.55, tile.color);
                     
                     // 以块中心竖排：名字 → 值 → 路径。
-                    let cy = tile.rect.y + tile.rect.h * 0.5 - vs_px * 0.5;
+                    let cy = tile.rect.y + tile.rect.h * 0.5 - vs * 0.5;
                     if show_name {
                         paint_label(
                             window,
                             &tile.name,
                             tile.rect.x + 4.,
-                            cy - fs * 1.2,
+                            cy - f32::from(fs) * 1.2,
                             tile.rect.w - 8.,
                             fs,
                             font,
@@ -1941,7 +1942,7 @@ fn render_board(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                             window,
                             &tile.path,
                             tile.rect.x + 6.,
-                            cy + vs_px * 1.25,
+                            cy + vs * 1.25,
                             tile.rect.w - 12.,
                             px(10.),
                             mono,
