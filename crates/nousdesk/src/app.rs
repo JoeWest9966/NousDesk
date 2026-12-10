@@ -14032,16 +14032,17 @@ impl Desktop {
     /// 同时在飞的取图上限（一帧最多补这么多）。
     const MAX_AVATAR_FLYING: usize = 4;
 
-    /// 已经挑好层的那张脸，按档位画出来：`(显示宽, 高, RenderImage)`。
+    /// 已经挑好层的那张脸，按档位画出来：`(槽位边长, 图宽, 图高, RenderImage)`。
     ///
     /// 三个消费方（会话行 / 消息行 / 顶栏）共用这一条，尺寸只从 [`crate::avatar::Consumer`]
     /// 来。seed 是会话 id —— 同一条会话在列表、消息、顶栏里永远是同一张脸。
+    /// 槽位是正方形（微信式 contain，见 decisions.md 2026-12-10）；图在槽内居中。
     /// 没下载齐 / 清单没到就回 `None`（调用方留空槽，别画占位块）。
     pub(crate) fn avatar_render(
         &self,
         id: i64,
         consumer: crate::avatar::Consumer,
-    ) -> Option<(f32, f32, std::sync::Arc<RenderImage>)> {
+    ) -> Option<(f32, f32, f32, std::sync::Arc<RenderImage>)> {
         let (slot, source) = consumer.size();
         let package = self.chat_avatar_package()?;
         // 一次借用拿到挑图 + 合成：`preview_layers` 吃 `&AvatarCache`，
