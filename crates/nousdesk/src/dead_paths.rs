@@ -39,15 +39,30 @@ pub struct DeadPath {
 
 impl DeadPath {
     pub const fn wait(method: &'static str, path: &'static str, ticket: &'static str) -> Self {
-        Self { method, path, disposition: Disposition::WaitTicket, ticket: Some(ticket) }
+        Self {
+            method,
+            path,
+            disposition: Disposition::WaitTicket,
+            ticket: Some(ticket),
+        }
     }
 
     pub const fn gray(method: &'static str, path: &'static str) -> Self {
-        Self { method, path, disposition: Disposition::Gray, ticket: None }
+        Self {
+            method,
+            path,
+            disposition: Disposition::Gray,
+            ticket: None,
+        }
     }
 
     pub const fn removed(method: &'static str, path: &'static str) -> Self {
-        Self { method, path, disposition: Disposition::Removed, ticket: None }
+        Self {
+            method,
+            path,
+            disposition: Disposition::Removed,
+            ticket: None,
+        }
     }
 }
 
@@ -359,9 +374,13 @@ mod tests {
         // 都已落活，从灰账移走，不再列。
         for path in gray {
             assert!(
-                matches!(path, "v1/archive" | "v1/archive/{id}/restore"
-                    | "v1/sessions/{id}/archive" | "v1/sessions/{id}/purge"
-                    ),
+                matches!(
+                    path,
+                    "v1/archive"
+                        | "v1/archive/{id}/restore"
+                        | "v1/sessions/{id}/archive"
+                        | "v1/sessions/{id}/purge"
+                ),
                 "{path} 没有灰理由通道"
             );
         }
@@ -378,11 +397,15 @@ mod tests {
             ("POST", "v1/repos/extend/rollback"),
         ] {
             assert!(
-                ENGINE_ROUTES.iter().any(|(m, p)| *m == method && *p == path),
+                ENGINE_ROUTES
+                    .iter()
+                    .any(|(m, p)| *m == method && *p == path),
                 "{method} {path} 没进活路由表"
             );
             assert!(
-                engine_call_paths().iter().any(|(m, p)| *m == method && *p == path),
+                engine_call_paths()
+                    .iter()
+                    .any(|(m, p)| *m == method && *p == path),
                 "{method} {path} 没进 CLIENT_PATHS（只许这一张表）"
             );
             assert_eq!(
@@ -396,11 +419,15 @@ mod tests {
     #[test]
     fn ext_refs_route_is_registered_and_mapped_to_ext() {
         assert!(
-            ENGINE_ROUTES.iter().any(|(m, p)| *m == "GET" && *p == "v1/extensions/refs"),
+            ENGINE_ROUTES
+                .iter()
+                .any(|(m, p)| *m == "GET" && *p == "v1/extensions/refs"),
             "GET v1/extensions/refs 没进活路由表"
         );
         assert!(
-            engine_call_paths().iter().any(|(m, p)| *m == "GET" && *p == "v1/extensions/refs"),
+            engine_call_paths()
+                .iter()
+                .any(|(m, p)| *m == "GET" && *p == "v1/extensions/refs"),
             "GET v1/extensions/refs 没进 CLIENT_PATHS"
         );
         assert_eq!(
@@ -454,7 +481,12 @@ mod tests {
                     entry.path
                 );
             } else {
-                assert!(entry.ticket.is_none(), "{:?} {} 不是等票，不该带票号", entry.method, entry.path);
+                assert!(
+                    entry.ticket.is_none(),
+                    "{:?} {} 不是等票，不该带票号",
+                    entry.method,
+                    entry.path
+                );
             }
         }
     }
@@ -463,7 +495,9 @@ mod tests {
     fn whitelist_never_contains_a_live_engine_route() {
         for entry in DEAD_PATHS {
             assert!(
-                !ENGINE_ROUTES.iter().any(|(m, p)| *m == entry.method && *p == entry.path),
+                !ENGINE_ROUTES
+                    .iter()
+                    .any(|(m, p)| *m == entry.method && *p == entry.path),
                 "白名单里混进了引擎活路由：{} {}（{:?}）",
                 entry.method,
                 entry.path,
@@ -477,15 +511,24 @@ mod tests {
         let mut leaked = Vec::new();
         for &(method, path) in engine_call_paths().iter() {
             let normalized = crate::capability::normalize_path(path);
-            if ENGINE_ROUTES.iter().any(|(m, p)| *m == method && *p == normalized) {
+            if ENGINE_ROUTES
+                .iter()
+                .any(|(m, p)| *m == method && *p == normalized)
+            {
                 continue;
             }
-            if DEAD_PATHS.iter().any(|e| e.method == method && e.path == normalized) {
+            if DEAD_PATHS
+                .iter()
+                .any(|e| e.method == method && e.path == normalized)
+            {
                 continue;
             }
             leaked.push(format!("{method} {path}"));
         }
-        assert!(leaked.is_empty(), "协议层出现既不在引擎路由、也不在白名单的路径：{leaked:?}");
+        assert!(
+            leaked.is_empty(),
+            "协议层出现既不在引擎路由、也不在白名单的路径：{leaked:?}"
+        );
     }
 
     /// Nous 0.1.8：三仓的 `create/files/file/publish` 已落活 —— 活路由表必须有，
@@ -509,11 +552,15 @@ mod tests {
             .collect();
         for (method, path) in resources {
             assert!(
-                ENGINE_ROUTES.iter().any(|(m, p)| *m == method && *p == path),
+                ENGINE_ROUTES
+                    .iter()
+                    .any(|(m, p)| *m == method && *p == path),
                 "{method} {path} 已落活却没进活路由表"
             );
             assert!(
-                !DEAD_PATHS.iter().any(|e| e.method == method && e.path == path),
+                !DEAD_PATHS
+                    .iter()
+                    .any(|e| e.method == method && e.path == path),
                 "{method} {path} 已落活，不许还挂在死路径账本里"
             );
         }
@@ -545,11 +592,15 @@ mod tests {
         ];
         for (method, path) in triggers {
             assert!(
-                ENGINE_ROUTES.iter().any(|(m, p)| *m == method && *p == path),
+                ENGINE_ROUTES
+                    .iter()
+                    .any(|(m, p)| *m == method && *p == path),
                 "{method} {path} 已落活却没进活路由表"
             );
             assert!(
-                !DEAD_PATHS.iter().any(|e| e.method == method && e.path == path),
+                !DEAD_PATHS
+                    .iter()
+                    .any(|e| e.method == method && e.path == path),
                 "{method} {path} 已落活，不许还挂在死路径台账里"
             );
         }
@@ -558,17 +609,33 @@ mod tests {
         // 还挂在死路径台账里，流水层就会被当成等票端点灰掉。
         let (method, path) = ("GET", "v1/triggers/{code}/fires");
         assert!(
-            ENGINE_ROUTES.iter().any(|(m, p)| *m == method && *p == path),
+            ENGINE_ROUTES
+                .iter()
+                .any(|(m, p)| *m == method && *p == path),
             "{method} {path} 已落活却没进活路由表"
         );
         assert!(
-            !DEAD_PATHS.iter().any(|e| e.method == method && e.path == path),
+            !DEAD_PATHS
+                .iter()
+                .any(|e| e.method == method && e.path == path),
             "{method} {path} 已落活，不许还挂在死路径台账里"
         );
-        let removed: Vec<_> = DEAD_PATHS.iter().filter(|e| e.disposition == Disposition::Removed).collect();
+        let removed: Vec<_> = DEAD_PATHS
+            .iter()
+            .filter(|e| e.disposition == Disposition::Removed)
+            .collect();
         assert_eq!(removed.len(), 8, "删只允许 3 条旧拓扑化石 + 5 条旧面板");
-        assert_eq!(removed.iter().filter(|e| e.path.ends_with("/{op}")).count(), 3, "三仓旧拓扑化石应在删里");
-        assert!(removed.iter().all(|e| e.path.starts_with("api/") || e.path.ends_with("/{op}")), "删里混进能力型端点");
+        assert_eq!(
+            removed.iter().filter(|e| e.path.ends_with("/{op}")).count(),
+            3,
+            "三仓旧拓扑化石应在删里"
+        );
+        assert!(
+            removed
+                .iter()
+                .all(|e| e.path.starts_with("api/") || e.path.ends_with("/{op}")),
+            "删里混进能力型端点"
+        );
     }
 
     /// Desk#14：夹具元数据与 routes 原样回包（不许手写）。
@@ -588,12 +655,16 @@ mod tests {
         // 合入之后），191 → 192，新增 `POST /v1/sessions/:id/context/exclusions`
         // （Nous#167 的 entry 级上下文排除 / 恢复）。此前 18 条手加的欠账早在
         // 2026-12-03 那次整份重抓里结清了。
+        // 2026-12-10：再 +7 = **Box 插件的七条** `/v1/boxes*`（feat/box）。它们不是
+        // 0.1.50 的现抓产物，是 `nous-box` 的 `routes()` 声明，`_provenance.note_boxes`
+        // 里写明了；其余 192 条仍是现抓原文。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            192,
-            "0.1.50（build bb04cfac）现抓整份 192 条：\
+            199,
+            "0.1.50（build bb04cfac）现抓整份 192 条 + Box 的 7 条：\
              191（上一版）→ 192，新增 `POST /v1/sessions/:id/context/exclusions`\
-             （Nous#167 entry 级上下文排除 / 恢复，Desk-A6R1 #93）"
+             （Nous#167 entry 级上下文排除 / 恢复，Desk-A6R1 #93）；\
+             192 → 199 = `nous-box` 的 `/v1/boxes*` 七条（feat/box）"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }
@@ -627,14 +698,17 @@ mod tests {
         let mut leaked = Vec::new();
         for &(method, path) in engine_call_paths().iter() {
             let key = format!("{} {}", method, crate::capability::normalize_path(path));
-            let is_dead = DEAD_PATHS.iter().any(|e| {
-                e.method == method && e.path == crate::capability::normalize_path(path)
-            });
+            let is_dead = DEAD_PATHS
+                .iter()
+                .any(|e| e.method == method && e.path == crate::capability::normalize_path(path));
             if !is_dead && !engine.contains(&key) {
                 leaked.push(key);
             }
         }
-        assert!(leaked.is_empty(), "客户端活路径不在真引擎夹具里：{leaked:?}");
+        assert!(
+            leaked.is_empty(),
+            "客户端活路径不在真引擎夹具里：{leaked:?}"
+        );
     }
 
     /// Desk#14 判据：客户端路径表里不在夹具的，必须在死路径账本且处置 != 活。
@@ -648,13 +722,17 @@ mod tests {
                 continue;
             }
             // 进账即「处置 != 活」：等票 / 灰 / 删三种都不是「路径在夹具里」。
-            if !DEAD_PATHS.iter().any(|e| {
-                e.method == method && e.path == crate::capability::normalize_path(path)
-            }) {
+            if !DEAD_PATHS
+                .iter()
+                .any(|e| e.method == method && e.path == crate::capability::normalize_path(path))
+            {
                 unaccounted.push(key);
             }
         }
-        assert!(unaccounted.is_empty(), "夹具里没有、又没进死路径账本的路径：{unaccounted:?}");
+        assert!(
+            unaccounted.is_empty(),
+            "夹具里没有、又没进死路径账本的路径：{unaccounted:?}"
+        );
     }
 
     /// Desk#14 判据：夹具多出的路径只打警告清单，不失败。
@@ -702,25 +780,33 @@ mod tests {
         // 转附件（Desk#73）已落活：`POST /v1/resources` 与 `GET /v1/resources/:id`
         // 在 `ENGINE_ROUTES` 与夹具里都不许再挂灰账。
         assert_eq!(
-            DEAD_PATHS.iter().filter(|e| e.disposition == Disposition::WaitTicket).count(),
+            DEAD_PATHS
+                .iter()
+                .filter(|e| e.disposition == Disposition::WaitTicket)
+                .count(),
             3,
             "剩 presets 2 条等票 + Desk-A6 的 reset 1 条（引擎只有库面，等 Nous#137 的 HTTP 接线）；\
              Desk-A6R1 的 context/exclusions 已落活；\
              Desk#43 probe 是夹具手加的活路由，不进死路径台账"
         );
         assert_eq!(
-            DEAD_PATHS.iter().filter(|e| e.disposition == Disposition::Gray).count(),
+            DEAD_PATHS
+                .iter()
+                .filter(|e| e.disposition == Disposition::Gray)
+                .count(),
             4,
             "archive 2 + sessions/{{archive,purge}} 2"
         );
         assert_eq!(
-            DEAD_PATHS.iter().filter(|e| e.disposition == Disposition::Removed).count(),
+            DEAD_PATHS
+                .iter()
+                .filter(|e| e.disposition == Disposition::Removed)
+                .count(),
             8,
             "旧拓扑化石 3 + 旧面板 REST 路径 5；能力型端点一律不删"
         );
     }
 }
-
 
 /// Desk#14 判据 A：扫源码字面量，逐条进账（夹具 / DEAD_PATHS / 客户端清单）。
 /// 新增一条 `v1/...` 活路径却没进账，这里 FAIL 并打印 文件:行。
@@ -733,16 +819,31 @@ mod source_literal_audit {
     fn path_from_literal(literal: &str) -> Option<String> {
         let trimmed = literal.trim();
         let has_placeholder = trimmed.starts_with("v1/{") || trimmed.starts_with("/v1/{");
-        if !trimmed.starts_with("v1/") && !trimmed.starts_with("/v1/") { return None; }
-        let path = trimmed.split(['?', '#', ' ', '，', '。']).next().unwrap_or(trimmed);
+        if !trimmed.starts_with("v1/") && !trimmed.starts_with("/v1/") {
+            return None;
+        }
+        let path = trimmed
+            .split(['?', '#', ' ', '，', '。'])
+            .next()
+            .unwrap_or(trimmed);
         // `v1/archive/` 这类前缀判断常量不是一条路径。
-        if path.ends_with('/') && !has_placeholder { return None; }
+        if path.ends_with('/') && !has_placeholder {
+            return None;
+        }
         // format! 的 `{{op}}` 经过 normalize 会变成 `{{op}}` 这种双花括号，
         // 只认归一后保留单花括号的模板；双花括号由源码原文分支展开。
-        if path.contains("{{") && !has_placeholder { return None; }
+        if path.contains("{{") && !has_placeholder {
+            return None;
+        }
         let normalized = crate::capability::normalize_path(path)
             .split('/')
-            .map(|seg| if seg == "{}" { "{op}".to_string() } else { seg.to_string() })
+            .map(|seg| {
+                if seg == "{}" {
+                    "{op}".to_string()
+                } else {
+                    seg.to_string()
+                }
+            })
             .collect::<Vec<_>>()
             .join("/");
         Some(normalized)
@@ -760,14 +861,22 @@ mod source_literal_audit {
                 b'r' if i + 1 < b.len() && (b[i + 1] == b'"' || b[i + 1] == b'#') => {
                     let mut j = i + 1;
                     let mut hashes = 0;
-                    while j < b.len() && b[j] == b'#' { hashes += 1; j += 1; }
-                    if j >= b.len() || b[j] != b'"' { i += 1; continue; }
+                    while j < b.len() && b[j] == b'#' {
+                        hashes += 1;
+                        j += 1;
+                    }
+                    if j >= b.len() || b[j] != b'"' {
+                        i += 1;
+                        continue;
+                    }
                     let start = j + 1;
                     let mut k = start;
                     while k < b.len() {
                         if b[k] == b'"' {
                             let mut n = 0;
-                            while n < hashes && k + 1 + n < b.len() && b[k + 1 + n] == b'#' { n += 1; }
+                            while n < hashes && k + 1 + n < b.len() && b[k + 1 + n] == b'#' {
+                                n += 1;
+                            }
                             if n == hashes {
                                 out.push((start, line[start..k].to_string()));
                                 k += 1 + hashes;
@@ -782,8 +891,13 @@ mod source_literal_audit {
                     let start = i + 1;
                     let mut k = start;
                     while k < b.len() {
-                        if b[k] == b'\\' { k += 2; continue; }
-                        if b[k] == b'"' { break; }
+                        if b[k] == b'\\' {
+                            k += 2;
+                            continue;
+                        }
+                        if b[k] == b'"' {
+                            break;
+                        }
                         k += 1;
                     }
                     out.push((start, line[start..k.min(b.len())].to_string()));
@@ -792,8 +906,14 @@ mod source_literal_audit {
                 b'\'' => {
                     let mut k = i + 1;
                     while k < b.len() {
-                        if b[k] == b'\\' { k += 2; continue; }
-                        if b[k] == b'\'' { k += 1; break; }
+                        if b[k] == b'\\' {
+                            k += 2;
+                            continue;
+                        }
+                        if b[k] == b'\'' {
+                            k += 1;
+                            break;
+                        }
                         k += 1;
                     }
                     i = k;
@@ -808,8 +928,11 @@ mod source_literal_audit {
         for entry in std::fs::read_dir(root).expect("源码目录可读") {
             let entry = entry.expect("目录项可读");
             let path = entry.path();
-            if path.is_dir() { source_files(&path, out); }
-            else if path.extension().and_then(|e| e.to_str()) == Some("rs") { out.push(path); }
+            if path.is_dir() {
+                source_files(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push(path);
+            }
         }
     }
 
@@ -837,17 +960,21 @@ mod source_literal_audit {
         // 测试模块与账本自身在下面的循环里单独排除。
         source_files(&manifest.join("src"), &mut files);
 
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../nous-engine/tests/fixtures/routes.json"
-        )).unwrap();
-        let fixture_paths: Vec<String> = fixture["routes"].as_array().unwrap().iter()
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../nous-engine/tests/fixtures/routes.json"))
+                .unwrap();
+        let fixture_paths: Vec<String> = fixture["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
             .map(|r| crate::capability::normalize_path(r["path"].as_str().unwrap()))
             .collect();
         let client_paths: Vec<String> = super::engine_call_paths()
             .iter()
             .map(|(_, p)| crate::capability::normalize_path(p))
             .collect();
-        let dead_paths: Vec<String> = super::DEAD_PATHS.iter()
+        let dead_paths: Vec<String> = super::DEAD_PATHS
+            .iter()
             .map(|e| crate::capability::normalize_path(e.path))
             .collect();
 
@@ -856,7 +983,9 @@ mod source_literal_audit {
         let self_file = std::fs::canonicalize(manifest.join("src/dead_paths.rs")).unwrap();
         for file in &files {
             // 账本自身躺在 src/ 下，但它是断言用的生成模板，不是调用点。
-            if std::fs::canonicalize(file).unwrap() == self_file { continue; }
+            if std::fs::canonicalize(file).unwrap() == self_file {
+                continue;
+            }
             let text = std::fs::read_to_string(file).expect("源码可读");
             // `#[cfg(test)] mod tests` 里的断言字符串不是调用点，不进账。
             let mut in_test_mod = false;
@@ -865,7 +994,9 @@ mod source_literal_audit {
                 if in_test_mod {
                     brace_depth += line.matches('{').count();
                     brace_depth = brace_depth.saturating_sub(line.matches('}').count());
-                    if brace_depth == 0 { in_test_mod = false; }
+                    if brace_depth == 0 {
+                        in_test_mod = false;
+                    }
                     continue;
                 }
                 if line.contains("#[cfg(test)]") {
@@ -874,7 +1005,9 @@ mod source_literal_audit {
                     continue;
                 }
                 for (col, literal) in literals(line) {
-                    let Some(path) = path_from_literal(&literal) else { continue };
+                    let Some(path) = path_from_literal(&literal) else {
+                        continue;
+                    };
                     let raw = literal.trim();
                     // format! 的 `{}` 归一后成了 `{op}`，但源码里本来不是路径段；
                     // 展开逻辑按 `literal` 原文判断，不让归一结果污染后续匹配。
@@ -892,30 +1025,43 @@ mod source_literal_audit {
                         // （`/v1/repos/{repo}/…`）是四个**仓名**，扩展在那里叫 `extend`。
                         let template = path.clone();
                         if path.starts_with("v1/repos/{repo}") {
-                            ["presets", "skills", "prompts", "extend"].into_iter()
+                            ["presets", "skills", "prompts", "extend"]
+                                .into_iter()
                                 .map(move |repo| template.replace("{repo}", repo))
                                 .collect()
                         } else {
-                            ["skills", "prompts", "extensions"].into_iter()
+                            ["skills", "prompts", "extensions"]
+                                .into_iter()
                                 .map(move |kind| template.replace("{repo}", kind))
                                 .collect()
                         }
                     } else if path.contains("{}")
-                        && !path.strip_prefix(concat!("v1/presets", "/")).is_some_and(|_| true) {
+                        && !path
+                            .strip_prefix(concat!("v1/presets", "/"))
+                            .is_some_and(|_| true)
+                    {
                         // `format!("/v1/{}/publish", kind.repo().key())`：{} 是资源仓。
                         let template = path.clone();
-                        ["skills", "prompts", "extensions"].into_iter()
+                        ["skills", "prompts", "extensions"]
+                            .into_iter()
                             .map(move |kind| template.replace("{}", kind))
                             .collect()
                     } else if path.contains("{op}") && anonymous {
                         // `format!("/v1/{}/publish", kind.repo().key())` 已被归一成 `{op}`。
                         let template = path.clone();
-                        ["skills", "prompts", "extensions"].into_iter()
+                        ["skills", "prompts", "extensions"]
+                            .into_iter()
                             .map(move |kind| template.replace("{op}", kind))
                             .collect()
-                    } else if path.contains("{}") && path.strip_prefix(concat!("v1/presets", "/")).is_some_and(|_| true) {
-                        ["archive", "restore", "purge"].into_iter()
-                            .map(|op| path.replace("{}", op)).collect()
+                    } else if path.contains("{}")
+                        && path
+                            .strip_prefix(concat!("v1/presets", "/"))
+                            .is_some_and(|_| true)
+                    {
+                        ["archive", "restore", "purge"]
+                            .into_iter()
+                            .map(|op| path.replace("{}", op))
+                            .collect()
                     } else {
                         vec![path.clone()]
                     };
@@ -953,13 +1099,22 @@ mod source_literal_audit {
                             || expanded.contains("{{op}}") && ["skills", "prompts", "extensions"].iter()
                                 .any(|kind| dead_paths.iter().any(|p| p == &format!("v1/{kind}/{{op}}")));
                         if !known {
-                            leaked.push(format!("{}:{}:{} {expanded}", file.display(), line_no + 1, col));
+                            leaked.push(format!(
+                                "{}:{}:{} {expanded}",
+                                file.display(),
+                                line_no + 1,
+                                col
+                            ));
                         }
                     }
                 }
             }
         }
         assert!(scanned > 70, "扫描器失灵：只找到 {scanned} 条 v1 字面量");
-        assert!(leaked.is_empty(), "源码里的 v1 路径没进夹具 / DEAD_PATHS / 客户端清单：\n{}", leaked.join("\n"));
+        assert!(
+            leaked.is_empty(),
+            "源码里的 v1 路径没进夹具 / DEAD_PATHS / 客户端清单：\n{}",
+            leaked.join("\n")
+        );
     }
 }
