@@ -1749,9 +1749,9 @@ fn render_main(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                     .border_color(rgb(t().p.line_strong))
                     .text_size(t().fs(12.))
                     .hover(|el| el.bg(rgb(t().p.hover)))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         if let Some(id) = this.boxes.here_id() {
-                            this.box_begin_section(id, cx);
+                            this.box_begin_section(id, None, window, cx);
                         }
                     }))
                     .child("＋ 组"),
