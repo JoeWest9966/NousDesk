@@ -14676,9 +14676,15 @@ impl Render for Desktop {
                             .disabled_reason(crate::capability::Feature::ContextExclusions);
                         let busy_pill = self.context_busy_pill();
                         let stats = self.context_stats();
+                        // 组头小头像在这里算（render 现场 `self` 在手），
+                        // 目录列里不碰实体 —— 那边实体正被渲染租占用着。
+                        let nav_avatar = self
+                            .selected
+                            .and_then(|id| self.avatar_render(id, crate::avatar::Consumer::Nav));
                         crate::nav_ui::nav_column(
                             &self.entries,
                             &groups,
+                            nav_avatar,
                             &self.nav,
                             from,
                             self.bar(Bar::Nav),

@@ -171,6 +171,7 @@ pub fn fold_targets(groups: &[NavDay], current_label: Option<&str>) -> Vec<Strin
 pub fn nav_column(
     entries: &[Entry],
     groups: &[NavDay],
+    nav_avatar: Option<(f32, f32, Arc<RenderImage>)>,
     nav: &SessionNav,
     main_from: usize,
     bar: (bool, bool),
@@ -213,6 +214,7 @@ pub fn nav_column(
                     gi,
                     g,
                     groups,
+                    &nav_avatar,
                     &previews,
                     nav,
                     main_from,
@@ -560,6 +562,7 @@ fn day_group(
     gi: usize,
     g: &NavDay,
     groups: &[NavDay],
+    nav_avatar: &Option<(f32, f32, Arc<RenderImage>)>,
     previews: &HashMap<usize, String>,
     nav: &SessionNav,
     main_from: usize,
@@ -571,44 +574,32 @@ fn day_group(
     let closed = nav.closed.contains(&g.label);
     let label = g.label.clone();
     let count = g.rounds.len();
-    // 组头的小头像：这一天的第一轮的会话头像（18px 宽，取源 36）。
+    // 组头的小头像（18px 宽）：这一天的第一轮「是谁问的」。
     // 只画一次（组头），不是每行都画 —— 一轮是一个「你」，重复 20 次是噪声。
+    // **图是外面传进来的**：目录列在 `Desktop::render` 里被调用，那会儿实体
+    // 已经被渲染租约占着，这里再去 `cx.entity().read(cx)` 读同一个实体会
+    // panic（「cannot read Desktop while it is already being updated」，
+    // 2026-12-10 真机抓到过现行）。成品由调用方在 render 现场（`self` 在手）
+    // 用 `avatar_render(id, Consumer::Nav)` 算好。
     let head_avatar: Option<AnyElement> = g
         .rounds
         .first()
         .map(|_| {
-            let (show, _source) = crate::avatar::NAV;
-            // `cx.entity()` 回的是 Entity<Desktop>：`read(cx)` 一次拿 &Desktop，
-            // 连读三次会在同一条语句里借三次（GPUI 的 read 是租约，重入直接 panic）。
-            let me = cx.entity();
-            let desk = me.read(cx);
-            let sess = desk.selected.unwrap_or(0);
-            let package = desk.chat_avatar_package();
-            let mut cache = desk.avatars.borrow_mut();
-            let image = package.and_then(|package| {
-                let picked = crate::avatar::preview_layers(
-                    &cache,
-                    &package,
-                    &format!("sess-{sess}"),
-                    nous_engine::media::ColorMode::Whole,
-                    &[],
-                )?;
-                crate::avatar::image(&mut cache, &package, &picked, show * 2)
-            });
-            match image {
-                Some(image) => div()
+            let (show, h, image) = nav_avatar.clone()?;
+            Some(
+                div()
                     .flex_none()
-                    .w(t().d(show as f32))
-                    .h(t().d(image.rgba.height() as f32 * show as f32 / (show * 2) as f32))
+                    .w(t().d(show))
+                    .h(t().d(h))
                     .child(
-                        img(ImageSource::Render(crate::avatar::render_image(&image.rgba)))
-                            .w(t().d(show as f32))
-                            .h(t().d(image.rgba.height() as f32 * show as f32 / (show * 2) as f32)),
+                        img(ImageSource::Render(image))
+                            .w(t().d(show))
+                            .h(t().d(h)),
                     )
                     .into_any_element(),
-                None => div().flex_none().w(t().d(show as f32)).into_any_element(),
-            }
-        });
+            )
+        })
+        .flatten();
     div()
         .flex()
         .flex_col()
