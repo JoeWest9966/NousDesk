@@ -952,3 +952,33 @@ fn 仓片抽屉的写面路径有归属() {
         );
     }
 }
+
+/// `unpushed` 单元不参与提交：它的 `paths[]` 是历史提交里的路径，盘上早没了。
+/// 发去 `commit` 就是内核那条 `fatal: pathspec ... did not match any file(s)`（500）。
+#[test]
+fn unpushed_单元不进提交路径() {
+    use crate::resource_write::unit_commit_paths;
+    use nous_engine::resource::RepoPendingUnit;
+
+    let unpushed = RepoPendingUnit {
+        name: "工程/code-review".into(),
+        state: "unpushed".into(),
+        ahead_commits: 2,
+        paths: vec!["工程/code-review/SKILL.md".into()],
+        extra: Default::default(),
+    };
+    assert!(unit_commit_paths(&unpushed).is_empty(), "历史路径不该进提交");
+
+    let untracked = RepoPendingUnit {
+        name: "asd工程234/code-review".into(),
+        state: "untracked".into(),
+        ahead_commits: 0,
+        paths: vec!["asd工程234/code-review/SKILL.md".into()],
+        extra: Default::default(),
+    };
+    assert_eq!(
+        unit_commit_paths(&untracked),
+        vec!["asd工程234/code-review/SKILL.md".to_string()],
+        "未跟踪单元照常进提交"
+    );
+}

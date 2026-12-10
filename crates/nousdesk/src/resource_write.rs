@@ -2942,6 +2942,20 @@ pub(crate) fn default_message(repo: Repo) -> &'static str {
     }
 }
 
+/// 这条单元里**能进提交**的路径。
+///
+/// `unpushed` 单元的 `paths[]` 是**历史提交里**的路径，工作区与 index 早已没有它们
+/// （改名 / 删过）。把它们发去 `POST /v1/repos/{repo}/commit` 就是内核那条
+/// `fatal: pathspec ... did not match any file(s)`（2026-12-10 真机 500）。
+/// 内核现在也会自己过滤一遍（`changed_paths`），这里是第二道 —— 少发一条没意义的路径。
+pub(crate) fn unit_commit_paths(unit: &RepoPendingUnit) -> Vec<String> {
+    if unit.state == "unpushed" {
+        Vec::new()
+    } else {
+        unit.paths.clone()
+    }
+}
+
 /// 这个仓的待发布单元（仓片抽屉的清单）。仓片探针与抽屉读的是同一份缓存。
 pub(crate) fn repo_units(desk: &Desktop, repo: Repo) -> Vec<RepoPendingUnit> {
     let idx = crate::resources::Section::slot_of(repo);
@@ -3104,7 +3118,7 @@ impl Desktop {
             return;
         };
         // 没有路径 = 只有「已提交没推」：没有要提交的，只剩推（同抽屉那条路）。
-        let only_push = unit.paths.is_empty();
+        let only_push = unit_commit_paths(&unit).is_empty();
         let message = self
             .resources
             .publish
@@ -3121,7 +3135,7 @@ impl Desktop {
                 .as_nanos(),
             std::process::id()
         );
-        let paths = unit.paths.clone();
+        let paths = unit_commit_paths(&unit);
         let i = PublishState::idx(repo);
         self.resources.publish.busy[i] = true;
         self.resources.publish.err[i] = None;
@@ -3215,7 +3229,8 @@ impl Desktop {
         }
         let mut paths: Vec<String> = Vec::new();
         for u in &picked {
-            for p in &u.paths {
+            // unpushed 单元没有可提交的路径（见 `unit_commit_paths`）。
+            for p in &unit_commit_paths(u) {
                 if !paths.contains(p) {
                     paths.push(p.clone());
                 }
@@ -3732,7 +3747,7 @@ pub(crate) fn render_publish_drawer(desk: &Desktop, cx: &mut Context<Desktop>) -
     // 勾中的单元里有没有真路径：一条都没有就只剩「推」这件事。
     let has_paths = units
         .iter()
-        .any(|u| st.is_picked(repo, &u.name) && !u.paths.is_empty());
+        .any(|u| st.is_picked(repo, &u.name) && !unit_commit_paths(u).is_empty());
     let msg = st.batch_message.clone();
     let mut foot = div()
         .flex()
