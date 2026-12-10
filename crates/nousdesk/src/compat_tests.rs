@@ -73,9 +73,8 @@ fn 旧引擎真产物_agent_十项全灰理由不空() {
             Gate::Unknown,
             "{feature:?} 在旧引擎上必须灰"
         );
-        let reason = agent_gate_reason(&caps, *feature).unwrap_or_else(|| {
-            panic!("{feature:?} 灰着却没有理由 —— 用户点不动还不知道为什么")
-        });
+        let reason = agent_gate_reason(&caps, *feature)
+            .unwrap_or_else(|| panic!("{feature:?} 灰着却没有理由 —— 用户点不动还不知道为什么"));
         assert!(
             reason.contains("服务端未声明"),
             "{feature:?} 的理由必须是引擎没声明，实际：{reason}"
@@ -103,7 +102,10 @@ fn 旧引擎真产物_页面门表就是引擎声明() {
             Gate::Enabled => enabled.push(*feature),
             Gate::Unknown => grey.push(*feature),
             Gate::Disabled { code, reason } => {
-                panic!("0.1.45 没有关掉的模块，{feature:?} 却是 {code:?}：{}", reason.message)
+                panic!(
+                    "0.1.45 没有关掉的模块，{feature:?} 却是 {code:?}：{}",
+                    reason.message
+                )
             }
         }
     }
@@ -218,12 +220,19 @@ fn 旧引擎真产物_无信封的帧也进得来() {
         "顺序按 id 升序，一条都不许丢"
     );
     let last = history.last().unwrap();
-    assert_eq!(last.text.as_deref(), Some("fixture 第四句"), "增量正文取到了");
+    assert_eq!(
+        last.text.as_deref(),
+        Some("fixture 第四句"),
+        "增量正文取到了"
+    );
     assert_eq!(last.id, serde_json::json!(79));
 
     // 老快照没有 `live` → 空基线：**不许假装在生成**（`run_active` 的真相）。
     assert!(d.state.run.is_none(), "0.1.45 的快照给不了 run");
-    assert!(d.state.idle_snapshot, "没有 live / generation = 此刻没有生成");
+    assert!(
+        d.state.idle_snapshot,
+        "没有 live / generation = 此刻没有生成"
+    );
     assert_eq!(d.state.last_seq, None, "没有信封就没有切点 seq");
     assert_eq!(live.stats().frames, 3, "三条增量算帧，快照是基线");
     assert!(live.take_resync().is_none(), "旧引擎的已知帧不该触发重拉");
@@ -238,7 +247,11 @@ fn 旧引擎真产物_重放同一份快照不重复上屏() {
     live.bind_session(31);
     live.ingest_frame(&frames[0]);
     let first = live.drain().expect("首帧快照").history.expect("快照带历史");
-    assert_eq!(first.len(), 4, "0.1.45 的快照带 4 条 entry（新的在前 → 交出去旧的在前）");
+    assert_eq!(
+        first.len(),
+        4,
+        "0.1.45 的快照带 4 条 entry（新的在前 → 交出去旧的在前）"
+    );
 
     live.ingest_frame(&frames[0]);
     let again = live

@@ -22,7 +22,9 @@
 //! 读 + 建 + 改名 + 删 + 写段 + 删段都有；拖拽搬家、撤销栈还没做（引擎侧 `PATCH parent`
 //! 已经在，界面先给菜单里的「搬到…」下一步）。
 
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::StatefulInteractiveElement as _;
 use gpui_kit::*;
 use nous_engine::EngineError;
@@ -108,9 +110,7 @@ impl BoxState {
             rename_input: cx.new(|cx| InputState::new(window, cx)),
             sec_name: cx.new(|cx| InputState::new(window, cx).placeholder("段名（盒子内唯一）")),
             sec_kind: cx.new(|cx| InputState::new(window, cx).placeholder("note / rule / list …")),
-            sec_body: cx.new(|cx| {
-                gpui_kit::component::input::TextareaState::new(window, cx).auto_grow(3, 12)
-            }),
+            sec_body: cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 12)),
         }
     }
 
@@ -430,6 +430,7 @@ impl Desktop {
 // ── 渲染 ──────────────────────────────────────────────────────
 
 pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let busy = desk.boxes.busy; // 先拷贝：下面 `st` 借住 desk，再借 desk 判忙会冲突
     let st = &desk.boxes;
     let mut root = div()
         .flex()
@@ -575,12 +576,12 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                     .text_size(t().fs(12.))
                     .flex()
                     .items_center()
-                    .when(!st.busy, |el| {
+                    .when(!busy, |el| {
                         el.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.box_create(window, cx)
                         }))
                     })
-                    .when(st.busy, |el| el.opacity(0.5))
+                    .when(busy, |el| el.opacity(0.5))
                     .child("＋"),
             ),
     );
@@ -954,7 +955,7 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         editor = editor
             .child(Input::new(&st.sec_name).small())
             .child(Input::new(&st.sec_kind).small())
-            .child(gpui_kit::component::input::Textarea::new(&st.sec_body))
+            .child(Textarea::new(&st.sec_body))
             .child(
                 div()
                     .flex()
@@ -985,12 +986,12 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                             .text_size(t().fs(12.))
                             .bg(rgb(t().p.accent))
                             .text_color(rgb(t().p.on_accent))
-                            .when(!st.busy, |el| {
+                            .when(!busy, |el| {
                                 el.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.box_section_save(cx)
                                 }))
                             })
-                            .when(st.busy, |el| el.opacity(0.5))
+                            .when(busy, |el| el.opacity(0.5))
                             .child("保存"),
                     ),
             );

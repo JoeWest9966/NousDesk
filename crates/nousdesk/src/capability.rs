@@ -219,9 +219,16 @@ impl Feature {
     /// **与 [`Feature::ALL`] 分开**：`ALL` 是页面级（模块门），这是能力级（`agent` 块）。
     /// 新增一项时必须同时进这里 —— 否则 `agent_gate` 的 match 会先红（穷尽性检查）。
     pub const AGENT: &'static [Feature] = &[
-        Self::Signals, Self::Approvals, Self::Steer, Self::FollowUp,
-        Self::Reset, Self::Handoff, Self::Compaction, Self::NestedTools,
-        Self::BackgroundTasks, Self::ContextExclusions,
+        Self::Signals,
+        Self::Approvals,
+        Self::Steer,
+        Self::FollowUp,
+        Self::Reset,
+        Self::Handoff,
+        Self::Compaction,
+        Self::NestedTools,
+        Self::BackgroundTasks,
+        Self::ContextExclusions,
     ];
 
     /// 这一项是不是 agent 面（`agent.features` 声明的那十项）。
@@ -230,9 +237,18 @@ impl Feature {
     }
 
     pub const ALL: &'static [Feature] = &[
-        Self::Sessions, Self::Presets, Self::Archive,
-        Self::Combos, Self::Triggers, Self::Skills, Self::Prompts,
-        Self::Selection, Self::Device, Self::Stats, Self::Ext, Self::Elements,
+        Self::Sessions,
+        Self::Presets,
+        Self::Archive,
+        Self::Combos,
+        Self::Triggers,
+        Self::Skills,
+        Self::Prompts,
+        Self::Selection,
+        Self::Device,
+        Self::Stats,
+        Self::Ext,
+        Self::Elements,
         Self::Workspace,
     ];
 }
@@ -241,7 +257,10 @@ impl Feature {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Gate<'a> {
     Enabled,
-    Disabled { code: ReasonCode, reason: &'a Reason },
+    Disabled {
+        code: ReasonCode,
+        reason: &'a Reason,
+    },
     Unknown,
 }
 
@@ -295,11 +314,7 @@ pub fn vendor_label(vendor: Option<&str>) -> &str {
 /// 是引擎自报的运行时状态，客户端不另算、不加开关、不轮询；UI 只把它当作
 /// `状态` 后面的那个值贴上去。
 pub fn module_state_label(enabled: bool) -> &'static str {
-    if enabled {
-        "启用"
-    } else {
-        "未启用"
-    }
+    if enabled { "启用" } else { "未启用" }
 }
 
 /// 模块名比对用的一把尺：只留字母数字、降小写。`Nous_Device` / `nous_device` /
@@ -354,7 +369,10 @@ pub fn module_feature(name: &str) -> Option<Feature> {
     if let Some(feature) = REGISTERED.iter().copied().find(|f| full_matches(name, *f)) {
         return Some(feature);
     }
-    let mut hits = REGISTERED.iter().copied().filter(|f| tail_matches(name, *f));
+    let mut hits = REGISTERED
+        .iter()
+        .copied()
+        .filter(|f| tail_matches(name, *f));
     let first = hits.next()?;
     hits.next().is_none().then_some(first)
 }
@@ -490,10 +508,7 @@ pub fn agent_gate_reason(caps: &Capabilities, feature: Feature) -> Option<String
     match agent_gate(caps, feature) {
         Gate::Enabled => None,
         Gate::Disabled { code, reason } => Some(disabled_text(code, &reason.message)),
-        Gate::Unknown => Some(disabled_text(
-            ReasonCode::Unknown,
-            "服务端未声明这个功能",
-        )),
+        Gate::Unknown => Some(disabled_text(ReasonCode::Unknown, "服务端未声明这个功能")),
     }
 }
 
@@ -567,7 +582,8 @@ pub fn compaction_configure_enabled(caps: &Capabilities) -> bool {
     if !matches!(gate(caps, Feature::Sessions), Gate::Enabled) {
         return false;
     }
-    caps.agent().is_some_and(|agent| agent.compaction().configure)
+    caps.agent()
+        .is_some_and(|agent| agent.compaction().configure)
 }
 
 /// Desk-A7（#86）：自动压缩（阈值 / 后台 / 溢出三触发器）单独判 `compaction.auto`。
@@ -714,10 +730,7 @@ pub fn feature_for_path(method: &str, path: &str) -> Option<Feature> {
 /// Desk#14：把运行时 `GET /v1/_routes` 的回包与客户端活路径表比一比。
 /// 返回 `(引擎条数, 漂移说明)`；回包为空 = 探针没抓到，不算「引擎零路由」，
 /// 不阻塞 UI。死路径账本里的路径不要求引擎一定有（它们本来就是灰/等票）。
-pub fn route_drift(
-    client_paths: &[&str],
-    engine_routes: &[(&str, &str)],
-) -> (usize, Vec<String>) {
+pub fn route_drift(client_paths: &[&str], engine_routes: &[(&str, &str)]) -> (usize, Vec<String>) {
     if engine_routes.is_empty() {
         return (0, Vec::new());
     }
@@ -777,10 +790,9 @@ impl crate::app::Desktop {
         match self.feature_gate(feature) {
             Some(Gate::Enabled) => None,
             Some(Gate::Disabled { code, reason }) => Some(disabled_text(code, &reason.message)),
-            Some(Gate::Unknown) | None => Some(disabled_text(
-                ReasonCode::Unknown,
-                "服务端未声明这个功能",
-            )),
+            Some(Gate::Unknown) | None => {
+                Some(disabled_text(ReasonCode::Unknown, "服务端未声明这个功能"))
+            }
         }
     }
 
@@ -946,7 +958,9 @@ pub fn endpoint_declared(caps: &Capabilities, method: &str, path: &str) -> bool 
         m.endpoints.iter().any(|e| {
             let mut parts = e.split_whitespace();
             parts.next() == Some(method)
-                && parts.next().is_some_and(|declared| same_route(&normalize_path(declared), &wanted))
+                && parts
+                    .next()
+                    .is_some_and(|declared| same_route(&normalize_path(declared), &wanted))
         })
     })
 }
@@ -994,10 +1008,7 @@ pub(crate) fn extension_protocol_of_item(item: &ExtItem) -> Option<u32> {
 /// - `Some(false)`：内核只支持 4、这条是 3 —— **需重编**，不能假装 hooks 可用。
 /// - `None`：有一边没声明（内核没报 `agent.extensions.protocol`，或这条清单没写
 ///   `protocol`）—— 不猜。
-pub fn extension_protocol_compatible(
-    caps: &Capabilities,
-    item: &ExtItem,
-) -> Option<bool> {
+pub fn extension_protocol_compatible(caps: &Capabilities, item: &ExtItem) -> Option<bool> {
     match (extension_protocol(caps), extension_protocol_of_item(item)) {
         // PROTOCOL 4 是**不兼容升级**（#145：已装扩展需重编）—— 内核只支持自己那一版，
         // 不向下兼容。相等才算同代；内核 4 + 条目 3 = 需重编。
@@ -1026,7 +1037,10 @@ pub fn extension_rebuild_reason(caps: &Capabilities, item: &ExtItem) -> Option<S
 ///
 /// `#[expect(dead_code)]`：声明面照收（诊断 / wire.md 口径），消费口在探针与
 /// 装 / 装卸的诊断日志；Desk-A9 不拿它做判定（重探不依赖声明）。
-#[cfg_attr(not(test), expect(dead_code, reason = "声明面照收：消费口在诊断日志，A9 不据它判定"))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "声明面照收：消费口在诊断日志，A9 不据它判定")
+)]
 pub fn extension_registry_refresh(caps: &Capabilities) -> Option<String> {
     caps.agent()?.registry_refresh()
 }
@@ -1034,12 +1048,18 @@ pub fn extension_registry_refresh(caps: &Capabilities) -> Option<String> {
 /// `agent.extensions.reload` / `probe` 声明了没有（装 / 卸后要不要喊 reload、
 /// 探针端点在不在 —— 声明是**加法键**，缺省即否）。同
 /// [`extension_registry_refresh`]：声明面照收，不拿缺省当判定。
-#[cfg_attr(not(test), expect(dead_code, reason = "声明面照收：消费口在诊断日志，A9 不据它判定"))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "声明面照收：消费口在诊断日志，A9 不据它判定")
+)]
 pub fn extensions_reload_declared(caps: &Capabilities) -> bool {
     caps.agent().is_some_and(|agent| agent.extensions_reload())
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "声明面照收：消费口在诊断日志，A9 不据它判定"))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "声明面照收：消费口在诊断日志，A9 不据它判定")
+)]
 pub fn extensions_probe_declared(caps: &Capabilities) -> bool {
     caps.agent().is_some_and(|agent| agent.extensions_probe())
 }
@@ -1085,7 +1105,11 @@ mod tests {
         assert_eq!(plugin_title("data-manager"), "data-manager");
         assert_eq!(plugin_title("element-models"), "element-models");
         assert_eq!(plugin_title("brand-new-plugin"), "brand-new-plugin");
-        assert_ne!(plugin_title("data-manager"), Feature::Stats.label(), "插件标题不能是中文别名");
+        assert_ne!(
+            plugin_title("data-manager"),
+            Feature::Stats.label(),
+            "插件标题不能是中文别名"
+        );
     }
 
     /// 规则 12 之后引擎报全名（`Nous_Device`），Desk 登记的是短名（`device`）：
@@ -1103,7 +1127,10 @@ mod tests {
         // 技能模块改名 `skills` → `Skill`：新全名与旧名都要认（旧名走别名，不是 flatten 的复数归一）。
         assert!(module_matches("Skill", Feature::Skills));
         assert!(module_matches("Nous_Skill", Feature::Skills));
-        assert!(module_matches("skills", Feature::Skills), "改名窗口期：老内核报 skills 也不许灰掉");
+        assert!(
+            module_matches("skills", Feature::Skills),
+            "改名窗口期：老内核报 skills 也不许灰掉"
+        );
         // flatten 只降小写、滤标点，不做词干/复数归一：别名表之外的形变一律不认。
         assert!(!module_matches("skillz", Feature::Skills));
         // 但**包名形态**（`nous-device`）不是模块名，不认 —— 引擎报的是 `Nous_Device`，
@@ -1127,14 +1154,7 @@ mod tests {
         // 内核 #99 之后多两档：`Settings`（About 面板）与 `Template`（预设 / 组合域）；
         // `AboutME` 供应商已删除，但老引擎还报，胶囊照样原样显示。
         for vendor in [
-            "Pi",
-            "Library",
-            "Trigger",
-            "Nous",
-            "Element",
-            "Data",
-            "Settings",
-            "Template",
+            "Pi", "Library", "Trigger", "Nous", "Element", "Data", "Settings", "Template",
             "AboutME",
         ] {
             assert_eq!(vendor_label(Some(vendor)), vendor);
@@ -1238,7 +1258,11 @@ mod tests {
         // 同 vendor 的两个库（#97 起带连字符）不是「扩展」这一页：它们不声明任何
         // `/v1/extensions*` 端点，没有 Desk 入口 → 未登记（`Index` 按依赖层列出）。
         for lib in ["Extend-Probe", "Extend-SDK", "ext-probe", "ext-sdk"] {
-            assert_eq!(module_feature(lib), None, "{lib} 是库，不该映射到任何 Feature");
+            assert_eq!(
+                module_feature(lib),
+                None,
+                "{lib} 是库，不该映射到任何 Feature"
+            );
             assert!(!module_matches(lib, Feature::Ext));
         }
     }
@@ -1276,7 +1300,11 @@ mod tests {
             ("Models", None),
             ("AboutME_ModuleRelationshipNetwork", None),
         ] {
-            assert_eq!(module_feature(name), expected, "内核 #97 的 `{name}` 映射变了");
+            assert_eq!(
+                module_feature(name),
+                expected,
+                "内核 #97 的 `{name}` 映射变了"
+            );
         }
 
         // 16 个库（#97 改名后的新名）→ None。它们只提供 crate，不声明端点、
@@ -1299,7 +1327,11 @@ mod tests {
             "Extend-Probe",
             "Extend-SDK",
         ] {
-            assert_eq!(module_feature(lib), None, "库 `{lib}` 没有 Desk 入口，不该被认成功能面");
+            assert_eq!(
+                module_feature(lib),
+                None,
+                "库 `{lib}` 没有 Desk 入口，不该被认成功能面"
+            );
         }
     }
 
@@ -1334,7 +1366,11 @@ mod tests {
             ("Element_Core", Some(Feature::Elements)),
             ("env", None),
         ] {
-            assert_eq!(module_feature(name), expected, "内核 #99 的 `{name}` 映射变了");
+            assert_eq!(
+                module_feature(name),
+                expected,
+                "内核 #99 的 `{name}` 映射变了"
+            );
         }
 
         // 改名窗口期：引擎先升级 / 客户端先升级都不许把入口灰掉 —— 七个老名字照旧认。
@@ -1347,7 +1383,11 @@ mod tests {
             ("Nous_Prompts", Some(Feature::Prompts)),
             ("AboutME_ModuleRelationshipNetwork", None),
         ] {
-            assert_eq!(module_feature(old), expected, "老引擎的 `{old}` 不该因为 #99 改名而变");
+            assert_eq!(
+                module_feature(old),
+                expected,
+                "老引擎的 `{old}` 不该因为 #99 改名而变"
+            );
         }
     }
 
@@ -1404,18 +1444,30 @@ mod tests {
             "runtime": { "provider": { "kind": "real" } }
         }))
         .unwrap();
-        assert_eq!(module_of(&caps, Feature::Triggers).map(|m| m.name.as_str()), Some("Trigger_Core"));
-        assert_eq!(module_of(&caps, Feature::Elements).map(|m| m.name.as_str()), Some("Element_Core"));
+        assert_eq!(
+            module_of(&caps, Feature::Triggers).map(|m| m.name.as_str()),
+            Some("Trigger_Core")
+        );
+        assert_eq!(
+            module_of(&caps, Feature::Elements).map(|m| m.name.as_str()),
+            Some("Element_Core")
+        );
         assert_eq!(gate(&caps, Feature::Triggers), Gate::Enabled);
         match gate(&caps, Feature::Elements) {
             Gate::Disabled { code, reason } => {
                 assert_eq!(code, ReasonCode::DisabledByManifest);
-                assert!(reason.message.contains("元素库"), "理由要取自己的：{reason:?}");
+                assert!(
+                    reason.message.contains("元素库"),
+                    "理由要取自己的：{reason:?}"
+                );
             }
             other => panic!("元素库该走自己的 disabled，不该偷触发器的：{other:?}"),
         }
         // 端点声明同理：元素库端点能认，触发器端点不跟着亮。
-        assert!(!endpoint_enabled(&caps, "GET", "/v1/elements"), "元素库模块关着就是关着");
+        assert!(
+            !endpoint_enabled(&caps, "GET", "/v1/elements"),
+            "元素库模块关着就是关着"
+        );
         assert!(endpoint_enabled(&caps, "GET", "/v1/triggers"));
         assert!(!endpoint_enabled(&caps, "GET", "/v1/elements/push"));
     }
@@ -1445,7 +1497,11 @@ mod tests {
         .unwrap();
 
         // 1. rail 那颗图标：`feature_enabled` = 点得动。
-        assert_eq!(gate(&caps, Feature::Elements), Gate::Enabled, "元素库入口不许再灰着");
+        assert_eq!(
+            gate(&caps, Feature::Elements),
+            Gate::Enabled,
+            "元素库入口不许再灰着"
+        );
         assert_eq!(gate_for_path(&caps, "GET", "v1/elements"), Gate::Enabled);
         // 2. 写面：锁 / 保存 / 补推 都得在 `endpoints` 里被认出来（否则按钮灰、理由乱）。
         for (method, path) in [
@@ -1457,7 +1513,11 @@ mod tests {
             ("POST", "v1/elements/{kind}/{id}/lock"),
             ("POST", "v1/elements/push"),
         ] {
-            assert_eq!(feature_for_path(method, path), Some(Feature::Elements), "{method} {path} 归属跑偏");
+            assert_eq!(
+                feature_for_path(method, path),
+                Some(Feature::Elements),
+                "{method} {path} 归属跑偏"
+            );
         }
         for (method, path) in [
             ("GET", "v1/elements"),
@@ -1481,9 +1541,17 @@ mod tests {
     #[test]
     fn registered_feature_names_cover_all_desktop_modules() {
         let names: Vec<_> = REGISTERED.iter().map(|f| f.module_name()).collect();
-        assert_eq!(REGISTERED.len(), Feature::ALL.len(), "REGISTERED 少登记了一个 Feature");
+        assert_eq!(
+            REGISTERED.len(),
+            Feature::ALL.len(),
+            "REGISTERED 少登记了一个 Feature"
+        );
         assert_eq!(names.len(), 12);
-        assert_eq!(names.iter().filter(|n| **n == "env").count(), 0, "env 没有 Desk 入口");
+        assert_eq!(
+            names.iter().filter(|n| **n == "env").count(),
+            0,
+            "env 没有 Desk 入口"
+        );
         // 当前的引擎全名（`docs/plugins.md` 规则 12）：改名的功能面要么登记全名，
         // 要么把旧名放进 `module_aliases()`；两边都没有，入口就是灰的。
         for (name, feature) in [
@@ -1500,16 +1568,29 @@ mod tests {
             ("Presets", Feature::Presets),
             ("Combos", Feature::Combos),
         ] {
-            assert_eq!(module_feature(name), Some(feature), "{name} 没登记到 {feature:?}");
+            assert_eq!(
+                module_feature(name),
+                Some(feature),
+                "{name} 没登记到 {feature:?}"
+            );
         }
     }
 
     /// #18：端点清单只做字符串拆分，不猜语义。多空格 / 路径带空格都归一。
     #[test]
     fn split_endpoint_separates_method_and_path() {
-        assert_eq!(split_endpoint("GET /v1/sessions"), Some(("GET", "/v1/sessions")));
-        assert_eq!(split_endpoint("POST   /v1/sessions"), Some(("POST", "/v1/sessions")));
-        assert_eq!(split_endpoint("PUT /v1/default"), Some(("PUT", "/v1/default")));
+        assert_eq!(
+            split_endpoint("GET /v1/sessions"),
+            Some(("GET", "/v1/sessions"))
+        );
+        assert_eq!(
+            split_endpoint("POST   /v1/sessions"),
+            Some(("POST", "/v1/sessions"))
+        );
+        assert_eq!(
+            split_endpoint("PUT /v1/default"),
+            Some(("PUT", "/v1/default"))
+        );
         assert_eq!(split_endpoint("GET/v1/sessions"), None);
         assert_eq!(split_endpoint("/v1/sessions"), None);
         assert_eq!(split_endpoint(""), None);
@@ -1519,7 +1600,9 @@ mod tests {
     #[test]
     fn presets_prefix_guards_do_not_pollute_contract_scan() {
         for file in ["capability.rs", "dead_paths.rs"] {
-            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(file);
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("src")
+                .join(file);
             let src = std::fs::read_to_string(&path).unwrap();
             for line in src.lines() {
                 let raw = ["v1/", "presets"].concat();
@@ -1550,7 +1633,10 @@ mod tests {
             "拼好的具体路径也得归触发器（日志 / 错误回放里是这个形）"
         );
         // 预设面没有被顺手带走。
-        assert_eq!(feature_for_path("GET", "/v1/presets/Ultimate-Template"), Some(Feature::Presets));
+        assert_eq!(
+            feature_for_path("GET", "/v1/presets/Ultimate-Template"),
+            Some(Feature::Presets)
+        );
     }
 
     /// 路径归触发器，但**模块门**仍各算各的：这与 `feature_enabled` 改成按模块判是同一条。
@@ -1570,7 +1656,11 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(gate(&enabled, Feature::Triggers), Gate::Enabled);
-        assert_eq!(gate(&enabled, Feature::Combos), Gate::Unknown, "模块没声明 → Unknown，不降级猜");
+        assert_eq!(
+            gate(&enabled, Feature::Combos),
+            Gate::Unknown,
+            "模块没声明 → Unknown，不降级猜"
+        );
         assert_eq!(
             gate_for_path(&enabled, "GET", "/v1/combos/{section}"),
             Gate::Enabled,
@@ -1585,11 +1675,27 @@ mod tests {
     /// （私库名是 `extend`，不是 `extensions`）。仓名不认识仍然 None。
     #[test]
     fn repo_paths_map_to_the_owning_feature() {
-        assert_eq!(feature_for_path("POST", "/v1/repos/presets/commit"), Some(Feature::Presets));
-        assert_eq!(feature_for_path("POST", "/v1/repos/skills/archive"), Some(Feature::Skills));
-        assert_eq!(feature_for_path("POST", "/v1/repos/prompts/archive"), Some(Feature::Prompts));
-        assert_eq!(feature_for_path("GET", "/v1/repos/extend/archive"), Some(Feature::Ext));
-        assert_eq!(feature_for_path("GET", "/v1/repos/extensions/archive"), None, "extensions 不是仓名");
+        assert_eq!(
+            feature_for_path("POST", "/v1/repos/presets/commit"),
+            Some(Feature::Presets)
+        );
+        assert_eq!(
+            feature_for_path("POST", "/v1/repos/skills/archive"),
+            Some(Feature::Skills)
+        );
+        assert_eq!(
+            feature_for_path("POST", "/v1/repos/prompts/archive"),
+            Some(Feature::Prompts)
+        );
+        assert_eq!(
+            feature_for_path("GET", "/v1/repos/extend/archive"),
+            Some(Feature::Ext)
+        );
+        assert_eq!(
+            feature_for_path("GET", "/v1/repos/extensions/archive"),
+            None,
+            "extensions 不是仓名"
+        );
         assert_eq!(feature_for_path("GET", "/v1/repos/nope/archive"), None);
     }
 
@@ -1617,8 +1723,14 @@ mod tests {
             "runtime": { "provider": { "kind": "faux" } }
         })).unwrap();
         assert!(endpoint_enabled(&caps, "GET", "/v1/repos/extend/archive"));
-        assert!(!endpoint_enabled(&caps, "POST", "/v1/repos/extend/archive"), "方法也要对上");
-        assert!(!endpoint_enabled(&caps, "GET", "/v1/repos/extend/variants"), "歧义的段不接受");
+        assert!(
+            !endpoint_enabled(&caps, "POST", "/v1/repos/extend/archive"),
+            "方法也要对上"
+        );
+        assert!(
+            !endpoint_enabled(&caps, "GET", "/v1/repos/extend/variants"),
+            "歧义的段不接受"
+        );
     }
 
     #[test]
@@ -1627,9 +1739,22 @@ mod tests {
         assert_eq!(Feature::Stats.probe_path(), ("GET", "v1/stats/usage"));
         assert!(feature_for_path("GET", "/v1/stats/usage").is_some_and(|f| f == Feature::Stats));
         assert_eq!(gate(&c, Feature::Sessions), Gate::Enabled);
-        assert!(matches!(gate(&c, Feature::Presets), Gate::Disabled { code: ReasonCode::NotImplemented, .. }));
-        assert_eq!(gate(&c, Feature::Skills), Gate::Unknown, "清单没有 = 不可用");
-        assert_eq!(gate_for_path(&c, "GET", "/v1/presets/model"), gate(&c, Feature::Presets));
+        assert!(matches!(
+            gate(&c, Feature::Presets),
+            Gate::Disabled {
+                code: ReasonCode::NotImplemented,
+                ..
+            }
+        ));
+        assert_eq!(
+            gate(&c, Feature::Skills),
+            Gate::Unknown,
+            "清单没有 = 不可用"
+        );
+        assert_eq!(
+            gate_for_path(&c, "GET", "/v1/presets/model"),
+            gate(&c, Feature::Presets)
+        );
         assert_eq!(gate_for_path(&c, "GET", "/v1/no-such-path"), Gate::Unknown);
     }
 
@@ -1646,7 +1771,10 @@ mod tests {
             (C::Unknown, "服务端未声明这个功能"),
         ] {
             let shown = disabled_text(code, msg);
-            assert!(shown.contains(msg), "{code:?} 的灰理由丢了服务端原文：{shown}");
+            assert!(
+                shown.contains(msg),
+                "{code:?} 的灰理由丢了服务端原文：{shown}"
+            );
         }
     }
 
@@ -1664,8 +1792,12 @@ mod tests {
             "modules": [{ "name": "device", "enabled": false,
                 "reason": { "code": "not_implemented", "message": "模型编目还没接" } }],
             "runtime": { "provider": { "kind": "real" } }
-        })).unwrap();
-        assert_eq!(gate_for_path(&c2, "PUT", "/v1/default"), gate(&c2, Feature::Device));
+        }))
+        .unwrap();
+        assert_eq!(
+            gate_for_path(&c2, "PUT", "/v1/default"),
+            gate(&c2, Feature::Device)
+        );
         let shown = match gate_for_path(&c2, "PUT", "/v1/default") {
             Gate::Disabled { code, reason } => disabled_text(code, &reason.message),
             other => panic!("应该灰掉：{other:?}"),
@@ -1689,7 +1821,8 @@ mod tests {
                   "reason": { "code": "needs_credentials", "message": "先配机器凭证" } },
             ],
             "runtime": { "provider": { "kind": "faux" } }
-        })).unwrap();
+        }))
+        .unwrap();
         for (path, msg) in [
             ("v1/archive", "archive 模块尚未落地"),
             ("v1/archive/{id}/restore", "archive 模块尚未落地"),
@@ -1721,25 +1854,34 @@ mod tests {
                   "endpoints": ["GET /v1/triggers", "POST /v1/triggers/{code}/fire"] },
             ],
             "runtime": { "provider": { "kind": "faux" } }
-        })).unwrap();
+        }))
+        .unwrap();
         let paths = [
-            ("POST", "/v1/skills/create"), ("PUT", "/v1/skills/file"),
-            ("GET", "/v1/skills/files"), ("GET", "/v1/skills/file"),
+            ("POST", "/v1/skills/create"),
+            ("PUT", "/v1/skills/file"),
+            ("GET", "/v1/skills/files"),
+            ("GET", "/v1/skills/file"),
             ("POST", "/v1/skills/publish"),
-            ("POST", "/v1/prompts/create"), ("PUT", "/v1/prompts/file"),
-            ("GET", "/v1/prompts/files"), ("GET", "/v1/prompts/file"),
+            ("POST", "/v1/prompts/create"),
+            ("PUT", "/v1/prompts/file"),
+            ("GET", "/v1/prompts/files"),
+            ("GET", "/v1/prompts/file"),
             ("POST", "/v1/prompts/publish"),
-            ("POST", "/v1/extensions/create"), ("PUT", "/v1/extensions/file"),
-            ("GET", "/v1/extensions/files"), ("GET", "/v1/extensions/file"),
+            ("POST", "/v1/extensions/create"),
+            ("PUT", "/v1/extensions/file"),
+            ("GET", "/v1/extensions/files"),
+            ("GET", "/v1/extensions/file"),
             ("POST", "/v1/extensions/publish"),
         ];
         for (method, path) in paths {
             let reason = endpoint_disabled_reason(&caps, method, path)
                 .unwrap_or_else(|| panic!("{method} {path} 等票期间没有灰理由"));
-            assert!(!reason.contains("写操作已下线"), "自编理由混进灰通道：{reason}");
             assert!(
-                reason.contains("扩展运行时已冻结")
-                    || reason.contains("服务端没有声明这个端点"),
+                !reason.contains("写操作已下线"),
+                "自编理由混进灰通道：{reason}"
+            );
+            assert!(
+                reason.contains("扩展运行时已冻结") || reason.contains("服务端没有声明这个端点"),
                 "灰理由没来自 capabilities：{reason}"
             );
         }
@@ -1755,8 +1897,12 @@ mod tests {
             "modules": [{ "name": "device", "enabled": true,
                 "endpoints": ["GET /v1/models", "GET /v1/device"] }],
             "runtime": { "provider": { "kind": "real" } }
-        })).unwrap();
-        assert!(!endpoint_enabled(&old, "PUT", "/v1/default"), "老引擎没声明这条写端点");
+        }))
+        .unwrap();
+        assert!(
+            !endpoint_enabled(&old, "PUT", "/v1/default"),
+            "老引擎没声明这条写端点"
+        );
 
         let new: Capabilities = serde_json::from_value(serde_json::json!({
             "contract": 2,
@@ -1764,14 +1910,21 @@ mod tests {
             "modules": [{ "name": "device", "enabled": true,
                 "endpoints": ["GET /v1/models", "PUT /v1/default"] }],
             "runtime": { "provider": { "kind": "real" } }
-        })).unwrap();
+        }))
+        .unwrap();
         assert!(endpoint_enabled(&new, "PUT", "/v1/default"));
     }
 
     #[test]
     fn disabled_text_keeps_message_and_adds_code_hint() {
-        assert_eq!(disabled_text(ReasonCode::NotImplemented, "服务端没做"), "服务端没做（服务端未提供）");
-        assert_eq!(disabled_text(ReasonCode::DisabledByManifest, "随便"), "随便（发行版未启用）");
+        assert_eq!(
+            disabled_text(ReasonCode::NotImplemented, "服务端没做"),
+            "服务端没做（服务端未提供）"
+        );
+        assert_eq!(
+            disabled_text(ReasonCode::DisabledByManifest, "随便"),
+            "随便（发行版未启用）"
+        );
         assert_eq!(disabled_text(ReasonCode::Frozen, "随便"), "随便（已冻结）");
         assert!(disabled_text(ReasonCode::NeedsCredentials, "要 token").contains("设置"));
     }
@@ -1780,30 +1933,61 @@ mod tests {
     fn demo_badge_only_for_faux() {
         let mut c = caps();
         let real = nous_engine::types::Device {
-            self_: None, origin: None, node: None, started_at: None, model: None,
-            faux: None, data: None, catalog: None, available: vec![],
+            self_: None,
+            origin: None,
+            node: None,
+            started_at: None,
+            model: None,
+            faux: None,
+            data: None,
+            catalog: None,
+            available: vec![],
             extra: Default::default(),
         };
         assert!(!is_demo_mode(Some(&c), None), "real / 缺省不挂角标");
-        assert!(!is_demo_mode(Some(&c), Some(&real)), "device 没说 faux 就不挂");
+        assert!(
+            !is_demo_mode(Some(&c), Some(&real)),
+            "device 没说 faux 就不挂"
+        );
 
         c.runtime.provider.kind = "faux".into();
-        assert!(is_demo_mode(Some(&c), None), "caps 说 faux，没有 device 时兜底");
+        assert!(
+            is_demo_mode(Some(&c), None),
+            "caps 说 faux，没有 device 时兜底"
+        );
 
         // 两个真相源冲突：device 优先（#15 判据 3）。
-        let real_device = nous_engine::types::Device { faux: Some(false), ..real.clone() };
-        assert!(!is_demo_mode(Some(&c), Some(&real_device)), "device.faux=false 压过 caps");
-        let demo_device = nous_engine::types::Device { faux: Some(true), ..real };
-        assert!(is_demo_mode(Some(&caps()), Some(&demo_device)), "device.faux=true 压过 caps real");
+        let real_device = nous_engine::types::Device {
+            faux: Some(false),
+            ..real.clone()
+        };
+        assert!(
+            !is_demo_mode(Some(&c), Some(&real_device)),
+            "device.faux=false 压过 caps"
+        );
+        let demo_device = nous_engine::types::Device {
+            faux: Some(true),
+            ..real
+        };
+        assert!(
+            is_demo_mode(Some(&caps()), Some(&demo_device)),
+            "device.faux=true 压过 caps real"
+        );
     }
 
     #[test]
     fn contract_major_mismatch_is_not_guessed() {
         let c = caps();
         // `#79`：客户端认的合同主版本是 2（`#156` 的 agent 块 + 快照九件）。
-        assert_eq!(CLIENT_CONTRACT, 2, "客户端合同版本只在 `CLIENT_CONTRACT` 一处");
+        assert_eq!(
+            CLIENT_CONTRACT, 2,
+            "客户端合同版本只在 `CLIENT_CONTRACT` 一处"
+        );
         assert!(!contract_mismatch(&c, 2));
-        assert!(contract_mismatch(&c, 1), "旧引擎报 1 必须出横幅，不猜、不降级");
+        assert!(
+            contract_mismatch(&c, 1),
+            "旧引擎报 1 必须出横幅，不猜、不降级"
+        );
         assert!(contract_mismatch(&c, 3));
     }
 
@@ -1890,7 +2074,10 @@ mod tests {
     #[test]
     fn route_drift_understands_path_parameters() {
         let (count, drift) = route_drift(
-            &["POST /v1/repos/extend/archive", "GET /v1/repos/extend/variants"],
+            &[
+                "POST /v1/repos/extend/archive",
+                "GET /v1/repos/extend/variants",
+            ],
             &[
                 ("POST", "/v1/repos/:repo/archive"),
                 ("GET", "/v1/repos/:repo/variants"),
@@ -1984,40 +2171,72 @@ mod tests {
     #[test]
     fn all_41_client_paths_are_mapped_to_a_feature() {
         const PATHS: &[(&str, &str)] = &[
-            ("GET", "/v1/device"), ("GET", "/v1/models"), ("PUT", "/v1/default"), ("GET", "/v1/skills"),
-            ("GET", "/v1/prompts"), ("GET", "/v1/extensions"), ("GET", "/v1/machines"),
-            ("GET", "/v1/fs/dirs"), ("GET", "/v1/sessions"),
-            ("GET", "/v1/sessions/:id/entries"), ("GET", "/v1/unread"),
-            ("POST", "/v1/read/:id"), ("POST", "/v1/sessions/:id/fork"),
-            ("POST", "/v1/sessions/:id/messages"), ("POST", "/v1/sessions/:id/abort"),
-            ("POST", "/v1/sessions/:id/rename"), ("POST", "/v1/sessions/:id/archive"),
-            ("GET", "/v1/archive"), ("POST", "/v1/archive/:id/restore"),
-            ("POST", "/v1/sessions/:id/purge"), ("POST", "/v1/sessions"),
+            ("GET", "/v1/device"),
+            ("GET", "/v1/models"),
+            ("PUT", "/v1/default"),
+            ("GET", "/v1/skills"),
+            ("GET", "/v1/prompts"),
+            ("GET", "/v1/extensions"),
+            ("GET", "/v1/machines"),
+            ("GET", "/v1/fs/dirs"),
+            ("GET", "/v1/sessions"),
+            ("GET", "/v1/sessions/:id/entries"),
+            ("GET", "/v1/unread"),
+            ("POST", "/v1/read/:id"),
+            ("POST", "/v1/sessions/:id/fork"),
+            ("POST", "/v1/sessions/:id/messages"),
+            ("POST", "/v1/sessions/:id/abort"),
+            ("POST", "/v1/sessions/:id/rename"),
+            ("POST", "/v1/sessions/:id/archive"),
+            ("GET", "/v1/archive"),
+            ("POST", "/v1/archive/:id/restore"),
+            ("POST", "/v1/sessions/:id/purge"),
+            ("POST", "/v1/sessions"),
             ("POST", "/v1/sessions/:id/config"),
-            ("GET", "/v1/presets/{section}"), ("GET", "/v1/presets/{section}/{name}"),
-            ("PUT", "/v1/presets/{section}/{name}"), ("DELETE", "/v1/presets/{section}/{name}"),
-            ("PATCH", "/v1/presets/{section}/{name}"), ("POST", "/v1/presets/{section}/{name}/copy"),
-            ("PUT", "/v1/presets/{section}/order"), ("GET", "/v1/presets/{section}/categories"),
-            ("GET", "/v1/presets/{section}/{name}/revisions"), ("GET", "/v1/presets/{section}/{name}/revisions/{n}"),
-            ("POST", "/v1/presets/{section}/{name}/rollback"), ("GET", "/v1/presets/model"),
+            ("GET", "/v1/presets/{section}"),
+            ("GET", "/v1/presets/{section}/{name}"),
+            ("PUT", "/v1/presets/{section}/{name}"),
+            ("DELETE", "/v1/presets/{section}/{name}"),
+            ("PATCH", "/v1/presets/{section}/{name}"),
+            ("POST", "/v1/presets/{section}/{name}/copy"),
+            ("PUT", "/v1/presets/{section}/order"),
+            ("GET", "/v1/presets/{section}/categories"),
+            ("GET", "/v1/presets/{section}/{name}/revisions"),
+            ("GET", "/v1/presets/{section}/{name}/revisions/{n}"),
+            ("POST", "/v1/presets/{section}/{name}/rollback"),
+            ("GET", "/v1/presets/model"),
             ("GET", "/v1/combos/{section}"),
-            ("PATCH", "/v1/combos/{section}/{name}"), ("GET", "/v1/triggers"),
-            ("GET", "/v1/selection"), ("POST", "/v1/selection"),
+            ("PATCH", "/v1/combos/{section}/{name}"),
+            ("GET", "/v1/triggers"),
+            ("GET", "/v1/selection"),
+            ("POST", "/v1/selection"),
             ("GET", "/v1/sessions/:id/events"),
             // 资源仓：resource_root 只给 skills / prompts / extensions 三种字面量。
-            ("POST", "/v1/skills/create"), ("PUT", "/v1/skills/file"),
-            ("POST", "/v1/skills/{op}"), ("POST", "/v1/skills/publish"),
-            ("GET", "/v1/skills/files"), ("GET", "/v1/skills/file"),
-            ("POST", "/v1/prompts/create"), ("PUT", "/v1/prompts/file"),
-            ("POST", "/v1/prompts/{op}"), ("POST", "/v1/prompts/publish"),
-            ("GET", "/v1/prompts/files"), ("GET", "/v1/prompts/file"),
-            ("POST", "/v1/extensions/create"), ("PUT", "/v1/extensions/file"),
-            ("POST", "/v1/extensions/{op}"), ("POST", "/v1/extensions/publish"),
-            ("GET", "/v1/extensions/files"), ("GET", "/v1/extensions/file"),
+            ("POST", "/v1/skills/create"),
+            ("PUT", "/v1/skills/file"),
+            ("POST", "/v1/skills/{op}"),
+            ("POST", "/v1/skills/publish"),
+            ("GET", "/v1/skills/files"),
+            ("GET", "/v1/skills/file"),
+            ("POST", "/v1/prompts/create"),
+            ("PUT", "/v1/prompts/file"),
+            ("POST", "/v1/prompts/{op}"),
+            ("POST", "/v1/prompts/publish"),
+            ("GET", "/v1/prompts/files"),
+            ("GET", "/v1/prompts/file"),
+            ("POST", "/v1/extensions/create"),
+            ("PUT", "/v1/extensions/file"),
+            ("POST", "/v1/extensions/{op}"),
+            ("POST", "/v1/extensions/publish"),
+            ("GET", "/v1/extensions/files"),
+            ("GET", "/v1/extensions/file"),
         ];
         assert!(PATHS.len() >= 41, "清单本身不能缩水");
         for (method, path) in PATHS {
-            assert!(feature_for_path(method, path).is_some(), "{method} {path} 没映射");
+            assert!(
+                feature_for_path(method, path).is_some(),
+                "{method} {path} 没映射"
+            );
         }
     }
 
@@ -2167,7 +2386,7 @@ mod tests {
             (Feature::FollowUp, true),
             (Feature::Reset, false),
             (Feature::Handoff, false),
-            (Feature::Compaction, true), // configure=true 就算这一项可用
+            (Feature::Compaction, true),  // configure=true 就算这一项可用
             (Feature::NestedTools, true), // snapshot=true
             (Feature::BackgroundTasks, true), // observe/signal
         ] {
@@ -2189,11 +2408,14 @@ mod tests {
         let caps = caps_with_agent(serde_json::json!({
             "backgroundTasks": { "observe": true, "signal": true, "abort": false }
         }));
-        assert!(!background_tasks_abort_enabled(&caps), "看得见 / 投得进 ≠ 停得掉");
-        assert!(matches!(
-            agent_gate(&caps, Feature::BackgroundTasks),
-            Gate::Enabled
-        ), "整项门照旧（有一件能用）");
+        assert!(
+            !background_tasks_abort_enabled(&caps),
+            "看得见 / 投得进 ≠ 停得掉"
+        );
+        assert!(
+            matches!(agent_gate(&caps, Feature::BackgroundTasks), Gate::Enabled),
+            "整项门照旧（有一件能用）"
+        );
 
         let caps = caps_with_agent(serde_json::json!({
             "backgroundTasks": { "observe": true, "signal": true, "abort": true }
@@ -2201,7 +2423,10 @@ mod tests {
         assert!(background_tasks_abort_enabled(&caps), "abort 单独亮了");
 
         let caps = caps_with_agent(serde_json::json!({}));
-        assert!(!background_tasks_abort_enabled(&caps), "没声明 = 不行，不猜");
+        assert!(
+            !background_tasks_abort_enabled(&caps),
+            "没声明 = 不行，不猜"
+        );
         // 老引擎（没有 agent 块）：`agent()` 是 None → 一律 false。
         assert!(!background_tasks_abort_enabled(&caps_without_agent()));
     }
@@ -2233,16 +2458,25 @@ mod tests {
             "compaction": { "configure": true, "manual": false, "auto": false, "triggers": [] }
         }));
         assert!(compaction_configure_enabled(&caps), "设置页那一半能写");
-        assert!(!compaction_manual_enabled(&caps), "手动入口灰（引擎没声明）");
+        assert!(
+            !compaction_manual_enabled(&caps),
+            "手动入口灰（引擎没声明）"
+        );
         assert!(!compaction_auto_enabled(&caps), "自动没声明");
-        assert!(matches!(agent_gate(&caps, Feature::Compaction), Gate::Enabled));
+        assert!(matches!(
+            agent_gate(&caps, Feature::Compaction),
+            Gate::Enabled
+        ));
 
         // manual 单独翻 true：入口亮，设置页照旧（configure 还是 false）。
         let caps = caps_with_agent(serde_json::json!({
             "compaction": { "configure": false, "manual": true, "auto": false, "triggers": ["manual"] }
         }));
         assert!(compaction_manual_enabled(&caps));
-        assert!(!compaction_configure_enabled(&caps), "manual 亮不代表设置页能写");
+        assert!(
+            !compaction_configure_enabled(&caps),
+            "manual 亮不代表设置页能写"
+        );
 
         // 三件全亮。
         let caps = caps_with_agent(serde_json::json!({
@@ -2253,9 +2487,15 @@ mod tests {
         assert!(compaction_auto_enabled(&caps));
 
         // 没声明 / 老引擎：一律 false，不猜。
-        assert!(!compaction_manual_enabled(&caps_with_agent(serde_json::json!({}))));
-        assert!(!compaction_configure_enabled(&caps_with_agent(serde_json::json!({}))));
-        assert!(!compaction_auto_enabled(&caps_with_agent(serde_json::json!({}))));
+        assert!(!compaction_manual_enabled(&caps_with_agent(
+            serde_json::json!({})
+        )));
+        assert!(!compaction_configure_enabled(&caps_with_agent(
+            serde_json::json!({})
+        )));
+        assert!(!compaction_auto_enabled(&caps_with_agent(
+            serde_json::json!({})
+        )));
         assert!(!compaction_manual_enabled(&caps_without_agent()));
         assert!(!compaction_configure_enabled(&caps_without_agent()));
         assert!(!compaction_auto_enabled(&caps_without_agent()));
@@ -2264,10 +2504,13 @@ mod tests {
         let mut caps = caps_with_agent(serde_json::json!({
             "compaction": { "configure": true, "manual": true, "auto": true, "triggers": [] }
         }));
-        caps.modules = vec![serde_json::from_value(serde_json::json!({
-            "name": "Sessions", "enabled": false, "endpoints": [],
-            "reason": { "code": "off", "message": "模块关了" }
-        })).unwrap()];
+        caps.modules = vec![
+            serde_json::from_value(serde_json::json!({
+                "name": "Sessions", "enabled": false, "endpoints": [],
+                "reason": { "code": "off", "message": "模块关了" }
+            }))
+            .unwrap(),
+        ];
         assert!(!compaction_manual_enabled(&caps), "模块关着 = 一件都不亮");
         assert!(!compaction_configure_enabled(&caps));
         assert!(!compaction_auto_enabled(&caps));
@@ -2412,7 +2655,10 @@ mod tests {
             Gate::Enabled,
             "signal 路径该按 agent 块判，不是按模块 enabled 判"
         );
-        assert_eq!(dead_path_disabled_reason(Some(&caps), "v1/tasks/73/signal"), None);
+        assert_eq!(
+            dead_path_disabled_reason(Some(&caps), "v1/tasks/73/signal"),
+            None
+        );
         // 引擎没声明 → 灰 + 一句「服务端未声明这个功能」（不许自编理由）。
         let caps = caps_with_agent(serde_json::json!({}));
         assert_eq!(
@@ -2467,10 +2713,16 @@ mod tests {
             Gate::Enabled,
             "按路径的入口也走 agent_gate（少了分派就永远 Unknown）"
         );
-        assert_eq!(dead_path_disabled_reason(Some(&on), path.trim_start_matches('/')), None);
+        assert_eq!(
+            dead_path_disabled_reason(Some(&on), path.trim_start_matches('/')),
+            None
+        );
 
         // 声明 false / 没声明：灰，理由是引擎那句统一文案（客户端不编）。
-        for features in [serde_json::json!({ "contextExclusions": false }), serde_json::json!({})] {
+        for features in [
+            serde_json::json!({ "contextExclusions": false }),
+            serde_json::json!({}),
+        ] {
             let off = caps_with_agent(features);
             assert_eq!(
                 agent_gate(&off, Feature::ContextExclusions),
@@ -2492,11 +2744,13 @@ mod tests {
         );
         // Sessions 模块关着：能力再声明也不亮（端点全在 Sessions 行）。
         let mut closed = caps_with_agent(serde_json::json!({ "contextExclusions": true }));
-        closed.modules = vec![serde_json::from_value(serde_json::json!({
-            "name": "Sessions", "enabled": false, "endpoints": [],
-            "reason": { "code": "frozen", "message": "会话模块已冻结" }
-        }))
-        .unwrap()];
+        closed.modules = vec![
+            serde_json::from_value(serde_json::json!({
+                "name": "Sessions", "enabled": false, "endpoints": [],
+                "reason": { "code": "frozen", "message": "会话模块已冻结" }
+            }))
+            .unwrap(),
+        ];
         assert!(matches!(
             agent_gate(&closed, Feature::ContextExclusions),
             Gate::Disabled { .. }
@@ -2516,7 +2770,11 @@ mod tests {
     /// 插件页会凭空多十行、`module_feature` 也会开始抢 `Sessions`。
     #[test]
     fn agent_features_are_not_page_features() {
-        assert_eq!(Feature::AGENT.len(), 10, "九项（#79）+ 上下文排除（Desk-A6R1 #93）");
+        assert_eq!(
+            Feature::AGENT.len(),
+            10,
+            "九项（#79）+ 上下文排除（Desk-A6R1 #93）"
+        );
         for feature in Feature::AGENT {
             assert!(feature.is_agent(), "{feature:?} 该算 agent 面");
             assert!(
@@ -2525,7 +2783,10 @@ mod tests {
             );
         }
         assert!(!Feature::Sessions.is_agent());
-        assert!(!Feature::Attachments.is_agent(), "附件是两半门，不是 agent 面");
+        assert!(
+            !Feature::Attachments.is_agent(),
+            "附件是两半门，不是 agent 面"
+        );
         // 没有 `agent` 面的模块名能骗过 `module_feature`。
         assert_eq!(module_feature("Sessions"), Some(Feature::Sessions));
     }
@@ -2590,7 +2851,10 @@ mod tests {
             extension_protocol_compatible(&caps, &item("nous", Some(4))),
             Some(true)
         );
-        assert_eq!(extension_rebuild_reason(&caps, &item("nous", Some(4))), None);
+        assert_eq!(
+            extension_rebuild_reason(&caps, &item("nous", Some(4))),
+            None
+        );
         // 扩展自己没声明协议：不判（不许拿「没写」猜成 3）。
         assert_eq!(
             extension_protocol_compatible(&caps, &item("silent", None)),
