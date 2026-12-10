@@ -447,12 +447,13 @@ impl Desktop {
         };
         let before = self.boxes.tree.clone();
         self.boxes.busy = true;
+        // 输入框先清掉：`window` 只在方法体里有效，带不进异步闭包（E0521）。
+        self.boxes
+            .new_name
+            .update(cx, |input, cx| input.set_value("", window, cx));
         cx.spawn(async move |this, cx| {
             let result = engine.box_create(&new).await.map(|_| ());
-            let _ = this.update(cx, |this, cx| {
-                this.box_write_done(result, before, cx);
-                this.boxes.new_name.update(cx, |input, cx| input.set_value("", window, cx));
-            });
+            let _ = this.update(cx, |this, cx| this.box_write_done(result, before, cx));
         })
         .detach();
     }
@@ -786,7 +787,8 @@ impl Desktop {
             .update(cx, |input, cx| input.set_value(name, window, cx));
         let handle = self.boxes.rename_input.clone();
         handle.update(cx, |input, cx| {
-            input.set_selection(0, input.value().len(), window, cx);
+            // 全选：打字就是替换（与 Treemap 的原地改名同一条手感）。
+            input.select_all(window, cx);
             input.focus(window, cx);
         });
         cx.notify();
@@ -1873,16 +1875,16 @@ fn paint_label(
     let font = font(family);
     let font_id = window.text_system().resolve_font(&font);
     let mut chars: Vec<char> = text.chars().collect();
-    let fits = |cs: &[char], window: &Window| -> bool {
-        let w: f32 = cs
+    // 先量一遍：宽度是 `Pixels`，判据要的是 f32，所以先 `.into()` 成 f32 再比。
+    let width_of = |cs: &[char], window: &Window| -> f32 {
+        let w: Pixels = cs
             .iter()
-            .map(|c| f32::from(window.text_system().layout_width(font_id, px(size), *c)))
-            .sum();
-        w <= max_w
+            .map(|c| window.text_system().layout_width(font_id, px(size), *c))
+            .fold(px(0.), |a, b| a + b);
+        w.into()
     };
-    let window_ref: &Window = window;
-    if !fits(&chars, window_ref) {
-        while !chars.is_empty() && !fits(&chars, window_ref) {
+    if width_of(&chars, window) > max_w {
+        while !chars.is_empty() && width_of(&chars, window) > max_w {
             chars.pop();
         }
         if chars.len() < text.chars().count() {
