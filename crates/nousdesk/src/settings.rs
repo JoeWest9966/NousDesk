@@ -1019,7 +1019,8 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = t();
-        let Some(info) = self.avatars.borrow().package(package) else {
+        // 先 clone 出来：`borrow()` 的临时值活不过下面整段（E0716 真踩过）。
+        let Some(info) = self.avatars.borrow().package(package).cloned() else {
             return div().into_any_element();
         };
         let mut rows = Vec::new();

@@ -28,6 +28,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::StatefulInteractiveElement as _;
 use gpui_kit::*;
 use nous_engine::link::Link;
+use nous_engine::media::ColorMode;
 use nous_engine::pins::PinClient;
 use nous_engine::types::{ConfigPatch, Entry, ModelRef, Session, Unread};
 use nous_engine::{EngineClient, EngineError};
