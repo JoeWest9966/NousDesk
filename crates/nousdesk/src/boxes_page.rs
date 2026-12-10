@@ -465,6 +465,7 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
 
 /// 左栏：整棵树的清单形态。
 fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let busy = desk.boxes.busy; // 同 render：先拷贝再借
     let st = &desk.boxes;
     let mut col = div()
         .w(t().d(TREE_W))
@@ -576,11 +577,13 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                     .text_size(t().fs(12.))
                     .flex()
                     .items_center()
-                    .when(!busy, |el| {
-                        el.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    // `when` 只是条件渲染：`on_click` 要无条件挂在最外层，
+                    // 否则 `Div` 的类型会因分支不同而变（E0599 就是这么来的）。
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        if !this.boxes.busy {
                             this.box_create(window, cx)
-                        }))
-                    })
+                        }
+                    }))
                     .when(busy, |el| el.opacity(0.5))
                     .child("＋"),
             ),
@@ -986,11 +989,11 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                             .text_size(t().fs(12.))
                             .bg(rgb(t().p.accent))
                             .text_color(rgb(t().p.on_accent))
-                            .when(!busy, |el| {
-                                el.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                if !this.boxes.busy {
                                     this.box_section_save(cx)
-                                }))
-                            })
+                                }
+                            }))
                             .when(busy, |el| el.opacity(0.5))
                             .child("保存"),
                     ),
