@@ -578,9 +578,13 @@ fn day_group(
         .first()
         .map(|_| {
             let (show, _source) = crate::avatar::NAV;
-            let sess = cx.entity().read(cx).selected.unwrap_or(0);
-            let mut cache = cx.entity().read(cx).avatars.borrow_mut();
-            let package = cx.entity().read(cx).chat_avatar_package();
+            // `cx.entity()` 回的是 Entity<Desktop>：`read(cx)` 一次拿 &Desktop，
+            // 连读三次会在同一条语句里借三次（GPUI 的 read 是租约，重入直接 panic）。
+            let me = cx.entity();
+            let desk = me.read(cx);
+            let sess = desk.selected.unwrap_or(0);
+            let package = desk.chat_avatar_package();
+            let mut cache = desk.avatars.borrow_mut();
             let image = package.and_then(|package| {
                 let picked = crate::avatar::preview_layers(
                     &cache,

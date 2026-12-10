@@ -13979,19 +13979,18 @@ impl Desktop {
     ) -> Option<(f32, f32, std::sync::Arc<RenderImage>)> {
         let (show, source) = consumer.size();
         let package = self.chat_avatar_package()?;
+        // 一次借用拿到挑图 + 合成：`preview_layers` 吃 `&AvatarCache`，
+        // 中间那句 `borrow()` 的临时值如果活到 `borrow_mut()`，就是同一个 RefCell
+        // 借两次（运行时 panic，不是编译错）。
+        let mut cache = self.avatars.borrow_mut();
         let picked = crate::avatar::preview_layers(
-            &self.avatars.borrow(),
+            &cache,
             &package,
             &format!("sess-{id}"),
             ColorMode::Whole,
             &[],
         )?;
-        let image = crate::avatar::image(
-            &mut self.avatars.borrow_mut(),
-            &package,
-            &picked,
-            source,
-        )?;
+        let image = crate::avatar::image(&mut cache, &package, &picked, source)?;
         let h = image.rgba.height() as f32 * show as f32 / source as f32;
         Some((show as f32, h, crate::avatar::render_image(&image.rgba)))
     }
