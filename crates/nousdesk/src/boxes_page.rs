@@ -625,9 +625,9 @@ fn push_rows(
         .when(selected && !is_here, |el| el.bg(rgb(t().p.selected)))
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             // 组：点名字 = 进入（与 demo / Treemap 同一条肌肉记忆）；右栏跟着选中它。
-            this.box_select(node.id, cx);
-            if !kids.is_empty() {
-                this.box_enter(node.id, cx);
+            this.box_select(node_id, cx);
+            if has_kids {
+                this.box_enter(node_id, cx);
             }
         }));
 
