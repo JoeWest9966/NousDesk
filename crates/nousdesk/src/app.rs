@@ -1159,8 +1159,19 @@ impl Desktop {
                 move |this, _, event: &InputEvent, _, cx| {
                     match event {
                         InputEvent::Change => cx.notify(),
-                        // 回车 = 提交改名；Esc 由输入框自己清空（下一帧再点「改名」会重填）
+                        // 回车 = 提交改名，但中文输入法选词的那个 ⏎ 不算：
+                        // 有 marked text 时它是「确认候选」，提交了就变成半截名字。
+                        // （`is_composing` 的等价物在 GPUI 里是 marked_text_range。）
                         InputEvent::PressEnter { .. } => {
+                            let composing = this
+                                .boxes
+                                .rename_input
+                                .read(cx)
+                                .marked_text_range(window, cx)
+                                .is_some();
+                            if composing {
+                                return;
+                            }
                             if let Some(id) = this.boxes.renaming {
                                 this.box_rename(id, cx);
                             }
