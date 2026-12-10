@@ -3103,10 +3103,8 @@ impl Desktop {
             self.notify(format!("{name} 没有待发布的改动"), NoticeKind::Info, cx);
             return;
         };
-        if unit.paths.is_empty() {
-            self.notify(format!("{name} 只有「已提交没推」，这里没有可提交的文件"), NoticeKind::Info, cx);
-            return;
-        }
+        // 没有路径 = 只有「已提交没推」：没有要提交的，只剩推（同抽屉那条路）。
+        let only_push = unit.paths.is_empty();
         let message = self
             .resources
             .publish
@@ -3134,7 +3132,14 @@ impl Desktop {
             let repo_key = repo.repo_key().to_string();
             let sent = paths.clone();
             let res = handle
-                .spawn(async move { engine.repo_commit(&repo_key, &sent, &message, &request_id).await })
+                .spawn(async move {
+                    if only_push {
+                        // 整仓 publish 在「没有 dirty 路径」时只推，不新开提交。
+                        engine.resource_publish(repo.key(), Some(&message)).await
+                    } else {
+                        engine.repo_commit(&repo_key, &sent, &message, &request_id).await
+                    }
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.resources.publish.busy[i] = false;
@@ -3169,6 +3174,7 @@ impl Desktop {
                 }
             });
             self.resources.write_subs.push(sub);
+            input.update(cx, |st, cx| st.focus(window, cx));
             self.resources.publish.message = Some(input);
         }
         self.resources.publish.one = true;
@@ -3215,10 +3221,9 @@ impl Desktop {
                 }
             }
         }
-        if paths.is_empty() {
-            self.notify("勾的这几条只有「已提交没推」，没有要提交的文件", NoticeKind::Info, cx);
-            return;
-        }
+        // 一条路径都没有 = 勾的全是「已提交没推」：没有要提交的，只剩推。
+        // 那时不走 `commit`（空 paths 内核直接 400），改走整仓 `publish` 的推送那一半。
+        let only_push = paths.is_empty();
         let message = self
             .resources
             .publish
@@ -3245,7 +3250,14 @@ impl Desktop {
             let repo_key = repo.repo_key().to_string();
             let sent = paths.clone();
             let res = handle
-                .spawn(async move { engine.repo_commit(&repo_key, &sent, &message, &request_id).await })
+                .spawn(async move {
+                    if only_push {
+                        // 只有已提交没推：整仓 publish 会走「没有 dirty 路径 → 只推」那条。
+                        engine.resource_publish(repo.key(), Some(&message)).await
+                    } else {
+                        engine.repo_commit(&repo_key, &sent, &message, &request_id).await
+                    }
+                })
                 .await;
 
             let _ = this.update_in(cx, |this, window, cx| {
@@ -3717,6 +3729,10 @@ pub(crate) fn render_publish_drawer(desk: &Desktop, cx: &mut Context<Desktop>) -
 
     // 底部：说明 + 提醒 + 按钮。
     let rest = units.len().saturating_sub(picked);
+    // 勾中的单元里有没有真路径：一条都没有就只剩「推」这件事。
+    let has_paths = units
+        .iter()
+        .any(|u| st.is_picked(repo, &u.name) && !u.paths.is_empty());
     let msg = st.batch_message.clone();
     let mut foot = div()
         .flex()
@@ -3737,6 +3753,15 @@ pub(crate) fn render_publish_drawer(desk: &Desktop, cx: &mut Context<Desktop>) -
                     .text_color(rgb(t().p.text_2))
                     .child(format!("已选 {picked} 项")),
             )
+            // 勾了「已提交没推」的单元也不白勾：那条没有文件可提交，提交完接着推。
+            .when(picked > 0 && !has_paths, |el| {
+                el.child(
+                    div()
+                        .text_size(t().fs(10.))
+                        .text_color(rgb(muted()))
+                        .child("只有「已提交没推」，没有要提交的文件"),
+                )
+            })
             .child(div().flex_1())
             .when(picked > 0 && rest > 0, |el| {
                 el.child(
@@ -3782,8 +3807,10 @@ pub(crate) fn render_publish_drawer(desk: &Desktop, cx: &mut Context<Desktop>) -
                     "res-pub-go",
                     &if busy {
                         "发布中…".to_string()
-                    } else if picked > 0 {
+                    } else if picked > 0 && has_paths {
                         format!("发布 {picked} 项")
+                    } else if picked > 0 {
+                        "推送".to_string()
                     } else {
                         "发布".to_string()
                     },
