@@ -10,7 +10,8 @@
     "environment": "faux 引擎（NOUS_PROVIDER=faux）+ 空库，非 j1900 真数据",
     "route_count": 192,
     "module_count": 16,
-    "patched": "2026-12-09：整份按真产物重抓（Nous #163 全五票合入之后）：191 → 192，新增 `POST /v1/sessions/:id/context/exclusions`（Nous#167 entry 级上下文排除/恢复）。此后不再手加。"
+    "patched": "2026-12-09：整份按真产物重抓（Nous #163 全五票合入之后）：191 → 192，新增 `POST /v1/sessions/:id/context/exclusions`（Nous#167 entry 级上下文排除/恢复）。此后不再手加。",
+    "note_boxes": "Box 的 7 条由 nous-box 插件 routes() 声明（feat/box），不是 0.1.50 现抓产物；只有这几条是手加的，其余仍是现抓原文。"
   },
   "routes": [
     {
@@ -972,6 +973,41 @@
       "module": "About_Modules",
       "method": "GET",
       "path": "/v1/modules/updates"
+    },
+    {
+      "module": "Box",
+      "method": "GET",
+      "path": "/v1/boxes"
+    },
+    {
+      "module": "Box",
+      "method": "GET",
+      "path": "/v1/boxes/:id"
+    },
+    {
+      "module": "Box",
+      "method": "POST",
+      "path": "/v1/boxes"
+    },
+    {
+      "module": "Box",
+      "method": "PATCH",
+      "path": "/v1/boxes/:id"
+    },
+    {
+      "module": "Box",
+      "method": "DELETE",
+      "path": "/v1/boxes/:id"
+    },
+    {
+      "module": "Box",
+      "method": "PUT",
+      "path": "/v1/boxes/:id/sections/:name"
+    },
+    {
+      "module": "Box",
+      "method": "DELETE",
+      "path": "/v1/boxes/:id/sections/:name"
     }
   ]
 }

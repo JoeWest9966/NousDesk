@@ -1206,6 +1206,7 @@ mod tests {
             (Feature::Ext, "扩展"),
             (Feature::Stats, "数据监控"),
             (Feature::Elements, "元素库"),
+            (Feature::Workspace, "工作空间"),
             (Feature::Attachments, "附件"),
             (Feature::Signals, "信号"),
             (Feature::Approvals, "审批"),
@@ -1546,7 +1547,7 @@ mod tests {
             Feature::ALL.len(),
             "REGISTERED 少登记了一个 Feature"
         );
-        assert_eq!(names.len(), 12);
+        assert_eq!(names.len(), 13, "12 个老页面 + 工作空间（Box）");
         assert_eq!(
             names.iter().filter(|n| **n == "env").count(),
             0,
