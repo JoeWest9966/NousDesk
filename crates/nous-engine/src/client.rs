@@ -101,6 +101,10 @@ impl EngineClient {
         })?;
         let http = reqwest::Client::builder()
             .timeout(timeout)
+            // 空闲连接自己收：内核/系统把 keep-alive 连接关掉后，客户端不会再拿那条
+            // 死连接发请求。不设的话 reqwest 默认 90s，用户放着十分钟不动，第一次点
+            // 发布就撞死连接 —— `网络：error sending request for url (...)`（2026-12-10 真机）。
+            .pool_idle_timeout(Duration::from_secs(20))
             .default_headers(headers.clone())
             .build()?;
         let sse = reqwest::Client::builder()

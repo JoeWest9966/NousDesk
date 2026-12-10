@@ -1559,7 +1559,14 @@ impl Desktop {
         cx.spawn_in(window, async move |this, cx| {
             let Some(handle) = crate::TOKIO.get().cloned() else { return };
             let res = handle
-                .spawn(async move { engine.resource_publish(repo.key(), None).await })
+                .spawn(async move {
+                    // 整仓发布同样吃网络重试（`publish_entry` 重放只推，不落第二条提交）。
+                    publish_retry(|| {
+                        let engine = engine.clone();
+                        async move { engine.resource_publish(repo.key(), None).await }
+                    })
+                    .await
+                })
                 .await;
 
             let _ = this.update_in(cx, |this, window, cx| {
@@ -2956,6 +2963,34 @@ pub(crate) fn unit_commit_paths(unit: &RepoPendingUnit) -> Vec<String> {
     }
 }
 
+/// 发布类请求的静默重试：网络层失败（`EngineError::Http`）/ 5xx / 429 时用**同一个锚**
+/// 再发几次，退避 0.5s → 1s → 2s（与发消息同一套判据，见 `crate::retry`）。
+///
+/// 为什么发布也要：Desk 挂机一阵之后，连接池里那条 keep-alive 早被内核关掉了，
+/// 第一次点发布就撞上 —— reqwest **不会**自己重发，用户看到的是
+/// `网络：error sending request for url (…/v1/skills/publish)`（2026-12-10 真机截图）。
+///
+/// 重试安全：`commit` 带 `request_id`（同锚重放回第一次的回执）；`publish` 在
+/// 「没有 dirty 路径」时只推（`publish_entry`），重放不会落第二条提交。
+async fn publish_retry<T, Fut, F>(mut once: F) -> Result<T, nous_engine::EngineError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, nous_engine::EngineError>>,
+{
+    let mut attempts_done = 0u32;
+    loop {
+        match once().await {
+            Err(err) if crate::retry::should_retry(&err, attempts_done) => {
+                if let Some(delay) = crate::retry::backoff(attempts_done) {
+                    tokio::time::sleep(delay).await;
+                }
+                attempts_done += 1;
+            }
+            other => return other,
+        }
+    }
+}
+
 /// 这个仓的待发布单元（仓片抽屉的清单）。仓片探针与抽屉读的是同一份缓存。
 pub(crate) fn repo_units(desk: &Desktop, repo: Repo) -> Vec<RepoPendingUnit> {
     let idx = crate::resources::Section::slot_of(repo);
@@ -3147,12 +3182,23 @@ impl Desktop {
             let sent = paths.clone();
             let res = handle
                 .spawn(async move {
-                    if only_push {
-                        // 整仓 publish 在「没有 dirty 路径」时只推，不新开提交。
-                        engine.resource_publish(repo.key(), Some(&message)).await
-                    } else {
-                        engine.repo_commit(&repo_key, &sent, &message, &request_id).await
-                    }
+                    // 同上：网络层失败静默重发（同一锚）。
+                    publish_retry(|| {
+                        let engine = engine.clone();
+                        let repo_key = repo_key.clone();
+                        let sent = sent.clone();
+                        let message = message.clone();
+                        let request_id = request_id.clone();
+                        async move {
+                            if only_push {
+                                // 整仓 publish 在「没有 dirty 路径」时只推，不新开提交。
+                                engine.resource_publish(repo.key(), Some(&message)).await
+                            } else {
+                                engine.repo_commit(&repo_key, &sent, &message, &request_id).await
+                            }
+                        }
+                    })
+                    .await
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -3266,12 +3312,23 @@ impl Desktop {
             let sent = paths.clone();
             let res = handle
                 .spawn(async move {
-                    if only_push {
-                        // 只有已提交没推：整仓 publish 会走「没有 dirty 路径 → 只推」那条。
-                        engine.resource_publish(repo.key(), Some(&message)).await
-                    } else {
-                        engine.repo_commit(&repo_key, &sent, &message, &request_id).await
-                    }
+                    // 网络层失败按同一个锚静默重发（see `publish_retry`）。
+                    publish_retry(|| {
+                        let engine = engine.clone();
+                        let repo_key = repo_key.clone();
+                        let sent = sent.clone();
+                        let message = message.clone();
+                        let request_id = request_id.clone();
+                        async move {
+                            if only_push {
+                                // 只有已提交没推：整仓 publish 走「没有 dirty 路径 → 只推」那条。
+                                engine.resource_publish(repo.key(), Some(&message)).await
+                            } else {
+                                engine.repo_commit(&repo_key, &sent, &message, &request_id).await
+                            }
+                        }
+                    })
+                    .await
                 })
                 .await;
 
