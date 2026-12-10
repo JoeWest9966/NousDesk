@@ -14061,8 +14061,7 @@ impl Desktop {
         // 人物在里面等比缩到**宽高都不超槽**再居中。之前「宽固定、高随人物比例」
         // 会让竖长条的机器人比气泡还高、行高矮不一 —— 那不是 IM 的长相。
         let scale = slot as f64
-            / image.rgba.width().max(1) as f64
-            .max(image.rgba.height().max(1) as f64);
+            / (image.rgba.width().max(1) as f64).max(image.rgba.height().max(1) as f64);
         let (w, h) = (
             (image.rgba.width() as f64 * scale) as f32,
             (image.rgba.height() as f64 * scale) as f32,
