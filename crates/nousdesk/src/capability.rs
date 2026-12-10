@@ -621,6 +621,12 @@ pub fn feature_for_path(method: &str, path: &str) -> Option<Feature> {
     // 现在这些端点在引擎里都在，再一律置灰就是把入口焊死。仓名不认识仍然 `None`。
     if let Some(rest) = path.strip_prefix("v1/repos/") {
         let repo = rest.split('/').next().unwrap_or("");
+        // 模板里的仓名是 `{repo}`：台账按模板登记，归属只能给一个能用的答案。
+        // 类别目录动作三段都支持（技能 / 提示词 / 扩展），模板本身归不到唯一一段，
+        // 取 `Skills` 让闸门不灰；具体路径（`v1/repos/extend/...`）仍按真仓名走。
+        if repo == "{repo}" {
+            return Some(Feature::Skills);
+        }
         return match repo {
             "skills" => Some(Feature::Skills),
             "prompts" => Some(Feature::Prompts),

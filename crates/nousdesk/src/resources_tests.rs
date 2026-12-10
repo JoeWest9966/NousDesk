@@ -18,6 +18,7 @@ mod tests {
             category: cats.iter().map(|c| c.to_string()).collect(),
             hidden,
             tracked: Some(true),
+            path: None,
             dir: None, file: None, load: None, upstream: None, extra: Default::default(),
         };
         s.load = Some(serde_json::json!({"state": "ok"}));
@@ -61,6 +62,26 @@ mod tests {
         assert_eq!(q[0].name, "postmortem", "搜描述也算命中");
         let none = visible_skills(&skills, Some("∅"), "");
         assert!(none.is_empty(), "三条都挂了类别");
+    }
+
+    /// 「上游」是属性桶，不是类别：筛的是带 `upstream` 脚注的条目，跟类别无关。
+    #[test]
+    fn 上游桶按脚注筛_不是按类别() {
+        let mut imported = skill("code-review", "审查改动", &["工程"], false);
+        imported.upstream = Some("JoeWest9966/Nous-skills@abc1234".into());
+        let local = skill("weekly", "周报", &["写作"], false);
+        let skills = Skills {
+            skills: vec![imported, local],
+            categories: vec!["工程".into(), "写作".into()],
+            root: None, extra: Default::default(),
+        };
+        let up = visible_skills(&skills, Some("@upstream"), "");
+        assert_eq!(up.len(), 1);
+        assert_eq!(up[0].name, "code-review");
+        // 类别筛选照旧：上游条目也挂在它的类别里，两件事互不吞并。
+        let eng = visible_skills(&skills, Some("工程"), "");
+        assert_eq!(eng.len(), 1);
+        assert_eq!(eng[0].name, "code-review");
     }
 
     #[test]
@@ -572,35 +593,33 @@ mod write_tests {
     }
 
     #[test]
-    fn 类别输入框按逗号空白切() {
-        assert_eq!(parse_categories("写作, 效率"), vec!["写作", "效率"]);
-        assert_eq!(parse_categories("写作，效率"), vec!["写作", "效率"]);
-        assert_eq!(parse_categories("  写作   效率  "), vec!["写作", "效率"]);
-        assert_eq!(parse_categories(""), Vec::<String>::new());
-        assert_eq!(parse_categories(" , ， "), Vec::<String>::new());
-        // 层级用斜杠，别被切碎（引擎的类别路径就是 a/b）
-        assert_eq!(parse_categories("写作/长文"), vec!["写作/长文"]);
+    fn 类别输入框是单值_不再按逗号切() {
+        // 合仓后类别是目录（`写作/长文` 是一条路径），多值会被静默丢掉。
+        assert_eq!(parse_category("写作/长文"), vec!["写作/长文"]);
+        assert_eq!(parse_category("  工程  "), vec!["工程"]);
+        assert_eq!(parse_category(""), Vec::<String>::new());
+        assert_eq!(parse_category(" , ， "), vec![", ，"], "整串是一个类别（trim 掉首尾空白）");
     }
 
     #[test]
     fn 技能落盘时_description_在_frontmatter_而_nous_json_的_summary_是空串() {
-        let f = landing_files(Kind::Skill, "weekly-digest", "整理周报", "写作, 效率", "", "/opt/Nous-skills");
+        let f = landing_files(Kind::Skill, "weekly-digest", "整理周报", "写作", "", "/opt/Nous-Library/Skill");
         assert_eq!(f.len(), 2);
-        assert_eq!(f[0].0, "/opt/Nous-skills/weekly-digest/SKILL.md");
+        assert_eq!(f[0].0, "/opt/Nous-Library/Skill/写作/weekly-digest/SKILL.md");
         let sk = &f[0].1;
         assert!(sk.starts_with("---\nname: weekly-digest\n"));
         assert!(sk.contains(r#"description: "整理周报""#), "description 要在 frontmatter 里：{sk}");
         assert!(sk.trim_end().ends_with("# weekly-digest"));
-        assert_eq!(f[1].0, "/opt/Nous-skills/weekly-digest/nous.json");
+        assert_eq!(f[1].0, "/opt/Nous-Library/Skill/写作/weekly-digest/nous.json");
         let nj = &f[1].1;
         assert!(nj.contains(r#""summary": """#), "技能的 summary 是空串：{nj}");
-        assert!(nj.contains("\"写作\"") && nj.contains("\"效率\""));
+        assert!(nj.contains("\"写作\"") && !nj.contains("\"效率\""));
     }
 
     #[test]
     fn 提示词正文没有_frontmatter_summary_在_nous_json() {
-        let f = landing_files(Kind::Prompt, "strict-review", "两条轴", "工程", "", "/opt/Nous-prompts");
-        assert_eq!(f[0].0, "/opt/Nous-prompts/strict-review/PROMPT.md");
+        let f = landing_files(Kind::Prompt, "strict-review", "两条轴", "工程", "", "/opt/Nous-Library/Prompt");
+        assert_eq!(f[0].0, "/opt/Nous-Library/Prompt/工程/strict-review/PROMPT.md");
         // 正文空着就落一个标题；**绝不能有 frontmatter**（技能才有）
         assert_eq!(f[0].1, "# strict-review\n");
         assert!(!f[0].1.contains("---"), "提示词正文不许有 frontmatter");
@@ -613,13 +632,13 @@ mod write_tests {
 
     #[test]
     fn 扩展落盘清单加空壳入口() {
-        let f = landing_files(Kind::Ext, "weekly-card", "一张图", "工具", "", "/opt/Nous-extend");
-        assert_eq!(f[0].0, "/opt/Nous-extend/weekly-card/nous.json");
+        let f = landing_files(Kind::Ext, "weekly-card", "一张图", "工具", "", "/opt/Nous-Library/Extension");
+        assert_eq!(f[0].0, "/opt/Nous-Library/Extension/工具/weekly-card/nous.json");
         let m = &f[0].1;
         for need in ["\"version\": \"0.1.0\"", "\"entry\": \"default\"", "\"sections\": []", r#""summary": "一张图""#] {
             assert!(m.contains(need), "清单缺 {need}：{m}");
         }
-        assert_eq!(f[1].0, "/opt/Nous-extend/weekly-card/index.js");
+        assert_eq!(f[1].0, "/opt/Nous-Library/Extension/工具/weekly-card/index.js");
         assert!(f[1].1.contains("defineExtension({ name: \"weekly-card\" })"));
     }
 
@@ -848,18 +867,18 @@ fn 只有http链接才会被交给系统浏览器() {
 
 /// 词表写操作的闸门路径**必须是模板**，不能是展开后的真路径。
 ///
-/// `capability::feature_for_path` 只认登记过的模板（`v1/presets/{section}/categories`）：
-/// 拿 `v1/presets/skills/categories` 去问会落到 `Gate::Unknown`，于是引擎明明有这个端点、
+/// `capability::feature_for_path` 只认登记过的模板（`v1/repos/{repo}/categories`）：
+/// 拿 `v1/repos/skills/categories` 去问会落到 `Gate::Unknown`，于是引擎明明有这个端点、
 /// 按钮却一直是灰的（2026-11-28 踩过一次）。这条测试把这个口径钉住。
 #[test]
 fn 词表写操作问的是模板路径而不是展开后的段名() {
     use crate::resources::Section;
     use crate::resource_write::cat_write_path;
 
-    assert_eq!(cat_write_path(Section::Skills), "/v1/presets/{section}/categories");
-    assert_eq!(cat_write_path(Section::Prompts), "/v1/presets/{section}/categories");
-    // 扩展的词表不在 presets 那套上，它自己一条。
-    assert_eq!(cat_write_path(Section::Extensions), "/v1/extensions/categories");
+    // 合仓后类别就是目录：技能 / 提示词 / 扩展都走私库那一条（按仓名归功能面）。
+    assert_eq!(cat_write_path(Section::Skills), "/v1/repos/skills/categories");
+    assert_eq!(cat_write_path(Section::Prompts), "/v1/repos/prompts/categories");
+    assert_eq!(cat_write_path(Section::Extensions), "/v1/repos/extend/categories");
 
     // 三条都能在能力表里找到归属 —— 找不到就说明用了展开后的路径（灰按钮那种）。
     for (sec, path) in [
@@ -873,4 +892,110 @@ fn 词表写操作问的是模板路径而不是展开后的段名() {
             sec
         );
     }
+}
+
+/// 仓片抽屉的勾选与计数：勾选是 `(仓, 单元名)` 的集合，不跨仓串。
+#[test]
+fn 发布勾选按仓隔离_全选只动这一仓() {
+    use crate::resource_write::PublishState;
+    use nous_engine::resource::Repo;
+
+    let mut st = PublishState::default();
+    assert!(st.toggle(Repo::Skills, "code-review"), "第一次点 = 勾上");
+    assert!(st.is_picked(Repo::Skills, "code-review"));
+    // 同名单元在别的仓里是另一条，不跟着亮。
+    assert!(!st.is_picked(Repo::Prompts, "code-review"));
+    assert!(!st.toggle(Repo::Skills, "code-review"), "再点一次 = 取消");
+    assert!(!st.is_picked(Repo::Skills, "code-review"));
+}
+
+/// 行级增删从 `pending/diff` 的两段全文现算（引擎不回 diff，只回 before/after）。
+#[test]
+fn diff_counts_按行算增删_文件状态字母跟_git_一致() {
+    use crate::resource_write::{diff_counts, file_state};
+
+    let before = "a\nb\nc\n";
+    let after = "a\nB\nc\nd\n";
+    let (add, del) = diff_counts(before, after);
+    assert_eq!(del, 1, "b 被换掉 = 一行删");
+    assert_eq!(add, 2, "B 与 d = 两行增");
+
+    // 新增文件 before 为空；删除文件 after 为空；两边都有就是改。
+    assert_eq!(file_state("", "x\n"), "A");
+    assert_eq!(file_state("x\n", ""), "D");
+    assert_eq!(file_state("x\n", "y\n"), "M");
+}
+
+/// 抽屉默认说明跟内核 `POST /v1/{kind}/publish` 那句一致：空着说明不该发一条无题提交。
+#[test]
+fn 默认提交说明跟内核一致() {
+    use crate::resource_write::default_message;
+    use nous_engine::resource::Repo;
+    assert_eq!(default_message(Repo::Skills), "skill: 更新技能仓库");
+    assert_eq!(default_message(Repo::Prompts), "prompt: 更新模板仓库");
+    assert_eq!(default_message(Repo::Extensions), "extend: 更新扩展仓库");
+}
+
+/// 抽屉的写面路径都能在能力表里找到归属（找不到 = 闸门永远灰）。
+#[test]
+fn 仓片抽屉的写面路径有归属() {
+    for (method, path) in [
+        ("POST", "/v1/repos/skills/commit"),
+        ("POST", "/v1/repos/prompts/commit"),
+        ("POST", "/v1/repos/extend/commit"),
+        ("GET", "/v1/repos/skills/pending/diff"),
+        ("GET", "/v1/repos/extend/pending/diff"),
+    ] {
+        assert!(
+            crate::capability::feature_for_path(method, path).is_some(),
+            "{method} {path} 在能力表里没有归属"
+        );
+    }
+}
+
+/// `unpushed` 单元不参与提交：它的 `paths[]` 是历史提交里的路径，盘上早没了。
+/// 发去 `commit` 就是内核那条 `fatal: pathspec ... did not match any file(s)`（500）。
+#[test]
+fn unpushed_单元不进提交路径() {
+    use crate::resource_write::unit_commit_paths;
+    use nous_engine::resource::RepoPendingUnit;
+
+    let unpushed = RepoPendingUnit {
+        name: "工程/code-review".into(),
+        state: "unpushed".into(),
+        ahead_commits: 2,
+        paths: vec!["工程/code-review/SKILL.md".into()],
+        extra: Default::default(),
+    };
+    assert!(unit_commit_paths(&unpushed).is_empty(), "历史路径不该进提交");
+
+    let untracked = RepoPendingUnit {
+        name: "asd工程234/code-review".into(),
+        state: "untracked".into(),
+        ahead_commits: 0,
+        paths: vec!["asd工程234/code-review/SKILL.md".into()],
+        extra: Default::default(),
+    };
+    assert_eq!(
+        unit_commit_paths(&untracked),
+        vec!["asd工程234/code-review/SKILL.md".to_string()],
+        "未跟踪单元照常进提交"
+    );
+}
+
+/// 2026-12-10：**空类别也要在树上占一行**（截图对照 demo C 时发现的真 bug）。
+///
+/// 内核 `category_dirs` 原来按条目反推类别，刚 `add` 出来的空目录因此不进清单 ——
+/// 用户点完「+ 加类别」界面上什么都没发生，看起来就是「创建不了」。内核改成扫目录之后，
+/// 这里不能再按「计数 > 0」过滤一遍，否则同样的症状在客户端复现。
+#[test]
+fn 空类别在树上有一行_计数为零() {
+    use crate::category::build_tree;
+    let vocab = vec!["对照临时类别".to_string()];
+    let tree = build_tree(&vocab, std::iter::empty::<&[String]>());
+    assert_eq!(
+        tree.iter().map(|n| (n.path.as_str(), n.count)).collect::<Vec<_>>(),
+        [("对照临时类别", 0)],
+        "盘上真有的空类别必须画出来：{tree:?}"
+    );
 }

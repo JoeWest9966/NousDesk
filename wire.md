@@ -1617,6 +1617,28 @@ MANIFEST」）：引擎 **0.1.42** 起 `capabilities.modules` 是 16 个，它�
   `crates/nous-engine/tests/fixtures/routes.json`（module `Sessions`、`:id` 形态，184 → 186）；
   `/content` 客户端没调用点，不登记。真产物 `/v1/_routes` 复核待办。
 
+### 私库发布面：仓级提交 / 单个文件 diff / 类别目录（Desk 2026-12-10）
+
+发布原来走 `POST /v1/{kind}/publish`（整仓一把梭）。仓片抽屉要「勾哪几条就发哪几条」，
+所以直接用内核本就有的仓级提交面 —— **没有新端点**，只是客户端第一次成规模调用它们：
+
+| 方法 | 路径 | 请求体 / 回包 |
+|---|---|---|
+| `POST` | `/v1/repos/{repo}/commit` | `{paths, message, request_id}` → `{commit, pushed, refs}`。`paths` 是**仓根相对**（`pending` 的 `units[].paths` 原样给回去）；内核按 pathspec 限住、**不** `git add .` —— 只有工作区里真在的路径才 `add`，删除 / 改名靠 `git commit -- <pathspec>`；`request_id` 是幂等锚，同一锚重放回第一次的回执。 |
+| `GET` | `/v1/repos/{repo}/pending/diff?path=` | `{before, after}`，**全文**不是 git patch（行级增删由客户端 `diff::diff_lines` 现算）。抽屉里「展开看文件」就是它。 |
+| `POST` | `/v1/repos/{repo}/categories` | `{op: add\|rename\|remove, from, to?}`。合仓后类别=目录：`add` 建目录、`rename` 连子类别改前缀（`写作` → `文字` 时 `写作/长文` → `文字/长文`）、`remove` 把条目挪回 kind 根（**不删内容**）。**只动工作区不提交**，调用方接着走 commit / publish。 |
+
+客户端调用点：`nous-engine::client::{repo_commit, pending_diff, repo_categories}`，
+UI 在 `resource_write.rs`（仓片抽屉 `render_publish_drawer` / 右上单项 `render_publish_one`）。
+
+- 三个端点都会碰盘、`commit` 还会碰 git 和网络：**走 `GIT_CALL_TIMEOUT`（150s）的慢客户端**，
+  别塞回 10 秒那个（`坑.md` 154）。
+- `{repo}` 是 `Repo::repo_key()` 那一套（扩展是 `extend`，**不是** `extensions`）；
+  写错 → 404，别当成功。
+- `commit` 的失败面：这些路径都没改动 → **400**（不是 500）；会话 / 仓不存在 → **404**；
+  「只有已提交没推的内容」不走它，走 `POST /v1/{kind}/publish`（内核在无 dirty 路径时只推）。
+- `pending` 里 `state:"unpushed"` 的单元**贡献零个提交路径** —— 勾了它只等于「推送」。
+
 **27 条 + 资源/触发器写回族**。来源是**真引擎的行为**，不是某份文档 —— 它们整包转发
 （`serde_json::Value` 进、`Value` 出），所以没进「我们依赖的字段」清单。**形状以
 `crates/nous-engine/src/types.rs` 为准**（那是客户端真实期望），要改这里先改那份类型；

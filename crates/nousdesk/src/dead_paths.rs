@@ -195,6 +195,15 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("POST", "v1/extensions/duplicate"),
     ("GET", "v1/repos/extend/variants"),
     ("GET", "v1/repos/extend/archive"),
+    // 合仓后类别就是目录：建 / 改名 / 删是私库的目录动作（同一条模板，四个仓）。
+    ("POST", "v1/repos/{repo}/categories"),
+    // 合仓后类别就是目录：建 / 改名 / 删是私库的目录动作。模板同时登记在
+    // `CLIENT_PATHS` 里；这里登记具体的三个仓名，`every_engine_call_path_*`
+    // 那几条按字面量逐条比（模板本身不在它的比法里）。夹具 2026-12-09 手加。
+    ("POST", "v1/repos/skills/categories"),
+    ("POST", "v1/repos/prompts/categories"),
+    ("POST", "v1/repos/extend/categories"),
+    ("POST", "v1/repos/presets/categories"),
     // 底部仓片（Desk#23）：每段的 git 状态 / 待提交单元。内核路由是 `{repo}` 模板，
     // 这里按客户端真会打的字面量逐仓登记（skills / prompts / extend）。
     // 上游追踪（内核 #77 的 12 条 + 本票补的 preview）：只挂 skills。
@@ -230,6 +239,13 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     // `history` 内核本来就有（`{repo}` 模板）；`rollback` 是新的 —— 夹具手加、等真产物复核。
     ("GET", "v1/repos/extend/history"),
     ("POST", "v1/repos/extend/rollback"),
+    // 仓片抽屉：只提交点名的路径（与整仓 publish 的区别就是范围）+ 文件级增删读面。
+    ("POST", "v1/repos/skills/commit"),
+    ("POST", "v1/repos/prompts/commit"),
+    ("POST", "v1/repos/extend/commit"),
+    ("GET", "v1/repos/skills/pending/diff"),
+    ("GET", "v1/repos/prompts/pending/diff"),
+    ("GET", "v1/repos/extend/pending/diff"),
     // 仓级生命周期：三个内容仓共用一套路由，仓名写在路径里而不是 `{repo}` 模板 ——
     // 台账要的是「客户端真会打的这一条」。
     ("POST", "v1/repos/extend/archive"),
@@ -587,11 +603,10 @@ mod tests {
         // 2026-12-03 那次整份重抓里结清了。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            195,
-            "0.1.50（build bb04cfac）现抓整份 192 条 + 头像设置接上的 3 条媒体路由：\
-             191（上一版）→ 192，新增 `POST /v1/sessions/:id/context/exclusions`\
-             （Nous#167 entry 级上下文排除 / 恢复，Desk-A6R1 #93）→ 195，新增\
-             `GET /v1/elements/packages/:id/media` 与其两张取图"
+            196,
+            "0.1.50（build bb04cfac）现抓整份 192 条；两条线各自手加：3 条元素库媒体路由\
+             （`media` 清单 + 逐层取图，Nous 素材 v2，192 → 195）与 `POST /v1/repos/:repo/categories`\
+             （本仓新落的类别目录动作，→ 196）。内核部署后整份重抓"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }
@@ -612,6 +627,13 @@ mod tests {
             if path.contains("{repo}") {
                 for repo in ["presets", "skills", "prompts", "extend"] {
                     engine.insert(format!("{method} {}", path.replace("{repo}", repo)));
+                }
+            }
+            // 客户端清单里也有模板（`/v1/repos/{repo}/categories`）：夹具带 `:repo`，
+            // 两边都展开成真仓名后才对得上（只展开一边 = 「明明登记了却说没登记」）。
+            if path.contains(":repo") {
+                for repo in ["presets", "skills", "prompts", "extend"] {
+                    engine.insert(format!("{method} {}", path.replace(":repo", repo)));
                 }
             }
         }
@@ -744,6 +766,26 @@ mod source_literal_audit {
             .collect::<Vec<_>>()
             .join("/");
         Some(normalized)
+    }
+
+    /// 模板是否在任一张表里：`{repo}` 这种占位要按段比（`v1/repos/{repo}/categories`
+    /// 与 `v1/repos/skills/categories` 是同一件事的两种写法）。
+    fn template_is_known(
+        template: &str,
+        fixture_paths: &[String],
+        dead_paths: &[String],
+        client_paths: &[String],
+    ) -> bool {
+        let segs: Vec<&str> = template.split('/').collect();
+        fixture_paths
+            .iter()
+            .chain(dead_paths.iter())
+            .chain(client_paths.iter())
+            .any(|other| {
+                let other: Vec<&str> = other.split('/').collect();
+                other.len() == segs.len()
+                    && other.iter().zip(segs.iter()).all(|(a, b)| a == b || a.starts_with('{') || b.starts_with('{'))
+            })
     }
 
     /// 极小 Rust 词法器：只负责把注释和字符串分开。字符串里的 `\"` / `\\`
@@ -949,7 +991,32 @@ mod source_literal_audit {
                             })
                             // `{{op}}` 在 format! 里是字面 `{op}` 模板（资源仓三族）。
                             || expanded.contains("{{op}}") && ["skills", "prompts", "extensions"].iter()
-                                .any(|kind| dead_paths.iter().any(|p| p == &format!("v1/{kind}/{{op}}")));
+                                .any(|kind| dead_paths.iter().any(|p| p == &format!("v1/{kind}/{{op}}")))
+                            // 同一个模板按仓展开：源码里是 `v1/repos/skills/categories`
+                            // 这种具体字面量，登记的是模板或另一个仓的展开名。
+                            || {
+                                // 同一个模板按仓展开：源码里是 `v1/repos/skills/categories`
+                                // 这种具体字面量，登记的是模板或另一个仓的展开名。
+                                // 按段替换仓名（`v1/repos/<repo>/…` 的仓名是第 3 段）。
+                                let segs: Vec<&str> = expanded.split('/').collect();
+                                if segs.len() > 3 && segs[0] == "v1" && segs[1] == "repos" {
+                                    // 账本/夹具里两种写法都有：模板 `{repo}` 和具体仓名。
+                                    let mut template = segs.clone();
+                                    template[2] = "{repo}";
+                                    let template = template.join("/");
+                                    template_is_known(&template, &fixture_paths, &dead_paths, &client_paths)
+                                        || ["presets", "skills", "prompts", "extend"].iter().any(|repo| {
+                                            let mut alt = segs.clone();
+                                            alt[2] = repo;
+                                            let alt = alt.join("/");
+                                            fixture_paths.contains(&alt)
+                                                || dead_paths.contains(&alt)
+                                                || client_paths.contains(&alt)
+                                        })
+                                } else {
+                                    false
+                                }
+                            };
                         if !known {
                             leaked.push(format!("{}:{}:{} {expanded}", file.display(), line_no + 1, col));
                         }

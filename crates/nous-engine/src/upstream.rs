@@ -587,6 +587,9 @@ const AVATAR_PATH: &str = "v1/repos/skills/upstream/avatar";
 #[derive(Debug, Clone)]
 pub struct UpstreamClient {
     http: reqwest::Client,
+    /// 会碰 git 的那几条（`refresh` / `sync` / `check`）：内核要 clone/fetch/ls-remote，
+    /// 私有仓库还要认证，10 秒的读超时根本不够（会先于内核给出结论就断开）。
+    slow: reqwest::Client,
     base: Url,
 }
 
@@ -611,9 +614,13 @@ impl UpstreamClient {
         })?;
         let http = reqwest::Client::builder()
             .timeout(timeout)
+            .default_headers(headers.clone())
+            .build()?;
+        let slow = reqwest::Client::builder()
+            .timeout(crate::client::GIT_CALL_TIMEOUT)
             .default_headers(headers)
             .build()?;
-        Ok(Self { http, base: url })
+        Ok(Self { http, slow, base: url })
     }
 
     fn url(&self, path: &str) -> Result<Url, UpstreamError> {
@@ -766,7 +773,7 @@ impl UpstreamClient {
     /// 没镜像 / 没 tag → 空数组，不是错误。
     pub async fn tags(&self, name: &str) -> Result<TagList, UpstreamError> {
         let resp = self
-            .http
+            .slow
             .get(self.url(&format!("{UPSTREAM_ROOT}/{name}/tags"))?)
             .send()
             .await?;
@@ -777,7 +784,7 @@ impl UpstreamClient {
     /// （`ls-remote`，只查不拉、不落盘）。出网失败回 `unreachable:true`，不判死。
     pub async fn check_latest(&self, name: &str) -> Result<VersionCheck, UpstreamError> {
         let resp = self
-            .http
+            .slow
             .get(self.url(&format!("{UPSTREAM_ROOT}/{name}/check"))?)
             .send()
             .await?;
@@ -791,7 +798,7 @@ impl UpstreamClient {
             body["name"] = serde_json::Value::String(name.to_string());
         }
         let resp = self
-            .http
+            .slow
             .post(self.url(CHECK_PATH)?)
             .json(&body)
             .send()
@@ -959,8 +966,9 @@ impl UpstreamClient {
         op: &str,
         body: serde_json::Value,
     ) -> Result<HeadReceipt, UpstreamError> {
+        // refresh / sync 都要 clone / fetch：慢客户端。
         let resp = self
-            .http
+            .slow
             .post(self.url(&format!("{UPSTREAM_ROOT}/{op}"))?)
             .json(&body)
             .send()

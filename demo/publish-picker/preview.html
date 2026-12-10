@@ -1,0 +1,652 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>发布 · 底部仓片 + 右上角</title>
+<style>
+/* 照真机 Desk 的样子：34px 自绘标题栏、44 图标条、248 类别树、300 列表、其余详情。
+   颜色取自 crates/nousdesk/src/theme.rs 的 Palette::DEFAULT。 */
+:root{
+  --panel:#ffffff; --panel-alt:#fafafa; --surface:#f6f6f6; --text:#1a1a1a; --text-2:#333333;
+  --muted:#999999; --faint:#aaaaaa; --line:#e6e6e6; --line-soft:#eeeeee;
+  --accent:#07c160; --accent-hover:#06ad56; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
+  --danger:#d32f2f; --danger-soft:#fff1f0; --warn:#c77700; --warn-soft:#fff8ee;
+  --hover:#f2f2f2; --selected:#d9d9d9; --disabled:#b2b2b2;
+  --scrim:rgba(0,0,0,.16); --shadow:0 8px 30px rgba(0,0,0,.14);
+  --mono:"JetBrainsMono",ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{
+  background:#e4e4e4; color:var(--text);
+  font:13px/1.5 Inter,"Noto Sans CJK SC","Source Han Sans SC",system-ui,sans-serif;
+  padding:18px; display:flex; flex-direction:column; align-items:center; gap:10px;
+}
+.hint{color:#555; font-size:12px; text-align:center}
+.hint b{color:var(--text-2)}
+
+/* ── 窗口 ───────────────────────────────────────────── */
+.win{
+  width:min(100%,1760px); height:min(calc(100vh - 90px), 980px); min-height:680px;
+  background:var(--panel); border:1px solid #cfcfcf; border-radius:8px; overflow:hidden;
+  box-shadow:0 10px 40px rgba(0,0,0,.12); display:flex; flex-direction:column; position:relative;
+}
+.titlebar{
+  height:34px; flex:none; display:flex; align-items:center; padding:0 12px;
+  font-size:12px; color:var(--text-2); border-bottom:1px solid var(--line-soft);
+}
+.titlebar .win-btns{margin-left:auto; display:flex; gap:16px; color:#666; font-size:12px}
+.titlebar .win-btns span{width:14px; text-align:center; cursor:default; border-radius:3px}
+.titlebar .win-btns span:hover{background:var(--hover); color:var(--text)}
+.shell{flex:1; display:flex; min-height:0}
+
+/* ── 图标条 44 ──────────────────────────────────────── */
+.rail{
+  width:44px; flex:none; background:#f4f4f4; display:flex; flex-direction:column;
+  align-items:center; padding:8px 0; gap:2px;
+}
+.rail .ico{
+  width:32px; height:32px; display:flex; align-items:center; justify-content:center;
+  border-radius:6px; color:#555; cursor:pointer;
+}
+.rail .ico:hover{background:#e7e7e7; color:var(--text)}
+.rail .ico.on{background:#e2e2e2; color:var(--text)}
+.rail .sp{flex:1}
+
+/* ── 类别树 248 ────────────────────────────────────── */
+.tree{
+  width:270px; flex:none; background:#f7f7f7; border-right:1px solid var(--line);
+  display:flex; flex-direction:column; padding:8px 0 8px;
+}
+.tree .hd{padding:6px 14px 8px; font-size:11px; color:var(--muted)}
+.seg{display:flex; gap:2px; padding:0 10px 8px; border-bottom:1px solid var(--line-soft); margin-bottom:8px}
+.seg button{
+  border:0; background:none; font:inherit; font-size:12px; color:var(--text-2);
+  padding:4px 7px; border-radius:5px; cursor:pointer;
+}
+.seg button:hover{background:#eee}
+.seg button.on{color:var(--text); box-shadow:inset 0 -2px 0 var(--text); border-radius:0}
+.seg button .n{margin-left:4px; color:var(--muted)}
+.trow{
+  display:flex; align-items:center; gap:6px; padding:5px 14px; font-size:12px;
+  color:var(--text-2); cursor:pointer; border-radius:5px; margin:0 6px;
+}
+.trow:hover{background:#efefef}
+.trow.on{background:var(--accent-soft); color:var(--accent-fg)}
+.trow .n{margin-left:auto; font-size:11px; color:var(--muted)}
+.trow .chev{margin-left:auto; color:var(--faint); font-size:11px}
+.trow.dim{color:var(--muted)}
+.trow.child{padding-left:32px}
+.trow.add{color:var(--muted); font-size:11.5px; margin-top:8px}
+.tree .sp{flex:1}
+
+/* ── 列表列 300 ───────────────────────────────────── */
+.list-col{
+  width:310px; flex:none; background:var(--panel); border-right:1px solid var(--line);
+  display:flex; flex-direction:column; position:relative; min-height:0;
+}
+.list-head{padding:10px 12px 8px; display:flex; align-items:center; gap:8px}
+.list-head h2{margin:0; font-size:13px; font-weight:600}
+.btn-new{
+  margin-left:auto; background:#2b2b2b; color:#fff; border:0; border-radius:5px;
+  font:inherit; font-size:11px; padding:4px 9px; cursor:pointer;
+}
+.btn-new:hover{background:#000}
+.search{
+  margin:0 12px 8px; display:flex; align-items:center; gap:6px; border:1px solid var(--line);
+  border-radius:6px; padding:5px 8px; color:var(--faint); font-size:11.5px;
+}
+.search input{border:0; outline:0; font:inherit; font-size:11.5px; flex:1; min-width:0; color:var(--text)}
+.search input::placeholder{color:var(--faint)}
+.rows{flex:1; overflow:auto; min-height:0}
+.srow{padding:9px 12px; border-bottom:1px solid var(--line-soft); cursor:pointer}
+.srow:hover{background:var(--hover)}
+.srow.on{background:var(--accent-soft)}
+.srow .nm{font-size:12px; font-weight:600}
+.srow .sm{font-size:11px; color:var(--muted); line-height:1.45; margin-top:2px;
+  display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden}
+
+/* ── 底部仓片 ─────────────────────────────────────── */
+.plaque-wrap{position:relative; flex:none}
+.plaque{
+  flex:none; border-top:1px solid var(--line-soft); background:var(--panel); cursor:pointer;
+  user-select:none;
+}
+.plaque:hover{background:var(--panel-alt)}
+.plaque .top{display:flex; align-items:center; gap:10px; padding:9px 12px 7px}
+.gh{
+  width:28px; height:28px; flex:none; border-radius:6px; border:1px solid rgba(0,0,0,.28);
+  background:var(--panel); display:flex; align-items:center; justify-content:center; position:relative;
+}
+.gh svg{width:16px; height:16px; fill:var(--text-2)}
+.gh .dirty{
+  position:absolute; right:-2px; bottom:-2px; width:9px; height:9px; border-radius:99px;
+  background:var(--panel); display:flex; align-items:center; justify-content:center;
+}
+.gh .dirty i{width:5px; height:5px; border-radius:99px; background:var(--text)}
+.pl-body{flex:1; min-width:0}
+.pl-name{font-size:12.5px; font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.pl-meta{display:flex; gap:5px; align-items:center; font-size:10px; color:var(--muted); white-space:nowrap}
+.pl-meta .mono{font-family:var(--mono)}
+.pl-meta .dot{opacity:.5}
+.pl-meta .pend{color:var(--text-2)}
+.pl-open{
+  width:26px; height:26px; flex:none; border-radius:99px; border:1px solid rgba(0,0,0,.28);
+  display:flex; align-items:center; justify-content:center; color:var(--text-2); font-size:12px;
+}
+.plaque:hover .pl-open{background:var(--hover)}
+.pl-path{
+  display:flex; align-items:center; gap:6px; padding:5px 10px 6px 12px;
+  border-top:1px solid rgba(0,0,0,.08); font-family:var(--mono); font-size:9.5px; color:var(--muted);
+}
+.pl-path .p{flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.pl-path .copy{cursor:pointer; font-size:8.5px}
+.pl-path .copy:hover{color:var(--text)}
+
+/* ── 详情列 ───────────────────────────────────────── */
+.detail-col{flex:1; min-width:0; display:flex; flex-direction:column; position:relative}
+.d-head{padding:14px 20px 10px; display:flex; align-items:flex-start; gap:10px}
+.d-head h2{margin:0; font-size:15px; font-weight:600}
+.d-head .sub{font-size:11px; color:var(--muted); margin-top:2px}
+.d-head .acts{margin-left:auto; display:flex; gap:6px; align-items:center}
+.btn{
+  border:1px solid var(--line); background:var(--panel); color:var(--text); border-radius:6px;
+  padding:5px 11px; font:inherit; font-size:11.5px; cursor:pointer; white-space:nowrap;
+}
+.btn:hover{background:var(--hover)}
+.btn.primary{background:var(--accent); border-color:var(--accent); color:#fff}
+.btn.primary:hover{background:var(--accent-hover)}
+.btn.primary[disabled]{background:var(--disabled); border-color:var(--disabled); cursor:not-allowed}
+.btn.icon{width:28px; padding:5px 0; text-align:center}
+.d-body{padding:4px 20px 20px; overflow:auto}
+.kv{display:flex; gap:0; padding:7px 0; border-top:1px solid var(--line-soft); align-items:flex-start}
+.kv:first-child{border-top:0}
+.kv .k{width:88px; flex:none; color:var(--muted); font-size:11.5px}
+.kv .v{font-size:12.5px; color:var(--text); min-width:0; word-break:break-word}
+.kv .v.mono{font-family:var(--mono); font-size:11.5px}
+.kv .v.muted{color:var(--muted)}
+.files{margin-top:8px; border:1px solid var(--line-soft); border-radius:7px; overflow:hidden; max-width:640px}
+.frow{display:flex; align-items:center; gap:8px; padding:6px 10px; font-size:11.5px; border-top:1px solid var(--line-soft)}
+.frow:first-child{border-top:0}
+.frow .st{font-family:var(--mono); font-size:10.5px; width:12px; text-align:center}
+.st.M{color:var(--warn)} .st.A{color:var(--accent-fg)} .st.D{color:var(--danger)}
+.frow .diff{margin-left:auto; font-family:var(--mono); font-size:10.5px; color:var(--muted)}
+.frow .diff b{color:var(--accent-fg); font-weight:500}
+.frow .diff i{color:var(--danger); font-style:normal}
+.sect-title{font-size:10.5px; color:var(--muted); margin:18px 0 6px}
+
+/* ── 浮层：底部仓片面板 ─────────────────────────────
+   它是「仓库」的抽屉，不是「一条技能」的表单：头上一行是仓名 + 分支 + 待发布数，
+   下面一次只放一个仓的整份清单，底部是这一仓的动作。跟右上角那条（单条技能的
+   小表单）长得不一样是故意的 —— 两个按钮管的事不同。 */
+.pop{
+  position:absolute; left:6px; right:6px; bottom:calc(100% + 8px);
+  background:var(--panel); border:1px solid var(--line); border-radius:9px;
+  box-shadow:var(--shadow); display:flex; flex-direction:column; overflow:hidden; z-index:6;
+  max-height:min(460px, 62vh);
+}
+.pop[hidden]{display:none}
+.pop .p-head{
+  display:flex; align-items:center; gap:8px; padding:10px 11px 8px; border-bottom:1px solid var(--line-soft);
+}
+.pop .p-head .gh2{width:20px;height:20px;flex:none;display:flex;align-items:center;justify-content:center;color:var(--text-2)}
+.pop .p-head .gh2 svg{width:14px;height:14px;fill:currentColor}
+.pop .p-head .wt{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pop .p-head .ws{font-size:10px;color:var(--muted);font-family:var(--mono);white-space:nowrap}
+.pop .p-head .x{margin-left:auto;cursor:pointer;color:var(--muted);font-size:14px;padding:0 5px;border-radius:4px;line-height:1}
+.pop .p-head .x:hover{background:var(--hover);color:var(--text)}
+
+.tabs{display:flex; gap:2px; padding:6px 7px; border-bottom:1px solid var(--line-soft); align-items:center}
+.tab{
+  border:0; background:none; font:inherit; font-size:11px; color:var(--text-2);
+  padding:3px 7px; border-radius:5px; cursor:pointer; display:flex; align-items:center; gap:4px;
+}
+.tab:hover{background:var(--hover)}
+.tab.on{background:var(--accent-soft); color:var(--accent-fg)}
+.tab .cnt{
+  min-width:14px; height:14px; padding:0 4px; border-radius:99px; font-size:9px;
+  background:var(--warn-soft); color:var(--warn); display:inline-flex; align-items:center; justify-content:center;
+}
+.tab .cnt.zero{background:var(--line-soft); color:var(--muted)}
+.tabs .sel-all{margin-left:auto; font-size:10px; color:var(--muted); cursor:pointer; padding:2px 5px; border-radius:4px}
+.tabs .sel-all:hover{background:var(--hover); color:var(--text)}
+
+.pop .units{overflow:auto; padding:3px 5px; min-height:44px}
+.unit{display:flex; align-items:center; gap:7px; padding:6px 6px; border-radius:5px; cursor:pointer}
+.unit:hover{background:var(--hover)}
+.unit.on{background:var(--accent-soft)}
+.chk{
+  width:14px; height:14px; flex:none; border:1.5px solid #bbb; border-radius:4px; background:#fff;
+  display:inline-flex; align-items:center; justify-content:center; font-size:9px; color:transparent;
+}
+.chk.on{background:var(--accent); border-color:var(--accent); color:#fff}
+.chk.part{background:var(--accent-soft); border-color:var(--accent); color:var(--accent-fg)}
+.unit .nm{font-size:11px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.unit .cat{font-size:10px; color:var(--muted); white-space:nowrap}
+.unit .g{flex:1}
+.unit .diff{font-family:var(--mono); font-size:9.5px; color:var(--muted); white-space:nowrap}
+.unit .diff b{color:var(--accent-fg); font-weight:500}
+.unit .diff i{color:var(--danger); font-style:normal}
+
+.pop .p-foot{padding:8px 7px 9px; border-top:1px solid var(--line-soft); display:flex; flex-direction:column; gap:6px}
+.pop .p-row{display:flex; align-items:center; gap:6px}
+.pop .sum{font-size:10.5px; color:var(--text-2); white-space:nowrap}
+.pop .sum b{color:var(--accent-fg)}
+.pop .msg{
+  flex:1; min-width:0; border:1px solid var(--line); border-radius:6px; padding:4px 8px;
+  font:inherit; font-size:11px;
+}
+.pop .msg:focus{outline:none; border-color:var(--accent)}
+.pop .msg::placeholder{color:var(--faint)}
+.pop .warn-line{font-size:10px; color:var(--warn); display:flex; gap:5px; align-items:center}
+.empty{padding:20px 10px; text-align:center; color:var(--muted); font-size:11px}
+
+/* 右上角那条技能的发布浮层 */
+.one-pop{
+  position:absolute; right:14px; top:58px; width:300px; z-index:7;
+  background:var(--panel); border:1px solid var(--line); border-radius:10px; box-shadow:var(--shadow);
+  padding:10px; display:flex; flex-direction:column; gap:8px;
+}
+.one-pop[hidden]{display:none}
+.one-pop .t{font-size:12px; font-weight:600; display:flex; align-items:center; gap:6px}
+.one-pop .t .x{margin-left:auto; color:var(--muted); cursor:pointer; font-weight:400}
+.one-pop .t .x:hover{color:var(--text)}
+.one-pop .files{margin-top:0}
+.one-pop .row{display:flex; gap:6px}
+.one-pop .msg{flex:1; border:1px solid var(--line); border-radius:6px; padding:4px 8px; font:inherit; font-size:11.5px}
+.one-pop .msg:focus{outline:none; border-color:var(--accent)}
+
+/* toast */
+.toast{
+  position:absolute; left:50%; bottom:18px; transform:translateX(-50%);
+  background:#2e2e2e; color:#fff; font-size:11.5px; padding:7px 13px; border-radius:7px;
+  opacity:0; pointer-events:none; transition:opacity .16s; z-index:20; white-space:nowrap;
+}
+.toast.on{opacity:1}
+</style>
+</head>
+<body>
+
+<div class="hint">点底部那颗 <b>GitHub 仓片</b>（或它右边 ↗）→ 弹出待发布清单，可勾选、写说明、发布；点右上角 <b>发布</b> → 只发这一条。</div>
+
+<div class="win">
+  <div class="titlebar">
+    <span>NousDesk</span>
+    <span class="win-btns"><span>−</span><span>▢</span><span>×</span></span>
+  </div>
+
+  <div class="shell">
+    <!-- 图标条 -->
+    <div class="rail">
+      <div class="ico on">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 5h16v11H9l-5 4z"/></svg>
+      </div>
+      <div class="ico">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>
+      </div>
+      <div class="ico">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M5 12a9 9 0 0 1 14 0"/><path d="M8 15a5 5 0 0 1 8 0"/><circle cx="12" cy="18" r="1.4" fill="currentColor" stroke="none"/></svg>
+      </div>
+      <div class="ico">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M5 4h10l4 4v12H5z"/><path d="M9 4v5h6"/></svg>
+      </div>
+      <div class="ico">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg>
+      </div>
+      <div class="sp"></div>
+      <div class="ico">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><ellipse cx="12" cy="6" rx="7" ry="2.6"/><path d="M5 6v12c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6V6"/><path d="M5 12c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6"/></svg>
+      </div>
+      <div class="ico">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </div>
+    </div>
+
+    <!-- 类别树 -->
+    <div class="tree">
+      <div class="hd">资源</div>
+      <div class="seg">
+        <button class="on" data-seg="skills">技能 <span class="n">5</span></button>
+        <button data-seg="prompts">提示词 <span class="n">5</span></button>
+        <button data-seg="extend">扩展 <span class="n">4</span></button>
+      </div>
+      <div class="trow" id="t-up"><span>上游 1 个源</span><span class="chev">›</span></div>
+      <div class="trow">写作 <span class="n">2</span></div>
+      <div class="trow child">长文 <span class="n">1</span></div>
+      <div class="trow">工程234 <span class="n">1</span></div>
+      <div class="trow">未分类 <span class="n">2</span></div>
+      <div class="trow dim">隐藏（模型看不见） <span class="n">1</span></div>
+      <div class="trow dim">上游 <span class="n">0</span></div>
+      <div class="trow add">+ 加类别</div>
+      <div class="sp"></div>
+    </div>
+
+    <!-- 列表列 -->
+    <div class="list-col" id="list-col">
+      <div class="list-head">
+        <h2>技能</h2>
+        <button class="btn-new" id="btn-new">+ 新建</button>
+      </div>
+      <div class="search">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input placeholder="搜技能：名字 / 描述 / 正文（空格 = 都要有）">
+      </div>
+      <div class="rows" id="rows"></div>
+
+      <!-- 底部仓片（外面这层 relative 是弹层锚点：没有已定位的祖先时，
+           绝对定位的浮层会贴到整窗，飘在最底下而不是仓片上方）-->
+      <div class="plaque-wrap">
+      <div class="plaque" id="plaque">
+        <div class="top">
+          <div class="gh">
+            <svg viewBox="0 0 16 16"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+            <span class="dirty"><i></i></span>
+          </div>
+          <div class="pl-body">
+            <div class="pl-name">Nous-Library / Skill</div>
+            <div class="pl-meta"><span class="mono">main</span><span class="dot">·</span><span class="pend" id="pend">3 处待发布</span></div>
+          </div>
+          <div class="pl-open" id="plaque-open">↗</div>
+        </div>
+        <div class="pl-path"><span class="p">/opt/Nous-Library/Skill</span><span class="copy" id="copy">COPY</span></div>
+      </div>
+
+      <!-- 仓片抽屉：仓库级，一次看一个仓的整份清单 -->
+      <div class="pop" id="pop" hidden>
+        <div class="p-head">
+          <span class="gh2"><svg viewBox="0 0 16 16"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg></span>
+          <span class="wt">发布改动</span>
+          <span class="ws" id="pop-branch">main · 3 处</span>
+          <span class="x" id="pop-x">×</span>
+        </div>
+        <div class="tabs" id="tabs"></div>
+        <div class="units" id="units"></div>
+        <div class="p-foot">
+          <div class="p-row">
+            <span class="sum" id="sum">已选 0 项</span>
+            <input class="msg" id="msg" placeholder="提交说明（可空）">
+          </div>
+          <div class="p-row">
+            <span class="warn-line" id="warn"></span>
+            <span style="flex:1"></span>
+            <button class="btn" id="all">全选</button>
+            <button class="btn primary" id="go" disabled>发布</button>
+          </div>
+        </div>
+      </div>
+      </div>
+    </div>
+
+    <!-- 详情列 -->
+    <div class="detail-col" id="detail-col">
+      <div id="detail"></div>
+
+      <!-- 单条发布浮层 -->
+      <div class="one-pop" id="one-pop" hidden>
+        <div class="t">发布 <span id="one-name">code-review</span><span class="x" id="one-x">×</span></div>
+        <div class="files" id="one-files"></div>
+        <input class="msg" id="one-msg" placeholder="提交说明（可空）">
+        <div class="row">
+          <span style="flex:1;font-size:10.5px;color:var(--muted)">只发这一条，别处不动</span>
+          <button class="btn" id="one-cancel">取消</button>
+          <button class="btn primary" id="one-go">发布</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+</div>
+
+<script>
+// ── 数据：形状照 GET /v1/repos/{repo}/pending 的 units + pending/diff 的文件级增删。 ──
+const REPOS = {
+  skills: {label:'技能', root:'Nous-Library / Skill', path:'/opt/Nous-Library/Skill', branch:'main', units:[
+    {name:'code-review', cat:'工程234', files:[
+      {p:'工程234/code-review/SKILL.md', st:'M', a:12, d:3},
+    ]},
+    {name:'deep-dive', cat:'写作/长文', files:[
+      {p:'写作/长文/deep-dive/nous.json', st:'A', a:8, d:0},
+    ]},
+    {name:'weekly-report', cat:'写作', files:[
+      {p:'写作/weekly-report/PROMPT.md', st:'M', a:3, d:1},
+    ]},
+  ]},
+  prompts: {label:'提示词', root:'Nous-Library / Prompt', path:'/opt/Nous-Library/Prompt', branch:'main', units:[]},
+  extend: {label:'扩展', root:'Nous-Library / Extension', path:'/opt/Nous-Library/Extension', branch:'main', units:[
+    {name:'basics', cat:'工具', files:[
+      {p:'工具/basics/index.js', st:'M', a:7, d:7},
+    ]},
+  ]},
+};
+const SKILLS = [
+  {name:'code-review', sum:'审查从某个点以来的改动：标准 + 规格两条轴，别只夸好'},
+  {name:'deep-dive', sum:'针对一个技术问题做深挖：先列假设，再找反证，最后给结论和代价'},
+  {name:'incident-postmortem', sum:'事故复盘：时间线、根因、修复、以及下一次不会再发生的那一条'},
+  {name:'scratch-notes', sum:'随手记：临时想法、半截结论、以后可能要捡回来的东西'},
+  {name:'weekly-report', sum:'把这几天的会议、提交、聊天整理成一份能直接发给老板的周报'},
+];
+const DEFAULT_MSG = {skills:'skill: 更新技能仓库', prompts:'prompt: 更新模板仓库', extend:'extend: 更新扩展仓库'};
+
+const state = {
+  seg:'skills', tab:'skills', pop:false, one:false,
+  skill:'code-review',
+  picked:{},          // "repo\x01unit"
+  unit:null,          // 详情列正在看的那条待发布单元 {repo,i}
+};
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const K = (repo, name) => repo + '\x01' + name;
+const unitsOf = (repo) => REPOS[repo].units;
+const pickedN = (repo) => unitsOf(repo).filter(u => state.picked[K(repo, u.name)]).length;
+
+let toastT;
+function toast(text){
+  const el = $('toast'); el.textContent = text; el.classList.add('on');
+  clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), 2200);
+}
+
+// ── 列表 + 仓片 ─────────────────────────────────────
+function renderList(){
+  $('rows').innerHTML = SKILLS.map(s => `
+    <div class="srow ${s.name === state.skill ? 'on' : ''}" data-s="${s.name}">
+      <div class="nm">${esc(s.name)}</div><div class="sm">${esc(s.sum)}</div>
+    </div>`).join('');
+  [...document.querySelectorAll('.srow')].forEach(el => el.onclick = () => {
+    state.skill = el.dataset.s; state.one = false; render();
+  });
+  const n = unitsOf('skills').length;
+  $('pend').textContent = `${n} 处待发布`;
+}
+function renderPlaque(){ $('pend').textContent = `${unitsOf(state.tab).length} 处待发布`; }
+
+// ── 仓片抽屉（仓库级）──────────────────────────────
+// 这跟右上角那条「单条技能发布」不是一回事：这里是仓库的待发布清单，
+// 顶部一行仓名 + 分支 + 处数，页签换仓，勾选后底部一次发这一仓。
+function renderTabs(){
+  const r = REPOS[state.tab];
+  const all = pickedN(state.tab), total = r.units.length;
+  $('pop-branch').textContent = `${r.branch} · ${total} 处`;
+  const head = total ? `<span class="sel-all" id="head-all">${all === total ? '全不选' : '全选这一仓'}</span>` : '';
+  $('tabs').innerHTML = Object.entries(REPOS).map(([id, x]) => `
+    <button class="tab ${id === state.tab ? 'on' : ''}" data-r="${id}">${esc(x.label)}
+      <span class="cnt ${x.units.length ? '' : 'zero'}">${x.units.length}</span></button>`).join('') + head;
+  [...document.querySelectorAll('.tab')].forEach(b => b.onclick = (e) => {
+    e.stopPropagation();
+    state.tab = b.dataset.r; state.unit = null; state.one = false; render();
+  });
+  const ha = $('head-all');
+  if (ha) ha.onclick = (e) => { e.stopPropagation(); toggleAll(); };
+}
+
+function toggleAll(){
+  const r = REPOS[state.tab], pick = pickedN(state.tab) !== r.units.length;
+  r.units.forEach(u => { state.picked[K(state.tab, u.name)] = pick; });
+  render();
+}
+
+function renderUnits(){
+  const r = REPOS[state.tab], box = $('units');
+  if (!r.units.length){
+    box.innerHTML = `<div class="empty">这个仓没有待发布的改动</div>`;
+  } else {
+    box.innerHTML = r.units.map((u, i) => {
+      const on = !!state.picked[K(state.tab, u.name)];
+      const a = u.files.reduce((s, f) => s + f.a, 0), d = u.files.reduce((s, f) => s + f.d, 0);
+      const sel = state.unit && state.unit.repo === state.tab && state.unit.i === i;
+      return `<div class="unit ${sel ? 'on' : ''}" data-i="${i}">
+        <span class="chk ${on ? 'on' : ''}" data-chk="${i}">${on ? '✓' : ''}</span>
+        <span class="nm">${esc(u.name)}</span><span class="cat">${esc(u.cat)}</span>
+        <span class="g"></span><span class="diff"><b>+${a}</b> <i>−${d}</i></span></div>`;
+    }).join('');
+    [...box.querySelectorAll('.chk')].forEach(c => c.onclick = (e) => {
+      e.stopPropagation();
+      const k = K(state.tab, r.units[+c.dataset.chk].name);
+      state.picked[k] = !state.picked[k]; render();
+    });
+    [...box.querySelectorAll('.unit')].forEach(el => el.onclick = (e) => {
+      e.stopPropagation();
+      state.unit = {repo: state.tab, i: +el.dataset.i}; render();
+    });
+  }
+  const n = pickedN(state.tab);
+  $('sum').innerHTML = `已选 <b>${n}</b> 项`;
+  $('go').disabled = n === 0;
+  $('go').textContent = n ? `发布 ${n} 项` : '发布';
+  $('all').textContent = n === r.units.length && r.units.length ? '全不选' : '全选';
+  $('msg').placeholder = `提交说明（可空，默认「${DEFAULT_MSG[state.tab]}」）`;
+  // 一仓一次提交：勾的条目和没勾的混在一起时说清「没勾的不进这次提交」
+  const rest = r.units.length - n;
+  $('warn').innerHTML = n && rest ? `没勾的 ${rest} 项留在工作区` : '';
+}
+
+$('all').onclick = (e) => { e.stopPropagation(); toggleAll(); };
+$('go').onclick = (e) => {
+  e.stopPropagation();
+  const r = REPOS[state.tab], n = pickedN(state.tab);
+  if (!n) return;
+  const msg = $('msg').value.trim() || DEFAULT_MSG[state.tab];
+  const gone = r.units.filter(u => state.picked[K(state.tab, u.name)]);
+  REPOS[state.tab].units = r.units.filter(u => !gone.includes(u));
+  gone.forEach(u => { delete state.picked[K(state.tab, u.name)]; });
+  $('msg').value = '';
+  state.unit = null;
+  toast(`已提交并推送：${r.label}仓 ${n} 项 ·「${msg}」`);
+  render();
+};
+
+// ── 详情列 ─────────────────────────────────────────
+function renderDetail(){
+  const d = $('detail');
+  if (state.unit){
+    const r = REPOS[state.unit.repo], u = r.units[state.unit.i];
+    if (!u){ state.unit = null; return renderDetail(); }
+    const a = u.files.reduce((s, f) => s + f.a, 0), d2 = u.files.reduce((s, f) => s + f.d, 0);
+    d.innerHTML = `
+      <div class="d-head">
+        <div><h2>${esc(u.name)}</h2><div class="sub">待发布 · ${esc(r.label)}仓</div></div>
+        <div class="acts"><button class="btn" id="back-detail">← 回详情</button></div>
+      </div>
+      <div class="d-body">
+        <div class="kv"><div class="k">仓</div><div class="v mono">${esc(r.root)} · ${esc(r.branch)}</div></div>
+        <div class="kv"><div class="k">类别</div><div class="v">${esc(u.cat || '未分类')}</div></div>
+        <div class="kv"><div class="k">改动</div><div class="v">${u.files.length} 个文件 ·
+          <span style="color:var(--accent-fg)">+${a}</span> <span style="color:var(--danger)">−${d2}</span></div></div>
+        <div class="sect-title">文件</div>
+        <div class="files">${u.files.map(f => `<div class="frow"><span class="st ${f.st}">${f.st}</span>${esc(f.p)}
+          <span class="diff"><b>+${f.a}</b> <i>−${f.d}</i></span></div>`).join('')}</div>
+        <div style="margin-top:16px;font-size:10.5px;line-height:1.6;color:var(--muted);max-width:560px">
+          发布 = 内容闸 + commit + push，一步。只勾这一条，别处的改动留在工作区。
+        </div>
+      </div>`;
+    $('back-detail').onclick = () => { state.unit = null; render(); };
+    return;
+  }
+  const s = SKILLS.find(x => x.name === state.skill) || SKILLS[0];
+  const unit = unitsOf('skills').find(u => u.name === s.name);
+  d.innerHTML = `
+    <div class="d-head">
+      <div><h2>${esc(s.name)}</h2><div class="sub">技能:${esc(s.name)}</div></div>
+      <div class="acts">
+        <button class="btn" data-a="edit">编辑</button>
+        <button class="btn" data-a="archive">归档</button>
+        <button class="btn" data-a="publish" id="top-pub" ${unit ? '' : 'style="opacity:.5"'}>发布</button>
+        <button class="btn icon" data-a="copy">⧉</button>
+      </div>
+    </div>
+    <div class="d-body">
+      <div class="kv"><div class="k">描述</div><div class="v">${esc(s.sum)}</div></div>
+      <div class="kv"><div class="k">类别</div><div class="v">${esc(unit ? unit.cat : '未分类')}</div></div>
+      <div class="kv"><div class="k">状态</div><div class="v">可加载</div></div>
+      <div class="kv"><div class="k">出处</div><div class="v muted">未知（引擎暂不查 git）</div></div>
+      <div class="kv"><div class="k">上游</div><div class="v muted">－（自建技能）</div></div>
+      ${unit ? `<div class="sect-title">待发布</div>
+        <div class="files">${unit.files.map(f => `<div class="frow"><span class="st ${f.st}">${f.st}</span>${esc(f.p)}
+          <span class="diff"><b>+${f.a}</b> <i>−${f.d}</i></span></div>`).join('')}</div>` : ''}
+    </div>`;
+  d.querySelectorAll('[data-a]').forEach(b => b.onclick = () => {
+    const a = b.dataset.a;
+    if (a === 'publish') return openOne();
+    toast(a === 'copy' ? '复制了技能名（demo）' : `${a === 'edit' ? '编辑' : '归档'}（demo 没做）`);
+  });
+}
+
+// ── 单条发布浮层 ────────────────────────────────────
+function openOne(){
+  const u = unitsOf('skills').find(x => x.name === state.skill);
+  if (!u){ toast(`${state.skill} 没有待发布的改动`); return; }
+  state.one = true;
+  $('one-name').textContent = u.name;
+  $('one-files').innerHTML = u.files.map(f => `<div class="frow"><span class="st ${f.st}">${f.st}</span>${esc(f.p)}
+    <span class="diff"><b>+${f.a}</b> <i>−${f.d}</i></span></div>`).join('');
+  $('one-msg').value = '';
+  $('one-msg').placeholder = `提交说明（可空，默认「${DEFAULT_MSG.skills}」）`;
+  $('one-pop').hidden = false;
+}
+function closeOne(){ state.one = false; $('one-pop').hidden = true; }
+$('one-x').onclick = closeOne;
+$('one-cancel').onclick = closeOne;
+$('one-go').onclick = () => {
+  const u = unitsOf('skills').find(x => x.name === state.skill);
+  if (!u) return closeOne();
+  const msg = $('one-msg').value.trim() || DEFAULT_MSG.skills;
+  REPOS.skills.units = unitsOf('skills').filter(x => x !== u);
+  delete state.picked[K('skills', u.name)];
+  closeOne();
+  toast(`已提交并推送：${u.name} ·「${msg}」`);
+  render();
+};
+
+// ── 仓片开合 ───────────────────────────────────────
+function togglePop(open){
+  state.pop = open === undefined ? !state.pop : open;
+  $('pop').hidden = !state.pop;
+  if (state.pop){ state.tab = state.seg; state.unit = null; render(); }
+}
+$('plaque').onclick = (e) => { e.stopPropagation(); togglePop(); };
+$('plaque-open').onclick = (e) => { e.stopPropagation(); togglePop(); };
+$('pop-x').onclick = (e) => { e.stopPropagation(); togglePop(false); };
+$('pop').onclick = (e) => e.stopPropagation();
+$('copy').onclick = (e) => { e.stopPropagation(); toast('复制了 /opt/Nous-Library/Skill'); };
+document.addEventListener('click', () => { if (state.pop) togglePop(false); });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (state.one) closeOne(); else if (state.pop) togglePop(false);
+});
+
+// 段切换（树上的 技能 / 提示词 / 扩展）
+[...document.querySelectorAll('.seg button')].forEach(b => b.onclick = () => {
+  state.seg = b.dataset.seg; state.tab = state.seg;
+  [...document.querySelectorAll('.seg button')].forEach(x => x.classList.toggle('on', x === b));
+  render();
+});
+
+function render(){
+  renderList(); renderPlaque();
+  if (state.pop){ renderTabs(); renderUnits(); }
+  renderDetail();
+}
+render();
+</script>
+</body>
+</html>

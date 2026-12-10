@@ -129,6 +129,29 @@ mod tests {
         assert_eq!(tree[1].label, "周报");
     }
 
+    /// **空类别也要占树**（2026-12-10 改口径）。
+    ///
+    /// 原来是「0 计数且没子节点就不画」，理由是「点开是空列表等于对盘撒谎」。合仓之后
+    /// 类别就是目录：用户点「+ 加类别」建出来的是一个**空目录**，按旧口径它会立刻从树上
+    /// 消失 —— 用户看到的是「加了等于没加」。盘的真相优先，空类别就在树上显示 0。
+    #[test]
+    fn empty_category_still_gets_a_row() {
+        let tree = build_tree(&cats(&["写作", "写作/周报", "实验"]), std::iter::empty());
+        assert_eq!(
+            tree.iter().map(|n| (n.path.as_str(), n.count)).collect::<Vec<_>>(),
+            [("写作", 0), ("写作/周报", 0), ("实验", 0)],
+            "盘上有的三行都在（计数 0 也画）：{tree:?}"
+        );
+
+        let item = cats(&["写作/周报"]);
+        let tree = build_tree(&cats(&["写作", "写作/周报", "实验"]), std::iter::once(item.as_slice()));
+        assert_eq!(
+            tree.iter().map(|n| (n.path.as_str(), n.count)).collect::<Vec<_>>(),
+            [("写作", 1), ("写作/周报", 1), ("实验", 0)],
+            "计数照旧，空的那条仍然占树：{tree:?}"
+        );
+    }
+
     /// 词表里没有、条目上挂着的路径要补进来，且父在子前。
     #[test]
     fn paths_on_items_fill_in_the_gaps() {

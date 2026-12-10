@@ -309,8 +309,13 @@ pub struct SaveFile<'a> {
 
 /// 三个仓的标识。**白名单**：拼错的仓名在发 HTTP 之前就挡掉，
 /// 不然调用点会拼出一个引擎不认识的地址还假装成功。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// `Ord` / `Hash` 是给发布面板的勾选集合用的（`BTreeSet<(Repo, String)>`）：
+/// 排序要稳定，勾选行的顺序才不会每次重画都跳。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum Repo {
+    /// 默认第一个仓：抽屉/页签在「还没选过」时落在技能上。
+    #[default]
     Skills,
     Prompts,
     Extensions,

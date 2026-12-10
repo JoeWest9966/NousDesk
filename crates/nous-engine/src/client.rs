@@ -70,9 +70,23 @@ pub struct EngineClient {
     /// 直接把响应体掐了，客户端看到的是 `HTTP 流断了：error decoding response body` ——
     /// 长回答必死，而且看起来像「引擎挂了」。这条流只掐「连不上」和「一直不来数据」。
     sse: reqwest::Client,
+    /// **会碰 git 的那几个端点**用的 client：总超时比普通读请求长得多。
+    ///
+    /// 踩过（2026-12-10 真机）：`POST /v1/skills/publish` 会触发内核
+    /// `git push`，而私有仓库那条 push 卡到内核自己的 120 秒兜底；客户端却
+    /// 只有 10 秒总超时 —— 于是 reqwest 在 10 秒直接断开，界面上只剩
+    /// `网络：error sending request for url (…/v1/skills/publish)`。
+    /// 内核根本没错，是客户端先不等了。
+    slow: reqwest::Client,
     /// 引擎地址，保证以 `/` 结尾。**就是配置里那一个地址**，不再 resolve。
     base: Url,
 }
+
+/// 「会碰 git」的请求能等多久。
+///
+/// 内核侧的兜底是 120 秒（`GIT_TIMEOUT`），这里必须比它长：短一截就等于把
+/// 后端的结论永远盖掉，用户看到的永远是客户端自己那句 `error sending request`。
+pub const GIT_CALL_TIMEOUT: Duration = Duration::from_secs(150);
 
 impl EngineClient {
     /// `host` 直接当 base（路径会补尾斜杠）。token 从 `NOUS_DESK_TOKEN` 或
@@ -103,6 +117,10 @@ impl EngineClient {
             .timeout(timeout)
             .default_headers(headers.clone())
             .build()?;
+        let slow = reqwest::Client::builder()
+            .timeout(GIT_CALL_TIMEOUT)
+            .default_headers(headers.clone())
+            .build()?;
         let sse = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
             // 空闲读超时：只有「连着但一直没数据」才算坏。有心跳就永远不会触发。
@@ -111,6 +129,7 @@ impl EngineClient {
             .build()?;
         Ok(Self {
             http,
+            slow,
             sse,
             base: url,
         })
@@ -613,6 +632,38 @@ impl EngineClient {
         self.json(resp).await
     }
 
+    /// `POST /v1/repos/{repo}/categories`：类别目录的增 / 改名 / 删。
+    ///
+    /// 合仓后类别就是目录：`rename` 连子类别一起改前缀、条目真挪目录；`remove`
+    /// 只把条目清成未分类（挪回 kind 根），不删内容。**只动工作区**，发布另走
+    /// `POST /v1/{kind}/publish`。回 `{op, from, to, moved, categories}`。
+    pub async fn repo_categories(
+        &self,
+        repo: &str,
+        op: &str,
+        from: &str,
+        to: Option<&str>,
+    ) -> Result<serde_json::Value, EngineError> {
+        const REPOS: &[&str] = &["skills", "prompts", "extend"];
+        if !REPOS.contains(&repo) {
+            return Err(EngineError::Engine {
+                status: 400,
+                message: format!("未知私库：{repo}"),
+                body: None,
+            });
+        }
+        // 路径按仓写死（同 `repo_op`）：台账扫描器要看得见真字面量。
+        let path = match repo {
+            "skills" => "v1/repos/skills/categories",
+            "prompts" => "v1/repos/prompts/categories",
+            _ => "v1/repos/extend/categories",
+        };
+        let body = serde_json::json!({ "op": op, "from": from, "to": to });
+        let url = self.url(path)?;
+        let resp = self.http.post(url).json(&body).send().await?;
+        self.json(resp).await
+    }
+
     /// 批量版的 [`Self::repo_op`]：**一个名字一次单条请求**，并发打出去再收回。
     ///
     /// 引擎里没有批量端点（Desk#68 的票面也是这么定的）—— 所谓「批量」就是客户端
@@ -710,6 +761,54 @@ impl EngineClient {
     pub async fn repo_pending(&self, repo: &str) -> Result<RepoPending, EngineError> {
         let base = repo_base(repo)?;
         let resp = self.http.get(self.url(&format!("{base}/pending"))?).send().await?;
+        self.json(resp).await
+    }
+
+    /// `POST /v1/repos/{repo}/commit` `{paths, message, request_id}`：只提交点名的路径。
+    ///
+    /// 与 `POST /v1/{kind}/publish` 的区别是**范围**：publish 把仓里所有 dirty 路径一起提交
+    /// （`publish_entry` 自己问 `pending`），这条只提交 `paths` 里那几个 —— 仓片抽屉
+    /// 勾选几条就发几条，没勾的留在工作区。
+    ///
+    /// `paths` 是**仓根相对**的路径（`GET …/pending` 里 `units[].paths` 原样给回去），
+    /// 不是文件面的 `<name>/<file>`；内核按 pathspec 限住，不 `git add .`。
+    /// `request_id` 是幂等锚：同一锚重放回到第一次的回执，不会多一条提交。
+    pub async fn repo_commit(
+        &self,
+        repo: &str,
+        paths: &[String],
+        message: &str,
+        request_id: &str,
+    ) -> Result<serde_json::Value, EngineError> {
+        let base = repo_base(repo)?;
+        let body = serde_json::json!({
+            "paths": paths,
+            "message": message,
+            "request_id": request_id,
+        });
+        // git commit + push：走慢客户端（内核那边的兜底是 120 秒）。
+        let resp = self
+            .slow
+            .post(self.url(&format!("{base}/commit"))?)
+            .json(&body)
+            .send()
+            .await?;
+        self.json(resp).await
+    }
+
+    /// `GET /v1/repos/{repo}/pending/diff?path=`：一个文件的改动前 / 后正文。
+    ///
+    /// 路径与 `pending` 的 `units[].paths[]` 同一口径（仓根相对）。返回的是全文，
+    /// 行级增删由客户端 `diff::diff_lines` 现算 —— 引擎不回声一份 diff。
+    pub async fn pending_diff(
+        &self,
+        repo: &str,
+        path: &str,
+    ) -> Result<serde_json::Value, EngineError> {
+        let base = repo_base(repo)?;
+        let mut url = self.url(&format!("{base}/pending/diff"))?;
+        url.query_pairs_mut().append_pair("path", path);
+        let resp = self.http.get(url).send().await?;
         self.json(resp).await
     }
 
@@ -1423,7 +1522,7 @@ impl EngineClient {
             request_id: &'a str,
         }
         let resp = self
-            .http
+            .slow
             .post(self.url("v1/repos/presets/commit")?)
             .json(&Body { paths: &paths, message, request_id })
             .send()
@@ -1686,8 +1785,14 @@ impl EngineClient {
             Some(m) => serde_json::json!({ "message": m }),
             None => serde_json::json!({}),
         };
-        self.resource_req(reqwest::Method::POST, kind, "publish", &[], Some(&body))
-            .await
+        // 发布 = commit + push，会碰 git 和网络：走慢客户端，别用 10 秒的读超时。
+        let resp = self
+            .slow
+            .post(self.url(&format!("{}/publish", Self::resource_root(kind)?))?)
+            .json(&body)
+            .send()
+            .await?;
+        self.json(resp).await
     }
 
     /// `GET /v1/{kind}/files?name=`。
@@ -1855,6 +1960,13 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("GET", "v1/repos/extend/pending"),
     ("GET", "v1/repos/extend/history"),
     ("POST", "v1/repos/extend/rollback"),
+    // 仓片抽屉：勾选几条就发几条（只提交点名的路径），文件级增删按需拉。
+    ("POST", "v1/repos/skills/commit"),
+    ("POST", "v1/repos/prompts/commit"),
+    ("POST", "v1/repos/extend/commit"),
+    ("GET", "v1/repos/skills/pending/diff"),
+    ("GET", "v1/repos/prompts/pending/diff"),
+    ("GET", "v1/repos/extend/pending/diff"),
     ("POST", "v1/repos/skills/archive"),
     ("POST", "v1/repos/skills/restore"),
     ("POST", "v1/repos/skills/purge"),
@@ -1864,6 +1976,8 @@ pub const CLIENT_PATHS: &[(&str, &str)] = &[
     ("POST", "v1/repos/extend/archive"),
     ("POST", "v1/repos/extend/restore"),
     ("POST", "v1/repos/extend/purge"),
+    // 合仓后类别就是目录：建 / 改名 / 删走这一条（三个仓共用模板）。
+    ("POST", "v1/repos/{repo}/categories"),
     ("POST", "v1/repos/extend/variants/bind"),
     ("POST", "v1/repos/extend/variants/branch"),
     ("POST", "v1/repos/extend/variants/unbind"),

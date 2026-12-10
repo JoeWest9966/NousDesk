@@ -10,7 +10,7 @@
     "environment": "faux \u5f15\u64ce\uff08NOUS_PROVIDER=faux\uff09+ \u7a7a\u5e93\uff0c\u975e j1900 \u771f\u6570\u636e",
     "route_count": 192,
     "module_count": 16,
-    "patched": "2026-12-09\uff1a\u6574\u4efd\u6309\u771f\u4ea7\u7269\u91cd\u6293\uff08Nous #163 \u5168\u4e94\u7968\u5408\u5165\u4e4b\u540e\uff09\uff1a191 \u2192 192\uff0c\u65b0\u589e `POST /v1/sessions/:id/context/exclusions`\uff08Nous#167 entry \u7ea7\u4e0a\u4e0b\u6587\u6392\u9664/\u6062\u590d\uff09\u3002\u6b64\u540e\u4e0d\u518d\u624b\u52a0\u3002"
+    "patched": "2026-12-09：整份按真产物重抓（Nous #163 全五票合入之后）：191 → 192，新增 `POST /v1/sessions/:id/context/exclusions`（Nous#167 entry 级上下文排除/恢复）。2026-12-09 手加 3 条元素库媒体路由（`media` 三条，Nous 素材 v2）→ 195；2026-12-09 手加 `POST /v1/repos/:repo/categories`（本仓新落的类别目录动作）→ 196。内核部署后整份重抓。"
   },
   "routes": [
     {
@@ -557,6 +557,11 @@
       "module": "Repo",
       "method": "GET",
       "path": "/v1/repos/:repo/archive"
+    },
+    {
+      "module": "Repo",
+      "method": "POST",
+      "path": "/v1/repos/:repo/categories"
     },
     {
       "module": "Repo",

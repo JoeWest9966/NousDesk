@@ -49,7 +49,7 @@ fn t() -> crate::theme::Skin {
 }
 
 /// 底部仓片的徽标：GitHub mark（内联 SVG，填色版）。不请求 github.com、不抓头像。
-const GH_MARK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="M12 2C6.48 2 2 6.58 2 12.25c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.48v-1.7c-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.63.07-.62.07-.62 1 .07 1.53 1.06 1.53 1.06.89 1.57 2.34 1.12 2.91.85.09-.66.35-1.12.63-1.38-2.22-.26-4.55-1.14-4.55-5.06 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.4 9.4 0 0 1 5 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.93-2.34 4.8-4.57 5.05.36.32.68.94.68 1.9v2.82c0 .27.18.58.69.48A10.02 10.02 0 0 0 22 12.25C22 6.58 17.52 2 12 2Z"/></svg>"##;
+pub(crate) const GH_MARK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="M12 2C6.48 2 2 6.58 2 12.25c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.48v-1.7c-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.63.07-.62.07-.62 1 .07 1.53 1.06 1.53 1.06.89 1.57 2.34 1.12 2.91.85.09-.66.35-1.12.63-1.38-2.22-.26-4.55-1.14-4.55-5.06 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.4 9.4 0 0 1 5 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.93-2.34 4.8-4.57 5.05.36.32.68.94.68 1.9v2.82c0 .27.18.58.69.48A10.02 10.02 0 0 0 22 12.25C22 6.58 17.52 2 12 2Z"/></svg>"##;
 
 /// 有远端时那个圆按钮里的箭头（右上）。
 const ARROW_UP_RIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 8.5 3.5M8.5 3.5H4.6M8.5 3.5v3.9"/></svg>"##;
@@ -148,16 +148,6 @@ impl Section {
         Self::from_repo(repo).slot()
     }
 
-    /// 引擎里 `presets` 那一段的 id（词表走 `POST /v1/presets/:section/categories`）。
-    /// 扩展不走这套：它的词表在自己那条 `/v1/extensions/categories` 上。
-    pub(crate) fn preset_id(self) -> Option<&'static str> {
-        match self {
-            Self::Skills => Some("skills"),
-            Self::Prompts => Some("prompts"),
-            Self::Extensions => None,
-        }
-    }
-
     /// 这一段对应的私库（`/v1/repos/{repo}/*` 用的仓名）。
     pub(crate) fn repo(self) -> Repo {
         match self {
@@ -168,13 +158,12 @@ impl Section {
     }
 }
 
-/// 类别列站在哪一档。**默认「系统」**：进来先看整体（启用中 / 内置 / 未分类这些是
-/// 引擎算的，人改不了），要改类别得先点「类别」。
+/// 类别列站在哪一档。
 ///
-/// 为什么分档（2026-11-28 用户定，demo `ext-cat-split` 的方案 02）：两样东西原来平级
-/// 排在一条列里 —— 系统档不能改、自定义类别能改，没有任何视觉线索，右键还得猜
-/// 「这一行能不能改」。分开之后**能改的和不能改的不在同一列**，右键也就有了明确作用域。
-/// 代价：`启用中 3` 和 `Basics 3` 不再同屏（用户看过 demo 后拍的，记 `decisions.md`）。
+/// **2026-12-08 起树里只有一档**（拍板，demo `skill-tree` 方案 C）：类别（目录）与属性
+/// （未分类 / 隐藏 / 默认 …）同列，靠行的样式区分「能右键改的」和「只能点的」。
+/// 这个枚举还留着，因为 `resource_scope` 与自动化的 `NOUS_AUTO_CAT_MENU` 还在用它
+/// 表示「当前想看哪一半」；渲染不再按它裁剪。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum CatScope {
     #[default]
@@ -629,6 +618,7 @@ impl ResourceState {
         self.section.slot()
     }
 
+    #[allow(dead_code)] // 渲染不再按档裁剪；留着给 resource_scope / 自动化用。
     pub(crate) fn scope(&self) -> CatScope {
         self.scope[self.slot()]
     }
@@ -724,6 +714,9 @@ pub(crate) fn visible_skills<'a>(skills: &'a Skills, cat: Option<&str>, q: &str)
             None => true,
             Some("∅") => s.category.is_empty(),
             Some("@hidden") => false,
+            // 上游桶：有 `upstream` 脚注的（从别处同步来的）。它不是类别 —— 盘上
+            // 没有这个目录，`sources.json` 在 `Skill/` 根下，见 `upstream` 模块。
+            Some("@upstream") => s.upstream.is_some(),
             Some(c) => s.category.iter().any(|x| is_under(x, c)),
         })
         .filter(|s| {
@@ -1186,6 +1179,12 @@ impl Desktop {
         self.resources.section = section;
         self.resources.selected = None;
         self.resources.focus_hit = None;
+        // 仓片抽屉跟着段走：在抽屉里换页签也是「换段」，两边必须停在同一个仓上，
+        // 否则抽屉说扩展、下面的仓片说技能（两份真相）。
+        if self.resources.publish.open {
+            self.resources.publish.tab = section.repo();
+            self.resources.publish.unit = None;
+        }
         self.load_resources(false, cx);
         // 列表清单可能已经 hydrated（load_resources 提前返回），但仓片还得拉新的那一段。
         self.ensure_repo_probe(false, cx);
@@ -1370,14 +1369,17 @@ impl Desktop {
     /// 当前段的仓探针：没拉过就拉一次（status + pending 并发），已有就吃缓存。
     /// `force` 把三段的缓存全清掉、只重拉当前段（写操作 / 手动刷新走这条）。
     /// 拉失败只标记 `failed`，不挡列表 —— 仓片自己降级成一行文案。
-    fn ensure_repo_probe(&mut self, force: bool, cx: &mut Context<Self>) {
+    pub(crate) fn ensure_repo_probe(&mut self, force: bool, cx: &mut Context<Self>) {
         let idx = self.resources.section.slot();
         if force {
             for p in self.resources.probe.iter_mut() {
                 *p = RepoProbe::default();
             }
         }
-        if self.resources.probe[idx].loading || self.resources.probe[idx].status.is_some() {
+        // 两半各自判缓存：status 到了、pending 没到（上回那一半失败）时也要补拉，
+        // 不然仓片有分支名、抽屉永远「正在读」（两份缓存，不能拿一份当两半的证明）。
+        let p = &self.resources.probe[idx];
+        if p.loading || (p.status.is_some() && p.pending.is_some()) {
             return;
         }
         if self.resources.probe[idx].failed && !force {
@@ -1420,7 +1422,7 @@ impl Desktop {
     /// 只在 `status.remote` 存在时才画这个按钮，所以这里收到的应该是引擎给的 origin URL；
     /// 仍然再过一遍 `external_url` —— 远端字段是数据，不是信任状。打不开就说打不开，
     /// 别假装点成功了（点下去没反应算 bug）。
-    fn open_repo_remote(&mut self, url: String, cx: &mut Context<Self>) {
+    pub(crate) fn open_repo_remote(&mut self, url: String, cx: &mut Context<Self>) {
         if open_external(&url) {
             return;
         }
@@ -1616,7 +1618,6 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) ->
     let body = match desk.resources.view {
         View::New => crate::resource_write::render_new(desk, cx),
         View::Edit => crate::resource_write::render_edit(desk, cx),
-        View::Publish => crate::resource_write::render_publish(desk, cx),
         View::Variant => crate::resource_write::render_variant(desk, cx),
         View::Category => crate::resource_write::render_category(desk, cx),
         View::Trash => crate::resource_write::render_trash(desk, cx),
@@ -1638,9 +1639,42 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) ->
             // 窄窗的第二层：树**只换掉中间那一列**（列表的位置），右边的详情列照旧 ——
             // 树铺满整块的话详情列会被吃掉，看类别时反而没法对照条目（2026-11-23 反馈）。
             root = if narrow && desk.resources.narrow_col == ResCol::Tree {
-                root.child(render_tree(desk, cx, true))
+                // 窄窗这一层是树顶替列表列 —— 仓片（仓名 / 分支 / N 处待发布 / 抽屉入口）
+                // 必须跟着这一列一起走。以前它只属于列表列，于是窄窗一钻到「类别」层，
+                // 底部仓库信息整块消失，发布入口也没了（2026-12-10 反馈）。
+                root.child(
+                    div()
+                        .relative()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .min_h(t().d(0.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h(t().d(0.))
+                                .child(render_tree(desk, cx, true)),
+                        )
+                        .child(repo_plaque(
+                            &desk.resources,
+                            desk.resources.publish.open,
+                            cx,
+                        ))
+                        .child(crate::resource_write::render_publish_drawer(desk, cx)),
+                )
             } else {
-                root.child(render_list(desk, cx, narrow))
+                // 仓片抽屉是 `absolute`，锚点是它的祖先里第一个 `relative`。
+                // 列表列这一层加 `relative`，抽屉才贴在仓片上方，而不是飘到整页顶上。
+                // 锚点只在浏览态需要：别的视图里没有仓片，也就没有抽屉。
+                root.child(
+                    div()
+                        .relative()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .min_h(t().d(0.))
+                        .child(render_list(desk, cx, narrow)),
+                )
             };
             root.child(render_detail(desk, cx)).into_any_element()
         }
@@ -1700,6 +1734,11 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
 
     // 类别树：复用 category.rs 的纯函数，不第三次写 count + sort。
     // 词表来源只有 `vocab()` 一处（三段各不同），这里不再按段各拼一遍。
+    //
+    // 2026-12-08 拍板（demo `skill-tree` 方案 C）：树里**每一行都是能筛出一份列表的桶**。
+    // 类别行 = 盘上真有的目录，**空的也画**（2026-12-10 改口径：类别就是目录，用户刚
+    // 点「+ 加类别」建出来的空目录要是立刻消失，在他眼里就是「加了没反应」）；
+    // 属性类（未分类 / 隐藏 / 上游）是**算出来的虚拟桶**，不落地、不建目录，靠记号区分。
     let cats: Vec<String> = r.vocab();
     let (cat_nodes, special): (Vec<CatNode>, Vec<(&str, String)>) = match r.section {
         Section::Skills => {
@@ -1709,6 +1748,11 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                 r.skills.as_ref().map(|s| vec![
                     ("∅", format!("未分类  {}", s.skills.iter().filter(|x| x.category.is_empty() && !x.hidden).count())),
                     ("@hidden", format!("隐藏（模型看不见）  {}", hidden_skills(s).len())),
+                    // 上游桶：跟「隐藏」一样是属性，不是类别。数字与 `上游 N 个源` 那一行同一口径
+                    // （条目里带 `upstream` 脚注的有几条），免得两处各数一遍对不上。
+                    // 名字叫「来自上游」不叫「上游」：上面那行 `上游 N 个源` 是**订阅页入口**，
+                    // 两个都叫「上游」在树里就是一对孪生行（2026-12-10 截图对照时发现的）。
+                    ("@upstream", format!("来自上游  {}", s.skills.iter().filter(|x| x.upstream.is_some()).count())),
                 ]).unwrap_or_default(),
             )
         }
@@ -1757,31 +1801,14 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
             .child(format!("{}  {n}", section.label()))
     };
 
-    // 档位：系统 / 类别。实心 pill（跟段按钮同样的形状，但更矮、字更小）——
-    // 它和段按钮是**两层**：上面换「哪一批」，下面换「这一批的哪一半能改」。
-    let scope_btn = |scope: CatScope, label: &'static str, id: &'static str, cx: &mut Context<Desktop>| {
-        let on = r.scope() == scope;
-        div()
-            .id(ElementId::Name(id.into()))
-            .flex_1()
-            .flex()
-            .items_center()
-            .justify_center()
-            .py(t().d(5.))
-            .text_size(t().fs(11.))
-            .text_color(rgb(if on { t().p.on_accent } else { muted() }))
-            .when(on, |el| el.bg(rgb(t().p.accent)))
-            .when(!on, |el| {
-                el.hover(|h| h.bg(rgb(t().p.hover)).text_color(rgb(t().p.text_2)))
-            })
-            .child(label)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.resource_scope(scope, cx);
-            }))
-    };
-
     let slot = r.slot();
     let active = r.cat[slot].as_deref();
+    // 上游**两处入口，各管一件事**（2026-12-08 拍板，demo C）：
+    // - 树里一个属性桶 `上游 N`：筛出从别处同步来的条目（跟「隐藏」同类，不是类别）；
+    // - 树下面一行 `上游 N 个源`：进上游那一页（源清单、检查更新）。
+    // 只在技能段出现 —— 引擎那 12 条只挂 skills 私库，提示词 / 扩展点进来是空的。
+    let upstream_entry = (r.section == Section::Skills)
+        .then(|| crate::upstream::entry_row(desk.upstream.sources_len(), cx));
     let mut tree = div()
         .flex()
         .flex_col()
@@ -1791,60 +1818,49 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
         .gap(t().d(1.))
 ;
 
-    match r.scope() {
-        CatScope::System => {
-            // 只看系统档：这里**不画类别**。以前两样混在一列，谁能不能改看不出 ——
-            // 分档的全部意义就是把这一列切开。
-            for (key, label) in &special {
-                tree = tree.child(cat_row(label, active == Some(*key), 0, *key, cx));
-            }
-        }
-        CatScope::Category => {
-            // 类别档：只有词表里的类别（含零计数的）+「未分类」+ 就地新增那一行。
-            // 系统行（启用中 / 内置…）在这一档**不画** —— 这就是分档的意义。
-            let renaming = r.cat_rename.as_ref();
-            for node in &cat_nodes {
-                let rn = renaming.filter(|rn| !rn.from.is_empty() && rn.from == node.path);
-                tree = tree.child(match rn {
-                    Some(rn) => cat_editor_row(&node.path, node.depth, rn, cx),
-                    None => cat_live_row(
-                        &node.label,
-                        node.count,
-                        active == Some(node.path.as_str()),
-                        node.depth,
-                        &node.path,
-                        cx,
-                    ),
-                });
-            }
-            // 「未分类」不是词表里的一条，但它得能在这一档点得到 —— 否则清空类别之后
-            // 那批条目在这一档就消失了（人只会以为条目丢了）。
-            tree = tree.child(cat_row(
-                &format!("未分类  {}", uncat_count(r)),
-                active == Some("∅"),
-                0,
-                "∅",
-                cx,
-            ));
-            // 底下一行「+ 加类别」：就地变输入框，**就在这一行变**（跳去顶上变
-            // 是让人重新找位置，还是「点了就往下长」符合直觉）。跟改名共用一条提交路。
-            match r.cat_rename.as_ref().filter(|rn| rn.from.is_empty()) {
-                Some(rn) => tree = tree.child(cat_editor_row("", 0, rn, cx)),
-                None => tree = tree.child(
-                    div()
-                        .id("res-cat-add")
-                        .mt(t().d(8.))
-                        .px(t().d(10.))
-                        .py(t().d(5.))
-                        .text_size(t().fs(11.5))
-                        .text_color(rgb(muted()))
-                        .hover(|h| h.bg(rgb(t().p.hover)).text_color(rgb(t().p.text_2)))
-                        .child("+ 加类别")
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.resource_cat_add_start(window, cx);
-                        })),
+    // 一棵树，不分档（2026-12-08 拍板，demo `skill-tree` 方案 C）：类别（目录）、
+    // 属性（未分类 / 隐藏 / 默认 …）都在同一条列里，但**每一行都是能筛出一份列表的桶**。
+    // 行的样子分两种：类别行能右键（改名 / 新建 / 删除），属性行只能点（它没有可改的东西）。
+    {
+        let renaming = r.cat_rename.as_ref();
+        // 每一行都画：`build_tree` 的输入就是内核扫盘给的类别清单（**包含空目录**），
+        // 再按计数过滤一次就等于把「刚建出来的空类别」和「改名中的那一条」一起藏了。
+        for node in cat_nodes.iter() {
+            let rn = renaming.filter(|rn| !rn.from.is_empty() && rn.from == node.path);
+            tree = tree.child(match rn {
+                Some(rn) => cat_editor_row(&node.path, node.depth, rn, cx),
+                None => cat_live_row(
+                    &node.label,
+                    node.count,
+                    active == Some(node.path.as_str()),
+                    node.depth,
+                    &node.path,
+                    cx,
                 ),
-            }
+            });
+        }
+        // 属性桶：不是词表里的一条（不落地、不建目录），但能点、能筛。
+        for (key, label) in &special {
+            tree = tree.child(cat_row(label, active == Some(*key), 0, *key, cx));
+        }
+        // 底下一行「+ 加类别」：就地变输入框，**就在这一行变**（跳去顶上变
+        // 是让人重新找位置，还是「点了就往下长」符合直觉）。跟改名共用一条提交路。
+        match renaming.filter(|rn| rn.from.is_empty()) {
+            Some(rn) => tree = tree.child(cat_editor_row("", 0, rn, cx)),
+            None => tree = tree.child(
+                div()
+                    .id("res-cat-add")
+                    .mt(t().d(8.))
+                    .px(t().d(10.))
+                    .py(t().d(5.))
+                    .text_size(t().fs(11.5))
+                    .text_color(rgb(muted()))
+                    .hover(|h| h.bg(rgb(t().p.hover)).text_color(rgb(t().p.text_2)))
+                    .child("+ 加类别")
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.resource_cat_add_start(window, cx);
+                    })),
+            ),
         }
     }
 
@@ -1852,11 +1868,6 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
     // 混进类别树会被当成「另一个类别」）。
     if r.section == Section::Extensions {
         tree = tree.child(trash_row(r, cx));
-    }
-    // 上游同理：它是「另一页的入口」，不属于任何一个类别。**只在技能段出现** ——
-    // 引擎那 12 条只挂 skills 私库，提示词 / 扩展点进来是空的。
-    if r.section == Section::Skills {
-        tree = tree.child(crate::upstream::entry_row(desk.upstream.sources_len(), cx));
     }
 
     div()
@@ -1925,17 +1936,15 @@ fn render_tree(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
                     .child(seg_btn(Section::Prompts, n_prompts, "res-seg-prompts", cx))
                     .child(seg_btn(Section::Extensions, n_ext, "res-seg-ext", cx)),
             )
-            // 第二层：这一段的哪一半能改。只挂在宽窗（窄窗的树是一条钻出来的列，
-            // 两层切换挤在 240 宽里会把人绕晕）。
-            .child(
+        })
+        .when_some(upstream_entry, |el, entry| {
+            el.child(
                 div()
-                    .mx(t().d(10.))
-                    .mb(t().d(8.))
-                    .flex()
-                    .border(t().d(1.))
+                    .px(t().d(8.))
+                    .pb(t().d(4.))
+                    .border_t(t().d(1.))
                     .border_color(rgb(line_color()))
-                    .child(scope_btn(CatScope::System, "系统", "res-scope-sys", cx))
-                    .child(scope_btn(CatScope::Category, "类别", "res-scope-cat", cx)),
+                    .child(entry),
             )
         })
         .child(tree)
@@ -2061,7 +2070,11 @@ fn cat_row(label: &str, on: bool, depth: usize, key: &str, cx: &mut Context<Desk
             };
             this.resource_cat(next, cx);
             // 窄窗：点类别 = 往下钻到条目。不钻的话点了看不出变化（树还占着这一列）。
-            this.resources.narrow_col = ResCol::Items;
+            // **只有真选中才钻**：再点一次是取消筛选，这时钻下去只会看到「全部」，
+            // 让人以为点错了行（`未分类` 看着切了、`写作` 看着没切，就是这个）。
+            if this.resources.cat[this.resources.slot()].is_some() {
+                this.resources.narrow_col = ResCol::Items;
+            }
             cx.notify();
         }))
         .flex()
@@ -2137,6 +2150,10 @@ pub(crate) fn cat_menu_overlay(desk: &Desktop, cx: &mut Context<Desktop>) -> Any
                 .bg(rgb(t().p.overlay))
                 .border(t().d(1.))
                 .border_color(rgb(t().p.line))
+                // 面板本身要吃住鼠标：不吃的话点击穿到底下那行类别，等于「又点了一次」
+                // → 选中它并钻进列表，菜单项永远点不到（坑.md 59 同一族）。
+                // 用 `block_mouse_except_scroll` 而不是 `occlude`：滚轮还得能滚菜单。
+                .block_mouse_except_scroll()
                 .child(row("res-cat-rename", "改名…".into(), false).on_click(
                     cx.listener(move |this, _, window, cx| {
                         this.resource_cat_rename_start(ren.clone(), window, cx);
@@ -2198,6 +2215,11 @@ fn cat_live_row(
                         Some(key.clone())
                     };
                 this.resource_cat(next, cx);
+                // 窄窗钻到列表，跟属性行同一个规矩（只有真选中才钻）。
+                if this.resources.cat[this.resources.slot()].is_some() {
+                    this.resources.narrow_col = ResCol::Items;
+                }
+                cx.notify();
             }
         }))
         .on_mouse_down(
@@ -2387,7 +2409,7 @@ fn trash_row(r: &ResourceState, cx: &mut Context<Desktop>) -> AnyElement {
 /// 形态照 `demo/repo-footer/v02` 的 03：上段是 GitHub mark、仓名、`分支 · N 处待发布`、
 /// 以及「有 remote 才有」的 ↗；下段一条 hairline 隔开的路径条 + COPY。高约 70。
 /// 三段只差数据：仓名 / 分支 / 路径 / 处数。
-fn repo_plaque(r: &ResourceState, cx: &mut Context<Desktop>) -> AnyElement {
+fn repo_plaque(r: &ResourceState, drawer_open: bool, cx: &mut Context<Desktop>) -> AnyElement {
     let idx = r.section.slot();
     let repo = r.section.repo();
     let probe = &r.probe[idx];
@@ -2410,15 +2432,20 @@ fn repo_plaque(r: &ResourceState, cx: &mut Context<Desktop>) -> AnyElement {
         return div().into_any_element();
     };
 
-    // 仓名：取仓根本地路径的末段（`/opt/Nous-skills` → `Nous-skills`），取不到用段标签。
-    let name = status
-        .root
-        .trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| repo.label().to_string());
+    // 仓名：合仓后三个段共用一个仓（`/opt/Nous-Library/Skill`），显示成
+    // 「Nous-Library / Skill」—— 只取末段会看成三个独立仓。
+    let name = {
+        let mut parts = status.root.trim_end_matches('/').rsplit('/');
+        let last = parts.next().filter(|s| !s.is_empty());
+        let parent = parts.next().unwrap_or_default();
+        match last {
+            Some(last) if parent.ends_with("Nous-Library") => {
+                format!("{parent} / {last}")
+            }
+            Some(last) => last.to_string(),
+            None => repo.label().to_string(),
+        }
+    };
 
     let full_branch = status
         .branch
@@ -2515,13 +2542,24 @@ fn repo_plaque(r: &ResourceState, cx: &mut Context<Desktop>) -> AnyElement {
         )
         .child(meta);
 
+    // 点仓片 = 打开仓片抽屉（待发布清单 / 勾选 / 发布）。以前这里什么都不做，
+    // 一个长得像按钮的块点下去没反应，发布入口只剩右上角那一个。
+    let open_drawer = drawer_open;
     let mut top = div()
+        .id("res-repo-plaque")
         .flex()
         .items_center()
         .gap(t().d(11.))
         .px(t().d(12.))
         .pt(t().d(10.))
         .pb(t().d(9.))
+        .cursor_pointer()
+        .when(open_drawer, |el| el.bg(rgb(t().p.panel_alt)))
+        .hover(|el| el.bg(rgb(t().p.panel_alt)))
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            let open = !this.resources.publish.open;
+            this.resource_publish_open(open, window, cx);
+        }))
         .child(avatar)
         .child(body);
     // 没有 remote 就不画那个 → 圆按钮（不猜、不降级）。有就真能点：系统浏览器打开。
@@ -2541,6 +2579,8 @@ fn repo_plaque(r: &ResourceState, cx: &mut Context<Desktop>) -> AnyElement {
                 .cursor_pointer()
                 .hover(|el| el.bg(rgb(t().p.hover)))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                // 点 ↗ 只该开浏览器，不该顺手把抽屉也拉开（外层仓片整块是可点的）。
+                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.stop_propagation()))
                 .child(
                     Icon::empty()
                         .data(ARROW_UP_RIGHT)
@@ -2584,6 +2624,8 @@ fn repo_plaque(r: &ResourceState, cx: &mut Context<Desktop>) -> AnyElement {
                 .text_size(t().fs(8.5))
                 .text_color(rgb(muted()))
                 .hover(|el| el.text_color(rgb(text_color())))
+                // COPY 同上：只复制，不拉抽屉。
+                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.stop_propagation()))
                 .child("COPY")
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.copy_repo_path(copy_path.clone(), cx);
@@ -3073,11 +3115,16 @@ fn render_list(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) -> AnyEl
         // 底部条压在**最底下**（demo 里它盖在仓片上面）：先仓片、后条，顺序反了条就悬在半空。
         return list
             .child(body)
-            .child(repo_plaque(r, cx))
+            .child(repo_plaque(r, desk.resources.publish.open, cx))
+            .child(crate::resource_write::render_publish_drawer(desk, cx))
             .when(r.batch.mode, |el| el.child(crate::ext_batch::bottom_bar(desk, false, cx)))
             .into_any_element();
     }
-    list.child(body).child(repo_plaque(r, cx)).into_any_element()
+    // 仓片 + 它上面那张抽屉（抽屉锚在列表列这一层的 `relative` 上，见 `render` 的根）。
+    list.child(body)
+        .child(repo_plaque(r, desk.resources.publish.open, cx))
+        .child(crate::resource_write::render_publish_drawer(desk, cx))
+        .into_any_element()
 }
 
 /// 当前筛选下**能勾**的那些名字（全选三态与「全选」按钮共用这一份）。
@@ -3686,8 +3733,9 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
             .text_color(rgb(t().p.text_2))
             .hover(|el| el.bg(rgb(t().p.hover)))
             .child("发布")
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.resource_open_publish(cx);
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                // 右上角只管这一条：开小表单，不跳整页、不动别处的勾选。
+                this.resource_publish_one_open(window, cx);
             })),
     );
     }
@@ -3716,6 +3764,11 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     }
     head = head.child(acts);
     body = body.child(head);
+
+    // 右上角「发布」开的那一层：只管当前这一条的小表单（与仓片抽屉不是一回事）。
+    if desk.resources.publish.one {
+        body = body.child(crate::resource_write::render_publish_one(desk, cx));
+    }
 
     // Desk#70：从命中行点进来的，详情正文最上面先给代码页（行号 + 命中行高亮）。
     // 只有这一条的缓存里有那个文件才画 —— 没拉过就不假装「文件是空的」。

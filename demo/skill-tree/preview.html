@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>技能页左栏树 · 三方案</title>
+<style>
+  :root{
+    --sidebar:#e9e6e0; --list-bg:#f4f2ee; --panel:#ffffff; --panel-alt:#efece7;
+    --text:#14150f; --text-2:#5f5d55; --muted:#8d8a82; --faint:#b9b6ad;
+    --line:#14150f; --line-soft:#d8d5cd; --selected:#e6e2da; --hover:#efece7;
+    --ok:#1d6b46; --warn:#8a6113; --danger:#a8281c;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:#fbfbfa; color:var(--text);
+    font-family:Manrope,"Noto Sans CJK SC","PingFang SC",system-ui,sans-serif;
+    font-size:12.5px; line-height:1.45;
+  }
+  header{padding:28px 32px 8px}
+  h1{font-size:16px; margin:0 0 6px; letter-spacing:.01em}
+  header p{margin:0; color:var(--text-2); max-width:760px}
+  main{display:flex; gap:24px; padding:20px 32px 48px; align-items:flex-start; flex-wrap:wrap}
+  .plan{width:360px; display:flex; flex-direction:column; gap:10px}
+  .plan h2{font-size:12.5px; margin:0; font-weight:700}
+  .plan h2 span{font-weight:400; color:var(--muted)}
+  .plan p{margin:0; color:var(--text-2); font-size:11.5px}
+  .win{
+    width:100%; height:560px; display:flex; background:var(--list-bg);
+    border:1px solid var(--line); overflow:hidden;
+  }
+  .rail{width:34px; background:var(--sidebar); border-right:1px solid var(--line-soft);
+    display:flex; flex-direction:column; align-items:center; padding:10px 0; gap:12px; color:var(--muted); font-size:13px}
+  .rail .on{color:var(--text)}
+  .col{flex:1; min-width:0; display:flex; flex-direction:column}
+  .col-head{height:34px; display:flex; align-items:center; justify-content:space-between;
+    padding:0 10px; border-bottom:1px solid var(--line-soft); font-size:11px; color:var(--text-2)}
+  .search{margin:8px 10px; height:26px; border:1px solid var(--line-soft); background:#fff;
+    display:flex; align-items:center; padding:0 8px; color:var(--faint); font-size:11px}
+  .tree{padding:2px 6px 8px; overflow:auto; flex:1}
+  .row{display:flex; align-items:center; gap:6px; height:24px; padding:0 6px; color:var(--text);
+    border-radius:0; white-space:nowrap}
+  .row:hover{background:var(--hover)}
+  .row.sel{background:var(--selected)}
+  .row .caret{width:10px; color:var(--muted); font-size:9px}
+  .row .label{flex:1; overflow:hidden; text-overflow:ellipsis}
+  .row .n{color:var(--muted); font-size:10.5px}
+  .row.leaf{padding-left:22px}
+  .row.leaf .label{color:var(--text-2)}
+  .row.root-leaf{padding-left:22px}
+  .row.root-leaf .label{color:var(--text)}
+  .row.special .label{color:var(--text-2)}
+  .row.special .mark{width:10px; color:var(--muted); font-size:10px}
+  .badge{font-size:9.5px; padding:1px 5px; border:1px solid var(--line-soft); color:var(--muted); background:#fff}
+  .badge.hidden{border-color:var(--warn); color:var(--warn)}
+  .divider{height:1px; background:var(--line-soft); margin:6px 8px}
+  .chipbar{display:flex; gap:6px; flex-wrap:wrap; padding:8px 10px; border-bottom:1px solid var(--line-soft)}
+  .chip{display:inline-flex; align-items:center; gap:5px; height:22px; padding:0 8px;
+    border:1px solid var(--line-soft); background:#fff; color:var(--text-2); font-size:10.5px}
+  .chip .n{color:var(--muted)}
+  .chip.link{border-style:dashed; color:var(--link,#1d4f7a)}
+  .chip.active{background:var(--text); color:#fff; border-color:var(--text)}
+  .chip.active .n{color:#d8d5cd}
+  .list{flex:1; overflow:auto; padding:4px 0}
+  .item{display:flex; align-items:center; gap:8px; padding:7px 12px; border-bottom:1px solid #eceae5}
+  .item:hover{background:var(--hover)}
+  .item .dot{width:7px; height:7px; border:1px solid var(--line); flex:none}
+  .item .name{font-weight:600; font-size:12px}
+  .item .path{color:var(--faint); font-size:10px; font-family:JetBrainsMono,ui-monospace,monospace}
+  .item .desc{color:var(--text-2); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .item .main{flex:1; min-width:0; display:flex; flex-direction:column; gap:1px}
+  .item .tail{font-size:9.5px; color:var(--muted)}
+  .plaque{margin:8px 10px; border:1px solid var(--line); background:#fff; padding:6px 8px;
+    display:flex; justify-content:space-between; font-size:10.5px; color:var(--text-2)}
+  .plaque b{color:var(--text); font-weight:600}
+  .note{font-size:11px; color:var(--muted)}
+  .legend{display:flex; gap:14px; font-size:10.5px; color:var(--muted); flex-wrap:wrap}
+  .legend i{font-style:normal; color:var(--text-2)}
+  .pickbar{width:360px; border:1px dashed var(--line-soft); padding:12px; color:var(--text-2); font-size:11.5px; background:#fff}
+  .pickbar b{color:var(--text)}
+  .mono{font-family:JetBrainsMono,ui-monospace,monospace}
+  .diff{font-size:10.5px; color:var(--muted)}
+  .diff s{color:var(--danger)}
+  .diff ins{color:var(--ok); text-decoration:none}
+</style>
+</head>
+<body>
+<header>
+  <h1>技能页左栏 · 树与仓对齐的三个方案</h1>
+  <p>
+    问题：树里现在混着三种东西 —— <b>目录</b>（工程 / 写作）、<b>条目属性</b>（未分类 / 隐藏）、
+    <b>别的页面的入口</b>（上游）。而 GitHub 上的 Skill/ 只有 4 个目录。
+    共同规则：<b>树 = 盘上的东西，一个节点不多不少</b>；词表里有、盘上没目录的类别不占树。
+    数据是 j1900 现在的真内容：6 条技能（ask-matt、scratch-notes 住根下，ask-matt 是 hidden）。
+  </p>
+</header>
+
+<main>
+
+  <!-- 方案 A -->
+  <section class="plan">
+    <h2>A · 只改树 <span>最小改动</span></h2>
+    <p>「未分类」「隐藏」「上游」三行全从树里删掉。根下的技能直接出现在顶层。</p>
+    <div class="win">
+      <div class="rail"><div class="on">◉</div><div>◇</div><div>▤</div><div>◌</div></div>
+      <div class="col">
+        <div class="col-head"><span>三类目</span><span>5</span></div>
+        <div class="search">搜索技能：名字 / 描述 / 正文</div>
+        <div class="tree">
+          <div class="row"><span class="caret">▾</span><span class="label">工程</span><span class="n">2</span></div>
+          <div class="row leaf"><span class="caret"></span><span class="label">事故</span><span class="n">1</span></div>
+          <div class="row"><span class="caret">▾</span><span class="label">写作</span><span class="n">2</span></div>
+          <div class="row leaf"><span class="caret"></span><span class="label">长文</span><span class="n">1</span></div>
+          <div class="divider"></div>
+          <div class="row root-leaf"><span class="caret"></span><span class="label">ask-matt</span><span class="badge hidden">隐藏</span></div>
+          <div class="row root-leaf sel"><span class="caret"></span><span class="label">scratch-notes</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="legend"><span><i>删</i> ∅ 未分类 · @hidden · 上游</span><span><i>加</i> 根下技能作为节点、行尾徽标</span></div>
+    <div class="diff"><s>∅ 未分类 2</s> <s>@hidden 1</s> <s>上游 1 个源</s> <ins>ask-matt ⟨隐藏⟩</ins> <ins>scratch-notes</ins></div>
+  </section>
+
+  <!-- 方案 B -->
+  <section class="plan">
+    <h2>B · 树 + 顶部筛选条 <span>推荐</span></h2>
+    <p>树是纯目录；「未分类 / 隐藏 / 上游」变成列表顶上的一排 chip，点了就地筛选，不占树的位置。</p>
+    <div class="win">
+      <div class="rail"><div class="on">◉</div><div>◇</div><div>▤</div><div>◌</div></div>
+      <div class="col">
+        <div class="col-head"><span>三类目</span><span>5</span></div>
+        <div class="search">搜索技能：名字 / 描述 / 正文</div>
+        <div class="chipbar">
+          <span class="chip link">↗ 上游 <span class="n">1 个源</span></span>
+          <span class="chip">未分类 <span class="n">2</span></span>
+          <span class="chip">隐藏 <span class="n">1</span></span>
+        </div>
+        <div class="tree">
+          <div class="row sel"><span class="caret">▾</span><span class="label">工程</span><span class="n">2</span></div>
+          <div class="row leaf"><span class="caret"></span><span class="label">事故</span><span class="n">1</span></div>
+          <div class="row"><span class="caret">▾</span><span class="label">写作</span><span class="n">2</span></div>
+          <div class="row leaf"><span class="caret"></span><span class="label">长文</span><span class="n">1</span></div>
+          <div class="row root-leaf"><span class="caret"></span><span class="label">ask-matt</span><span class="badge hidden">隐藏</span></div>
+          <div class="row root-leaf"><span class="caret"></span><span class="label">scratch-notes</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="legend"><span><i>树</i> 只画目录</span><span><i>chip</i> 属性与入口</span></div>
+    <div class="diff"><ins>工程 被选中时：列表只剩工程下的 2 条；点 chip「隐藏」→ 只剩 ask-matt</ins></div>
+  </section>
+
+  <!-- 方案 C -->
+  <section class="plan">
+    <h2>C · 虚拟类别 <span>最像现在的列表</span></h2>
+    <p>树保持「一行一个可筛选的桶」，但「未分类 / 隐藏」是<b>算出来的虚拟类别</b>（不落地、不建目录），
+       条目数从条目现算；「上游」挪出树。</p>
+    <div class="win">
+      <div class="rail"><div class="on">◉</div><div>◇</div><div>▤</div><div>◌</div></div>
+      <div class="col">
+        <div class="col-head"><span>三类目</span><span>5</span></div>
+        <div class="search">搜索技能：名字 / 描述 / 正文</div>
+        <div class="tree">
+          <div class="row"><span class="caret">▾</span><span class="label">工程</span><span class="n">2</span></div>
+          <div class="row leaf"><span class="caret"></span><span class="label">事故</span><span class="n">1</span></div>
+          <div class="row"><span class="caret">▾</span><span class="label">写作</span><span class="n">2</span></div>
+          <div class="row leaf"><span class="caret"></span><span class="label">长文</span><span class="n">1</span></div>
+          <div class="divider"></div>
+          <div class="row special"><span class="mark">∅</span><span class="label">未分类</span><span class="n">2</span></div>
+          <div class="row special"><span class="mark">◌</span><span class="label">隐藏（模型看不见）</span><span class="n">1</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="legend"><span><i>保留</i> 两个虚拟桶</span><span><i>原则</i> 树里每一行都能筛出一份列表</span></div>
+    <div class="diff"><ins>未分类 / 隐藏 带「虚拟」记号，不写盘；</ins><s>上游</s> 挪到列表顶部</div>
+  </section>
+
+  <section class="plan">
+    <h2>选哪个</h2>
+    <div class="pickbar">
+      <b>我的推荐：B。</b> 强迫症友好的点是：树里每一行都对应盘上一个目录，
+      GitHub 和 Desk 一眼对得上；属性和入口各归各的位置，不混进树的层级。
+      A 更纯粹但「隐藏的那条去哪了」就看不见了；C 保留现在的分组习惯，
+      但要给「虚拟」一个视觉记号，否则又变成树里混异类。
+    </div>
+    <p class="note">挑好告诉我 A / B / C（或改哪几处），我再改 Rust。</p>
+    <div class="plaque"><span><b>Nous-Library / Skill</b><br><span class="mono">main · 0 处待发布</span></span><span class="mono">/opt/Nous-Library/Skill</span></div>
+  </section>
+
+</main>
+</body>
+</html>
