@@ -1886,8 +1886,8 @@ fn render_board(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                                     fs,
                                     font,
                                     muted_color,
-                                    cx,
                                     TextAlign::Right,
+                                    cx,
                                 );
                             }
                         }
@@ -1919,8 +1919,8 @@ fn render_board(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                             fs,
                             font,
                             w70,
-                            cx,
                             TextAlign::Center,
+                            cx,
                         );
                     }
                     if show_val {
@@ -1933,8 +1933,8 @@ fn render_board(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                             vs_px,
                             font,
                             0xffffff,
-                            cx,
                             TextAlign::Center,
+                            cx,
                         );
                     }
                     if show_path {
@@ -1947,8 +1947,8 @@ fn render_board(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                             px(10.),
                             mono,
                             w55,
-                            cx,
                             TextAlign::Center,
+                            cx,
                         );
                     }
                 }
