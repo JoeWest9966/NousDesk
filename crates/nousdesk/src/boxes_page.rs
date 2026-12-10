@@ -1587,78 +1587,72 @@ struct BoardTile {
     id: u64,
     rect: Rect,
     depth: usize,
-    /// 第 1 层的块按同级序号分色，更深一层继承父色。
+    /// 第 1 层的块按同级序号分色，更深一层继承父色（demo 同款）。
     color: u32,
     is_group: bool,
     name: String,
     weight: usize,
+    /// 根到这块的路径（demo 的 handle，等宽字体小字）。
+    path: String,
 }
 
 /// 从 `focus` 那一层往下铺：每一层的孩子都在父块内部矩形里再 squarify 一次。
 fn layout_board(tree: &BoxTree, focus: &[u64], area: Rect) -> Vec<BoardTile> {
     let mut out = Vec::new();
-    let start = focus
-        .last()
-        .and_then(|id| tree.find(*id))
-        .map(|n| n.clone())
-        .or_else(|| {
-            // 没进组：把所有根当成一层画（通常只有一个根）。
-            tree.roots().first().map(|n| (*n).clone())
-        });
-    let Some(start) = start else {
-        return out;
+    // 当前层画谁：进了组 = 这个组的孩子；没进组 = 所有根。
+    // 引擎允许多根并列，根层也该各占一块（demo 的 root 节点在这里是虚拟的）。
+    let kids: Vec<u64> = match focus.last() {
+        Some(id) => tree
+            .find(*id)
+            .map(|n| n.children_ids(&tree.boxes))
+            .unwrap_or_default(),
+        None => tree.roots().iter().map(|n| n.id).collect(),
     };
-    // 根自己不进块：它的孩子铺满整块地（和 Treemap 一样，盘面画的就是当前这一层）。
     let area = area.shrink(BOARD_PAD);
-    fn walk(
-        tree: &BoxTree,
-        node: &BoxItem,
-        area: Rect,
-        depth: usize,
-        color: u32,
-        out: &mut Vec<BoardTile>,
-    ) {
-        let kids = node.children_ids(&tree.boxes);
-        if kids.is_empty() {
-            return;
-        }
-        let values: Vec<f32> = kids
-            .iter()
-            .filter_map(|id| tree.find(*id))
-            .map(|kid| kid.weight(&tree.boxes) as f32)
-            .collect();
-        let rects = squarify(&values, area);
-        for (i, kid_id) in kids.iter().enumerate() {
-            let Some(kid) = tree.find(*kid_id) else {
-                continue;
-            };
-            let Some(raw) = rects.get(i) else { continue };
-            let kid_color = if depth == 0 {
-                series_color(i)
-            } else {
-                color
-            };
-            let rect = raw.shrink(GAP);
-            let grand = kid.children_ids(&tree.boxes);
-            let is_group = !grand.is_empty();
-            out.push(BoardTile {
-                id: kid.id,
-                rect,
-                depth: depth + 1,
-                color: kid_color,
-                is_group,
-                name: kid.name.clone(),
-                weight: kid.weight(&tree.boxes),
-            });
-            if is_group {
-                let head = title_band(rect, depth + 1);
-                let inner = rect.below(head).inset(SIDE);
-                walk(tree, kid, inner, depth + 1, kid_color, out);
-            }
+    place_kids(tree, &kids, area, 0, 0, &mut out);
+    out
+}
+
+/// 把 `kids` 铺进 `area`：第 0 层按同级序号分色，更深一层继承 `color`。
+fn place_kids(tree: &BoxTree, kids: &[u64], area: Rect, depth: usize, color: u32, out: &mut Vec<BoardTile>) {
+    if kids.is_empty() {
+        return;
+    }
+    let values: Vec<f32> = kids
+        .iter()
+        .filter_map(|id| tree.find(*id))
+        .map(|kid| kid.weight(&tree.boxes) as f32)
+        .collect();
+    let rects = squarify(&values, area);
+    for (i, kid_id) in kids.iter().enumerate() {
+        let Some(kid) = tree.find(*kid_id) else {
+            continue;
+        };
+        let Some(raw) = rects.get(i) else { continue };
+        let kid_color = if depth == 0 {
+            series_color(i)
+        } else {
+            color
+        };
+        let rect = raw.shrink(GAP);
+        let grand = kid.children_ids(&tree.boxes);
+        let is_group = !grand.is_empty();
+        out.push(BoardTile {
+            id: kid.id,
+            rect,
+            depth: depth + 1,
+            color: kid_color,
+            is_group,
+            name: kid.name.clone(),
+            weight: kid.weight(&tree.boxes),
+            path: tree.path_of(kid.id).join("/"),
+        });
+        if is_group {
+            let head = title_band(rect, depth + 1);
+            let inner = rect.below(head).inset(SIDE);
+            place_kids(tree, &grand, inner, depth + 1, kid_color, out);
         }
     }
-    walk(tree, &start, area, 0, series_color(0), &mut out);
-    out
 }
 
 /// 标题带的高：够高才有，不然宁可不显示名字，也不压着子块。
@@ -1700,6 +1694,42 @@ fn render_board(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
             .into_any_element();
     };
     let focus = st.focus.clone();
+    // 这一层一块都没有（demo 的「这一层什么都没有了」）：给个加块按钮而不是空白。
+    if !st.loading {
+        let empty_here = layout_board(&tree, &focus, st.board).is_empty();
+        if empty_here {
+            let parent = focus.last().copied();
+            return div()
+                .id("box-board")
+                .flex_1()
+                .min_h(t().d(0.))
+                .m(t().d(6.))
+                .rounded(t().r(8.))
+                .overflow_hidden()
+                .bg(rgb(t().p.list_bg))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(t().d(8.))
+                .text_size(t().fs(12.5))
+                .text_color(rgb(muted()))
+                .child("这一层什么都没有了")
+                .child(
+                    Button::new("board-add-leaf")
+                        .ghost()
+                        .small()
+                        .label(if parent.is_some() { "＋ 块" } else { "＋ 第一个盒子" })
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            match parent {
+                                Some(id) => this.box_add_child(id, cx),
+                                None => this.box_create(window, cx),
+                            }
+                        })),
+                )
+                .into_any_element();
+        }
+    }
     let hover = st.hover;
     let flash = st.flash;
     let selected = st.selected;
@@ -1792,62 +1822,132 @@ fn render_board(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
             move |_bounds, (area, tiles), window, cx| {
                 // 盘面尺寸记回状态：菜单 / 点击命中要用同一份坐标系。
                 let _ = entity.update(cx, |this, _| this.boxes.board = area);
+                let mono = mono_family();
 
                 for tile in &tiles {
-                    let base = if tile.is_group {
-                        tint(tile.color, if dark { 0.22 } else { 0.14 }, list_bg)
-                    } else {
-                        tint(tile.color, if dark { 0.55 } else { 0.42 }, list_bg)
-                    };
+                    // ── 组：浅底（12% 混色）+ 一圈自己的色描边，标题带在顶上；
+                    //    叶子：整块实心序列色 + 白字（demo 的 .piece.sec / .piece.leaf）。
+                    let is_on = hover == Some(tile.id)
+                        || selected == Some(tile.id)
+                        || flash == Some(tile.id);
                     let bounds = Bounds::new(
                         point(px(tile.rect.x), px(tile.rect.y)),
                         size(px(tile.rect.w), px(tile.rect.h)),
                     );
-                    let mut q = fill(bounds, rgb(base)).corner_radii(radius);
-                    if hover == Some(tile.id) || selected == Some(tile.id) || flash == Some(tile.id)
-                    {
-                        q = q.border_color(rgb(tile.color)).border_widths(Edges {
-                            top: px(1.5),
-                            right: px(1.5),
-                            bottom: px(1.5),
-                            left: px(1.5),
-                        });
+                    let mut q = if tile.is_group {
+                        fill(
+                            bounds,
+                            rgb(tint(tile.color, if dark { 0.22 } else { 0.12 }, list_bg)),
+                        )
+                    } else {
+                        fill(bounds, rgb(tile.color))
                     }
+                    .corner_radii(radius);
+                    let bw = if tile.is_group { 1. } else { 0. };
+                    q = q
+                        .border_color(rgb(if is_on {
+                            if dark { 0xffffff } else { 0x1a1a1a }
+                        } else {
+                            tile.color
+                        }))
+                        .border_widths(Edges {
+                            top: px(if is_on { 2. } else { bw }),
+                            right: px(if is_on { 2. } else { bw }),
+                            bottom: px(if is_on { 2. } else { bw }),
+                            left: px(if is_on { 2. } else { bw }),
+                        });
                     window.paint_quad(q);
 
-                    // 名字 / 面积值：只有放得下才画（宁可不画，也不压着子块）。
-                    let head = if tile.is_group {
-                        title_band(tile.rect, tile.depth)
-                    } else {
-                        0.
-                    };
-                    let label_h = if tile.is_group { head } else { 16. };
-                    if label_h <= 0. || tile.rect.w < 32. || tile.rect.h < 14. {
+                    if tile.is_group {
+                        // 标题带：名字（正文色）+ 块数（弱化），带够高才画。
+                        let head = title_band(tile.rect, tile.depth);
+                        if head >= 16. && tile.rect.w > 60. {
+                            let cy = tile.rect.y + (head - fs.0) * 0.5;
+                            paint_label(
+                                window,
+                                &tile.name,
+                                tile.rect.x + 8.,
+                                cy,
+                                tile.rect.w * 0.45,
+                                fs,
+                                font,
+                                text_color,
+                                TextAlign::Left,
+                                cx,
+                            );
+                            if head >= 18. {
+                                paint_label(
+                                    window,
+                                    &format!("{} 块", tile.weight),
+                                    tile.rect.x + 8.,
+                                    cy,
+                                    tile.rect.w - 16.,
+                                    fs,
+                                    font,
+                                    muted_color,
+                                    cx,
+                                    TextAlign::Right,
+                                );
+                            }
+                        }
                         continue;
                     }
-                    let color = if tile.is_group { tile.color } else { text_color };
-                    paint_label(
-                        window,
-                        &format!("{}", tile.name),
-                        tile.rect.x + 5.,
-                        tile.rect.y + 2.,
-                        tile.rect.w - 10.,
-                        fs,
-                        font,
-                        color,
-                        cx,
-                    );
-                    if tile.rect.w > 56. && tile.rect.h > label_h + 12. {
+
+                    // ── 叶子：名字（小、70% 白）、面积值（大、加粗）、路径（等宽小字）。
+                    let big = tile.rect.w.min(tile.rect.h);
+                    if big < 12. || tile.rect.w < 40. {
+                        continue;
+                    }
+                    let vs = (big / 3.).round().clamp(12., 40.);
+                    let vs_px = px(vs);
+                    let show_name = tile.rect.w > 56. && tile.rect.h > 30.;
+                    let show_val = big > 24.;
+                    let show_path = tile.rect.w > 62. && tile.rect.h > 48.;
+                    let w70 = white_on(0.7, tile.color);
+                    let w55 = white_on(0.55, tile.color);
+                    
+                    // 以块中心竖排：名字 → 值 → 路径。
+                    let cy = tile.rect.y + tile.rect.h * 0.5 - vs_px * 0.5;
+                    if show_name {
+                        paint_label(
+                            window,
+                            &tile.name,
+                            tile.rect.x + 4.,
+                            cy - fs * 1.2,
+                            tile.rect.w - 8.,
+                            fs,
+                            font,
+                            w70,
+                            cx,
+                            TextAlign::Center,
+                        );
+                    }
+                    if show_val {
                         paint_label(
                             window,
                             &tile.weight.to_string(),
-                            tile.rect.x + 5.,
-                            tile.rect.y + tile.rect.h - 15.,
-                            tile.rect.w - 10.,
-                            fs - px(1.),
+                            tile.rect.x + 4.,
+                            cy,
+                            tile.rect.w - 8.,
+                            vs_px,
                             font,
-                            muted_color,
+                            0xffffff,
                             cx,
+                            TextAlign::Center,
+                        );
+                    }
+                    if show_path {
+                        paint_label(
+                            window,
+                            &tile.path,
+                            tile.rect.x + 6.,
+                            cy + vs_px * 1.25,
+                            tile.rect.w - 12.,
+                            px(10.),
+                            mono,
+                            w55,
+                            cx,
+                            TextAlign::Center,
                         );
                     }
                 }
@@ -1867,6 +1967,7 @@ fn paint_label(
     size: Pixels,
     family: &'static str,
     color: u32,
+    align: TextAlign,
     cx: &mut App,
 ) {
     if max_w <= 4. {
@@ -1911,11 +2012,26 @@ fn paint_label(
     let _ = line.paint(
         point(px(x), px(y)),
         size * 1.4,
-        TextAlign::Left,
-        None,
+        align,
+        Some(px(max_w)),
         window,
         cx,
     );
+}
+
+/// 等宽字体族名：皮没给就退回正文字体（GPUI 没有 fallback 链）。
+fn mono_family() -> &'static str {
+    let m = t().mono;
+    if m.is_empty() {
+        t().font
+    } else {
+        m
+    }
+}
+
+/// 白字按透明度落在彩色块上（demo 叶子名字 70%、路径 55% 的白）。
+fn white_on(alpha: f32, on: u32) -> u32 {
+    tint(0xffffff, alpha, on)
 }
 
 /// 浮层：菜单 / 查找。绝对定位覆盖在页面上（不吃别处的点击：底下垫一层全屏接收）。
