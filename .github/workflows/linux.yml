@@ -74,6 +74,9 @@ jobs:
         env:
           # 内网地址不进代码：有 secret 就写进便携包的 desktop.toml，没有就带示例文件。
           NOUS_HOST: ${{ secrets.NOUS_HOST }}
+          # 口味包连的是第二个内核实例（box 分支，4799），地址与 token 都不是生产那一套。
+          # 有 secret 就写进 `box/desktop.toml`；没有就只带示例文件（不会连错到 4790）。
+          NOUS_HOST_BOX: ${{ secrets.NOUS_HOST_BOX }}
           NOUS_BOARD: ${{ vars.NOUS_BOARD || 'new1' }}
           # 分支上手动触发时，按分支名出「口味包」（`feat/box` → `nousdesk-box-…`），
           # 与 main 的正式包并排装；推 main / 打 tag 时永远是默认名字。

@@ -10,6 +10,8 @@
 #
 # 环境变量：
 #   NOUS_HOST   有值就把它写进便携包的 desktop.toml（内网地址不该进公库，所以走环境变量）
+#   NOUS_HOST_<口味>  同一件事、只给某个口味用（`NOUS_HOST_BOX`）。口味包连的是第二个
+#               内核实例（4799），端口和生产那个不一样：一份 NOUS_HOST 写不出两个地址。
 #   NOUS_BOARD  同上，默认 new1
 #   NOUS_PKG_FLAVOR  口味名（如 box）：设了就出 `box/` 目录 + `nousdesk-box-…` 的包名，
 #                    好与 main 的正式包并排装、并排试，互不覆盖。不设 = 与以前完全相同。
@@ -71,15 +73,26 @@ install -m644 assets/fonts/OFL-*.txt "$PKG/"
 install -m644 assets/nousdesk.desktop "$PKG/nousdesk.desktop"
 install -m644 assets/icon.png "$PKG/nousdesk.png"
 
-if [ -n "${NOUS_HOST:-}" ]; then
+# 口味包优先用 `NOUS_HOST_<口味>`：同一个仓库里两个内核实例（4789 / 4799）时，
+# 一份 NOUS_HOST 写不出两个地址，抄过去就是「连上了、但 401」（token 是另一把）。
+FLAVOR_HOST=""
+if [ -n "$FLAVOR" ]; then
+  UPPER="$(printf '%s' "$FLAVOR" | tr '[:lower:]' '[:upper:]')"
+  eval "FLAVOR_HOST=\${NOUS_HOST_$UPPER:-}"
+fi
+HOST_VALUE="${FLAVOR_HOST:-${NOUS_HOST:-}}"
+
+if [ -n "$HOST_VALUE" ]; then
   # 一个地址就够：`board` 在 #8 之后已废弃（老配置只警告、不拦启动）。
-  printf 'host = "%s"\n' "$NOUS_HOST" > "$PKG/desktop.toml"
+  # token 不写进来：它随实例不同、也不该进公库的产物（部署脚本 `--token` 打出来再抄）。
+  printf 'host = "%s"\n' "$HOST_VALUE" > "$PKG/desktop.toml"
 else
   # 不塞死某个人的内网地址：给一份能照着改的样例，用户复制成 desktop.toml 就行。
   cat > "$PKG/desktop.toml.example" <<'TOML'
 # 复制成 desktop.toml（和 nousdesk 同一个目录）就是这份安装的配置。
 # 客户端和引擎不在同一台机器：host 写引擎那台（不是 127.0.0.1），端口默认 4789。
-# token 取值顺序：NOUS_DESK_TOKEN → 本文件 token = "..." → 同目录 token 文件（0600）。
+# token 取值顺序：NOUS_DESK_TOKEN → 本文件 token = "..." → ~/.config/nousdesk/token（0600）。
+# 引擎回 401 就是 token 不对或没给：同一个仓库里两个实例（4789 / 4799）各有一把，别混用。
 host = "http://127.0.0.1:4789"
 TOML
 fi
