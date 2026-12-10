@@ -172,7 +172,7 @@ pub fn fold_targets(groups: &[NavDay], current_label: Option<&str>) -> Vec<Strin
 pub fn nav_column(
     entries: &[Entry],
     groups: &[NavDay],
-    nav_avatar: Option<(f32, f32, Arc<RenderImage>)>,
+    nav_avatar: Option<(f32, f32, f32, Arc<RenderImage>)>,
     nav: &SessionNav,
     main_from: usize,
     bar: (bool, bool),
@@ -563,7 +563,7 @@ fn day_group(
     gi: usize,
     g: &NavDay,
     groups: &[NavDay],
-    nav_avatar: &Option<(f32, f32, Arc<RenderImage>)>,
+    nav_avatar: &Option<(f32, f32, f32, Arc<RenderImage>)>,
     previews: &HashMap<usize, String>,
     nav: &SessionNav,
     main_from: usize,
@@ -586,17 +586,16 @@ fn day_group(
         .rounds
         .first()
         .map(|_| {
-            let (show, h, image) = nav_avatar.clone()?;
+            let (slot, w, h, image) = nav_avatar.clone()?;
             Some(
                 div()
                     .flex_none()
-                    .w(t().d(show))
-                    .h(t().d(h))
-                    .child(
-                        img(ImageSource::Render(image))
-                            .w(t().d(show))
-                            .h(t().d(h)),
-                    )
+                    .w(t().d(slot))
+                    .h(t().d(slot))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(img(ImageSource::Render(image)).w(t().d(w)).h(t().d(h)))
                     .into_any_element(),
             )
         })

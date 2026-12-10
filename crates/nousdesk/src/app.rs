@@ -10939,10 +10939,13 @@ impl Desktop {
     fn head_avatar(&self, id: i64) -> AnyElement {
         let (show, _) = crate::avatar::HEAD;
         match self.avatar_render(id, crate::avatar::Consumer::Head) {
-            Some((w, h, render)) => div()
+            Some((slot, w, h, render)) => div()
                 .flex_none()
-                .w(t().d(w))
-                .h(t().d(h))
+                .w(t().d(slot))
+                .h(t().d(slot))
+                .flex()
+                .items_center()
+                .justify_center()
                 .child(img(ImageSource::Render(render)).w(t().d(w)).h(t().d(h)))
                 .into_any_element(),
             None => div().flex_none().w(t().d(show as f32)).into_any_element(),
@@ -10956,10 +10959,13 @@ impl Desktop {
     fn row_avatar(&self, id: i64) -> AnyElement {
         let (show, _) = crate::avatar::INBOX;
         match self.avatar_render(id, crate::avatar::Consumer::Inbox) {
-            Some((w, h, render)) => div()
+            Some((slot, w, h, render)) => div()
                 .flex_none()
-                .w(t().d(w))
-                .h(t().d(h))
+                .w(t().d(slot))
+                .h(t().d(slot))
+                .flex()
+                .items_center()
+                .justify_center()
                 .child(img(ImageSource::Render(render)).w(t().d(w)).h(t().d(h)))
                 .into_any_element(),
             None => div().flex_none().w(t().d(show as f32)).into_any_element(),
@@ -13517,10 +13523,13 @@ impl Desktop {
                 .into_any_element();
         }
         match self.avatar_render(id, crate::avatar::Consumer::Message) {
-            Some((w, h, render)) => div()
+            Some((slot, w, h, render)) => div()
                 .flex_none()
-                .w(t().d(w))
-                .h(t().d(h))
+                .w(t().d(slot))
+                .h(t().d(slot))
+                .flex()
+                .items_center()
+                .justify_center()
                 .child(img(ImageSource::Render(render)).w(t().d(w)).h(t().d(h)))
                 .into_any_element(),
             None => div().flex_none().w(t().d(show as f32)).into_any_element(),
@@ -14033,7 +14042,7 @@ impl Desktop {
         id: i64,
         consumer: crate::avatar::Consumer,
     ) -> Option<(f32, f32, std::sync::Arc<RenderImage>)> {
-        let (show, source) = consumer.size();
+        let (slot, source) = consumer.size();
         let package = self.chat_avatar_package()?;
         // 一次借用拿到挑图 + 合成：`preview_layers` 吃 `&AvatarCache`，
         // 中间那句 `borrow()` 的临时值如果活到 `borrow_mut()`，就是同一个 RefCell
@@ -14047,8 +14056,17 @@ impl Desktop {
             &[],
         )?;
         let image = crate::avatar::image(&mut cache, &package, &picked, source)?;
-        let h = image.rgba.height() as f32 * show as f32 / source as f32;
-        Some((show as f32, h, crate::avatar::render_image(&image.rgba)))
+        // 微信式方槽 contain（2026-12-10 用户拍板）：槽位固定 `slot × slot` 正方形，
+        // 人物在里面等比缩到**宽高都不超槽**再居中。之前「宽固定、高随人物比例」
+        // 会让竖长条的机器人比气泡还高、行高矮不一 —— 那不是 IM 的长相。
+        let scale = slot as f64
+            / image.rgba.width().max(1) as f64
+            .max(image.rgba.height().max(1) as f64);
+        let (w, h) = (
+            (image.rgba.width() as f64 * scale) as f32,
+            (image.rgba.height() as f64 * scale) as f32,
+        );
+        Some((slot as f32, w, h, crate::avatar::render_image(&image.rgba)))
     }
 }
 
