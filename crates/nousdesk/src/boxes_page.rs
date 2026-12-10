@@ -634,6 +634,8 @@ fn push_rows(
     // ▸/▾
     row = row.child(
         div()
+            // `on_click` 只在 `Stateful`（点过 `.id()` 的）上才有：先给身份，再挂点击。
+            .id(ElementId::Name(format!("box-tw-{node_id}").into()))
             .w(t().d(14.))
             .flex()
             .items_center()
