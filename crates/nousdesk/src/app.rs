@@ -28,6 +28,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::StatefulInteractiveElement as _;
 use gpui_kit::*;
 use nous_engine::link::Link;
+use nous_engine::media::ColorMode;
 use nous_engine::pins::PinClient;
 use nous_engine::types::{ConfigPatch, Entry, ModelRef, Session, Unread};
 use nous_engine::{EngineClient, EngineError};
@@ -735,9 +736,12 @@ pub struct Desktop {
     pub(crate) sound: crate::sound::Prefs,
     /// 设置页底部的一行反馈：文案 + 是不是错。
     pub(crate) settings_msg: Option<(String, bool)>,
-    /// 「头像」页的图层缓存与状态（`avatar.rs`）。按 `(包, seed, 模式, 尺寸)` 缓存成品，
-    /// 按 `(包, 层, 配色, 图名)` 缓存下载过的图层。
-    pub(crate) avatars: crate::avatar::AvatarCache,
+    /// 头像的图层缓存（`avatar.rs`）。按「实际画出来的那组图层 + 尺寸」缓存成品，
+    /// 按 `(包, 层路径)` 缓存下载过的图层。
+    ///
+    /// `RefCell` 是因为渲染是 `&self`，而列表行 / 消息行现画头像要往成品缓存里写。
+    /// 没有跨 await 借用（设置页那些 `&mut self.avatars` 都是同步调用），不会撞 borrowing 冲突。
+    pub(crate) avatars: std::cell::RefCell<crate::avatar::AvatarCache>,
     /// 「头像」页的本地偏好（`avatar.toml`）：左轨位置、用哪套、哪种模式。
     pub(crate) avatar_prefs: crate::avatar::AvatarPrefs,
     /// 「头像」页里「人工挑选」那一列的选中：`(层序号, 形状序号, 配色)`。
@@ -746,6 +750,19 @@ pub struct Desktop {
     pub(crate) avatar_seed: u32,
     /// 正在飞的取图请求（键是 `包/层路径`），防连点、防同图重复下载。
     pub(crate) avatar_flying: std::collections::HashSet<String>,
+    /// 对话页头像要用的那套（`robohash-robots`）：清单问过没有、元素库读过没有。
+    /// 设置页自己会拉；对话页不能指望用户先去设置页逛一圈（那才是黑头像的老坑）。
+    pub(crate) chat_avatar_ready: bool,
+    /// 元素库列表读过一次没有（对话页只拉一次，之后共用设置页的刷新）。
+    pub(crate) chat_avatar_asked: bool,
+    /// 对话页头像链路的诊断位（一次性日志用，避免每帧刷屏）：
+    /// bit0=开始 bit1=元素库没数据 bit2=包已定 bit3=清单落地 bit4=齐了 bit5=解码失败。
+    pub(crate) chat_avatar_stage: u8,
+    /// 启动竞速的补拉机会（只有一次）：第一帧渲染时引擎往往还没连上，
+    /// 那次 `load_elements` 直接报「还没连上引擎」就丢了 —— 连上后用这一位补一发。
+    pub(crate) chat_avatar_retry: bool,
+    /// 清单请求在路上（防每帧重复发：`asked` 要等回包才变 true）。
+    pub(crate) chat_avatar_pkg_flying: bool,
     /// 归档库页开着没有（右栏整页）。优先级：设置 > 归档库 > New Manual > 聊天。
     pub(crate) archive_open: bool,
     /// 归档库页的状态（数据 / 载入中 / 错误原文 / 选中行）。
@@ -1939,11 +1956,16 @@ impl Desktop {
             theme_name: crate::theme::ThemeName::load(),
             sound: crate::sound::Prefs::load(),
             settings_msg: None,
-            avatars: crate::avatar::AvatarCache::default(),
+            avatars: std::cell::RefCell::new(crate::avatar::AvatarCache::default()),
             avatar_prefs: crate::avatar::AvatarPrefs::load(),
             avatar_picks: Vec::new(),
             avatar_seed: 1,
             avatar_flying: std::collections::HashSet::new(),
+            chat_avatar_ready: false,
+            chat_avatar_asked: false,
+            chat_avatar_stage: 0,
+            chat_avatar_retry: true,
+            chat_avatar_pkg_flying: false,
             archive_open: false,
             archive: crate::archive_page::ArchivePageState::new(),
             console: crate::data_console::ConsoleState::new(),
@@ -8240,6 +8262,8 @@ impl Desktop {
                     .children(nav_expand_shown(viewport_w, self.nav_folded).then(|| {
                         crate::nav_ui::expand_button(cx)
                     }))
+                    // 头像：透明人物，宽 22（取源 44），高按比例。
+                    .child(self.head_avatar(id))
                     .child(div().flex_none().truncate().child(title))
                     .children((!narrow).then(|| {
                         div()
@@ -10911,6 +10935,43 @@ impl Desktop {
         bits.join(" · ")
     }
 
+    /// 聊天顶栏那一格：透明人物，宽 22（取源 44）。
+    fn head_avatar(&self, id: i64) -> AnyElement {
+        let (show, _) = crate::avatar::HEAD;
+        match self.avatar_render(id, crate::avatar::Consumer::Head) {
+            Some((slot, w, h, render)) => div()
+                .flex_none()
+                .w(t().d(slot))
+                .h(t().d(slot))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(img(ImageSource::Render(render)).w(t().d(w)).h(t().d(h)))
+                .into_any_element(),
+            None => div().flex_none().w(t().d(show as f32)).into_any_element(),
+        }
+    }
+
+    /// 会话行那一格头像：透明人物，宽 28（取源 56），高按人物比例。
+    ///
+    /// slot 宽固定 `INBOX`：人物是竖条，高由比例算，不撑列表行；没图时留同宽的空槽
+    /// —— 名字不会因为「头像迟到」左右跳。
+    fn row_avatar(&self, id: i64) -> AnyElement {
+        let (show, _) = crate::avatar::INBOX;
+        match self.avatar_render(id, crate::avatar::Consumer::Inbox) {
+            Some((slot, w, h, render)) => div()
+                .flex_none()
+                .w(t().d(slot))
+                .h(t().d(slot))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(img(ImageSource::Render(render)).w(t().d(w)).h(t().d(h)))
+                .into_any_element(),
+            None => div().flex_none().w(t().d(show as f32)).into_any_element(),
+        }
+    }
+
     fn session_row(&self, s: &Session, q: &str, cx: &mut Context<Self>) -> AnyElement {
         // 预览只是拿来做「有没有内容」的判断：**内容本身不再进列表**（2026-12-07 拍板，
         // 列表只留标题）。摘要的生成出口没变（`history::list_preview` 单一口径），
@@ -10958,6 +11019,8 @@ impl Desktop {
                     .w_full()
                     .items_center()
                     .gap(t().d(6.))
+                    // 头像：透明人物（不画底 / 边 / 圆角），紧裁后按宽度缩。
+                    .child(self.row_avatar(id))
                     // 📌 用 lucide 的 Pin（AllAssets 里有）
                     .when(pinned, |el| {
                         el.child(
@@ -13439,8 +13502,44 @@ impl Desktop {
             .into_any_element()
     }
 
+    /// 消息行那一格头像：透明人物，宽 40（取源 80），高按比例。
+    ///
+    /// `me = true` 时是 Desk 图标（用户那头，跟最左列「聊天」同一枚 SVG，
+    /// 单色跟强调色走）—— 用户不是 Robohash 的角色，也不该占一个「人物」的位。
+    fn msg_avatar(&self, id: i64, me: bool) -> AnyElement {
+        let (show, _) = crate::avatar::MSG;
+        if me {
+            // 用户那头是 Desk 图标（最左列「聊天」那枚），透明、单色、跟强调色走。
+            return div()
+                .flex_none()
+                .w(t().d(show as f32))
+                .h(t().d(show as f32))
+                .child(
+                    Icon::empty()
+                        .data(crate::rail_icons::RailIcon::Chats.svg())
+                        .with_size(Size::Size(t().d(show as f32)))
+                        .text_color(rgb(t().p.accent)),
+                )
+                .into_any_element();
+        }
+        match self.avatar_render(id, crate::avatar::Consumer::Message) {
+            Some((slot, w, h, render)) => div()
+                .flex_none()
+                .w(t().d(slot))
+                .h(t().d(slot))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(img(ImageSource::Render(render)).w(t().d(w)).h(t().d(h)))
+                .into_any_element(),
+            None => div().flex_none().w(t().d(show as f32)).into_any_element(),
+        }
+    }
+
     fn bubble(&self, e: &Entry, cx: &mut Context<Self>) -> AnyElement {
         let text = e.text.clone().unwrap_or_default();
+        // 头像的 seed 是会话 id（`Entry` 上没有会话字段，调用方就是这个会话）。
+        let sess = self.selected.unwrap_or(0);
         // Desk-A6R3（#95）：正文气泡挂灰标（为什么模型看不见它 + 恢复入口）。
         // 灰态来自 #94 的投影，不在这几算。
         let gray_flag = {
@@ -13463,7 +13562,10 @@ impl Desktop {
                     .child(
                         div()
                             .flex()
+                            .items_start()
+                            .gap(t().d(8.))
                             .justify_end()
+                            .child(self.msg_avatar(sess, true))
                             .child(
                                 div()
                                     .max_w(t().d(480.))
@@ -13491,7 +13593,10 @@ impl Desktop {
                 .child(
                     div()
                         .flex()
+                        .items_start()
+                        .gap(t().d(8.))
                         .justify_start()
+                        .child(self.msg_avatar(sess, false))
                         .child(
                             div()
                                 .max_w(t().d(480.))
@@ -13691,6 +13796,280 @@ fn brief_of(s: &Session) -> String {
 /// 摘掉两样：provider 前缀（最后一截才是模型名），和尾部 `-260425` 这种快照日期
 /// （引擎把日期直接挂在名字上，留着会让 `deepseek-v4-flash-260425` 这种长串把整行吃满）。
 /// `"undefined/undefined"` 是引擎真给过的值，当作没有 —— 画出来是纯噪声。
+// ── 头像：对话页与设置页共用的一条取图链 ──────────────────────────────
+//
+// 从 `settings.rs` 挪过来的：对话页（会话行 / 消息行）也要头像，
+// 两个页面各写一份取图链迟早会漂。缓存是 `Desktop::avatars` 那一份。
+impl Desktop {
+    /// 头像那个小客户端：地址就是 `desktop.toml` 那一个，token 走 `auth` 同一个注入点。
+    pub(crate) fn avatar_client(&self) -> Option<nous_engine::media::MediaClient> {
+        let url = url::Url::parse(&self.conn.host).ok()?;
+        let token = self.conn.resolve_token();
+        match nous_engine::media::MediaClient::new(url, token.as_deref()) {
+            Ok(client) => Some(client),
+            Err(e) => {
+                log::warn!("头像客户端建不起来：{e}");
+                None
+            }
+        }
+    }
+
+    /// 问一次包的清单（后台，回来 `cx.notify`）。
+    pub(crate) fn avatar_load_package(&mut self, package: String, cx: &mut Context<Self>) {
+        let Some(client) = self.avatar_client() else {
+            self.avatars.borrow_mut().set_package(&package, None);
+            cx.notify();
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = crate::TOKIO.get().cloned() else { return };
+            let listing = {
+                let client = client.clone();
+                let package = package.clone();
+                handle.spawn(async move { client.listing(&package).await }).await
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.chat_avatar_pkg_flying = false;
+                match listing {
+                    Ok(Ok(listing)) => {
+                        let info = (listing.declared && !listing.layers.is_empty()).then(|| {
+                            crate::avatar::PackageInfo {
+                                format: listing.format.clone(),
+                                layers: listing.layers.clone(),
+                                colors: listing.colors.clone(),
+                            }
+                        });
+                        log::info!(
+                            "对话头像：清单回来了 {package}（declared={} 层={} 配色={}）",
+                            listing.declared,
+                            listing.layers.len(),
+                            listing.colors.len()
+                        );
+                        if info.is_none() {
+                            log::info!("头像：{package} 没有可用的图层");
+                        }
+                        this.avatars.borrow_mut().set_package(&package, info);
+                    }
+                    Ok(Err(e)) => {
+                        log::info!("头像清单取不到：{package} {e}");
+                        this.avatars.borrow_mut().set_package(&package, None);
+                    }
+                    Err(e) => {
+                        log::info!("头像清单任务挂了：{package} {e}");
+                        this.avatars.borrow_mut().set_package(&package, None);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 取缺的图层字节（一张一张来，回来 `cx.notify`）。
+    pub(crate) fn avatar_load_layers(
+        &mut self,
+        package: String,
+        picked: Vec<nous_engine::media::Picked>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.avatar_client() else { return };
+        let missing: Vec<nous_engine::media::Picked> = picked
+            .into_iter()
+            .filter(|p| {
+                let key = format!("{package}/{}", p.path);
+                self.avatars.borrow().blob(&package, &p.path).is_none() && !self.avatar_flying.contains(&key)
+            })
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        for p in &missing {
+            self.avatar_flying.insert(format!("{package}/{}", p.path));
+        }
+        for layer in missing {
+            let key = format!("{package}/{}", layer.path);
+            let name = layer
+                .path
+                .rsplit('/')
+                .next()
+                .unwrap_or("")
+                .to_string();
+            let client = client.clone();
+            let package = package.clone();
+            cx.spawn(async move |this, cx| {
+                let Some(handle) = crate::TOKIO.get().cloned() else { return };
+                let image = {
+                    let client = client.clone();
+                    let package = package.clone();
+                    let layer = layer.clone();
+                    let name = name.clone();
+                    handle
+                        .spawn(async move {
+                            client
+                                .bytes(&package, &layer.layer, layer.color.as_deref(), &name, None)
+                                .await
+                        })
+                        .await
+                };
+                let _ = this.update(cx, |this, cx| {
+                    this.avatar_flying.remove(&key);
+                    match image {
+                        Ok(Ok(image)) => {
+                            log::info!(
+                                "对话头像：图层 OK {package}/{}（{} 字节）",
+                                layer.path,
+                                image.bytes.len()
+                            );
+                            this.avatars.borrow_mut().set_blob(&package, &layer.path, image.bytes)
+                        }
+                        Ok(Err(e)) => log::info!("头像图层取不到：{package}/{} {e}", layer.path),
+                        Err(e) => log::info!("头像图层任务挂了：{package}/{} {e}", layer.path),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// 对话页的头像：元素库 / 清单拉一次，然后按「列表顺序」把缺的图层排队下载。
+    ///
+    /// 一帧调用一次（`render` 里，聊天页才调），不是每行调一次。
+    /// 同时飞的请求最多 [`Self::MAX_AVATAR_FLYING`] 条：列表上百行，冷启动全发会把
+    /// 引擎和 UI 都堵住；按列表顺序发，等于先满足看得见的那些行。
+    /// 下载回来的帧会再进这里（`avatar_load_layers` 落地时 `cx.notify()`）。
+    pub(crate) fn ensure_chat_avatars(&mut self, cx: &mut Context<Self>) {
+        if self.chat_avatar_stage & 1 == 0 {
+            self.chat_avatar_stage |= 1;
+            log::info!("对话头像：开始拉链路（tab 聊天页）");
+        }
+        if !self.chat_avatar_asked {
+            self.chat_avatar_asked = true;
+            if self.elements_state.data.is_none() && !self.elements_state.loading {
+                self.load_elements(false, cx);
+            }
+        }
+        // 启动竞速（2026-12-10 真机）：第一帧 engine 还是 None，上面那发
+        // `load_elements` 报「还没连上引擎」就没了；`chat_avatar_asked` 已置位，
+        // 不补的话元素库永远空 —— agent 头像整条链路哑掉，用户头（Desk 图标）
+        // 因为不依赖引擎反而正常。连上后补拉一次，只补一次。
+        if self.chat_avatar_retry
+            && self.elements_state.data.is_none()
+            && !self.elements_state.loading
+            && self.engine.is_some()
+        {
+            self.chat_avatar_retry = false;
+            log::info!("对话头像：引擎连上了，补拉元素库（启动竞速）");
+            self.load_elements(false, cx);
+        }
+        if self.chat_avatar_ready {
+            return;
+        }
+        let Some(package) = self.chat_avatar_package() else {
+            if self.chat_avatar_stage & 2 == 0 {
+                self.chat_avatar_stage |= 2;
+                log::info!(
+                    "对话头像：元素库还没数据（error={:?}，loading={}）",
+                    self.elements_state.error,
+                    self.elements_state.loading
+                );
+            }
+            return;
+        };
+        if self.chat_avatar_stage & 4 == 0 {
+            self.chat_avatar_stage |= 4;
+            log::info!("对话头像：包定了 = {package}");
+        }
+        if !self.avatars.borrow().asked(&package) {
+            if !self.chat_avatar_pkg_flying {
+                self.chat_avatar_pkg_flying = true;
+                self.avatar_load_package(package, cx);
+            }
+            return;
+        }
+        if self.avatars.borrow().package(&package).is_none() {
+            // 问过了、没有：别再问（负缓存）。
+            self.chat_avatar_ready = true;
+            return;
+        }
+        let ids: Vec<i64> = self.sessions.iter().map(|s| s.id).collect();
+        let mut slots = Self::MAX_AVATAR_FLYING.saturating_sub(self.avatar_flying.len());
+        let mut all_cached = true;
+        for id in ids {
+            let picked = crate::avatar::preview_layers(
+                &self.avatars.borrow(),
+                &package,
+                &format!("sess-{id}"),
+                ColorMode::Whole,
+                &[],
+            );
+            let Some(picked) = picked else {
+                all_cached = false;
+                continue;
+            };
+            for layer in picked {
+                // 判「这一层下过没有」，不是「这个形状下过没有」：同层共用一个目录。
+                if self.avatars.borrow().has_layer(&package, &layer.layer, layer.color.as_deref()) {
+                    continue;
+                }
+                all_cached = false;
+                if slots == 0 {
+                    continue;
+                }
+                slots -= 1;
+                self.avatar_load_layers(package.clone(), vec![layer], cx);
+            }
+        }
+        if all_cached {
+            self.chat_avatar_ready = true;
+            if self.chat_avatar_stage & 16 == 0 {
+                self.chat_avatar_stage |= 16;
+                log::info!("对话头像：图层全齐（chat_avatar_ready）");
+            }
+        }
+    }
+
+    /// 同时在飞的取图上限（一帧最多补这么多）。
+    const MAX_AVATAR_FLYING: usize = 4;
+
+    /// 已经挑好层的那张脸，按档位画出来：`(槽位边长, 图宽, 图高, RenderImage)`。
+    ///
+    /// 三个消费方（会话行 / 消息行 / 顶栏）共用这一条，尺寸只从 [`crate::avatar::Consumer`]
+    /// 来。seed 是会话 id —— 同一条会话在列表、消息、顶栏里永远是同一张脸。
+    /// 槽位是正方形（微信式 contain，见 decisions.md 2026-12-10）；图在槽内居中。
+    /// 没下载齐 / 清单没到就回 `None`（调用方留空槽，别画占位块）。
+    pub(crate) fn avatar_render(
+        &self,
+        id: i64,
+        consumer: crate::avatar::Consumer,
+    ) -> Option<(f32, f32, f32, std::sync::Arc<RenderImage>)> {
+        let (slot, source) = consumer.size();
+        let package = self.chat_avatar_package()?;
+        // 一次借用拿到挑图 + 合成：`preview_layers` 吃 `&AvatarCache`，
+        // 中间那句 `borrow()` 的临时值如果活到 `borrow_mut()`，就是同一个 RefCell
+        // 借两次（运行时 panic，不是编译错）。
+        let mut cache = self.avatars.borrow_mut();
+        let picked = crate::avatar::preview_layers(
+            &cache,
+            &package,
+            &format!("sess-{id}"),
+            ColorMode::Whole,
+            &[],
+        )?;
+        let image = crate::avatar::image(&mut cache, &package, &picked, source)?;
+        // 微信式方槽 contain（2026-12-10 用户拍板）：槽位固定 `slot × slot` 正方形，
+        // 人物在里面等比缩到**宽高都不超槽**再居中。之前「宽固定、高随人物比例」
+        // 会让竖长条的机器人比气泡还高、行高矮不一 —— 那不是 IM 的长相。
+        let scale = slot as f64
+            / (image.rgba.width().max(1) as f64).max(image.rgba.height().max(1) as f64);
+        let (w, h) = (
+            (image.rgba.width() as f64 * scale) as f32,
+            (image.rgba.height() as f64 * scale) as f32,
+        );
+        Some((slot as f32, w, h, crate::avatar::render_image(&image.rgba)))
+    }
+}
+
 fn short_model(model: Option<&str>) -> Option<String> {
     let tail = model?
         .split('/')
@@ -14262,6 +14641,12 @@ impl Render for Desktop {
         // 不会「看到的」和「选中的」对不上。
         self.refresh_slash(cx);
 
+        // 对话页头像：一帧补几条缺的图层（限流，见 `ensure_chat_avatars`）。
+        // 只在聊天页拉，别的页签不烧请求。
+        if self.tab == Tab::Chats {
+            self.ensure_chat_avatars(cx);
+        }
+
         // 窄窗：类别树不再常驻，中间列自己在「列表 / 类别 / 某类别」三层里钻（见 `NarrowCol`）。
         let narrow_tree = window.viewport_size().width.as_f32() < TREE_FOLD_W;
         self.narrow = narrow_tree;
@@ -14365,9 +14750,15 @@ impl Render for Desktop {
                             .disabled_reason(crate::capability::Feature::ContextExclusions);
                         let busy_pill = self.context_busy_pill();
                         let stats = self.context_stats();
+                        // 组头小头像在这里算（render 现场 `self` 在手），
+                        // 目录列里不碰实体 —— 那边实体正被渲染租占用着。
+                        let nav_avatar = self
+                            .selected
+                            .and_then(|id| self.avatar_render(id, crate::avatar::Consumer::Nav));
                         crate::nav_ui::nav_column(
                             &self.entries,
                             &groups,
+                            nav_avatar,
                             &self.nav,
                             from,
                             self.bar(Bar::Nav),
