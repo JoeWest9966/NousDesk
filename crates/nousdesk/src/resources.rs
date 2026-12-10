@@ -1639,7 +1639,29 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>, narrow: bool) ->
             // 窄窗的第二层：树**只换掉中间那一列**（列表的位置），右边的详情列照旧 ——
             // 树铺满整块的话详情列会被吃掉，看类别时反而没法对照条目（2026-11-23 反馈）。
             root = if narrow && desk.resources.narrow_col == ResCol::Tree {
-                root.child(render_tree(desk, cx, true))
+                // 窄窗这一层是树顶替列表列 —— 仓片（仓名 / 分支 / N 处待发布 / 抽屉入口）
+                // 必须跟着这一列一起走。以前它只属于列表列，于是窄窗一钻到「类别」层，
+                // 底部仓库信息整块消失，发布入口也没了（2026-12-10 反馈）。
+                root.child(
+                    div()
+                        .relative()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .min_h(t().d(0.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h(t().d(0.))
+                                .child(render_tree(desk, cx, true)),
+                        )
+                        .child(repo_plaque(
+                            &desk.resources,
+                            desk.resources.publish.open,
+                            cx,
+                        ))
+                        .child(crate::resource_write::render_publish_drawer(desk, cx)),
+                )
             } else {
                 // 仓片抽屉是 `absolute`，锚点是它的祖先里第一个 `relative`。
                 // 列表列这一层加 `relative`，抽屉才贴在仓片上方，而不是飘到整页顶上。
