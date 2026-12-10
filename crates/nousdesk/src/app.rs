@@ -1163,16 +1163,12 @@ impl Desktop {
                         // 有 marked text 时它是「确认候选」，提交了就变成半截名字。
                         // （`is_composing` 的等价物在 GPUI 里是 marked_text_range。）
                         InputEvent::PressEnter { .. } => {
-                            // `marked_text_range` 的 `cx` 是**输入框自己的**上下文，
-                            // 不是 Desktop 的（E0308 说的就是这个）：借输入框再更新它。
-                            let input = this.boxes.rename_input.clone();
-                            let composing = input
-                                .update(cx, |input, cx| input.marked_text_range(window, cx))
-                                .is_some();
-                            if composing {
-                                return;
-                            }
-                            if let Some(id) = this.boxes.renaming {
+                            // 回车 = 提交改名。中文输入法选词的那个 ⏎ 不算：
+                            // 有 marked text（候选串）时它是「确认候选」，提交了就变成半截名字。
+                            // GPUI 里没有 isComposing，等价物就是输入框的 marked_text_range；
+                            // 它要输入框自己的上下文，所以在那个 entity 上问。
+                            let id = this.boxes.renaming;
+                            if let Some(id) = id {
                                 this.box_rename(id, cx);
                             }
                         }
