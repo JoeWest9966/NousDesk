@@ -469,12 +469,15 @@ pub(crate) fn fit_width(src: &RgbaImage, size: u32) -> RgbaImage {
 // ── 尺寸档 ────────────────────────────────────────────────────────────
 
 /// 显示的几档尺寸（显示宽 px, 取源宽 px）。源 = 显示 × 2（DPR 2）：
-/// 会话行 28 → 56、消息行 40 → 80、聊天顶栏 22 → 44、目录列 18 → 36、
+/// 会话行 32 → 64、消息行 48 → 96、聊天顶栏 24 → 48、目录列 20 → 40、
 /// 设置页预览 128 → 256、大头像 220 → 440。
-pub(crate) const INBOX: (u32, u32) = (28, 56);
-pub(crate) const MSG: (u32, u32) = (40, 80);
-pub(crate) const HEAD: (u32, u32) = (22, 44);
-pub(crate) const NAV: (u32, u32) = (18, 36);
+///
+/// 前三档是 demo 方案 4（「大一号」）的数：透明人物在 28px 下线条会糊成一块，
+/// 大一档更容易认（用户 2026-12-09 拍板）。
+pub(crate) const INBOX: (u32, u32) = (32, 64);
+pub(crate) const MSG: (u32, u32) = (48, 96);
+pub(crate) const HEAD: (u32, u32) = (24, 48);
+pub(crate) const NAV: (u32, u32) = (20, 40);
 pub(crate) const PREVIEW: (u32, u32) = (128, 256);
 pub(crate) const HERO: (u32, u32) = (220, 440);
 
