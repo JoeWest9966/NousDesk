@@ -602,6 +602,8 @@ fn push_rows(
     rows: &mut Vec<AnyElement>,
 ) {
     let kids = node.children_ids(&tree.boxes);
+    let has_kids = !kids.is_empty();
+    let node_id = node.id;
     let open = st.open.contains(&node.id);
     let selected = st.selected == Some(node.id);
     let is_here = here == Some(node.id);
@@ -640,11 +642,11 @@ fn push_rows(
             .text_color(rgb(muted()))
             // 同上面的规矩：`on_click` 无条件挂，条件放进回调里（when 分支会换掉 Div 的类型）。
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                if kids.is_empty() {
+                if !has_kids {
                     return;
                 }
-                if !this.boxes.open.remove(&node.id) {
-                    this.boxes.open.insert(node.id);
+                if !this.boxes.open.remove(&node_id) {
+                    this.boxes.open.insert(node_id);
                 }
                 cx.notify();
             }))
@@ -726,10 +728,12 @@ fn branch_color(tree: &BoxTree, id: u64) -> u32 {
 fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     let busy = desk.boxes.busy; // 同 render：先拷贝再借
     let st = &desk.boxes;
-    let node = st
-        .tree
-        .as_ref()
-        .and_then(|tree| st.selected.and_then(|id| tree.find(id).map(|n| (tree, n))));
+    // 整份拷贝而不是借 `st`：下面渲染出来的 AnyElement 不带生命周期，
+    // 闭包里再借用 `st` 就会报「lifetime may not live long enough」。
+    let node = st.tree.as_ref().and_then(|tree| {
+        st.selected
+            .and_then(|id| tree.find(id).map(|n| (tree, n.clone())))
+    });
 
     let mut col = div()
         .flex_1()
@@ -844,7 +848,9 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     }
     for section in &node.sections {
         let box_id = node.id;
+        // 两个闭包各要一份：同一份会在「改」的闭包之后被移走（E0382）。
         let name = section.name.clone();
+        let name_for_edit = name.clone();
         list = list.child(
             div()
                 .rounded(t().r(8.))
@@ -894,7 +900,10 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                                         .as_ref()
                                         .and_then(|tree| tree.find(box_id))
                                         .and_then(|b| {
-                                            b.sections.iter().find(|s| s.name == name).cloned()
+                                            b.sections
+                                                .iter()
+                                                .find(|s| s.name == name_for_edit)
+                                                .cloned()
                                         });
                                     this.box_begin_section(box_id, section.as_ref(), window, cx);
                                 }))
