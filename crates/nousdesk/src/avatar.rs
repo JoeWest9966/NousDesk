@@ -330,7 +330,13 @@ pub(crate) fn stack(
             continue;
         }
         let bytes = cache.blob(package, &layer.path)?;
-        let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+        let img = match image::load_from_memory(bytes) {
+            Ok(img) => img.to_rgba8(),
+            Err(e) => {
+                log::warn!("对话头像：层解码失败 {package}/{}：{e}", layer.path);
+                return None;
+            }
+        };
         let img = if img.width() != side || img.height() != side { resize(&img, side) } else { img };
         canvas = Some(match canvas {
             None => img,

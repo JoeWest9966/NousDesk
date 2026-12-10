@@ -755,6 +755,9 @@ pub struct Desktop {
     pub(crate) chat_avatar_ready: bool,
     /// 元素库列表读过一次没有（对话页只拉一次，之后共用设置页的刷新）。
     pub(crate) chat_avatar_asked: bool,
+    /// 对话页头像链路的诊断位（一次性日志用，避免每帧刷屏）：
+    /// bit0=开始 bit1=元素库没数据 bit2=包已定 bit3=清单落地 bit4=齐了 bit5=解码失败。
+    pub(crate) chat_avatar_stage: u8,
     /// 清单请求在路上（防每帧重复发：`asked` 要等回包才变 true）。
     pub(crate) chat_avatar_pkg_flying: bool,
     /// 归档库页开着没有（右栏整页）。优先级：设置 > 归档库 > New Manual > 聊天。
@@ -1957,6 +1960,7 @@ impl Desktop {
             avatar_flying: std::collections::HashSet::new(),
             chat_avatar_ready: false,
             chat_avatar_asked: false,
+            chat_avatar_stage: 0,
             chat_avatar_pkg_flying: false,
             archive_open: false,
             archive: crate::archive_page::ArchivePageState::new(),
@@ -13822,6 +13826,12 @@ impl Desktop {
                                 colors: listing.colors.clone(),
                             }
                         });
+                        log::info!(
+                            "对话头像：清单回来了 {package}（declared={} 层={} 配色={}）",
+                            listing.declared,
+                            listing.layers.len(),
+                            listing.colors.len()
+                        );
                         if info.is_none() {
                             log::info!("头像：{package} 没有可用的图层");
                         }
@@ -13891,7 +13901,14 @@ impl Desktop {
                 let _ = this.update(cx, |this, cx| {
                     this.avatar_flying.remove(&key);
                     match image {
-                        Ok(Ok(image)) => this.avatars.borrow_mut().set_blob(&package, &layer.path, image.bytes),
+                        Ok(Ok(image)) => {
+                            log::info!(
+                                "对话头像：图层 OK {package}/{}（{} 字节）",
+                                layer.path,
+                                image.bytes.len()
+                            );
+                            this.avatars.borrow_mut().set_blob(&package, &layer.path, image.bytes)
+                        }
                         Ok(Err(e)) => log::info!("头像图层取不到：{package}/{} {e}", layer.path),
                         Err(e) => log::info!("头像图层任务挂了：{package}/{} {e}", layer.path),
                     }
@@ -13909,6 +13926,10 @@ impl Desktop {
     /// 引擎和 UI 都堵住；按列表顺序发，等于先满足看得见的那些行。
     /// 下载回来的帧会再进这里（`avatar_load_layers` 落地时 `cx.notify()`）。
     pub(crate) fn ensure_chat_avatars(&mut self, cx: &mut Context<Self>) {
+        if self.chat_avatar_stage & 1 == 0 {
+            self.chat_avatar_stage |= 1;
+            log::info!("对话头像：开始拉链路（tab 聊天页）");
+        }
         if !self.chat_avatar_asked {
             self.chat_avatar_asked = true;
             if self.elements_state.data.is_none() && !self.elements_state.loading {
@@ -13918,7 +13939,21 @@ impl Desktop {
         if self.chat_avatar_ready {
             return;
         }
-        let Some(package) = self.chat_avatar_package() else { return };
+        let Some(package) = self.chat_avatar_package() else {
+            if self.chat_avatar_stage & 2 == 0 {
+                self.chat_avatar_stage |= 2;
+                log::info!(
+                    "对话头像：元素库还没数据（error={:?}，loading={}）",
+                    self.elements_state.error,
+                    self.elements_state.loading
+                );
+            }
+            return;
+        };
+        if self.chat_avatar_stage & 4 == 0 {
+            self.chat_avatar_stage |= 4;
+            log::info!("对话头像：包定了 = {package}");
+        }
         if !self.avatars.borrow().asked(&package) {
             if !self.chat_avatar_pkg_flying {
                 self.chat_avatar_pkg_flying = true;
@@ -13961,6 +13996,10 @@ impl Desktop {
         }
         if all_cached {
             self.chat_avatar_ready = true;
+            if self.chat_avatar_stage & 16 == 0 {
+                self.chat_avatar_stage |= 16;
+                log::info!("对话头像：图层全齐（chat_avatar_ready）");
+            }
         }
     }
 
