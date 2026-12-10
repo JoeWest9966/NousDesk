@@ -758,6 +758,9 @@ pub struct Desktop {
     /// 对话页头像链路的诊断位（一次性日志用，避免每帧刷屏）：
     /// bit0=开始 bit1=元素库没数据 bit2=包已定 bit3=清单落地 bit4=齐了 bit5=解码失败。
     pub(crate) chat_avatar_stage: u8,
+    /// 启动竞速的补拉机会（只有一次）：第一帧渲染时引擎往往还没连上，
+    /// 那次 `load_elements` 直接报「还没连上引擎」就丢了 —— 连上后用这一位补一发。
+    pub(crate) chat_avatar_retry: bool,
     /// 清单请求在路上（防每帧重复发：`asked` 要等回包才变 true）。
     pub(crate) chat_avatar_pkg_flying: bool,
     /// 归档库页开着没有（右栏整页）。优先级：设置 > 归档库 > New Manual > 聊天。
@@ -1961,6 +1964,7 @@ impl Desktop {
             chat_avatar_ready: false,
             chat_avatar_asked: false,
             chat_avatar_stage: 0,
+            chat_avatar_retry: true,
             chat_avatar_pkg_flying: false,
             archive_open: false,
             archive: crate::archive_page::ArchivePageState::new(),
@@ -13935,6 +13939,19 @@ impl Desktop {
             if self.elements_state.data.is_none() && !self.elements_state.loading {
                 self.load_elements(false, cx);
             }
+        }
+        // 启动竞速（2026-12-10 真机）：第一帧 engine 还是 None，上面那发
+        // `load_elements` 报「还没连上引擎」就没了；`chat_avatar_asked` 已置位，
+        // 不补的话元素库永远空 —— agent 头像整条链路哑掉，用户头（Desk 图标）
+        // 因为不依赖引擎反而正常。连上后补拉一次，只补一次。
+        if self.chat_avatar_retry
+            && self.elements_state.data.is_none()
+            && !self.elements_state.loading
+            && self.engine.is_some()
+        {
+            self.chat_avatar_retry = false;
+            log::info!("对话头像：引擎连上了，补拉元素库（启动竞速）");
+            self.load_elements(false, cx);
         }
         if self.chat_avatar_ready {
             return;
