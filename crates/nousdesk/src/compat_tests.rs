@@ -107,6 +107,12 @@ fn 旧引擎真产物_页面门表就是引擎声明() {
             }
         }
     }
+    // 0.1.45 的模块表里没有 `Box`：工作空间这一页在旧引擎上必须是灰的
+    // （`Gate::Unknown`，下面 `grey` 里点名），不能因为「新 Desk 认识它」就亮。
+    assert!(
+        !enabled.contains(&Feature::Workspace),
+        "0.1.45 没有 Box 模块，工作空间不许亮"
+    );
     assert_eq!(
         enabled,
         vec![
@@ -124,7 +130,11 @@ fn 旧引擎真产物_页面门表就是引擎声明() {
         ],
         "0.1.45 声明了的十一页必须亮"
     );
-    assert_eq!(grey, vec![Feature::Selection], "0.1.45 没有 selection 模块");
+    assert_eq!(
+        grey,
+        vec![Feature::Selection, Feature::Workspace],
+        "0.1.45 没有 selection、也没有 box 模块"
+    );
 }
 
 /// 端点级：引擎声明了的照常可用；**没声明的必须给理由，不靠 404 猜**。
