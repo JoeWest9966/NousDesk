@@ -1163,11 +1163,11 @@ impl Desktop {
                         // 有 marked text 时它是「确认候选」，提交了就变成半截名字。
                         // （`is_composing` 的等价物在 GPUI 里是 marked_text_range。）
                         InputEvent::PressEnter { .. } => {
-                            let composing = this
-                                .boxes
-                                .rename_input
-                                .read(cx)
-                                .marked_text_range(window, cx)
+                            // `marked_text_range` 的 `cx` 是**输入框自己的**上下文，
+                            // 不是 Desktop 的（E0308 说的就是这个）：借输入框再更新它。
+                            let input = this.boxes.rename_input.clone();
+                            let composing = input
+                                .update(cx, |input, cx| input.marked_text_range(window, cx))
                                 .is_some();
                             if composing {
                                 return;
