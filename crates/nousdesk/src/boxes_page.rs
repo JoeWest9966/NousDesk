@@ -638,14 +638,16 @@ fn push_rows(
             .justify_center()
             .text_size(t().fs(10.))
             .text_color(rgb(muted()))
-            .when(!kids.is_empty(), |el| {
-                el.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    if !this.boxes.open.remove(&node.id) {
-                        this.boxes.open.insert(node.id);
-                    }
-                    cx.notify();
-                }))
-            })
+            // 同上面的规矩：`on_click` 无条件挂，条件放进回调里（when 分支会换掉 Div 的类型）。
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if kids.is_empty() {
+                    return;
+                }
+                if !this.boxes.open.remove(&node.id) {
+                    this.boxes.open.insert(node.id);
+                }
+                cx.notify();
+            }))
             .child(if kids.is_empty() {
                 ""
             } else if open {
@@ -722,6 +724,7 @@ fn branch_color(tree: &BoxTree, id: u64) -> u32 {
 
 /// 右栏：选中盒子的资料段 + 编辑区。
 fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
+    let busy = desk.boxes.busy; // 同 render：先拷贝再借
     let st = &desk.boxes;
     let node = st
         .tree
