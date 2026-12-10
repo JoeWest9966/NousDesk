@@ -70,9 +70,23 @@ pub struct EngineClient {
     /// 直接把响应体掐了，客户端看到的是 `HTTP 流断了：error decoding response body` ——
     /// 长回答必死，而且看起来像「引擎挂了」。这条流只掐「连不上」和「一直不来数据」。
     sse: reqwest::Client,
+    /// **会碰 git 的那几个端点**用的 client：总超时比普通读请求长得多。
+    ///
+    /// 踩过（2026-12-10 真机）：`POST /v1/skills/publish` 会触发内核
+    /// `git push`，而私有仓库那条 push 卡到内核自己的 120 秒兜底；客户端却
+    /// 只有 10 秒总超时 —— 于是 reqwest 在 10 秒直接断开，界面上只剩
+    /// `网络：error sending request for url (…/v1/skills/publish)`。
+    /// 内核根本没错，是客户端先不等了。
+    slow: reqwest::Client,
     /// 引擎地址，保证以 `/` 结尾。**就是配置里那一个地址**，不再 resolve。
     base: Url,
 }
+
+/// 「会碰 git」的请求能等多久。
+///
+/// 内核侧的兜底是 120 秒（`GIT_TIMEOUT`），这里必须比它长：短一截就等于把
+/// 后端的结论永远盖掉，用户看到的永远是客户端自己那句 `error sending request`。
+pub const GIT_CALL_TIMEOUT: Duration = Duration::from_secs(150);
 
 impl EngineClient {
     /// `host` 直接当 base（路径会补尾斜杠）。token 从 `NOUS_DESK_TOKEN` 或
@@ -101,10 +115,10 @@ impl EngineClient {
         })?;
         let http = reqwest::Client::builder()
             .timeout(timeout)
-            // 空闲连接自己收：内核/系统把 keep-alive 连接关掉后，客户端不会再拿那条
-            // 死连接发请求。不设的话 reqwest 默认 90s，用户放着十分钟不动，第一次点
-            // 发布就撞死连接 —— `网络：error sending request for url (...)`（2026-12-10 真机）。
-            .pool_idle_timeout(Duration::from_secs(20))
+            .default_headers(headers.clone())
+            .build()?;
+        let slow = reqwest::Client::builder()
+            .timeout(GIT_CALL_TIMEOUT)
             .default_headers(headers.clone())
             .build()?;
         let sse = reqwest::Client::builder()
@@ -115,6 +129,7 @@ impl EngineClient {
             .build()?;
         Ok(Self {
             http,
+            slow,
             sse,
             base: url,
         })
@@ -771,8 +786,9 @@ impl EngineClient {
             "message": message,
             "request_id": request_id,
         });
+        // git commit + push：走慢客户端（内核那边的兜底是 120 秒）。
         let resp = self
-            .http
+            .slow
             .post(self.url(&format!("{base}/commit"))?)
             .json(&body)
             .send()
@@ -1506,7 +1522,7 @@ impl EngineClient {
             request_id: &'a str,
         }
         let resp = self
-            .http
+            .slow
             .post(self.url("v1/repos/presets/commit")?)
             .json(&Body { paths: &paths, message, request_id })
             .send()
@@ -1769,8 +1785,14 @@ impl EngineClient {
             Some(m) => serde_json::json!({ "message": m }),
             None => serde_json::json!({}),
         };
-        self.resource_req(reqwest::Method::POST, kind, "publish", &[], Some(&body))
-            .await
+        // 发布 = commit + push，会碰 git 和网络：走慢客户端，别用 10 秒的读超时。
+        let resp = self
+            .slow
+            .post(self.url(&format!("{}/publish", Self::resource_root(kind)?))?)
+            .json(&body)
+            .send()
+            .await?;
+        self.json(resp).await
     }
 
     /// `GET /v1/{kind}/files?name=`。
