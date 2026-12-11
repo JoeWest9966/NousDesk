@@ -1950,6 +1950,17 @@ fn render_board(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                             f32::from(bounds.size.width),
                             f32::from(bounds.size.height),
                         );
+                        // `NOUS_BOX_DEBUG=1` 时把 canvas 实测尺寸打出来：
+                        // 盘面塌成一条线时，第一个要看的就是这个数。
+                        if std::env::var_os("NOUS_BOX_DEBUG").is_some() {
+                            log::info!(
+                                "box 盘面 canvas: {:.0}x{:.0} @ {:.0},{:.0}",
+                                area.w,
+                                area.h,
+                                area.x,
+                                area.y
+                            );
+                        }
                         (area, layout_board(&tree, &focus, area))
                     },
                     move |_bounds, (area, tiles), window, cx| {
