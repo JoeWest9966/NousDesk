@@ -415,6 +415,21 @@ impl Confirm {
 ///
 /// 给**具体仓名**而不是 `{repo}` 模板：`capability::feature_for_path` 按仓归功能面
 /// （`v1/repos/skills/…` → Skills），模板形归不到任何一段，按钮会一直是灰的。
+/// 类别动作的 `(from, to)`，跟内核那条端点的读法对齐。
+///
+/// `add` 的「名字」是用户刚敲的那个 —— 树上没有旧路径，所以它占 `from` 那格；
+/// `rename` / `remove` 的 `from` 是要动的那条目录，`rename` 再带 `to`。
+///
+/// 2026-12-10 真机踩过：这里把新名字塞进 `to`、`from` 留空，内核 `add` 读不到名字，
+/// 界面上点「加类别」弹的是 `加类别要给名字`（400）。
+pub(crate) fn cat_call_args(op: &str, from: &str, to: Option<&str>) -> (String, Option<String>) {
+    if op == "add" {
+        (to.unwrap_or_default().to_string(), None)
+    } else {
+        (from.to_string(), to.map(str::to_string))
+    }
+}
+
 pub(crate) fn cat_write_path(section: Section) -> &'static str {
     match section {
         Section::Skills => "/v1/repos/skills/categories",
@@ -951,7 +966,7 @@ impl Desktop {
         let (n, shown, echo) = (from.clone(), to.clone(), to.clone());
         cx.spawn(async move |this, cx| {
             let Some(handle) = crate::TOKIO.get().cloned() else { return };
-            let (call_from, call_to) = (from.clone(), to.clone());
+            let (call_from, call_to) = cat_call_args(op, &from, to.as_deref());
             let res = handle
                 .spawn(async move {
                     let to = call_to.as_deref();
