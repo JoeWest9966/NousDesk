@@ -1115,11 +1115,17 @@ fn undo_plan(now: &BoxTree, before: &BoxTree) -> Vec<UndoStep> {
 pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     let busy = desk.boxes.busy; // 先拷贝：下面 `st` 借住 desk，再借 desk 判忙会冲突
     let st = &desk.boxes;
+    // 根容器直接就是这一页（与 `elements.rs` / `resources.rs` 同一写法）：
+    // `.flex().flex_row().flex_1().h_full().min_w(0)` 一层到底，别再套壳 ——
+    // 多套一层壳时，外壳是 flex 项、内层又是 flex 项，宽度会在某一层退化成内容宽
+    // （真机上整页只占窗口左边一半，踩过）。
     let mut root = div()
+        .relative()
         .flex()
         .flex_row()
         .flex_1()
         .h_full()
+        .w_full()
         .min_w(t().d(0.))
         .bg(rgb(t().p.panel));
 
@@ -1128,9 +1134,8 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     }
     root = root.child(render_main(desk, cx));
 
-    let mut shell = div().relative().flex().flex_1().h_full().child(root);
     if let Some(notice) = st.notice.as_deref() {
-        shell = shell.child(
+        root = root.child(
             div()
                 .absolute()
                 .bottom(t().d(12.))
@@ -1145,7 +1150,7 @@ pub(crate) fn render(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         );
     }
     let _ = busy;
-    shell.into_any_element()
+    root.into_any_element()
 }
 
 /// 左列：整棵树的清单形态（Treemap 仓那一套行）。
@@ -1556,6 +1561,7 @@ fn render_main(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     let st = &desk.boxes;
     let mut col = div()
         .flex_1()
+        .w_full()
         .min_w(t().d(0.))
         .h_full()
         .flex()
@@ -1943,7 +1949,7 @@ fn render_board(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         .child(
             div().relative().flex_1().min_h(t().d(0.)).child(
                 canvas(
-                    move |bounds, _window, _cx| {
+                    move |bounds, window, _cx| {
                         let area = Rect::new(
                             f32::from(bounds.origin.x),
                             f32::from(bounds.origin.y),
@@ -1954,11 +1960,12 @@ fn render_board(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                         // 盘面塌成一条线时，第一个要看的就是这个数。
                         if std::env::var_os("NOUS_BOX_DEBUG").is_some() {
                             log::info!(
-                                "box 盘面 canvas: {:.0}x{:.0} @ {:.0},{:.0}",
+                                "box 盘面 canvas: {:.0}x{:.0} @ {:.0},{:.0}（窗口 {:.0}）",
                                 area.w,
                                 area.h,
                                 area.x,
-                                area.y
+                                area.y,
+                                f32::from(window.viewport_size().width)
                             );
                         }
                         (area, layout_board(&tree, &focus, area))
@@ -2372,6 +2379,7 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
 
     let mut col = div()
         .flex_1()
+        .w_full()
         .min_w(t().d(0.))
         .h_full()
         .flex()
