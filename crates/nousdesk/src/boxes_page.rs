@@ -2828,7 +2828,7 @@ mod tests {
     }
 
     #[test]
-    fn 零矩形下不算空也不 panic() {
+    fn 零矩形下不算空也不崩() {
         // 首帧矩形是 0：不能崩，也不能靠它判空（判空走 layer_kids）。
         let tree = demo_tree();
         let tiles = layout_board(&tree, &[], Rect::new(0., 0., 0., 0.));
