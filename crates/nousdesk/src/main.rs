@@ -4,6 +4,9 @@
 // GPUI 的 INFO 日志（字体/GPU/D3D feature level）就打在那个黑窗里。
 // debug 构建保留控制台，方便本地看日志。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// boxes_page 的测试套在一层层闭包/元素链里，#[test] 展开会撞默认 128 的递归上限。
+// 只抬上限，不改语义。
+#![recursion_limit = "512"]
 
 mod app;
 // Desk-A3（#82）：审批中心与 signal 投递（纯 reducer，UI 等 demo 定案）。
