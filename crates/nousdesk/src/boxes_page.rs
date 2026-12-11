@@ -23,20 +23,20 @@
 //! 盘面的面积值来自引擎的段数；拖拽搬家与「自定义权重」还没做（引擎侧 `PATCH parent`
 //! 已经在）。
 
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::Sizable as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::prelude::StatefulInteractiveElement as _;
 use gpui_kit::*;
-use nous_engine::EngineError;
 use nous_engine::boxes::{BoxEdit, BoxItem, BoxSection, BoxTree, NewBox, SectionWrite};
+use nous_engine::EngineError;
 
 use crate::app::{Desktop, Tab};
 use crate::boxes_layout::{
-    branch_color, layer_kids, layout_board, series_color, squarify, title_band, BoardTile,
-    BOARD_PAD, GAP, Rect, SIDE,
+    branch_color, layer_kids, layout_board, series_color, squarify, title_band, BoardTile, Rect,
+    BOARD_PAD, GAP, SIDE,
 };
 
 fn t() -> crate::theme::Skin {
@@ -799,7 +799,12 @@ impl Desktop {
     }
 
     /// 菜单里的键盘：↑↓ 走、Esc 收、⏎ 执行。
-    pub(crate) fn box_menu_key(&mut self, ks: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn box_menu_key(
+        &mut self,
+        ks: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(menu) = self.boxes.menu.as_ref() else {
             return false;
         };
@@ -810,18 +815,20 @@ impl Desktop {
             .as_ref()
             .and_then(|tree| tree.find(id))
             .is_some_and(|node| !node.children_ids(&[]).is_empty())
-            || self
-                .boxes
-                .tree
-                .as_ref()
-                .is_some_and(|tree| tree.find(id).is_some_and(|n| !n.children_ids(&tree.boxes).is_empty()));
+            || self.boxes.tree.as_ref().is_some_and(|tree| {
+                tree.find(id)
+                    .is_some_and(|n| !n.children_ids(&tree.boxes).is_empty())
+            });
         let is_root = self
             .boxes
             .tree
             .as_ref()
             .and_then(|tree| tree.find(id))
             .is_some_and(|node| node.parent.is_none());
-        let items: Vec<BoxMenuEntry> = menu_lines(has_kids, is_root).into_iter().flatten().collect();
+        let items: Vec<BoxMenuEntry> = menu_lines(has_kids, is_root)
+            .into_iter()
+            .flatten()
+            .collect();
         if items.is_empty() {
             return false;
         }
@@ -891,7 +898,12 @@ impl Desktop {
     /// F2 / Del / Ctrl+K / Ctrl+Z 这些「作用在焦点那一行」的键。
     ///
     /// 由 `app.rs` 的 key interceptor 在 `Tab::Boxes` 时转进来；返回 `true` = 已消费。
-    pub(crate) fn boxes_key(&mut self, ks: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn boxes_key(
+        &mut self,
+        ks: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         // 菜单 / 查找开着时，键先归它们（浮层在最上面）。
         if self.boxes.menu.is_some() {
             return self.box_menu_key(ks, window, cx);
@@ -963,11 +975,10 @@ impl Desktop {
             }
             "enter" | "return" => {
                 if let Some(id) = self.boxes.selected {
-                    let has_kids = self
-                        .boxes
-                        .tree
-                        .as_ref()
-                        .is_some_and(|tree| tree.find(id).is_some_and(|n| !n.children_ids(&tree.boxes).is_empty()));
+                    let has_kids = self.boxes.tree.as_ref().is_some_and(|tree| {
+                        tree.find(id)
+                            .is_some_and(|n| !n.children_ids(&tree.boxes).is_empty())
+                    });
                     if has_kids {
                         self.box_enter(id, cx);
                     }
@@ -1377,7 +1388,10 @@ fn push_rows(
                             color,
                         ));
                         window.paint_quad(fill(
-                            Bounds::new(point(px(corner), px(oy + mid)), size(px(stub - corner), px(1.))),
+                            Bounds::new(
+                                point(px(corner), px(oy + mid)),
+                                size(px(stub - corner), px(1.)),
+                            ),
                             color,
                         ));
                     } else {
@@ -1387,7 +1401,10 @@ fn push_rows(
                             color,
                         ));
                         window.paint_quad(fill(
-                            Bounds::new(point(px(corner), px(oy + mid)), size(px(stub - corner), px(1.))),
+                            Bounds::new(
+                                point(px(corner), px(oy + mid)),
+                                size(px(stub - corner), px(1.)),
+                            ),
                             color,
                         ));
                     }
@@ -1427,7 +1444,9 @@ fn push_rows(
             .text_size(t().fs(10.))
             .text_color(rgb(muted()))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                if !has_kids { return; }
+                if !has_kids {
+                    return;
+                }
                 if !this.boxes.open.remove(&node_id) {
                     this.boxes.open.insert(node_id);
                 }
@@ -1562,7 +1581,11 @@ fn render_main(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
             .px(t().d(4.))
             .rounded(t().r(4.))
             .text_size(t().fs(12.))
-            .text_color(rgb(if st.focus.is_empty() { t().p.text } else { muted() }))
+            .text_color(rgb(if st.focus.is_empty() {
+                t().p.text
+            } else {
+                muted()
+            }))
             .hover(|el| el.bg(rgb(t().p.hover)))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.box_jump(None, cx)))
             .child(root_name),
@@ -1584,7 +1607,12 @@ fn render_main(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
         .collect();
     for (i, name) in trail {
         let last = i + 1 == st.focus.len();
-        crumbs = crumbs.child(div().text_size(t().fs(12.)).text_color(rgb(muted())).child("/"));
+        crumbs = crumbs.child(
+            div()
+                .text_size(t().fs(12.))
+                .text_color(rgb(muted()))
+                .child("/"),
+        );
         crumbs = crumbs.child(
             div()
                 .id(ElementId::Name(format!("box-crumb-{i}").into()))
@@ -1593,9 +1621,9 @@ fn render_main(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                 .text_size(t().fs(12.))
                 .text_color(rgb(if last { t().p.text } else { muted() }))
                 .hover(|el| el.bg(rgb(t().p.hover)))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.box_jump(Some(i), cx)
-                }))
+                .on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.box_jump(Some(i), cx)),
+                )
                 .child(name),
         );
     }
@@ -1809,13 +1837,17 @@ fn render_board(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                     Button::new("board-add-leaf")
                         .ghost()
                         .small()
-                        .label(if parent.is_some() { "＋ 块" } else { "＋ 第一个盒子" })
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            match parent {
+                        .label(if parent.is_some() {
+                            "＋ 块"
+                        } else {
+                            "＋ 第一个盒子"
+                        })
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, window, cx| match parent {
                                 Some(id) => this.box_add_child(id, cx),
                                 None => this.box_create(window, cx),
-                            }
-                        })),
+                            },
+                        )),
                 )
                 .into_any_element();
         }
@@ -1899,150 +1931,162 @@ fn render_board(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                 }
             }),
         )
-        .child(canvas(
-            move |bounds, _window, _cx| {
-                let area = Rect::new(
-                    f32::from(bounds.origin.x),
-                    f32::from(bounds.origin.y),
-                    f32::from(bounds.size.width),
-                    f32::from(bounds.size.height),
-                );
-                (area, layout_board(&tree, &focus, area))
-            },
-            move |_bounds, (area, tiles), window, cx| {
-                // 盘面尺寸记回状态：菜单 / 点击命中要用同一份坐标系。
-                cell.set(area);
-                let mono = mono_family();
+        // canvas 自己不吃布局：包一层 relative 容器再让它 absolute 铺满。
+        // 不这样量到的 bounds 高度是 0，squarify 只画得出一条几像素高的线（踩过）。
+        .child(
+            div().relative().flex_1().min_h(t().d(0.)).child(
+                canvas(
+                    move |bounds, _window, _cx| {
+                        let area = Rect::new(
+                            f32::from(bounds.origin.x),
+                            f32::from(bounds.origin.y),
+                            f32::from(bounds.size.width),
+                            f32::from(bounds.size.height),
+                        );
+                        (area, layout_board(&tree, &focus, area))
+                    },
+                    move |_bounds, (area, tiles), window, cx| {
+                        // 盘面尺寸记回状态：菜单 / 点击命中要用同一份坐标系。
+                        cell.set(area);
+                        let mono = mono_family();
 
-                for tile in &tiles {
-                    // ── 组：浅底（12% 混色）+ 一圈自己的色描边，标题带在顶上；
-                    //    叶子：整块实心序列色 + 白字（demo 的 .piece.sec / .piece.leaf）。
-                    let is_on = hover == Some(tile.id)
-                        || selected == Some(tile.id)
-                        || flash == Some(tile.id);
-                    let bounds = Bounds::new(
-                        point(px(tile.rect.x), px(tile.rect.y)),
-                        size(px(tile.rect.w), px(tile.rect.h)),
-                    );
-                    let mut q = if tile.is_group {
-                        fill(
-                            bounds,
-                            rgb(tint(tile.color, if dark { 0.22 } else { 0.12 }, list_bg)),
-                        )
-                    } else {
-                        fill(bounds, rgb(tile.color))
-                    }
-                    .corner_radii(radius);
-                    let bw = if tile.is_group { 1. } else { 0. };
-                    q = q
-                        .border_color(rgb(if is_on {
-                            if dark { 0xffffff } else { 0x1a1a1a }
-                        } else {
-                            tile.color
-                        }))
-                        .border_widths(Edges {
-                            top: px(if is_on { 2. } else { bw }),
-                            right: px(if is_on { 2. } else { bw }),
-                            bottom: px(if is_on { 2. } else { bw }),
-                            left: px(if is_on { 2. } else { bw }),
-                        });
-                    window.paint_quad(q);
-
-                    if tile.is_group {
-                        // 标题带：名字（正文色）+ 块数（弱化），带够高才画。
-                        let head = title_band(tile.rect, tile.depth);
-                        if head >= 16. && tile.rect.w > 60. {
-                            let cy = tile.rect.y + (head - f32::from(fs)) * 0.5;
-                            paint_label(
-                                window,
-                                &tile.name,
-                                tile.rect.x + 8.,
-                                cy,
-                                tile.rect.w * 0.45,
-                                fs,
-                                font,
-                                text_color,
-                                TextAlign::Left,
-                                cx,
+                        for tile in &tiles {
+                            // ── 组：浅底（12% 混色）+ 一圈自己的色描边，标题带在顶上；
+                            //    叶子：整块实心序列色 + 白字（demo 的 .piece.sec / .piece.leaf）。
+                            let is_on = hover == Some(tile.id)
+                                || selected == Some(tile.id)
+                                || flash == Some(tile.id);
+                            let bounds = Bounds::new(
+                                point(px(tile.rect.x), px(tile.rect.y)),
+                                size(px(tile.rect.w), px(tile.rect.h)),
                             );
-                            if head >= 18. {
+                            let mut q = if tile.is_group {
+                                fill(
+                                    bounds,
+                                    rgb(tint(tile.color, if dark { 0.22 } else { 0.12 }, list_bg)),
+                                )
+                            } else {
+                                fill(bounds, rgb(tile.color))
+                            }
+                            .corner_radii(radius);
+                            let bw = if tile.is_group { 1. } else { 0. };
+                            q = q
+                                .border_color(rgb(if is_on {
+                                    if dark {
+                                        0xffffff
+                                    } else {
+                                        0x1a1a1a
+                                    }
+                                } else {
+                                    tile.color
+                                }))
+                                .border_widths(Edges {
+                                    top: px(if is_on { 2. } else { bw }),
+                                    right: px(if is_on { 2. } else { bw }),
+                                    bottom: px(if is_on { 2. } else { bw }),
+                                    left: px(if is_on { 2. } else { bw }),
+                                });
+                            window.paint_quad(q);
+
+                            if tile.is_group {
+                                // 标题带：名字（正文色）+ 块数（弱化），带够高才画。
+                                let head = title_band(tile.rect, tile.depth);
+                                if head >= 16. && tile.rect.w > 60. {
+                                    let cy = tile.rect.y + (head - f32::from(fs)) * 0.5;
+                                    paint_label(
+                                        window,
+                                        &tile.name,
+                                        tile.rect.x + 8.,
+                                        cy,
+                                        tile.rect.w * 0.45,
+                                        fs,
+                                        font,
+                                        text_color,
+                                        TextAlign::Left,
+                                        cx,
+                                    );
+                                    if head >= 18. {
+                                        paint_label(
+                                            window,
+                                            &format!("{} 块", tile.weight),
+                                            tile.rect.x + 8.,
+                                            cy,
+                                            tile.rect.w - 16.,
+                                            fs,
+                                            font,
+                                            muted_color,
+                                            TextAlign::Right,
+                                            cx,
+                                        );
+                                    }
+                                }
+                                continue;
+                            }
+
+                            // ── 叶子：名字（小、70% 白）、面积值（大、加粗）、路径（等宽小字）。
+                            let big = tile.rect.w.min(tile.rect.h);
+                            if big < 12. || tile.rect.w < 40. {
+                                continue;
+                            }
+                            let vs = (big / 3.).round().clamp(12., 40.);
+                            let vs_px = px(vs);
+                            let show_name = tile.rect.w > 56. && tile.rect.h > 30.;
+                            let show_val = big > 24.;
+                            let show_path = tile.rect.w > 62. && tile.rect.h > 48.;
+                            let w70 = white_on(0.7, tile.color);
+                            let w55 = white_on(0.55, tile.color);
+
+                            // 以块中心竖排：名字 → 值 → 路径。
+                            let cy = tile.rect.y + tile.rect.h * 0.5 - vs * 0.5;
+                            if show_name {
                                 paint_label(
                                     window,
-                                    &format!("{} 块", tile.weight),
-                                    tile.rect.x + 8.,
-                                    cy,
-                                    tile.rect.w - 16.,
+                                    &tile.name,
+                                    tile.rect.x + 4.,
+                                    cy - f32::from(fs) * 1.2,
+                                    tile.rect.w - 8.,
                                     fs,
                                     font,
-                                    muted_color,
-                                    TextAlign::Right,
+                                    w70,
+                                    TextAlign::Center,
+                                    cx,
+                                );
+                            }
+                            if show_val {
+                                paint_label(
+                                    window,
+                                    &tile.weight.to_string(),
+                                    tile.rect.x + 4.,
+                                    cy,
+                                    tile.rect.w - 8.,
+                                    vs_px,
+                                    font,
+                                    0xffffff,
+                                    TextAlign::Center,
+                                    cx,
+                                );
+                            }
+                            if show_path {
+                                paint_label(
+                                    window,
+                                    &tile.path,
+                                    tile.rect.x + 6.,
+                                    cy + vs * 1.25,
+                                    tile.rect.w - 12.,
+                                    px(10.),
+                                    mono,
+                                    w55,
+                                    TextAlign::Center,
                                     cx,
                                 );
                             }
                         }
-                        continue;
-                    }
-
-                    // ── 叶子：名字（小、70% 白）、面积值（大、加粗）、路径（等宽小字）。
-                    let big = tile.rect.w.min(tile.rect.h);
-                    if big < 12. || tile.rect.w < 40. {
-                        continue;
-                    }
-                    let vs = (big / 3.).round().clamp(12., 40.);
-                    let vs_px = px(vs);
-                    let show_name = tile.rect.w > 56. && tile.rect.h > 30.;
-                    let show_val = big > 24.;
-                    let show_path = tile.rect.w > 62. && tile.rect.h > 48.;
-                    let w70 = white_on(0.7, tile.color);
-                    let w55 = white_on(0.55, tile.color);
-                    
-                    // 以块中心竖排：名字 → 值 → 路径。
-                    let cy = tile.rect.y + tile.rect.h * 0.5 - vs * 0.5;
-                    if show_name {
-                        paint_label(
-                            window,
-                            &tile.name,
-                            tile.rect.x + 4.,
-                            cy - f32::from(fs) * 1.2,
-                            tile.rect.w - 8.,
-                            fs,
-                            font,
-                            w70,
-                            TextAlign::Center,
-                            cx,
-                        );
-                    }
-                    if show_val {
-                        paint_label(
-                            window,
-                            &tile.weight.to_string(),
-                            tile.rect.x + 4.,
-                            cy,
-                            tile.rect.w - 8.,
-                            vs_px,
-                            font,
-                            0xffffff,
-                            TextAlign::Center,
-                            cx,
-                        );
-                    }
-                    if show_path {
-                        paint_label(
-                            window,
-                            &tile.path,
-                            tile.rect.x + 6.,
-                            cy + vs * 1.25,
-                            tile.rect.w - 12.,
-                            px(10.),
-                            mono,
-                            w55,
-                            TextAlign::Center,
-                            cx,
-                        );
-                    }
-                }
-            },
-        ))
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            ),
+        )
         .into_any_element()
 }
 
@@ -2128,7 +2172,10 @@ fn white_on(alpha: f32, on: u32) -> u32 {
 fn render_overlays(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     let st = &desk.boxes;
     let menu = st.menu.as_ref().map(|m| (m.id, m.x, m.y, m.on));
-    let find = st.find.as_ref().map(|f| (f.query.clone(), f.hits.clone(), f.on));
+    let find = st
+        .find
+        .as_ref()
+        .map(|f| (f.query.clone(), f.hits.clone(), f.on));
     if menu.is_none() && find.is_none() {
         return div().into_any_element();
     }
@@ -2136,19 +2183,14 @@ fn render_overlays(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
     let mut layer = div()
         .absolute()
         .inset_0()
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                        this.boxes.menu = None;
-                        this.boxes.find = None;
-                        cx.notify();
-                    }),
-                ),
-        );
+        .child(div().absolute().inset_0().on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.boxes.menu = None;
+                this.boxes.find = None;
+                cx.notify();
+            }),
+        ));
 
     if let Some((query, hits, on)) = find {
         let chooser = desk.boxes.find_input.clone();
@@ -2191,9 +2233,9 @@ fn render_overlays(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
                         .rounded(t().r(5.))
                         .text_size(t().fs(12.))
                         .when(i == on, |el| el.bg(rgb(t().p.selected)))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.box_goto(id, cx)
-                        }))
+                        .on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| this.box_goto(id, cx)),
+                        )
                         .child(div().flex_none().child(name))
                         .child(
                             div()
@@ -2336,55 +2378,56 @@ fn render_detail(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
 
     let path = tree.path_of(node.id).join(" / ");
     // 顶栏：路径 + 改名 / 删除
-    col = col.child(
-        div()
-            .h(t().d(48.))
-            .flex()
-            .items_center()
-            .gap(t().d(8.))
-            .px(t().d(14.))
-            .border_b(t().d(1.))
-            .border_color(rgb(line_color()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(t().d(0.))
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(path),
-            )
-            .child(
-                div()
-                    .id("box-rename")
-                    .px(t().d(8.))
-                    .py(t().d(3.))
-                    .rounded(t().r(6.))
-                    .text_size(t().fs(12.))
-                    .border(t().d(1.))
-                    .border_color(rgb(line_color()))
-                    .hover(|el| el.bg(rgb(t().p.hover)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.box_begin_rename(node.id, BoxWhere::Tree, window, cx)
-                    }))
-                    .child("改名"),
-            )
-            .child(
-                div()
-                    .id("box-delete")
-                    .px(t().d(8.))
-                    .py(t().d(3.))
-                    .rounded(t().r(6.))
-                    .text_size(t().fs(12.))
-                    .text_color(rgb(t().p.danger_fg))
-                    .border(t().d(1.))
-                    .border_color(rgb(line_color()))
-                    .hover(|el| el.bg(rgb(t().p.danger_soft)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.box_delete(node.id, cx)
-                    }))
-                    .child("删除"),
-            ),
-    );
+    col =
+        col.child(
+            div()
+                .h(t().d(48.))
+                .flex()
+                .items_center()
+                .gap(t().d(8.))
+                .px(t().d(14.))
+                .border_b(t().d(1.))
+                .border_color(rgb(line_color()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(t().d(0.))
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(path),
+                )
+                .child(
+                    div()
+                        .id("box-rename")
+                        .px(t().d(8.))
+                        .py(t().d(3.))
+                        .rounded(t().r(6.))
+                        .text_size(t().fs(12.))
+                        .border(t().d(1.))
+                        .border_color(rgb(line_color()))
+                        .hover(|el| el.bg(rgb(t().p.hover)))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.box_begin_rename(node.id, BoxWhere::Tree, window, cx)
+                        }))
+                        .child("改名"),
+                )
+                .child(
+                    div()
+                        .id("box-delete")
+                        .px(t().d(8.))
+                        .py(t().d(3.))
+                        .rounded(t().r(6.))
+                        .text_size(t().fs(12.))
+                        .text_color(rgb(t().p.danger_fg))
+                        .border(t().d(1.))
+                        .border_color(rgb(line_color()))
+                        .hover(|el| el.bg(rgb(t().p.danger_soft)))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.box_delete(node.id, cx)
+                        }))
+                        .child("删除"),
+                ),
+        );
 
     // 段列表
     let mut list = div()
