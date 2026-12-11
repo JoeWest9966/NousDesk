@@ -999,3 +999,23 @@ fn 空类别在树上有一行_计数为零() {
         "盘上真有的空类别必须画出来：{tree:?}"
     );
 }
+
+/// `add` 的名字必须落在 `from` 上（内核那条端点这么读），`rename` / `remove` 原样。
+///
+/// 2026-12-10 真机：点「加类别」弹内核的 `加类别要给名字`（400）—— 名字被塞进 `to`、
+/// `from` 留空，等于什么都没说。
+#[test]
+fn 加类别把名字放_from_改名才用_to() {
+    use crate::resource_write::cat_call_args;
+    assert_eq!(
+        cat_call_args("add", "", Some("工具/搜索")),
+        ("工具/搜索".to_string(), None),
+        "add：名字进 from，别带 to"
+    );
+    assert_eq!(
+        cat_call_args("rename", "工具", Some("工具链")),
+        ("工具".to_string(), Some("工具链".to_string())),
+        "rename：from 是旧目录，to 是新名字"
+    );
+    assert_eq!(cat_call_args("remove", "工具", None), ("工具".to_string(), None));
+}
