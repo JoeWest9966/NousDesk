@@ -1,0 +1,599 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>模板页 · 底部仓片 + 待发布抽屉</title>
+<style>
+/* 照真机 Desk 的样子：34px 自绘标题栏、44 图标条、248 模板树、300 列表、其余详情。
+   颜色取自 crates/nousdesk/src/theme.rs 的 Palette::DEFAULT；
+   底部仓片与抽屉**直接沿用技能页那一套**（demo/publish-picker），只有两处不同：
+     · 仓名是 Nous-Template / <段>，路径是 /opt/Nous-Template/<段>
+     · 抽屉的页签 = 两个段（Session-Template / Ultimate-Template），条目 = 一个模板 */
+:root{
+  --panel:#ffffff; --panel-alt:#fafafa; --surface:#f6f6f6; --text:#1a1a1a; --text-2:#333333;
+  --muted:#999999; --faint:#aaaaaa; --line:#e6e6e6; --line-soft:#eeeeee;
+  --accent:#07c160; --accent-hover:#06ad56; --accent-soft:#e8f7ee; --accent-fg:#0a7a3f;
+  --danger:#d32f2f; --danger-soft:#fff1f0; --warn:#c77700; --warn-soft:#fff8ee;
+  --hover:#f2f2f2; --selected:#d9d9d9; --disabled:#b2b2b2;
+  --scrim:rgba(0,0,0,.16); --shadow:0 8px 30px rgba(0,0,0,.14);
+  --mono:"JetBrainsMono",ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}   /* .blank 是 flex，不加这句 hidden 不生效 */
+html,body{margin:0;height:100%}
+body{
+  background:#e4e4e4; color:var(--text);
+  font:13px/1.5 Inter,"Noto Sans CJK SC","Source Han Sans SC",system-ui,sans-serif;
+  padding:18px; display:flex; flex-direction:column; align-items:center; gap:10px;
+}
+.hint{color:#555; font-size:12px; text-align:center; display:flex; gap:10px; align-items:center; flex-wrap:wrap; justify-content:center}
+.hint b{color:var(--text-2)}
+.hint .sw{border:1px solid #c9c9c9; background:#fff; border-radius:6px; font:inherit; font-size:11.5px; padding:3px 9px; cursor:pointer}
+.hint .sw:hover{background:#f2f2f2}
+.hint .sw.on{background:#2b2b2b; color:#fff; border-color:#2b2b2b}
+
+/* ── 窗口 ───────────────────────────────────────────── */
+.win{
+  width:min(100%,1760px); height:min(calc(100vh - 90px), 980px); min-height:680px;
+  background:var(--panel); border:1px solid #cfcfcf; border-radius:8px; overflow:hidden;
+  box-shadow:0 10px 40px rgba(0,0,0,.12); display:flex; flex-direction:column; position:relative;
+}
+.titlebar{
+  height:34px; flex:none; display:flex; align-items:center; padding:0 12px;
+  font-size:12px; color:var(--text-2); border-bottom:1px solid var(--line-soft);
+}
+.titlebar .win-btns{margin-left:auto; display:flex; gap:16px; color:#666; font-size:12px}
+.titlebar .win-btns span{width:14px; text-align:center; cursor:default; border-radius:3px}
+.titlebar .win-btns span:hover{background:var(--hover); color:var(--text)}
+.shell{flex:1; display:flex; min-height:0}
+
+/* ── 图标条 44 ──────────────────────────────────────── */
+.rail{
+  width:44px; flex:none; background:#f4f4f4; display:flex; flex-direction:column;
+  align-items:center; padding:8px 0; gap:2px;
+}
+.rail .ico{width:32px; height:32px; display:flex; align-items:center; justify-content:center; border-radius:6px; color:#555; cursor:pointer}
+.rail .ico:hover{background:#e7e7e7; color:var(--text)}
+.rail .ico.on{background:#e2e2e2; color:var(--text)}
+.rail .sp{flex:1}
+
+/* ── 模板树 248 ────────────────────────────────────── */
+.tree{
+  width:248px; flex:none; background:#f7f7f7; border-right:1px solid var(--line);
+  display:flex; flex-direction:column; padding:8px 0;
+}
+.tree .hd{padding:6px 14px 8px; font-size:11px; color:var(--muted)}
+.seg{display:flex; gap:2px; padding:0 6px 8px; border-bottom:1px solid var(--line-soft); margin-bottom:8px}
+.seg button{
+  flex:1; min-width:0; border:0; background:none; font:inherit; font-size:10px; color:var(--text-2);
+  padding:4px 3px; border-radius:5px; cursor:pointer; white-space:nowrap;
+  overflow:hidden; text-overflow:ellipsis;
+}
+.seg button:hover{background:#eee}
+.seg button.on{color:var(--text); box-shadow:inset 0 -2px 0 var(--text); border-radius:0}
+.seg button .n{margin-left:3px; color:var(--muted)}
+.trow{
+  display:flex; align-items:center; gap:6px; padding:5px 14px; font-size:12px;
+  color:var(--text-2); cursor:pointer; border-radius:5px; margin:0 6px;
+}
+.trow:hover{background:#efefef}
+.trow.on{background:var(--accent-soft); color:var(--accent-fg)}
+.trow .n{margin-left:auto; font-size:11px; color:var(--muted)}
+.trow.dim{color:var(--muted)}
+.trow.child{padding-left:32px}
+.trow.add{color:var(--muted); font-size:11.5px; margin-top:8px}
+.tree .sp{flex:1}
+
+/* ── 列表列 300 ───────────────────────────────────── */
+.list-col{
+  width:300px; flex:none; background:var(--panel); border-right:1px solid var(--line);
+  display:flex; flex-direction:column; position:relative; min-height:0;
+}
+.list-head{padding:10px 12px 8px; display:flex; align-items:center; gap:8px}
+.list-head h2{margin:0; font-size:13px; font-weight:600}
+.btn-new{
+  margin-left:auto; background:#2b2b2b; color:#fff; border:0; border-radius:5px;
+  font:inherit; font-size:11px; padding:4px 9px; cursor:pointer;
+}
+.btn-new:hover{background:#000}
+.search{
+  margin:0 12px 8px; display:flex; align-items:center; gap:6px; border:1px solid var(--line);
+  border-radius:6px; padding:5px 8px; color:var(--faint); font-size:11.5px;
+}
+.search input{border:0; outline:0; font:inherit; font-size:11.5px; flex:1; min-width:0; color:var(--text)}
+.search input::placeholder{color:var(--faint)}
+.rows{flex:1; overflow:auto; min-height:0}
+.srow{padding:9px 12px; border-bottom:1px solid var(--line-soft); cursor:pointer}
+.srow:hover{background:var(--hover)}
+.srow.on{background:var(--accent-soft)}
+.srow .nm{font-size:12px; font-weight:600; display:flex; align-items:center; gap:6px}
+.srow .sm{font-size:11px; color:var(--muted); line-height:1.45; margin-top:2px;
+  display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden}
+.srow.dim{color:var(--muted)}
+.srow.dim .nm{font-weight:500}
+.srow .badge{
+  font-size:9px; font-weight:500; padding:1px 5px; border-radius:99px;
+  background:var(--warn-soft); color:var(--warn); white-space:nowrap;
+}
+
+/* ── 底部仓片（与技能页同一个控件）───────────────── */
+.plaque-wrap{position:relative; flex:none}
+.plaque{flex:none; border-top:1px solid var(--line-soft); background:var(--panel); cursor:pointer; user-select:none}
+.plaque:hover{background:var(--panel-alt)}
+.plaque .top{display:flex; align-items:center; gap:10px; padding:9px 12px 7px}
+.gh{
+  width:28px; height:28px; flex:none; border-radius:6px; border:1px solid rgba(0,0,0,.28);
+  background:var(--panel); display:flex; align-items:center; justify-content:center; position:relative;
+}
+.gh svg{width:16px; height:16px; fill:var(--text-2)}
+.gh .dirty{
+  position:absolute; right:-2px; bottom:-2px; width:9px; height:9px; border-radius:99px;
+  background:var(--panel); display:flex; align-items:center; justify-content:center;
+}
+.gh .dirty i{width:5px; height:5px; border-radius:99px; background:var(--text)}
+.pl-body{flex:1; min-width:0}
+.pl-name{font-size:12.5px; font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.pl-meta{display:flex; gap:5px; align-items:center; font-size:10px; color:var(--muted); white-space:nowrap}
+.pl-meta .mono{font-family:var(--mono)}
+.pl-meta .dot{opacity:.5}
+.pl-meta .pend{color:var(--text-2)}
+.pl-open{
+  width:26px; height:26px; flex:none; border-radius:99px; border:1px solid rgba(0,0,0,.28);
+  display:flex; align-items:center; justify-content:center; color:var(--text-2); font-size:12px;
+}
+.plaque:hover .pl-open{background:var(--hover)}
+.pl-path{
+  display:flex; align-items:center; gap:6px; padding:5px 10px 6px 12px;
+  border-top:1px solid rgba(0,0,0,.08); font-family:var(--mono); font-size:9.5px; color:var(--muted);
+}
+.pl-path .p{flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.pl-path .copy{cursor:pointer; font-size:8.5px}
+.pl-path .copy:hover{color:var(--text)}
+
+/* ── 右侧：空白模板 ───────────────────────────────── */
+.detail-col{flex:1; min-width:0; display:flex; flex-direction:column; position:relative; background:var(--panel)}
+.blank{padding:18px 22px; display:flex; flex-direction:column; gap:14px; height:100%}
+.blank .lead{font-size:12.5px; color:var(--muted); line-height:1.7; max-width:64ch; text-wrap:pretty}
+.blank .lead b{color:var(--text-2); font-weight:500}
+.sheet{
+  border:1px solid var(--line-soft); border-radius:9px; padding:16px 18px;
+  display:flex; flex-direction:column; gap:12px; max-width:640px; background:var(--panel);
+}
+.sheet .st{font-size:10.5px; color:var(--muted); letter-spacing:.04em; text-transform:uppercase}
+.fld{display:flex; flex-direction:column; gap:4px}
+.fld .k{font-size:10.5px; color:var(--muted)}
+.fld .v{
+  font-size:12.5px; color:var(--faint); border-bottom:1px dashed var(--line);
+  padding:3px 0; min-height:22px;
+}
+.fld .v.mono{font-family:var(--mono); font-size:11.5px}
+.chips{display:flex; gap:6px; flex-wrap:wrap}
+.chip{
+  font-size:10.5px; color:var(--text-2); border:1px solid var(--line); border-radius:99px;
+  padding:2px 9px; background:var(--panel);
+}
+.chip.on{background:var(--accent-soft); border-color:transparent; color:var(--accent-fg)}
+
+/* 选中一条时的详情（演示里可切过去看：跟空白模板共用右侧这一栏） */
+.detail{padding:16px 22px; display:flex; flex-direction:column; gap:10px}
+.detail h2{margin:0; font-size:15px; font-weight:600}
+.detail .sub{font-size:11px; color:var(--muted)}
+.detail .kv{display:flex; gap:0; padding:7px 0; border-top:1px solid var(--line-soft); align-items:flex-start}
+.detail .kv .k{width:88px; flex:none; color:var(--muted); font-size:11.5px}
+.detail .kv .v{font-size:12.5px; min-width:0; word-break:break-word}
+.detail .kv .v.mono{font-family:var(--mono); font-size:11.5px}
+.files{margin-top:4px; border:1px solid var(--line-soft); border-radius:7px; overflow:hidden; max-width:640px}
+.frow{display:flex; align-items:center; gap:8px; padding:6px 10px; font-size:11.5px; border-top:1px solid var(--line-soft)}
+.frow:first-child{border-top:0}
+.frow .st{font-family:var(--mono); font-size:10.5px; width:12px; text-align:center}
+.st.M{color:var(--warn)} .st.A{color:var(--accent-fg)} .st.D{color:var(--danger)}
+.frow .diff{margin-left:auto; font-family:var(--mono); font-size:10.5px; color:var(--muted)}
+.frow .diff b{color:var(--accent-fg); font-weight:500}
+.frow .diff i{color:var(--danger); font-style:normal}
+
+/* ── 抽屉：仓库级（与技能页同形）──────────────────── */
+.pop{
+  position:absolute; left:6px; right:6px; bottom:calc(100% + 8px);
+  background:var(--panel); border:1px solid var(--line); border-radius:9px;
+  box-shadow:var(--shadow); display:flex; flex-direction:column; overflow:hidden; z-index:6;
+  max-height:min(460px, 62vh);
+}
+.pop[hidden]{display:none}
+.pop .p-head{display:flex; align-items:center; gap:8px; padding:10px 11px 8px; border-bottom:1px solid var(--line-soft)}
+.pop .p-head .gh2{width:20px;height:20px;flex:none;display:flex;align-items:center;justify-content:center;color:var(--text-2)}
+.pop .p-head .gh2 svg{width:14px;height:14px;fill:currentColor}
+.pop .p-head .wt{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pop .p-head .ws{font-size:10px;color:var(--muted);font-family:var(--mono);white-space:nowrap}
+.pop .p-head .x{margin-left:auto;cursor:pointer;color:var(--muted);font-size:14px;padding:0 5px;border-radius:4px;line-height:1}
+.pop .p-head .x:hover{background:var(--hover);color:var(--text)}
+.tabs{display:flex; gap:2px; padding:6px 7px; border-bottom:1px solid var(--line-soft); align-items:center}
+.tab{
+  border:0; background:none; font:inherit; font-size:10px; color:var(--text-2);
+  padding:3px 6px; white-space:nowrap; border-radius:5px; cursor:pointer; display:flex; align-items:center; gap:4px;
+}
+.tab:hover{background:var(--hover)}
+.tab.on{background:var(--accent-soft); color:var(--accent-fg)}
+.tab .cnt{
+  min-width:14px; height:14px; padding:0 4px; border-radius:99px; font-size:9px;
+  background:var(--warn-soft); color:var(--warn); display:inline-flex; align-items:center; justify-content:center;
+}
+.tab .cnt.zero{background:var(--line-soft); color:var(--muted)}
+.tabs .sel-all{margin-left:auto; font-size:10px; color:var(--muted); cursor:pointer; padding:2px 5px; border-radius:4px}
+.tabs .sel-all:hover{background:var(--hover); color:var(--text)}
+.pop .units{overflow:auto; padding:3px 5px; min-height:44px}
+.unit{display:flex; align-items:center; gap:7px; padding:6px 6px; border-radius:5px; cursor:pointer}
+.unit:hover{background:var(--hover)}
+.unit.on{background:var(--accent-soft)}
+.chk{
+  width:14px; height:14px; flex:none; border:1.5px solid #bbb; border-radius:4px; background:#fff;
+  display:inline-flex; align-items:center; justify-content:center; font-size:9px; color:transparent;
+}
+.chk.on{background:var(--accent); border-color:var(--accent); color:#fff}
+.chk.part{background:var(--accent-soft); border-color:var(--accent); color:var(--accent-fg)}
+.unit .nm{font-size:11px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.unit .cat{font-size:10px; color:var(--muted); white-space:nowrap}
+.unit .g{flex:1}
+.unit .diff{font-family:var(--mono); font-size:9.5px; color:var(--muted); white-space:nowrap}
+.unit .diff b{color:var(--accent-fg); font-weight:500}
+.unit .diff i{color:var(--danger); font-style:normal}
+.pop .p-foot{padding:8px 7px 9px; border-top:1px solid var(--line-soft); display:flex; flex-direction:column; gap:6px}
+.pop .p-row{display:flex; align-items:center; gap:6px}
+.pop .sum{font-size:10.5px; color:var(--text-2); white-space:nowrap}
+.pop .sum b{color:var(--accent-fg)}
+.pop .msg{
+  flex:1; min-width:0; border:1px solid var(--line); border-radius:6px; padding:4px 8px;
+  font:inherit; font-size:11px;
+}
+.pop .msg:focus{outline:none; border-color:var(--accent)}
+.pop .msg::placeholder{color:var(--faint)}
+.pop .warn-line{font-size:10px; color:var(--warn); display:flex; gap:5px; align-items:center}
+.empty{padding:20px 10px; text-align:center; color:var(--muted); font-size:11px}
+.btn{
+  border:1px solid var(--line); background:var(--panel); color:var(--text); border-radius:6px;
+  padding:5px 11px; font:inherit; font-size:11.5px; cursor:pointer; white-space:nowrap;
+}
+.btn:hover{background:var(--hover)}
+.btn.primary{background:var(--accent); border-color:var(--accent); color:#fff}
+.btn.primary:hover{background:var(--accent-hover)}
+.btn.primary[disabled]{background:var(--disabled); border-color:var(--disabled); cursor:not-allowed}
+
+.toast{
+  position:absolute; left:50%; bottom:18px; transform:translateX(-50%);
+  background:#2e2e2e; color:#fff; font-size:11.5px; padding:7px 13px; border-radius:7px;
+  opacity:0; pointer-events:none; transition:opacity .16s; z-index:20; white-space:nowrap;
+}
+.toast.on{opacity:1}
+</style>
+</head>
+<body>
+
+<div class="hint">
+  <span>点底部 <b>仓片</b> → 待发布抽屉（勾选 / 写说明 / 一次发这一仓）；点 <b>↗</b> → 打开 Gitee。右侧：</span>
+  <button class="sw on" id="sw-blank">空白模板</button>
+  <button class="sw" id="sw-detail">选中详情</button>
+</div>
+
+<div class="win">
+  <div class="titlebar">
+    <span>NousDesk</span>
+    <span class="win-btns"><span>−</span><span>▢</span><span>×</span></span>
+  </div>
+
+  <div class="shell">
+    <!-- 图标条 -->
+    <div class="rail">
+      <div class="ico">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 5h16v11H9l-5 4z"/></svg>
+      </div>
+      <div class="ico">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>
+      </div>
+      <div class="ico">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M5 12a9 9 0 0 1 14 0"/><path d="M8 15a5 5 0 0 1 8 0"/><circle cx="12" cy="18" r="1.4" fill="currentColor" stroke="none"/></svg>
+      </div>
+      <div class="ico on">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M5 4h10l4 4v12H5z"/><path d="M9 4v5h6"/></svg>
+      </div>
+      <div class="ico">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg>
+      </div>
+      <div class="sp"></div>
+      <div class="ico">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><ellipse cx="12" cy="6" rx="7" ry="2.6"/><path d="M5 6v12c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6V6"/><path d="M5 12c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6"/></svg>
+      </div>
+      <div class="ico">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </div>
+    </div>
+
+    <!-- 模板树 -->
+    <div class="tree">
+      <div class="hd">模板</div>
+      <div class="seg">
+        <button class="on" data-seg="Session-Template">Session-Template <span class="n">3</span></button>
+        <button data-seg="Ultimate-Template">Ultimate-Template <span class="n">1</span></button>
+      </div>
+      <div class="trow" data-cat="Basics">Basics <span class="n">1</span></div>
+      <div class="trow" data-cat="写作">写作 <span class="n">1</span></div>
+      <div class="trow child" data-cat="写作/周报">周报 <span class="n">1</span></div>
+      <div class="trow" data-cat="工程">工程 <span class="n">1</span></div>
+      <div class="trow" data-cat="未分类">未分类 <span class="n">1</span></div>
+      <div class="trow dim" data-cat="归档">归档 <span class="n">1</span></div>
+      <div class="trow add">+ 加类别</div>
+      <div class="sp"></div>
+    </div>
+
+    <!-- 列表列 -->
+    <div class="list-col" id="list-col">
+      <div class="list-head">
+        <h2 id="list-title">Session-Template</h2>
+        <button class="btn-new" id="btn-new">+ 新建</button>
+      </div>
+      <div class="search">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input placeholder="搜模板：名字 / 摘要（空格 = 都要有）">
+      </div>
+      <div class="rows" id="rows"></div>
+
+      <!-- 底部仓片：跟技能页同一个控件，只是仓名 / 路径换成模板仓 -->
+      <div class="plaque-wrap">
+        <div class="plaque" id="plaque">
+          <div class="top">
+            <div class="gh">
+              <svg viewBox="0 0 16 16"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+              <span class="dirty"><i></i></span>
+            </div>
+            <div class="pl-body">
+              <div class="pl-name">Nous-Template</div>
+              <div class="pl-meta"><span class="mono">main</span><span class="dot">·</span><span id="pl-sec">Session-Template</span><span class="dot">·</span><span class="pend" id="pend">3 处待发布</span></div>
+            </div>
+            <div class="pl-open" id="plaque-open">↗</div>
+          </div>
+          <div class="pl-path"><span class="p" id="pl-path">/opt/Nous-Template/Session-Template</span><span class="copy" id="copy">COPY</span></div>
+        </div>
+
+        <!-- 抽屉：整个 Nous-Template 仓的待发布清单，页签 = 两个段 -->
+        <div class="pop" id="pop" hidden>
+          <div class="p-head">
+            <span class="gh2"><svg viewBox="0 0 16 16"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg></span>
+            <span class="wt">发布改动</span>
+            <span class="ws" id="pop-branch">main · 4 处</span>
+            <span class="x" id="pop-x">×</span>
+          </div>
+          <div class="tabs" id="tabs"></div>
+          <div class="units" id="units"></div>
+          <div class="p-foot">
+            <div class="p-row">
+              <span class="sum" id="sum">已选 0 项</span>
+              <input class="msg" id="msg" placeholder="提交说明（可空）">
+            </div>
+            <div class="p-row">
+              <span class="warn-line" id="warn"></span>
+              <span style="flex:1"></span>
+              <button class="btn" id="all">全选</button>
+              <button class="btn primary" id="go" disabled>发布</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右侧：空白模板（默认）/ 选中详情 -->
+    <div class="detail-col" id="detail-col">
+      <div class="blank" id="blank">
+        <div class="lead">
+          选一行看详情。<b>新建 / 编辑 / 发布</b>都在这一页，不用切到别的窗口。
+        </div>
+        <div class="sheet">
+          <div class="st">空白模板</div>
+          <div class="fld"><div class="k">名字</div><div class="v">例：weekly-report</div></div>
+          <div class="fld"><div class="k">摘要（一句话，列表里显示这行）</div><div class="v">把这几天的会议、提交、聊天整理成一份能直接发出去的周报</div></div>
+          <div class="fld"><div class="k">类别</div><div class="v mono">Session-Template/写作/周报</div></div>
+          <div class="fld">
+            <div class="k">这一条会落成一个 json</div>
+            <div class="chips">
+              <span class="chip on">preset.json</span>
+              <span class="chip">可带附件</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="detail" id="detail" hidden></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+</div>
+
+<script>
+// ── 数据：形状照 GET /v1/repos/presets/pending（单位 = 一个模板）+ GET /v1/presets/{段} ──
+const PRESETS = {
+  'Session-Template': [
+    {name:'123', sum:'其巍峨', cat:'工程', tracked:false},
+    {name:'deep-dive', sum:'已经归档的旧模板：只留档，不在列表里出现', cat:'归档', tracked:true},
+    {name:'weekly-report', sum:'把这几天的会议、提交、聊天整理成一份能直接发出去的周报', cat:'写作/周报', tracked:true},
+    {name:'basics', sum:'最短的一条：只给模型一句任务，不夹任何上下文', cat:'Basics', tracked:true},
+    {name:'scratch', sum:'随手记：临时想法、半截结论、以后可能要捡回来的东西', cat:'未分类', tracked:true},
+  ],
+  'Ultimate-Template': [
+    {name:'每日巡检', sum:'触发器 + 会话模板：每天 9 点扫一遍昨天的提交', cat:'工程', tracked:true},
+  ],
+};
+// 待发布单元：一个模板一条；paths 是仓根相对路径
+const PENDING = {
+  'Session-Template': [
+    {name:'123', files:[{p:'Session-Template/123/preset.json', st:'A', a:12, d:0}]},
+    {name:'weekly-report', files:[{p:'Session-Template/weekly-report/preset.json', st:'M', a:3, d:1}]},
+    {name:'basics', files:[{p:'Session-Template/basics/preset.json', st:'M', a:1, d:1}]},
+  ],
+  'Ultimate-Template': [
+    {name:'每日巡检', files:[{p:'Ultimate-Template/每日巡检/preset.json', st:'M', a:6, d:2}]},
+  ],
+};
+const SECTIONS = ['Session-Template','Ultimate-Template'];
+const ROOT = '/opt/Nous-Template';
+
+const state = {
+  seg:'Session-Template', tab:'Session-Template', cat:null, pop:false,
+  right:'blank', pick:null,
+  picked:{}, unit:null,
+};
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const K = (sec, name) => sec + '\x01' + name;
+const unitsOf = (sec) => PENDING[sec] || [];
+const pickedN = (sec) => unitsOf(sec).filter(u => state.picked[K(sec, u.name)]).length;
+const totalUnits = () => SECTIONS.reduce((n, s) => n + unitsOf(s).length, 0);
+const diffSum = (u) => u.files.reduce((a, f) => [a[0]+f.a, a[1]+f.d], [0,0]);
+
+let toastT;
+function toast(text){
+  const el = $('toast'); el.textContent = text; el.classList.add('on');
+  clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), 2200);
+}
+
+// ── 列表 + 仓片 ─────────────────────────────────────
+function renderList(){
+  const rows = PRESETS[state.seg].filter(p => !state.cat || p.cat === state.cat);
+  $('list-title').textContent = state.seg;
+  $('rows').innerHTML = rows.map(p => {
+    const pend = (PENDING[state.seg]||[]).some(u => u.name === p.name);
+    const badge = !p.tracked ? '新建' : (pend ? '待发布' : '');
+    return `<div class="srow ${p.cat === '归档' ? 'dim' : ''}" data-n="${esc(p.name)}">
+      <div class="nm">${esc(p.name)}${badge ? `<span class="badge">${badge}</span>` : ''}</div>
+      <div class="sm">${esc(p.sum)}</div>
+    </div>`;
+  }).join('');
+  if (!rows.length) $('rows').innerHTML = `<div class="empty" style="padding:26px 12px">这个类别下没有模板</div>`;
+  [...document.querySelectorAll('.srow')].forEach(el => el.onclick = () => {
+    state.pick = el.dataset.n; state.right = 'detail'; render();
+  });
+}
+function renderPlaque(){
+  $('pl-sec').textContent = state.seg;
+  $('pl-path').textContent = `${ROOT}/${state.seg}`;
+  $('pend').textContent = `${unitsOf(state.seg).length} 处待发布`;
+}
+
+// ── 抽屉 ────────────────────────────────────────────
+function renderTabs(){
+  $('pop-branch').textContent = `main · ${totalUnits()} 处`;
+  const total = unitsOf(state.tab).length;
+  $('tabs').innerHTML = SECTIONS.map(s => {
+    const n = unitsOf(s).length;
+    return `<button class="tab ${state.tab === s ? 'on' : ''}" data-t="${s}">${s}
+      <span class="cnt ${n ? '' : 'zero'}">${n}</span></button>`;
+  }).join('');
+  [...document.querySelectorAll('.tab')].forEach(el => el.onclick = () => {
+    state.tab = el.dataset.t; render();
+  });
+}
+
+function renderUnits(){
+  const units = unitsOf(state.tab);
+  if (!units.length){
+    $('units').innerHTML = `<div class="empty">这一段没有待发布的改动</div>`;
+    return;
+  }
+  $('units').innerHTML = units.map((u, i) => {
+    const on = !!state.picked[K(state.tab, u.name)];
+    const [a, d] = diffSum(u);
+    // 类别要从段的名册里 join 出来（pending 只给 git 路径，不给类别）
+    const cat = (PRESETS[state.tab]||[]).find(p => p.name === u.name)?.cat || '';
+    return `<div class="unit ${on ? 'on' : ''}" data-i="${i}">
+      <span class="chk ${on ? 'on' : ''}">✓</span>
+      <span class="nm">${esc(u.name)}</span>
+      <span class="cat">${esc(cat)}</span>
+      <span class="g"></span>
+      <span class="diff"><b>+${a}</b> <i>−${d}</i></span>
+    </div>`;
+  }).join('');
+  [...document.querySelectorAll('.unit')].forEach(el => el.onclick = () => {
+    const u = units[+el.dataset.i];
+    state.picked[K(state.tab, u.name)] = !state.picked[K(state.tab, u.name)];
+    render();
+  });
+}
+
+function renderFoot(){
+  const n = pickedN(state.tab);
+  const total = unitsOf(state.tab).length;
+  $('sum').innerHTML = n ? `已选 <b>${n}</b> 项` : '已选 0 项';
+  $('go').textContent = n ? `发布 ${n} 项` : '发布';
+  $('go').disabled = n === 0;
+  $('warn').textContent = '';
+  $('all').textContent = (n === total && total) ? '全不选' : '全选';
+  $('all').onclick = () => {
+    const on = !(n === total && total);
+    unitsOf(state.tab).forEach(u => { state.picked[K(state.tab, u.name)] = on; });
+    render();
+  };
+  $('go').onclick = () => {
+    const names = unitsOf(state.tab).filter(u => state.picked[K(state.tab, u.name)]).map(u => u.name);
+    toast(`已发布 ${names.length} 项：${names.join('、')} → gitee.com/joewest9966/Nous-Template`);
+    names.forEach(n => { state.picked[K(state.tab, n)] = false; });
+    render();
+  };
+}
+
+// ── 右侧 ────────────────────────────────────────────
+function renderRight(){
+  const blank = state.right === 'blank' || !state.pick;
+  $('blank').hidden = !blank;
+  $('detail').hidden = blank;
+  $('sw-blank').classList.toggle('on', blank);
+  $('sw-detail').classList.toggle('on', !blank);
+  if (blank) return;
+  const p = PRESETS[state.seg].find(x => x.name === state.pick) || PRESETS[state.seg][0];
+  const u = (PENDING[state.seg]||[]).find(x => x.name === p.name);
+  const files = u ? u.files : [{p:`${state.seg}/${p.name}/preset.json`, st:' ', a:0, d:0}];
+  $('detail').innerHTML = `
+    <h2>${esc(p.name)}</h2>
+    <div class="sub">${esc(p.sum)}</div>
+    <div style="margin-top:6px">
+      <div class="kv"><div class="k">段</div><div class="v">${esc(state.seg)}</div></div>
+      <div class="kv"><div class="k">类别</div><div class="v">${esc(p.cat)}</div></div>
+      <div class="kv"><div class="k">路径</div><div class="v mono">${esc(ROOT)}/${esc(state.seg)}/${esc(p.name)}</div></div>
+      <div class="kv"><div class="k">状态</div><div class="v">${p.tracked ? '已发布' : '未发布（仓里还没有）'}</div></div>
+    </div>
+    <div class="files">${files.map(f => `
+      <div class="frow"><span class="st ${f.st.trim()}">${f.st.trim() || '·'}</span>
+        <span>${esc(f.p.split('/').pop())}</span>
+        <span class="diff"><b>+${f.a}</b> <i>−${f.d}</i></span></div>`).join('')}
+    </div>`;
+}
+
+function render(){
+  renderList(); renderPlaque(); renderTabs(); renderUnits(); renderFoot(); renderRight();
+  $('pop').hidden = !state.pop;
+}
+
+// ── 交互 ────────────────────────────────────────────
+$('plaque').onclick = (e) => { if (e.target.id === 'plaque-open') return; state.pop = !state.pop; render(); };
+$('plaque-open').onclick = (e) => { e.stopPropagation(); toast('↗ 打开 gitee.com/joewest9966/Nous-Template'); };
+$('copy').onclick = (e) => { e.stopPropagation(); toast(`已复制 ${ROOT}/${state.seg}`); };
+$('pop-x').onclick = () => { state.pop = false; render(); };
+$('sw-blank').onclick = () => { state.right = 'blank'; render(); };
+$('sw-detail').onclick = () => { state.right = 'detail'; render(); };
+$('btn-new').onclick = () => { state.right = 'blank'; toast('新建：右侧就是空白模板'); render(); };
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && state.pop){ state.pop = false; render(); }
+});
+[...document.querySelectorAll('.seg button')].forEach(el => el.onclick = () => {
+  state.seg = el.dataset.seg; state.pick = null; state.right = 'blank';
+  [...document.querySelectorAll('.seg button')].forEach(b => b.classList.toggle('on', b === el));
+  render();
+});
+[...document.querySelectorAll('.trow[data-cat]')].forEach(el => el.onclick = () => {
+  const same = state.cat === el.dataset.cat;
+  state.cat = same ? null : el.dataset.cat;          // 再点一下 = 取消筛选（看全部）
+  [...document.querySelectorAll('.trow[data-cat]')].forEach(b => b.classList.toggle('on', !same && b === el));
+  state.pick = null; state.right = 'blank'; render();
+});
+
+if (location.hash === '#pop') state.pop = true;
+if (location.hash === '#detail'){ state.right = 'detail'; state.pick = 'weekly-report'; }
+render();
+</script>
+</body>
+</html>
