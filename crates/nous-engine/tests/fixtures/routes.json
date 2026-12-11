@@ -2,15 +2,15 @@
   "_captured_at": "2026-12-09",
   "_engine_version": "0.1.50 build bb04cfac",
   "_provenance": {
-    "source": "GET /v1/_routes\uff08nous-app 0.1.50 build bb04cfac faux \u5f15\u64ce\u73b0\u6293\uff0c\u6574\u4efd\u8986\u76d6\uff09",
+    "source": "GET /v1/_routes（nous-app 0.1.50 build bb04cfac faux 引擎现抓，整份覆盖）",
     "repo": "JoeWest9966/Nous",
     "branch": "feat/elements-lock",
-    "commit": "0.1.50 build bb04cfac\uff08Nous integration/pi-durable-align @ #163 \u5168\u90e8\u5408\u5165\u4e4b\u540e\uff09",
-    "host": "\u8fdc\u7a0b\u5f00\u53d1\u673a cnb.space\uff08/workspace/fixtures-capture\uff0c\u4e34\u65f6\u5e93\uff09",
-    "environment": "faux \u5f15\u64ce\uff08NOUS_PROVIDER=faux\uff09+ \u7a7a\u5e93\uff0c\u975e j1900 \u771f\u6570\u636e",
+    "commit": "0.1.50 build bb04cfac（Nous integration/pi-durable-align @ #163 全部合入之后）",
+    "host": "远程开发机 cnb.space（/workspace/fixtures-capture，临时库）",
+    "environment": "faux 引擎（NOUS_PROVIDER=faux）+ 空库，非 j1900 真数据",
     "route_count": 192,
     "module_count": 16,
-    "patched": "2026-12-09：整份按真产物重抓（Nous #163 全五票合入之后）：191 → 192，新增 `POST /v1/sessions/:id/context/exclusions`（Nous#167 entry 级上下文排除/恢复）。2026-12-09 手加 3 条元素库媒体路由（`media` 三条，Nous 素材 v2）→ 195；2026-12-09 手加 `POST /v1/repos/:repo/categories`（本仓新落的类别目录动作）→ 196。内核部署后整份重抓。"
+    "patched": "2026-12-09：整份按真产物重抓（Nous #163 全五票合入之后）：191 → 192，新增 `POST /v1/sessions/:id/context/exclusions`（Nous#167 entry 级上下文排除/恢复）。2026-12-09 手加 `POST /v1/repos/:repo/categories`（本仓新落的类别目录动作）→ 193。2026-12-11 归档头像：撤掉此前手加的 3 条 media 路由。内核部署后整份重抓。"
   },
   "routes": [
     {
@@ -977,18 +977,6 @@
       "module": "About_Modules",
       "method": "GET",
       "path": "/v1/modules/updates"
-    },
-    {
-      "method": "GET",
-      "path": "v1/elements/packages/{package}/media"
-    },
-    {
-      "method": "GET",
-      "path": "v1/elements/packages/{package}/media/{layer}/{name}"
-    },
-    {
-      "method": "GET",
-      "path": "v1/elements/packages/{package}/media/{layer}/{color}/{name}"
     }
   ]
 }

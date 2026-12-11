@@ -175,10 +175,6 @@ pub const ENGINE_ROUTES: &[(&str, &str)] = &[
     ("DELETE", "v1/elements/{kind}/{id}"),
     ("POST", "v1/elements/{kind}/{id}/lock"),
     ("POST", "v1/elements/push"),
-    // 元素库包素材（`crates/nous-engine/src/media.rs`）：清单 + 两张取图（有 / 无配色）。
-    ("GET", "v1/elements/packages/{package}/media"),
-    ("GET", "v1/elements/packages/{package}/media/{layer}/{name}"),
-    ("GET", "v1/elements/packages/{package}/media/{layer}/{color}/{name}"),
     ("GET", "v1/extensions/files"),
     ("GET", "v1/extensions/file"),
     ("PUT", "v1/extensions/file"),
@@ -603,10 +599,10 @@ mod tests {
         // 2026-12-03 那次整份重抓里结清了。
         assert_eq!(
             fixture["routes"].as_array().unwrap().len(),
-            196,
-            "0.1.50（build bb04cfac）现抓整份 192 条；两条线各自手加：3 条元素库媒体路由\
-             （`media` 清单 + 逐层取图，Nous 素材 v2，192 → 195）与 `POST /v1/repos/:repo/categories`\
-             （本仓新落的类别目录动作，→ 196）。内核部署后整份重抓"
+            193,
+            "0.1.50（build bb04cfac）现抓整份 192 条；手加 `POST /v1/repos/:repo/categories`\
+             （本仓新落的类别目录动作，→ 193）。头像归档时撤掉了此前手加的 3 条 media 路由。\
+             内核部署后整份重抓"
         );
         assert!(fixture["_provenance"].get("commit").is_some());
     }

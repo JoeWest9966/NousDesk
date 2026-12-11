@@ -7,7 +7,6 @@
 //! - [`client`]：HTTP 转发（qrd3wh：会话/历史/流）。
 //! - [`resource`]：三个资源仓（技能 / 提示词 / 扩展）的**文件读写**形状。
 //! - [`elements`]：元素库（组 / 包）的读写形状 —— 一份 JSON 一个元素。
-//! - [`media`]：包素材（图层）的清单 + 挑图公式 v2。
 //! - [`pins`]：置顶的哑客户端（qrd3wh：Sessions 文档里的提交日志是单源）。
 //!
 //! token 注入只有一处实现（`auth`）：`EngineClient` 和 `PinClient` 共用，
@@ -28,7 +27,6 @@ pub mod elements;
 pub mod ext_doc;
 pub mod inbox;
 pub mod link;
-pub mod media;
 pub mod pins;
 pub mod resource;
 pub mod sse;

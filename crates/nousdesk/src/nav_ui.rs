@@ -14,7 +14,6 @@ fn t() -> crate::theme::Skin {
 }
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use gpui_kit::component::hover_card::HoverCard;
 // 目录列收起 / 再打开的两颗键（`Icon::new` + lucide 的左右箭头）。
@@ -172,7 +171,6 @@ pub fn fold_targets(groups: &[NavDay], current_label: Option<&str>) -> Vec<Strin
 pub fn nav_column(
     entries: &[Entry],
     groups: &[NavDay],
-    nav_avatar: Option<(f32, f32, f32, Arc<RenderImage>)>,
     nav: &SessionNav,
     main_from: usize,
     bar: (bool, bool),
@@ -215,15 +213,12 @@ pub fn nav_column(
                     gi,
                     g,
                     groups,
-                    &nav_avatar,
                     &previews,
                     nav,
                     main_from,
                     ctxedit,
                     ctx_map,
                     gate.as_deref(),
-                    // 组头那一枚小头像：目录列的第一轮「是谁问的」。
-                    // 方案「全量（含目录列）」里才有，尺寸 `avatar::NAV`。
                     cx,
                 )
             }));
@@ -563,7 +558,6 @@ fn day_group(
     gi: usize,
     g: &NavDay,
     groups: &[NavDay],
-    nav_avatar: &Option<(f32, f32, f32, Arc<RenderImage>)>,
     previews: &HashMap<usize, String>,
     nav: &SessionNav,
     main_from: usize,
@@ -575,31 +569,6 @@ fn day_group(
     let closed = nav.closed.contains(&g.label);
     let label = g.label.clone();
     let count = g.rounds.len();
-    // 组头的小头像（18px 宽）：这一天的第一轮「是谁问的」。
-    // 只画一次（组头），不是每行都画 —— 一轮是一个「你」，重复 20 次是噪声。
-    // **图是外面传进来的**：目录列在 `Desktop::render` 里被调用，那会儿实体
-    // 已经被渲染租约占着，这里再去 `cx.entity().read(cx)` 读同一个实体会
-    // panic（「cannot read Desktop while it is already being updated」，
-    // 2026-12-10 真机抓到过现行）。成品由调用方在 render 现场（`self` 在手）
-    // 用 `avatar_render(id, Consumer::Nav)` 算好。
-    let head_avatar: Option<AnyElement> = g
-        .rounds
-        .first()
-        .map(|_| {
-            let (slot, w, h, image) = nav_avatar.clone()?;
-            Some(
-                div()
-                    .flex_none()
-                    .w(t().d(slot))
-                    .h(t().d(slot))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(img(ImageSource::Render(image)).w(t().d(w)).h(t().d(h)))
-                    .into_any_element(),
-            )
-        })
-        .flatten();
     div()
         .flex()
         .flex_col()
@@ -631,8 +600,6 @@ fn day_group(
                         .text_color(rgb(day_muted()))
                         .child(g.label.clone()),
                 )
-                // 组头的小头像（透明人物，18 宽）。没有头像数据时整块不画，组头回到原来的样子。
-                .children(head_avatar)
                 .child(
                     div()
                         .ml_auto()
