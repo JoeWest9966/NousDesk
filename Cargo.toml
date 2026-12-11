@@ -20,7 +20,6 @@ thiserror = "2"
 url = "2"
 bytes = "1"
 smol = "2"
-sha2 = "0.10"
 
 [profile.dev]
 # **dev 构建别带完整调试信息。** 这台机器上 4 个 example 各 740MB，其中 640MB 是
