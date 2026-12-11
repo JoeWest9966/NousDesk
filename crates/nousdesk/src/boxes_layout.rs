@@ -173,8 +173,8 @@ pub(crate) fn branch_color(tree: &BoxTree, id: u64) -> u32 {
 
 /// 这一层要画的东西：每个组的孩子 + 每个叶子的权重，摊平成一串块。
 pub(crate) struct BoardTile {
-    pub(crate) pub(crate) id: u64,
-    pub(crate) pub(crate) rect: Rect,
+    pub(crate) id: u64,
+    pub(crate) rect: Rect,
     pub(crate) depth: usize,
     /// 第 1 层的块按同级序号分色，更深一层继承父色（demo 同款）。
     pub(crate) color: u32,
@@ -219,7 +219,7 @@ pub(crate) fn layer_kids(tree: &BoxTree, focus: &[u64]) -> Vec<u64> {
 
 /// 从 `focus` 那一层往下铺：每一层的孩子都在父块内部矩形里再 squarify 一次。
 pub(crate) fn layout_board(tree: &BoxTree, focus: &[u64], area: Rect) -> Vec<BoardTile> {
-    pub(crate) let mut out = Vec::new();
+    let mut out = Vec::new();
     let kids = layer_kids(tree, focus);
     let area = area.shrink(BOARD_PAD);
     place_kids(tree, &kids, area, 0, 0, &mut out);
@@ -231,7 +231,7 @@ fn place_kids(tree: &BoxTree, kids: &[u64], area: Rect, depth: usize, color: u32
     if kids.is_empty() {
         return;
     }
-    pub(crate) let values: Vec<f32> = kids
+    let values: Vec<f32> = kids
         .iter()
         .filter_map(|id| tree.find(*id))
         .map(|kid| kid.weight(&tree.boxes) as f32)
@@ -251,14 +251,14 @@ fn place_kids(tree: &BoxTree, kids: &[u64], area: Rect, depth: usize, color: u32
         let grand = kid.children_ids(&tree.boxes);
         let is_group = !grand.is_empty();
         out.push(BoardTile {
-            pub(crate) id: kid.id,
+            id: kid.id,
             rect,
-            pub(crate) depth: depth + 1,
-            pub(crate) color: kid_color,
+            depth: depth + 1,
+            color: kid_color,
             is_group,
-            pub(crate) name: kid.name.clone(),
-            pub(crate) weight: kid.weight(&tree.boxes),
-            pub(crate) path: tree.path_of(kid.id).join("/"),
+            name: kid.name.clone(),
+            weight: kid.weight(&tree.boxes),
+            path: tree.path_of(kid.id).join("/"),
         });
         if is_group {
             let head = title_band(rect, depth + 1);
