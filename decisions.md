@@ -4835,3 +4835,17 @@ Desk 侧只改三处，wire 端点一条不改：
    （`https://user:token@host/...`）**不要再出现**，它会随 `git remote -v` 泄露。
 4. **`github` 远端暂时保留**当备份。等内容仓在 Gitee 上稳定一段、确认不再需要回推，再删。
    删之前先确认没有别的东西（部署脚本 / 别人机器上的 clone）还引用它。
+
+## 2026-12-11 · 头像功能归档（从 main 撤出）
+
+设置页「头像」与对话页头像两笔整体撤出 main，用 `git revert`（不重写历史）撤掉：
+
+- Desk 归档分支：`archive/avatar-settings`（`b6157e7`）、`archive/avatar-chat`（`4000eea`）；
+- 引擎 media 面：Nous `archive/elements-imagery`（`592aa132`）；
+- 素材层：Nous-Elements `archive/imagery-robohash`（`b100a7a`）。
+
+**保留**：引擎侧 `/v1/elements/.../media` 三个端点与元素库素材仍留在各自 main —— 与 Desk 解耦、
+无副作用，别的客户端/以后要用都还能用。撤的只是 Desk 的消费面（`avatar.rs`、media 客户端、
+设置页与对话页的头像渲染）以及配套 demo / 文档。
+
+要恢复：反向 revert 这三笔，或从归档分支取；不要把归档分支直接合回来（会把空中间态也带回来）。
