@@ -1819,6 +1819,10 @@ fn render_board(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
             let parent = focus.last().copied();
             return div()
                 .id("box-board")
+                // 必须显式 flex：GPUI 的 div() 默认是 display:Block，
+                // block 里子元素的 flex_1 不生效，canvas 拿不到高度（踩过）。
+                .flex()
+                .flex_col()
                 .flex_1()
                 .min_h(t().d(0.))
                 .m(t().d(6.))
@@ -1866,6 +1870,9 @@ fn render_board(desk: &Desktop, cx: &mut Context<Desktop>) -> AnyElement {
 
     div()
         .id("box-board")
+        // 同上：不写 flex() 就是 block，里面 flex_1 的子元素高度为 0。
+        .flex()
+        .flex_col()
         .flex_1()
         .min_h(t().d(0.))
         .m(t().d(6.))
