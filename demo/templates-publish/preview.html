@@ -150,29 +150,49 @@ body{
 .pl-path .copy{cursor:pointer; font-size:8.5px}
 .pl-path .copy:hover{color:var(--text)}
 
-/* ── 右侧：空白模板 ───────────────────────────────── */
+/* ── 右侧：新建模板（空白页）─────────────────────────
+   语法照 crates/nousdesk/src/templates.rs::render_new_preset：
+   一行 = 16px 圆圈（填完打勾）+ 标签 + 输入框，行间 1px 细线；标题 20px；底栏 30px 按钮。
+   **简化掉的三样**：右上角百分比 + 3px 进度条（和圆圈重复）、顶栏「必填 2 项 · 还差 N 项」
+   （底栏那句话已经说了）、「起手式 空白 / 跟设备默认模型」两选（默认空白就够，别做成设置项）。 */
 .detail-col{flex:1; min-width:0; display:flex; flex-direction:column; position:relative; background:var(--panel)}
-.blank{padding:18px 22px; display:flex; flex-direction:column; gap:14px; height:100%}
-.blank .lead{font-size:12.5px; color:var(--muted); line-height:1.7; max-width:64ch; text-wrap:pretty}
-.blank .lead b{color:var(--text-2); font-weight:500}
-.sheet{
-  border:1px solid var(--line-soft); border-radius:9px; padding:16px 18px;
-  display:flex; flex-direction:column; gap:12px; max-width:640px; background:var(--panel);
+.newp{display:flex; flex-direction:column; height:100%; background:var(--panel)}
+.newp-body{flex:1; overflow:auto; padding:20px 26px}
+.newp-inner{max-width:540px}
+.newp h1{margin:0 0 4px; font-size:20px; font-weight:600; letter-spacing:-.01em}
+.newp .lead{font-size:11.5px; color:var(--muted); margin-bottom:14px}
+.nrow{display:flex; flex-direction:row; gap:12px; padding:13px 0; border-bottom:1px solid var(--line-soft)}
+.nrow:last-child{border-bottom:0}
+.circ{
+  width:16px; height:16px; flex:none; margin-top:2px; border-radius:8px;
+  border:1px solid var(--line); display:flex; align-items:center; justify-content:center;
+  font-size:10px; line-height:10px; color:transparent;
 }
-.sheet .st{font-size:10.5px; color:var(--muted); letter-spacing:.04em; text-transform:uppercase}
-.fld{display:flex; flex-direction:column; gap:4px}
-.fld .k{font-size:10.5px; color:var(--muted)}
-.fld .v{
-  font-size:12.5px; color:var(--faint); border-bottom:1px dashed var(--line);
-  padding:3px 0; min-height:22px;
+.circ.on{background:var(--accent); border-color:var(--accent); color:#fff}
+.nmain{flex:1; min-width:0; display:flex; flex-direction:column}
+.nhead{display:flex; align-items:center; gap:6px}
+.nlabel{font-size:12px; font-weight:500; color:var(--text-2)}
+.nhint{font-size:10px; color:var(--faint)}
+.nin{
+  margin-top:8px; width:100%; border:1px solid var(--line); border-radius:6px;
+  padding:6px 8px; font:inherit; font-size:12.5px; color:var(--text); background:var(--panel);
 }
-.fld .v.mono{font-family:var(--mono); font-size:11.5px}
+.nin:focus{outline:none; border-color:var(--accent)}
+.nin::placeholder{color:var(--faint)}
 .chips{display:flex; gap:6px; flex-wrap:wrap}
+.nrow .chips{margin-top:8px}
 .chip{
-  font-size:10.5px; color:var(--text-2); border:1px solid var(--line); border-radius:99px;
-  padding:2px 9px; background:var(--panel);
+  font-size:10.5px; color:var(--text-2); border:1px solid var(--line); border-radius:11px;
+  height:22px; padding:0 9px; display:inline-flex; align-items:center; background:var(--panel); cursor:pointer;
 }
-.chip.on{background:var(--accent-soft); border-color:transparent; color:var(--accent-fg)}
+.chip:hover{background:var(--hover)}
+.chip.on{background:var(--accent); border-color:var(--accent); color:#fff}
+.newp-foot{
+  flex:none; display:flex; align-items:center; gap:10px; padding:14px 26px;
+  border-top:1px solid var(--line);
+}
+.newp-foot .hintline{font-size:10.5px; color:var(--faint)}
+.newp-foot .hintline.bad{color:var(--danger)}
 
 /* 选中一条时的详情（演示里可切过去看：跟空白模板共用右侧这一栏） */
 .detail{padding:16px 22px; display:flex; flex-direction:column; gap:10px}
@@ -268,8 +288,8 @@ body{
 <body>
 
 <div class="hint">
-  <span>点底部 <b>仓片</b> → 待发布抽屉（勾选 / 写说明 / 一次发这一仓）；点 <b>↗</b> → 打开 Gitee。右侧：</span>
-  <button class="sw on" id="sw-blank">空白模板</button>
+  <span>点底部 <b>仓片</b> → 待发布抽屉（勾选 / 写说明 / 一次发这一仓）；点 <b>↗</b> → 打开 Gitee。右侧默认就是<b>新建模板</b>那一页：</span>
+  <button class="sw on" id="sw-blank">新建页</button>
   <button class="sw" id="sw-detail">选中详情</button>
 </div>
 
@@ -378,24 +398,45 @@ body{
       </div>
     </div>
 
-    <!-- 右侧：空白模板（默认）/ 选中详情 -->
+    <!-- 右侧：默认就是「新建模板」这一页（空白）；点列表某一行 → 那一条的详情 -->
     <div class="detail-col" id="detail-col">
-      <div class="blank" id="blank">
-        <div class="lead">
-          选一行看详情。<b>新建 / 编辑 / 发布</b>都在这一页，不用切到别的窗口。
-        </div>
-        <div class="sheet">
-          <div class="st">空白模板</div>
-          <div class="fld"><div class="k">名字</div><div class="v">例：weekly-report</div></div>
-          <div class="fld"><div class="k">摘要（一句话，列表里显示这行）</div><div class="v">把这几天的会议、提交、聊天整理成一份能直接发出去的周报</div></div>
-          <div class="fld"><div class="k">类别</div><div class="v mono">Session-Template/写作/周报</div></div>
-          <div class="fld">
-            <div class="k">这一条会落成一个 json</div>
-            <div class="chips">
-              <span class="chip on">preset.json</span>
-              <span class="chip">可带附件</span>
+      <div class="newp" id="newp">
+        <div class="newp-body">
+          <div class="newp-inner">
+            <h1>新建模板</h1>
+            <div class="lead">落成一个 json：<span style="font-family:var(--mono);font-size:11px" id="new-path">Session-Template/&lt;名字&gt;/preset.json</span></div>
+
+            <div class="nrow">
+              <span class="circ" id="c-name"></span>
+              <div class="nmain">
+                <div class="nhead"><span class="nlabel">名字</span><span class="nhint">必填 · 目录名也是主键</span></div>
+                <input class="nin" id="f-name" placeholder="例：weekly-report">
+              </div>
+            </div>
+
+            <div class="nrow">
+              <span class="circ" id="c-sum"></span>
+              <div class="nmain">
+                <div class="nhead"><span class="nlabel">摘要</span><span class="nhint">必填 · 列表里就显示这一行</span></div>
+                <input class="nin" id="f-sum" placeholder="把这几天的会议、提交、聊天整理成一份能直接发出去的周报">
+              </div>
+            </div>
+
+            <div class="nrow">
+              <span class="circ"></span>
+              <div class="nmain">
+                <div class="nhead"><span class="nlabel">类别</span><span class="nhint">可改 · 留空 = 未分类</span></div>
+                <input class="nin" id="f-cat" placeholder="写作/周报">
+                <div class="chips" id="cat-chips"></div>
+              </div>
             </div>
           </div>
+        </div>
+        <div class="newp-foot">
+          <button class="btn primary" id="create" disabled>创建</button>
+          <span class="hintline" id="foot-hint">名字和摘要是必填，填完就能建</span>
+          <span style="flex:1"></span>
+          <button class="btn" id="cancel-new">取消</button>
         </div>
       </div>
       <div class="detail" id="detail" hidden></div>
@@ -435,7 +476,7 @@ const ROOT = '/opt/Nous-Template';
 
 const state = {
   seg:'Session-Template', tab:'Session-Template', cat:null, pop:false,
-  right:'blank', pick:null,
+  right:'new', pick:null,
   picked:{}, unit:null,
 };
 const $ = (id) => document.getElementById(id);
@@ -538,12 +579,14 @@ function renderFoot(){
 
 // ── 右侧 ────────────────────────────────────────────
 function renderRight(){
-  const blank = state.right === 'blank' || !state.pick;
-  $('blank').hidden = !blank;
-  $('detail').hidden = blank;
-  $('sw-blank').classList.toggle('on', blank);
-  $('sw-detail').classList.toggle('on', !blank);
-  if (blank) return;
+  const isNew = state.right !== 'detail' || !state.pick;
+  $('newp').hidden = !isNew;
+  $('detail').hidden = isNew;
+  $('sw-blank').classList.toggle('on', isNew);
+  $('sw-detail').classList.toggle('on', !isNew);
+  $('new-path').textContent = `${state.seg}/<名字>/preset.json`;
+  if (isNew){ syncNew(); return; }
+
   const p = PRESETS[state.seg].find(x => x.name === state.pick) || PRESETS[state.seg][0];
   const u = (PENDING[state.seg]||[]).find(x => x.name === p.name);
   const files = u ? u.files : [{p:`${state.seg}/${p.name}/preset.json`, st:' ', a:0, d:0}];
@@ -563,6 +606,19 @@ function renderRight(){
     </div>`;
 }
 
+// 新建页：两个必填各一个圆圈，填了才亮；创建按钮跟着能不能点。
+function syncNew(){
+  const name = $('f-name').value.trim();
+  const sum = $('f-sum').value.trim();
+  $('c-name').classList.toggle('on', !!name);
+  $('c-name').textContent = name ? '✓' : '';
+  $('c-sum').classList.toggle('on', !!sum);
+  $('c-sum').textContent = sum ? '✓' : '';
+  const can = !!name && !!sum;
+  $('create').disabled = !can;
+  $('foot-hint').textContent = can ? '' : '名字和摘要是必填，填完就能建';
+}
+
 function render(){
   renderList(); renderPlaque(); renderTabs(); renderUnits(); renderFoot(); renderRight();
   $('pop').hidden = !state.pop;
@@ -573,14 +629,23 @@ $('plaque').onclick = (e) => { if (e.target.id === 'plaque-open') return; state.
 $('plaque-open').onclick = (e) => { e.stopPropagation(); toast('↗ 打开 gitee.com/joewest9966/Nous-Template'); };
 $('copy').onclick = (e) => { e.stopPropagation(); toast(`已复制 ${ROOT}/${state.seg}`); };
 $('pop-x').onclick = () => { state.pop = false; render(); };
-$('sw-blank').onclick = () => { state.right = 'blank'; render(); };
+$('sw-blank').onclick = () => { state.right = 'new'; state.pick = null; render(); };
 $('sw-detail').onclick = () => { state.right = 'detail'; render(); };
-$('btn-new').onclick = () => { state.right = 'blank'; toast('新建：右侧就是空白模板'); render(); };
+$('btn-new').onclick = () => { state.right = 'new'; state.pick = null; render(); };
+['f-name','f-sum','f-cat'].forEach(id => { $(id).oninput = syncNew; });
+$('create').onclick = () => {
+  const name = $('f-name').value.trim();
+  toast(`已建 ${state.seg}/${name}（演示：真机上会 PUT 文件 + 落一条 commit）`);
+  $('f-name').value = ''; $('f-sum').value = ''; $('f-cat').value = ''; syncNew();
+};
+$('cancel-new').onclick = () => {
+  $('f-name').value = ''; $('f-sum').value = ''; $('f-cat').value = ''; syncNew();
+};
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && state.pop){ state.pop = false; render(); }
 });
 [...document.querySelectorAll('.seg button')].forEach(el => el.onclick = () => {
-  state.seg = el.dataset.seg; state.pick = null; state.right = 'blank';
+  state.seg = el.dataset.seg; state.pick = null; state.right = 'new';
   [...document.querySelectorAll('.seg button')].forEach(b => b.classList.toggle('on', b === el));
   render();
 });
@@ -588,8 +653,19 @@ document.addEventListener('keydown', (e) => {
   const same = state.cat === el.dataset.cat;
   state.cat = same ? null : el.dataset.cat;          // 再点一下 = 取消筛选（看全部）
   [...document.querySelectorAll('.trow[data-cat]')].forEach(b => b.classList.toggle('on', !same && b === el));
-  state.pick = null; state.right = 'blank'; render();
+  state.pick = null; state.right = 'new'; render();
 });
+
+// 类别候选（真机取这一段词表的前 5 个）
+function renderCatChips(){
+  const cats = ['Basics','写作','写作/周报','工程','未分类'];
+  $('cat-chips').innerHTML = cats.map(c => `<span class="chip" data-c="${esc(c)}">${esc(c)}</span>`).join('');
+  [...document.querySelectorAll('#cat-chips .chip')].forEach(el => el.onclick = () => {
+    $('f-cat').value = el.dataset.c;
+    [...document.querySelectorAll('#cat-chips .chip')].forEach(x => x.classList.toggle('on', x === el));
+  });
+}
+renderCatChips();
 
 if (location.hash === '#pop') state.pop = true;
 if (location.hash === '#detail'){ state.right = 'detail'; state.pick = 'weekly-report'; }
